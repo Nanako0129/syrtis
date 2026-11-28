@@ -24522,14 +24522,14 @@ enum SelfTest {
                     AppLanguage.localizedString(key, locale: locale, bundle: .tokenBarResources)
                 }
                 expect(zh(c.gettingUsage) == "◌ 正在向 %@ 取得用量…"
-                           && zh(c.unreachableData) == "連不上 %1$@。請確認那台有開 Syrtis 而且在同一個網路。顯示的是 %2$@的資料。"
+                           && zh(c.unreachableData) == "連不上 %1$@。請確認那台有開 Syrtis 而且在同一個網路。顯示的是%2$@的資料。"
                            && zh(c.unreachableNoData) == "還沒有 %@ 的資料。連不上那台，請確認它有開 Syrtis 而且在同一個網路。"
-                           && zh(c.busyDataRetry) == "%1$@ 暫時忙碌，1 分鐘後自動再試。顯示的是 %2$@的資料。"
-                           && zh(c.busyData) == "%1$@ 暫時忙碌。顯示的是 %2$@的資料。"
+                           && zh(c.busyDataRetry) == "%1$@ 暫時忙碌，1 分鐘後自動再試。顯示的是%2$@的資料。"
+                           && zh(c.busyData) == "%1$@ 暫時忙碌。顯示的是%2$@的資料。"
                            && zh(c.busyNoDataRetry) == "還沒有 %@ 的資料。那台暫時忙碌，1 分鐘後自動再試。"
                            && zh(c.busyNoData) == "還沒有 %@ 的資料。那台暫時忙碌。"
                            && zh(c.stopped) == "%@ 已停止分享。到「設定 → 裝置」重新連結。"
-                           && zh(c.errorData) == "%1$@ 無法回應這次請求。顯示的是 %2$@的資料。"
+                           && zh(c.errorData) == "%1$@ 無法回應這次請求。顯示的是%2$@的資料。"
                            && zh(c.errorNoData) == "還沒有 %@ 的資料。那台無法回應這次請求。"
                            && zh(c.noDataYet) == "還沒有 %@ 的資料。"
                            && zh(c.combined) == "%lld 台裝置合計"
