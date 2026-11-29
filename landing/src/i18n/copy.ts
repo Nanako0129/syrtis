@@ -109,7 +109,7 @@ const en = {
     p2t: 'No account, no telemetry',
     p2b: 'No sign-in, no cloud backend, no tracking IDs, and no sync.',
     p3t: 'Explicit network boundaries',
-    p3b: 'Syrtis only reaches the network for three things: signed update checks, public model pricing tables, and provider quota endpoints (Claude, Codex, Copilot, Grok) when your own local credentials for that provider are already on the machine. Each endpoint sees only its own credentials.',
+    p3b: 'Syrtis only reaches the network for three things: signed update checks, public model pricing tables, and provider quota endpoints (such as Claude, Codex, Copilot, or Grok) when your own local credentials for that provider are already on the machine. Each endpoint sees only its own credentials.',
   },
   name: {
     h2: 'Previously TokenBar',
