@@ -79,19 +79,14 @@ struct AgentLimitsCard: View {
     private static let trendTooltipWidth: CGFloat = 184
 
     /// Feedback for the up-to-25s the adapter waits on an unanswered Keychain
-    /// dialog. No spinner: the system dialog is on screen and IS the feedback
-    /// — a second progress indicator behind it would only compete with it.
-    @State private var granting = false
-    /// Whether the stored answer is an explicit no, which picks the collapsed
-    /// one-line copy. Local because it changes on a button press, before any
-    /// new payload arrives.
-    @State private var consentDeclined = false
-    // Both are card-level, not per-row, which is correct only while exactly
-    // one client can be in the consent state. `grok-bot` is the only one the
-    // core wires today. Wiring a second (Claude is the candidate) makes these
-    // two rows share one flag, so one card's Allow would disable the other's
-    // button and seed its copy from the wrong stored answer — key them by
-    // client id at that point, before adding the second prompt.
+    /// dialog, keyed by client id so Grok Bot and Cursor prompts do not share
+    /// one button state. No spinner: the system dialog is on screen and IS the
+    /// feedback — a second progress indicator behind it would only compete.
+    @State private var grantingByClient: [String: Bool] = [:]
+    /// Whether the stored answer is an explicit no, keyed by client id — picks
+    /// the collapsed one-line copy. Local because it changes on a button press
+    /// before any new payload arrives.
+    @State private var consentDeclinedByClient: [String: Bool] = [:]
     @State private var dragId: String?
     @State private var overId: String?
     @State private var cardFrames: [String: CGRect] = [:]
@@ -233,6 +228,7 @@ struct AgentLimitsCard: View {
         "gemini": ["Pro", "Flash"],
         "grok": ["Weekly"],
         "grok-bot": ["Weekly"],
+        "cursor": ["Weekly"],
     ]
 
     /// Placeholder rows stand in for windows that have not arrived. Under an
@@ -786,13 +782,13 @@ struct AgentLimitsCard: View {
                 AgentIconView(clientId: id, size: 14)
                 Text(style.displayName)
                     .font(.caption.weight(.semibold))
-                if let account = row.accountLabel {
+                if let account = accountQualifier(row: row, snapshot: snapshot) {
                     Text(account)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .help(row.accountTooltip ?? account)
+                        .help(accountTooltip(row: row, snapshot: snapshot, label: account))
                 }
                 Spacer()
                 statusBadge(snapshot: snapshot, isLive: isLive)
@@ -802,7 +798,7 @@ struct AgentLimitsCard: View {
             } else if let source = snapshot?.source,
                 source == "keychain-consent" || source == "keychain-denied"
             {
-                consentPrompt(source: source)
+                consentPrompt(clientId: id, source: source)
             } else if id == "grok-bot", snapshot == nil {
                 Text((usageAttempted
                     ? "Sign in to Grok Bot on this Mac, then refresh to see its weekly limits."
@@ -909,97 +905,78 @@ struct AgentLimitsCard: View {
         }
     }
 
-    /// Shown when a Grok Bot desktop login exists but reading it would raise a
-    /// macOS Keychain dialog the user has not agreed to (source
-    /// "keychain-consent"). This is the whole feature: the explanation and the
-    /// choice arrive BEFORE the system dialog, not after it.
+    /// Shown when a Keychain-backed login exists but reading it would raise a
+    /// macOS dialog the user has not agreed to (source `keychain-consent`),
+    /// for Grok Bot (`grok-bot`) or Cursor Safe Storage (`cursor`). The
+    /// explanation and choice arrive BEFORE the system dialog, not after it.
     ///
     /// Collapses to one line once the answer is no, keeping Allow available —
     /// a decline has to be reversible somewhere, and the card the user
     /// declined on is where they will look. There is no Settings toggle and no
     /// revoke: revoking would not close the Keychain ACL macOS already holds,
     /// so it would promise something the app cannot deliver.
-    @ViewBuilder private func consentPrompt(source: String) -> some View {
+    @ViewBuilder private func consentPrompt(clientId: String, source: String) -> some View {
         let accessDenied = source == "keychain-denied"
+        let granting = grantingByClient[clientId] == true
+        let consentDeclined = consentDeclinedByClient[clientId] == true
+        let isCursor = clientId == "cursor"
         VStack(alignment: .leading, spacing: 6) {
             if accessDenied {
-                // The user said yes here and macOS said no. Naming which half
-                // failed is the whole point: a generic error would send them
-                // looking for a problem in Syrtis, and the collapsed
-                // "not reading your limits" line would imply they chose this.
-                Text("macOS blocked access to the Grok Bot login, so Syrtis stopped asking. Choose Allow to try again.")
+                Text(isCursor
+                    ? "macOS blocked access to the Cursor login, so Syrtis stopped asking. Choose Allow to try again."
+                    : "macOS blocked access to the Grok Bot login, so Syrtis stopped asking. Choose Allow to try again.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else if consentDeclined {
-                Text("Syrtis isn't reading your Grok Bot limits.")
+                Text(isCursor
+                    ? "Syrtis isn't reading your Cursor limits."
+                    : "Syrtis isn't reading your Grok Bot limits.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                // Says what actually happens, including the network request.
-                // An earlier draft said "nothing is sent anywhere", which was
-                // false at the exact moment it mattered: Allow leads to a
-                // request that carries the decrypted token to api2.cursor.sh
-                // as a Bearer header. A privacy assurance attached to a
-                // permission prompt has to describe the transmission, not
-                // deny it.
-                //
-                // Every clause here is checkable from this repository: the
-                // host is `GROK_BOT_DESKTOP_USAGE_URL`, and "never stores,
-                // never logs, nowhere else" is the adapter's own contract. A
-                // second draft added "the same request the Grok Bot app
-                // makes", which is NOT checkable here — the only basis is the
-                // adapter module doc's "just as the desktop app does", itself
-                // an unverified claim, and repeating it would be the same
-                // mistake that produced the first draft. Reassurance that
-                // cannot be checked does not belong in a permission prompt,
-                // even when it is probably true.
-                Text("To show your weekly Grok Bot limits, Syrtis reads Grok Bot's login from your Keychain after macOS asks you. The login is sent only to Grok Bot's usage service (api2.cursor.sh) and is never saved or logged.")
+                Text(isCursor
+                    ? "To show your Cursor plan limits, Syrtis reads Cursor's encrypted sign-in from your Keychain after macOS asks you. The sign-in is sent only to cursor.com and is never saved or logged."
+                    : "To show your weekly Grok Bot limits, Syrtis reads Grok Bot's login from your Keychain after macOS asks you. The login is sent only to Grok Bot's usage service (api2.cursor.sh) and is never saved or logged.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                // `consent.action.allow`, not the badge's "Allow" key. In
-                // English both render "Allow", but the two are different parts
-                // of speech: the badge names a STATE the card is in, the
-                // button names an ACTION the user takes. Chinese has no word
-                // that does both — a state label reads as "awaiting
-                // authorization" on a button, which describes the situation
-                // instead of offering to change it. One key for both would
-                // force every translator to pick which half to get wrong.
+                // `consent.action.allow`, not the badge's "Allow" key — action
+                // vs state; Chinese cannot use one word for both.
                 Button(granting ? "Waiting for macOS…".localized : "consent.action.allow".localized) {
-                    granting = true
-                    GrokBotKeychainConsent.answer(true)
+                    grantingByClient[clientId] = true
+                    if isCursor {
+                        GrokBotKeychainConsent.answerCursor(true)
+                    } else {
+                        GrokBotKeychainConsent.answer(true)
+                    }
                 }
                 .disabled(granting)
                 if !consentDeclined {
                     Button("Not now".localized) {
-                        GrokBotKeychainConsent.answer(false)
-                        consentDeclined = true
+                        if isCursor {
+                            GrokBotKeychainConsent.answerCursor(false)
+                        } else {
+                            GrokBotKeychainConsent.answer(false)
+                        }
+                        consentDeclinedByClient[clientId] = true
                     }
                     .buttonStyle(.borderless)
-                    // Disabled while a grant is in flight. The store serializes
-                    // both answers through one queue, so clicking this after
-                    // Allow already resolves correctly — the later refusal wins
-                    // and clears the registry. This is about what the sequence
-                    // LOOKS like: macOS may already be showing the dialog the
-                    // first click asked for, and offering "Not now" underneath
-                    // it invites the user to answer the same question twice.
                     .disabled(granting)
                 }
             }
         }
-        // Keyed on the source, so both flags are re-seeded whenever a new
-        // payload changes what this card is saying — not only on first
-        // appearance. `granting` in particular MUST be cleared here: it is set
-        // when Allow is pressed and the attempt only concludes when a payload
-        // comes back, so without this the button stays disabled reading
-        // "Waiting for macOS…" forever after a denial.
-        .task(id: source) {
-            granting = false
-            consentDeclined = GrokBotKeychainConsent.answer() == false
+        // Re-seed whenever source or client changes. `granting` MUST clear
+        // here: it is set on Allow and only concludes when a payload returns.
+        .task(id: "\(clientId):\(source)") {
+            grantingByClient[clientId] = false
+            let declined = isCursor
+                ? GrokBotKeychainConsent.cursorAnswer() == false
+                : GrokBotKeychainConsent.answer() == false
+            consentDeclinedByClient[clientId] = declined
         }
     }
 
@@ -1037,8 +1014,39 @@ struct AgentLimitsCard: View {
     private func detailText(_ snapshot: AgentUsageSnapshot?) -> String? {
         guard let snapshot else { return nil }
         if let line = snapshot.errorLine { return line }
+        // Cursor multi-account rows already show the login email beside the
+        // client name; repeating it next to the plan only duplicates the line.
+        if snapshot.clientId == "cursor",
+            snapshot.accountKey != nil,
+            let email = snapshot.identity?.email,
+            !email.isEmpty
+        {
+            return snapshot.identity?.plan
+        }
         let parts = [snapshot.identity?.email, snapshot.identity?.plan].compactMap(\.self)
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Account qualifier beside the client name. Cursor emails come from
+    /// `AccountIdentity.accountLabel` (cached via `CursorAccountEmails`); a
+    /// live snapshot email wins for the same frame when the cache has not
+    /// caught up yet.
+    private func accountQualifier(
+        row: AccountIdentity, snapshot: AgentUsageSnapshot?
+    ) -> String? {
+        if row.clientId == "cursor",
+            let email = snapshot?.identity?.email?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !email.isEmpty
+        {
+            return email
+        }
+        return row.accountLabel
+    }
+
+    private func accountTooltip(
+        row: AccountIdentity, snapshot: AgentUsageSnapshot?, label: String
+    ) -> String {
+        row.accountTooltip ?? label
     }
 
     // MARK: - Window rows

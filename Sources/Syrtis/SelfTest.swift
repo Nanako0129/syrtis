@@ -2521,9 +2521,9 @@ enum SelfTest {
             "every subscription client is registered (unknown: \(unknownSubscriptionClients.sorted()))")
 
         // The case the whole survey was run for. Cursor sells its own plan
-        // covering Anthropic models, and Syrtis has no Cursor quota gauge — so
-        // a rule that asks `subscriptionClients` cannot see it, and the row gets
-        // proposed against whatever else happens to cover anthropic.
+        // covering Anthropic models. Attribution still prefers the source
+        // client's own subscription over a foreign one that also covers
+        // anthropic — even when a Cursor quota snapshot is absent.
         expect(
             UsageAttributionSettings.suggestionTarget(
                 sourceClient: "cursor", provider: "anthropic",
@@ -9445,6 +9445,9 @@ enum SelfTest {
             // Grok Bot reports one weekly allowance; the card ID is
             // `agent_grokbot.rs`'s `WEEKLY_WINDOW_KEY`.
             "grok-bot": ["weekly.v1"],
+            // Cursor reports `weekly.v1` (merged) or `cycle.v1` (old Free);
+            // demo uses the weekly shape (`agent_cursor.rs` WEEKLY_WINDOW_KEY).
+            "cursor": ["weekly.v1"],
             // Kiro reports one monthly allowance rather than the session/weekly
             // pair; the card ID is `agent_kiro.rs`'s `WINDOW_KEY`.
             "kiro": ["usage.v1"],
@@ -20838,6 +20841,92 @@ enum SelfTest {
             "AG-1 Claude accounts keep the basename label and full-path tooltip, "
                 + "and the Antigravity primary stays unqualified")
 
+        // CUR-email. Cursor multi-account rows keep opaque `user_…` accountKeys;
+        // every label surface must resolve them through CursorAccountEmails to
+        // the login address (Overview tightest/burn, weekly pills, heatmap /
+        // history pickers, Agent Limits). Delete the cursor branch in
+        // `AccountIdentity.accountLabel` or skip `remember(from:)` to watch
+        // these go red with raw user ids.
+        let curUser = "user_01CURSELFTEST0000000000001"
+        let curEmail = "cursor-selftest@example.invalid"
+        let curSuite = "Syrtis.SelfTest.CUR.\(UUID().uuidString)"
+        let curDefaults = UserDefaults(suiteName: curSuite)!
+        defer {
+            curDefaults.removePersistentDomain(forName: curSuite)
+            AccountIdentity.cursorLabel = { _ in nil }
+        }
+        let curPayload = try! JSONDecoder().decode(AgentUsagePayload.self, from: Data("""
+            {"generatedAt":"t","publicationGeneration":1,"agents":[
+              {"clientId":"cursor","accountKey":"\(curUser)","source":"oauth","updatedAt":"t",
+               "identity":{"email":"\(curEmail)","plan":"Premium"},
+               "windows":[{"cardId":"weekly.v1","label":"Weekly","usedPercent":42,
+                 "remainingPercent":58,"resetsAt":"\(m3nResetIso)",
+                 "durationSeconds":\(m3nDuration),"windowMinutes":\(m3nDuration / 60),
+                 "paceStatus":{"state":"learningHistory","windowKey":"weekly.v1",
+                               "durationSeconds":\(m3nDuration),"durationSource":"provider",
+                               "completeCycles":1}}]}
+            ]}
+            """.utf8))
+        CursorAccountEmails.remember(from: curPayload, defaults: curDefaults)
+        expect(
+            CursorAccountEmails.email(for: curUser, defaults: curDefaults) == curEmail,
+            "CUR-email remember upserts user→email from the published payload")
+        // A later payload without email must not wipe a known address.
+        let curNoEmail = try! JSONDecoder().decode(AgentUsagePayload.self, from: Data("""
+            {"generatedAt":"t","publicationGeneration":2,"agents":[
+              {"clientId":"cursor","accountKey":"\(curUser)","source":"oauth","updatedAt":"t",
+               "windows":[]}
+            ]}
+            """.utf8))
+        CursorAccountEmails.remember(from: curNoEmail, defaults: curDefaults)
+        expect(
+            CursorAccountEmails.email(for: curUser, defaults: curDefaults) == curEmail,
+            "CUR-email remember ignores empty identity so a blip cannot wipe the cache")
+        CursorAccountEmails.installLabelResolver(defaults: curDefaults)
+        func curShowsEmail(_ text: String?, _ label: String) {
+            expect(
+                text?.contains(curEmail) == true && text?.contains(curUser) == false,
+                "CUR-email \(label) shows the login email and never the user id")
+        }
+        let curIdentity = AccountIdentity(clientId: "cursor", accountKey: curUser)
+        curShowsEmail(curIdentity.accountLabel, "AccountIdentity.accountLabel")
+        expect(
+            curIdentity.accountTooltip?.contains(curEmail) == true
+                && curIdentity.accountTooltip?.contains(curUser) == true,
+            "CUR-email tooltip keeps the stable user id under the email")
+        expect(
+            AccountIdentity(clientId: "cursor", accountKey: "user_01UNKNOWN").accountLabel
+                == "user_01UNKNOWN",
+            "CUR-email an uncached key still falls back to the opaque id")
+        let curSummary = QuotaSummaryFold.build(payload: curPayload)
+        expect(curSummary?.tightestAccountKey == curUser,
+               "CUR-email control: the cursor account is the tightest window")
+        curShowsEmail(curSummary.map { QuotaSummaryLine.tightestName($0) }, "the tightest line")
+        let curBurn = QuotaSummaryFold.build(
+            payload: curPayload, paceMode: .linear, now: burnNow)
+        expect(curBurn?.burning?.accountKey == curUser,
+               "CUR-email control: the cursor account is burning fastest")
+        curShowsEmail(curBurn?.burning.map { QuotaSummaryLine.burnName($0) }, "the burn line")
+        curShowsEmail(
+            QuotaHeatmapCard.label(QuotaHeatmapWindow(
+                clientId: "cursor", accountKey: curUser, cardId: "weekly.v1",
+                windowLabel: "Weekly", total: 30)),
+            "the heatmap picker")
+        curShowsEmail(
+            QuotaHistoryStripCard.rowLabel(QuotaOverviewFold.summaries(windows: [
+                (clientId: "cursor", accountKey: curUser, cardId: "weekly.v1",
+                 label: "Weekly", cycles: [
+                    QuotaCycle(
+                        resetAtMs: 500_000, startMs: 400_000, usedPercent: 30,
+                        sampleCount: 40, observedFraction: 0.9)]),
+            ])[0]),
+            "the history strip row")
+        expect(
+            AccountPills.options(
+                clientId: "cursor", accounts: [nil, curUser], primaryEmail: nil
+            ).contains { $0.label == curEmail },
+            "CUR-email weekly window account pills show the login email")
+
         // AG-2. The window-usage scan never receives a captured Antigravity
         // key: it is not a Claude config directory and Antigravity has no
         // local logs. The primary is scanned as the control, so an empty
@@ -21765,6 +21854,7 @@ enum SelfTest {
 
         // Not a `defer`: `run()` ends in `exit`, which skips it.
         AccountIdentity.antigravityLabel = { _ in nil }
+        AccountIdentity.cursorLabel = { _ in nil }
         agDefaults.removePersistentDomain(forName: agSuiteName)
 
         // SC-INV-EQUIV. The lens half of the inverted-range guard, on the one

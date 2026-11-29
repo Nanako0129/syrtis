@@ -103,6 +103,22 @@ enum GrokBotKeychainConsent {
         defaults.set(granted, forKey: cursorStorageKey)
     }
 
+    /// Record the Cursor Keychain answer and install the composed payload now
+    /// — the Agent Limits Allow/Not-now path for `clientId == "cursor"`.
+    /// Same serial-queue last-click-wins rules as `answer(_:)`.
+    static func answerCursor(
+        _ granted: Bool,
+        defaults: UserDefaults = .standard,
+        setConsent: (@Sendable (String) -> Void)? = nil
+    ) {
+        setCursorAnswer(granted, defaults: defaults)
+        if let setConsent {
+            apply(defaults: defaults, setConsent: setConsent)
+        } else {
+            apply(defaults: defaults)
+        }
+    }
+
     /// Withdraw a Cursor grant that did not produce access: the sync reports
     /// `keychain_denied` (the user pressed Deny in the macOS dialog) on the
     /// headline or on any profile. The stored answer becomes `false` and the
@@ -142,11 +158,18 @@ enum GrokBotKeychainConsent {
         _ payload: AgentUsagePayload,
         defaults: UserDefaults = .standard
     ) {
-        let denied = payload.agents.contains {
+        let grokDenied = payload.agents.contains {
             $0.clientId == "grok-bot" && $0.source == "keychain-denied"
         }
-        guard denied, answer(defaults: defaults) == true else { return }
-        answer(false, defaults: defaults)
+        if grokDenied, answer(defaults: defaults) == true {
+            answer(false, defaults: defaults)
+        }
+        let cursorDenied = payload.agents.contains {
+            $0.clientId == "cursor" && $0.source == "keychain-denied"
+        }
+        if cursorDenied, cursorAnswer(defaults: defaults) == true {
+            answerCursor(false, defaults: defaults)
+        }
     }
 
     /// The real setter. The selftest asserts the exact JSON `composedPayload`

@@ -4,6 +4,7 @@ use crate::agent_account_scope::{
 };
 use crate::agent_antigravity;
 use crate::agent_copilot;
+use crate::agent_cursor;
 use crate::agent_factory;
 use crate::agent_grok;
 use crate::agent_grokbot;
@@ -124,7 +125,7 @@ impl AgentUsagePayload {
 }
 
 /// A quota provider's client id (#324). In a non-test build the only values
-/// are the nine provider variants (`Test` exists under `cfg(test)` only), and
+/// are the ten provider variants (`Test` exists under `cfg(test)` only), and
 /// `usable_success` must match each one. `run` hands each fetch its table
 /// entry's id to pass to `apply_provider_outcome`, which stamps it on a
 /// successful snapshot. Serialized as the plain string; the wire is unchanged.
@@ -134,6 +135,7 @@ pub(crate) enum ProviderId {
     Claude,
     Antigravity,
     Copilot,
+    Cursor,
     Grok,
     GrokBot,
     Kiro,
@@ -152,6 +154,7 @@ impl ProviderId {
             Self::Claude => "claude",
             Self::Antigravity => "antigravity",
             Self::Copilot => "copilot",
+            Self::Cursor => "cursor",
             Self::Grok => "grok",
             Self::GrokBot => "grok-bot",
             Self::Kiro => "kiro",
@@ -1491,6 +1494,11 @@ fn usable_success(snapshot: &AgentUsageSnapshot) -> bool {
             .windows
             .iter()
             .any(|window| window.card_id == agent_grokbot::WEEKLY_WINDOW_KEY),
+        // Cursor: weekly/merged uses `weekly.v1`; old Free/monthly uses `cycle.v1`.
+        ProviderId::Cursor => snapshot.windows.iter().any(|window| {
+            window.card_id == agent_cursor::WEEKLY_WINDOW_KEY
+                || window.card_id == agent_cursor::CYCLE_WINDOW_KEY
+        }),
         // "kiro" and "opencode" carry the Kiro and OpenCode Go subscription
         // quotas; like the others their success is a non-empty window set, so a
         // later transient failure keeps the last-good card instead of a bare error.
@@ -1717,6 +1725,12 @@ pub(crate) const QUOTA_PROVIDERS: &[QuotaProvider] = &[
         id: ProviderId::Copilot,
         fetch: |id| provider_fetch(async move { fetch_copilot(id).await.into_iter().collect() }),
     },
+    // Cursor only appears when a Cursor IDE login exists (default and/or
+    // sync-registered profiles). Separate from usage sync and Grok Bot sand.
+    QuotaProvider {
+        id: ProviderId::Cursor,
+        fetch: |id| provider_fetch(fetch_cursor_accounts(id)),
+    },
     // Grok only appears when ~/.grok/auth.json has credentials.
     QuotaProvider {
         id: ProviderId::Grok,
@@ -1781,6 +1795,70 @@ async fn fetch_grokbot(id: ProviderId) -> Option<AgentUsageSnapshot> {
     let outcome = grokbot_outcome(result, Utc::now());
     let failure_source = grokbot_failure_source(&outcome);
     apply_provider_outcome(id, None, failure_source, outcome)
+}
+
+async fn fetch_cursor_accounts(id: ProviderId) -> Vec<AgentUsageSnapshot> {
+    let results = agent_cursor::fetch_all().await;
+    if results.is_empty() {
+        return Vec::new();
+    }
+    let now = Utc::now();
+    let mut out = Vec::with_capacity(results.len());
+    for result in results {
+        let account = match &result {
+            Ok(data) => data.account_key.clone(),
+            Err(_) => None,
+        };
+        let account_ref = account.as_deref();
+        let outcome = cursor_outcome(result, now);
+        let failure_source = cursor_failure_source(&outcome);
+        if let Some(snapshot) =
+            apply_provider_outcome(id, account_ref, failure_source, outcome)
+        {
+            out.push(snapshot);
+        }
+    }
+    out
+}
+
+fn cursor_failure_source(outcome: &ProviderFetchOutcome) -> &'static str {
+    let ProviderFetchOutcome::Failure(ProviderFetchFailure::Terminal { display }) = outcome else {
+        return "oauth";
+    };
+    if display == agent_cursor::KEYCHAIN_CONSENT_MESSAGE {
+        return "keychain-consent";
+    }
+    if display == agent_cursor::KEYCHAIN_DENIED_MESSAGE {
+        return "keychain-denied";
+    }
+    "oauth"
+}
+
+fn cursor_outcome(
+    result: Result<agent_cursor::CursorAccountData, ProviderFetchFailure>,
+    now: DateTime<Utc>,
+) -> ProviderFetchOutcome {
+    match result {
+        Ok(data) => ProviderFetchOutcome::Success {
+            cache_binding: data.cache_binding,
+            snapshot: AgentUsageSnapshot {
+                agy_login_marker: None,
+                bound_account_key: None,
+                account_key: data.account_key,
+                client_id: ProviderId::Cursor,
+                source: "oauth".to_string(),
+                updated_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+                identity: data.identity,
+                account_scope: data.account_scope,
+                history_scope: data.history_scope,
+                windows: data.windows,
+                credits: None,
+                error: None,
+                transport_diagnostic: None,
+            },
+        },
+        Err(failure) => ProviderFetchOutcome::Failure(failure),
+    }
 }
 
 /// Which `source` a failed Grok Bot fetch publishes under. Everything is
@@ -8503,6 +8581,7 @@ mod tests {
                 "claude",
                 "antigravity",
                 "copilot",
+                "cursor",
                 "grok",
                 "grok-bot",
                 "kiro",

@@ -156,6 +156,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // label resolver goes first so no card can render a key as its label.
         AntigravityAccounts.installLabelResolver()
         AntigravityAccounts.apply()
+        // Cursor multi-account emails: cached user→email map, same "resolver
+        // before first paint" rule so Overview / weekly pills do not flash
+        // opaque `user_…` ids after relaunch while the next poll is in flight.
+        CursorAccountEmails.installLabelResolver()
         // Synchronous, before `animator.start()` below runs the first poll.
         AntigravityRemoteFallback.apply(wake: false)
 

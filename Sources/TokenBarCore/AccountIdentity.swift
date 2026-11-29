@@ -2,9 +2,13 @@ import Foundation
 
 /// Identifies one quota-bearing account within a client. `accountKey` is nil
 /// for the primary account, the `CLAUDE_CONFIG_DIR` absolute path for an extra
-/// Claude account, and a 64-hex key for a captured Antigravity account. The
+/// Claude account, a 64-hex key for a captured Antigravity account, and the
+/// opaque Cursor `user_…` id when several Cursor logins are present. The
 /// Antigravity key is derived from the Google account id and is not for
-/// display: `accountLabel` shows the registry's label instead.
+/// display: `accountLabel` shows the registry's label instead. Cursor's
+/// `user_…` key is likewise not the preferred label — `accountLabel` resolves
+/// it through the app's email cache (`CursorAccountEmails`) and the tooltip
+/// keeps the stable id.
 ///
 /// A pair, never an encoded string. `ClientRegistry.parseIdSet`,
 /// `ClientRegistry.style(_:)`, `quotaExcludedClients()` and `QuotaResolver`
@@ -61,15 +65,31 @@ public struct AccountIdentity: Hashable, Sendable {
             // before the removal is still on screen) gets a generic label.
             return Self.antigravityLabel(accountKey) ?? "Antigravity account".localized
         }
+        if clientId == Self.cursorClientId {
+            // Prefer the cached login email. Until the first successful poll
+            // lands an address, fall back to the opaque id so multi-account
+            // pills stay distinguishable rather than all reading "Cursor".
+            return Self.cursorLabel(accountKey) ?? accountKey
+        }
         let name = (accountKey as NSString).lastPathComponent
         return name.isEmpty ? accountKey : name
     }
 
     /// The tooltip for `accountLabel`: the full config directory for a Claude
-    /// account, whose label is only the basename, and the label itself for a
-    /// captured Antigravity account, whose key must not be shown.
+    /// account, whose label is only the basename; the label itself for a
+    /// captured Antigravity account, whose key must not be shown; and for
+    /// Cursor, the email with the stable `user_…` id underneath when both
+    /// differ.
     public var accountTooltip: String? {
-        clientId == Self.antigravityClientId ? accountLabel : accountKey
+        if clientId == Self.antigravityClientId { return accountLabel }
+        if clientId == Self.cursorClientId {
+            guard let accountKey else { return nil }
+            if let email = Self.cursorLabel(accountKey), email != accountKey {
+                return "\(email)\n\(accountKey)"
+            }
+            return accountKey
+        }
+        return accountKey
     }
 
     /// Whether this account's usage can be read from local logs. Only the
@@ -80,11 +100,17 @@ public struct AccountIdentity: Hashable, Sendable {
     public var hasLocalUsage: Bool { accountKey == nil || clientId == "claude" }
 
     public static let antigravityClientId = "antigravity"
+    public static let cursorClientId = "cursor"
 
     /// Label for a captured Antigravity account's key, from the app's account
     /// registry (`AntigravityAccounts.installLabelResolver`). Nil when the key
     /// is not registered. Set once at launch, or by the selftest.
     nonisolated(unsafe) public static var antigravityLabel: @Sendable (String) -> String? = { _ in nil }
+
+    /// Login email for a Cursor `user_…` account key, from the app's email
+    /// cache (`CursorAccountEmails.installLabelResolver`). Nil until a poll
+    /// has recorded that mapping. Set once at launch, or by the selftest.
+    nonisolated(unsafe) public static var cursorLabel: @Sendable (String) -> String? = { _ in nil }
 }
 
 extension AgentUsageSnapshot {

@@ -125,6 +125,10 @@ enum AgentUsagePublicationCoordinator {
     static func resolve(_ candidate: AgentUsagePayload) -> AgentUsagePayload {
         let resolved = state.resolve(candidate, accountSet: accountSet)
         GrokBotKeychainConsent.revokeIfAccessWasDenied(resolved)
+        // Before any view reads accountLabel: upsert Cursor user→email so
+        // Overview, weekly pills, and history pickers resolve addresses from
+        // this publication (and from the UserDefaults cache on relaunch).
+        CursorAccountEmails.remember(from: resolved)
         return antigravityDedup(resolved)
     }
 
