@@ -4230,6 +4230,37 @@ fn unmigrated_account_never_calls_billing_v2() {
     assert!(!sidecar_path(&f.dir).exists());
 }
 
+/// New-billing shim: old page 1 still has `usageEventsDisplay`, but every
+/// row lacks token meters — switch to Billing V2 (caaretai / Personal5).
+#[test]
+fn tokenless_old_stubs_switch_to_billing_v2() {
+    let f = fixture();
+    let stub = serde_json::json!({
+        "conversationId": "stub",
+        "timestamp": "1795847046509",
+        "model": "cursor-grok-4.5-high",
+        "chargedCents": 0
+    });
+    let mut replies = vec![
+        old_page(&[stub]),
+        v2_page(&[item("v-auto", month_start_ms(0))], None),
+    ];
+    // Explicit walks several month windows; idle slices after the first.
+    replies.extend((0..11).map(|_| v2_empty()));
+    let (outcome, seen) = run_v2(&f, replies, v2_limits(true));
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert!(
+        v2_requests(&seen).len() >= 1,
+        "expected Billing V2 after tokenless stub: {seen:?}"
+    );
+    assert!(
+        live_rows(&f.dir)
+            .iter()
+            .any(|row| row["model"] == "composer-2.5"),
+        "V2 row should land in the live file"
+    );
+}
+
 /// Nothing is frozen at the switch: a refused V2 round leaves the old file
 /// alone and creates no sidecar, and a later old success writes only its
 /// own rows. Mutation: in `billing_v2`, after `let (windows,

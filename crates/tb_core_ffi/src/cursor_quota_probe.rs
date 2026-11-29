@@ -8,7 +8,7 @@
 use crate::cursor_desktop::{self, CursorLogin, StoredToken};
 use crate::macos_safe_storage::{self, cursor_keychain_fetch};
 use serde_json::{json, Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -23,6 +23,31 @@ const CURSOR_GETS: &[(&str, &str)] = &[
         "https://cursor.com/api/dashboard/v2/usage-status?scope=user",
     ),
 ];
+
+/// Built at runtime with today's UTC day window (billing / daily-usage).
+fn billing_day_urls() -> Vec<(String, String, &'static str)> {
+    let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let start = format!("{day}T00:00:00.000Z");
+    let end_day = (chrono::Utc::now().date_naive() + chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let end = format!("{end_day}T00:00:00.000Z");
+    let q = format!("scope=user&startTime={start}&endTime={end}&pageSize=20");
+    vec![
+        (
+            "cursor_billing_items_today".into(),
+            format!("https://cursor.com/api/dashboard/v2/query-billing-items?{q}"),
+            "https://cursor.com",
+        ),
+        (
+            "grok_billing_items_today".into(),
+            format!(
+                "https://grok.com/dashboard/api/dashboard/v2/query-billing-items?{q}"
+            ),
+            "https://grok.com",
+        ),
+    ]
+}
 
 const CURSOR_POSTS: &[(&str, &str)] = &[
     (
@@ -289,6 +314,41 @@ async fn probe_profile(
             post_json(&client, url, &cookie, "https://grok.com").await,
         );
     }
+    for (name, url, origin) in billing_day_urls() {
+        endpoints.insert(name, billing_summary(&client, &url, &cookie, origin).await);
+    }
+    // Daily totals (chart): POST body matches the dashboard.
+    let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let start = format!("{day}T00:00:00.000Z");
+    let end_day = (chrono::Utc::now().date_naive() + chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let end = format!("{end_day}T00:00:00.000Z");
+    let daily_body = format!(
+        r#"{{"startTime":"{start}","endTime":"{end}","groupBy":["product"]}}"#
+    );
+    endpoints.insert(
+        "cursor_daily_usage_today".into(),
+        post_json_body(
+            &client,
+            "https://cursor.com/api/dashboard/v2/query-daily-usage",
+            &cookie,
+            "https://cursor.com",
+            &daily_body,
+        )
+        .await,
+    );
+    endpoints.insert(
+        "grok_daily_usage_today".into(),
+        post_json_body(
+            &client,
+            "https://grok.com/dashboard/api/dashboard/v2/query-daily-usage",
+            &cookie,
+            "https://grok.com",
+            &daily_body,
+        )
+        .await,
+    );
 
     row.insert("endpoints".into(), Value::Object(endpoints));
     row.insert("classification".into(), classify(&row));
@@ -370,16 +430,94 @@ async fn get_json(client: &reqwest::Client, url: &str, cookie: &str, origin: &st
 }
 
 async fn post_json(client: &reqwest::Client, url: &str, cookie: &str, origin: &str) -> Value {
+    post_json_body(client, url, cookie, origin, "{}").await
+}
+
+async fn post_json_body(
+    client: &reqwest::Client,
+    url: &str,
+    cookie: &str,
+    origin: &str,
+    body: &str,
+) -> Value {
     let result = client
         .post(url)
         .header(reqwest::header::COOKIE, cookie)
         .header(reqwest::header::ORIGIN, origin)
         .header(reqwest::header::REFERER, format!("{origin}/dashboard"))
         .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body("{}")
+        .body(body.to_string())
         .send()
         .await;
     finish(result).await
+}
+
+/// Billing-items / daily-usage: keep counts and newest event day only.
+async fn billing_summary(
+    client: &reqwest::Client,
+    url: &str,
+    cookie: &str,
+    origin: &str,
+) -> Value {
+    let result = client
+        .get(url)
+        .header(reqwest::header::COOKIE, cookie)
+        .header(reqwest::header::ORIGIN, origin)
+        .header(reqwest::header::REFERER, format!("{origin}/dashboard"))
+        .header(reqwest::header::ACCEPT, "application/json")
+        .header(reqwest::header::USER_AGENT, "TokenBar")
+        .send()
+        .await;
+    match result {
+        Err(e) => json!({"ok": false, "error": format!("transport:{e}")}),
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let data_len = parsed
+                .get("data")
+                .and_then(|d| d.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let has_more = parsed
+                .pointer("/pagination/hasMore")
+                .and_then(|v| v.as_bool());
+            let newest = parsed
+                .get("data")
+                .and_then(|d| d.as_array())
+                .and_then(|a| a.first())
+                .and_then(|row| row.get("eventTime"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.chars().take(10).collect::<String>());
+            let models: Vec<String> = parsed
+                .get("data")
+                .and_then(|d| d.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|row| {
+                            row.pointer("/displayExtras/model")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut model_counts = Map::new();
+            for m in models {
+                let n = model_counts.get(&m).and_then(|v| v.as_u64()).unwrap_or(0);
+                model_counts.insert(m, json!(n + 1));
+            }
+            json!({
+                "ok": (200..300).contains(&status),
+                "status": status,
+                "dataLen": data_len,
+                "hasMore": has_more,
+                "newestEventDay": newest,
+                "modelCounts": model_counts,
+                "availability": parsed.get("availability").cloned().unwrap_or(Value::Null),
+            })
+        }
+    }
 }
 
 async fn finish(result: Result<reqwest::Response, reqwest::Error>) -> Value {

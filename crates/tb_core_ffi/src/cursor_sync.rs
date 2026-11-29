@@ -57,16 +57,19 @@
 //!   write_failed — which leaves the account to the next profile on it.
 //!
 //! Billing V2 (plan CURSOR-BV2-M r4): the old walk runs first every round and
-//! keeps every result it has today. Only when its page 1 is a 2xx JSON object
-//! without `usageEventsDisplay` does that profile's round read
-//! `query-billing-items` (`cursor_billing_v2`) with the same client and
-//! cookie. The live `usage.<stem>.json` stays the one file the engine reads;
-//! beside it, the dot-prefixed sidecar `.cursor-sync.history.<stem>.json`
-//! (never scanned) keeps the old rows frozen at the first V2 commit, the
-//! cutover, and the months V2 has read (`History`). A V2 commit writes
-//! frozen rows ∪ V2 rows after the cutover; an old-walk commit deletes the
-//! sidecar (the full old history is back). Fixed reasons:
-//! `billing_v2_team_required`, `billing_v2_unavailable`,
+//! keeps every result it has today. When page 1 is a 2xx JSON object without
+//! `usageEventsDisplay`, **or** only stub rows with no token meters (new
+//! billing leaves a near-empty old list while history lives on Billing V2),
+//! that profile's round reads `query-billing-items` (`cursor_billing_v2`)
+//! with the same client and cookie. Production walks cursor.com (IDE cookie);
+//! grok.com is only tried on `billing_v2_unavailable`. Redirects are never
+//! followed. The live `usage.<stem>.json` stays the one file the engine
+//! reads; beside it, the dot-prefixed sidecar
+//! `.cursor-sync.history.<stem>.json` (never scanned) keeps the old rows
+//! frozen at the first V2 commit, the cutover, and the months V2 has read
+//! (`History`). A V2 commit writes frozen rows ∪ V2 rows after the cutover;
+//! an old-walk commit deletes the sidecar (the full old history is back).
+//! Fixed reasons: `billing_v2_team_required`, `billing_v2_unavailable`,
 //! `billing_v2_no_items`, `billing_v2_principal_mismatch`.
 
 use crate::cursor_billing_v2::{self, Fetched};
@@ -136,9 +139,11 @@ const TRANSIENT_PAGE_BACKOFFS: [Duration; 2] =
     [Duration::from_millis(500), Duration::from_secs(1)];
 /// A token this close to `exp` could expire mid-walk; treat it as expired.
 const EXP_SKEW_SECS: f64 = 60.0;
-/// Debug log under `appDir` (`cursor-sync-debug.log`). Rotated when larger.
+/// Debug log under `appDir` (`cursor-sync-debug.log`). Rotated when larger:
+/// the active file is renamed to `cursor-sync-debug.log.old` (previous `.old`
+/// is replaced), then a fresh log starts — at most two generations on disk.
 const DEBUG_LOG_NAME: &str = "cursor-sync-debug.log";
-const DEBUG_LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
+const DEBUG_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Switch registry (in-memory, default off; Swift re-applies it at launch).
@@ -2094,11 +2099,40 @@ where
     }
 }
 
-/// D1a: a JSON object with no `usageEventsDisplay` key (only the key names
-/// are kept, in memory). Anything else, a malformed array included, is not.
+/// D1a: page 1 is a Billing V2 account shim. True when there is no
+/// `usageEventsDisplay` key, or every listed row lacks token meters (new
+/// billing often leaves a single stub event with model/chargedCents only
+/// while included Auto history is on `query-billing-items`). An empty
+/// display array is still the old endpoint's "no events" answer — keep the
+/// old walk. Malformed bodies are not a V2 signal.
 fn lacks_usage_events(body: &[u8]) -> bool {
-    serde_json::from_slice::<std::collections::BTreeMap<String, serde::de::IgnoredAny>>(body)
-        .is_ok_and(|keys| !keys.contains_key("usageEventsDisplay"))
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    match obj.get("usageEventsDisplay") {
+        None => true,
+        Some(display) => match display.as_array() {
+            Some(rows) if !rows.is_empty() => !rows.iter().any(old_event_has_token_meters),
+            _ => false,
+        },
+    }
+}
+
+fn old_event_has_token_meters(row: &serde_json::Value) -> bool {
+    let Some(usage) = row.get("tokenUsage").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"]
+        .iter()
+        .any(|key| {
+            usage
+                .get(*key)
+                .and_then(|v| v.as_f64())
+                .is_some_and(|n| n > 0.0)
+        })
 }
 
 /// The client both walks use: no redirects, https only in production.
@@ -2111,7 +2145,7 @@ fn client(target: &Target<'_>) -> Result<reqwest::Client, Stop> {
 }
 
 /// The old endpoint's complete history, or None when its page 1 is a 2xx
-/// JSON object without `usageEventsDisplay` (a Billing V2 account, D1a).
+/// Billing V2 shim (D1a: no `usageEventsDisplay`, or only token-less stubs).
 async fn walk(
     client: &reqwest::Client,
     target: &Target<'_>,
@@ -2488,7 +2522,7 @@ async fn billing_v2(
             ],
         );
     }
-    let fetched = match cursor_billing_v2::walk(
+    let fetched = match walk_billing_items(
         client,
         target.billing_url,
         cookie,
@@ -2499,6 +2533,7 @@ async fn billing_v2(
         plan.stop_after_empty,
         now_ms,
         profile_id,
+        limits.debug.as_deref(),
     )
     .await
     {
@@ -2507,6 +2542,62 @@ async fn billing_v2(
     };
     let dropped = fetched.dropped_after(plan.cutover);
     (commit_v2(dir, stem, fetched, now_ms, enabled), dropped)
+}
+
+/// Production walks cursor.com (IDE cookie). On `billing_v2_unavailable`
+/// only, try grok.com once. Tests inject a loopback `billing_url` and never
+/// fall through to a live host.
+async fn walk_billing_items(
+    client: &reqwest::Client,
+    billing_url: &str,
+    cookie: &reqwest::header::HeaderValue,
+    user: &str,
+    limits: Limits,
+    enabled: &dyn Fn() -> bool,
+    windows: &[i32],
+    stop_after_empty: bool,
+    now_ms: i64,
+    profile_id: &str,
+    debug: Option<&SyncDebugLog>,
+) -> Result<cursor_billing_v2::Fetched, Stop> {
+    match cursor_billing_v2::walk(
+        client,
+        billing_url,
+        cookie,
+        user,
+        limits.clone(),
+        enabled,
+        windows,
+        stop_after_empty,
+        now_ms,
+        profile_id,
+    )
+    .await
+    {
+        Ok(fetched) => Ok(fetched),
+        Err(stop)
+            if stop == Stop::error("billing_v2_unavailable")
+                && billing_url == cursor_billing_v2::BILLING_ITEMS_URL =>
+        {
+            if let Some(debug) = debug {
+                debug.event("v2_fallback_grok", &[("why", "billing_v2_unavailable")]);
+            }
+            cursor_billing_v2::walk(
+                client,
+                cursor_billing_v2::BILLING_ITEMS_URL_GROK,
+                cookie,
+                user,
+                limits,
+                enabled,
+                windows,
+                stop_after_empty,
+                now_ms,
+                profile_id,
+            )
+            .await
+        }
+        Err(stop) => Err(stop),
+    }
 }
 
 // ---------------------------------------------------------------------------
