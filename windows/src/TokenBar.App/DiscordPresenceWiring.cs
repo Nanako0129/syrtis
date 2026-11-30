@@ -148,6 +148,13 @@ internal static class DiscordDeviceMerge
     /// refresh per slow tick (~300 s).</summary>
     internal static readonly TimeSpan DueMargin = TimeSpan.FromSeconds(30);
 
+    /// <summary>Failed device calls in a row after which the held merged
+    /// result is dropped (macOS <c>maxFailuresHeld</c>). Without a limit a
+    /// permanently failing call would keep publishing a stale other-device
+    /// graph indefinitely; three is about 15 min at the closed-flyout cadence,
+    /// long enough to ride out a brief outage.</summary>
+    internal const int MaxFailuresHeld = 3;
+
     internal sealed record State
     {
         /// <summary>The merged <see cref="UsagePayload"/> only. The per-device
@@ -157,6 +164,10 @@ internal static class DiscordDeviceMerge
 
         /// <summary>The peers <see cref="Merged"/> was fetched for.</summary>
         public IReadOnlyList<string> MergedPeers { get; init; } = [];
+
+        /// <summary>Failed calls in a row since the last success or
+        /// <see cref="Invalidate"/>.</summary>
+        public int Failures { get; init; }
 
         public ulong Generation { get; init; }
         /// <summary>On the monotonic clock, never the calendar: setting the
@@ -231,9 +242,10 @@ internal static class DiscordDeviceMerge
     }
 
     /// <summary>A linked device was removed or re-paired: drop the result at
-    /// once.</summary>
+    /// once. The failure count restarts too: it belonged to the dropped
+    /// result's generation.</summary>
     internal static State Invalidate(State state) =>
-        state with { Generation = unchecked(state.Generation + 1), Merged = null, MergedPeers = [] };
+        state with { Generation = unchecked(state.Generation + 1), Merged = null, MergedPeers = [], Failures = 0 };
 
     /// <summary>The graph to publish from, re-checked against the conditions
     /// of the moment of publishing. Windows also re-checks cost authority, the
@@ -280,17 +292,30 @@ internal static class DiscordDeviceMerge
         return new Decision(used, new Call(mode, new DeviceSelection(true, peers), next.Generation), next);
     }
 
-    /// <summary>A call came back. A result from an older generation is
-    /// dropped; a failure keeps whatever was there. A merged answer that is
-    /// not cost-authoritative counts as a failure (its cost would publish a
-    /// made-up "&lt;$10" or "$0").</summary>
+    /// <summary>A call came back. A result from an older generation changes
+    /// neither the held result nor the failure count. A success stores the
+    /// merged result and resets <see cref="State.Failures"/>; a failure keeps
+    /// what was held until <see cref="MaxFailuresHeld"/> in a row, then drops
+    /// it so Discord is built from this PC's own graph until a call succeeds.
+    /// A merged answer that is not cost-authoritative counts as a failure (its
+    /// cost would publish a made-up "&lt;$10" or "$0").</summary>
     internal static State Arrived(State state, Call call, UsagePayload? payload)
     {
         var next = state with { InFlight = false };
-        return payload is not null && call.Generation == state.Generation
-            && CostSurfaceProjection.IsAuthoritative(payload)
-            ? next with { Merged = payload, MergedPeers = call.Selection.Peers }
-            : next;
+        if (call.Generation != state.Generation)
+        {
+            return next;
+        }
+
+        if (payload is not null && CostSurfaceProjection.IsAuthoritative(payload))
+        {
+            return next with { Merged = payload, MergedPeers = call.Selection.Peers, Failures = 0 };
+        }
+
+        var failures = state.Failures + 1;
+        return failures >= MaxFailuresHeld
+            ? next with { Failures = failures, Merged = null, MergedPeers = [] }
+            : next with { Failures = failures };
     }
 
     /// <summary>Which direction the set of other devices on the profile moved.
@@ -530,7 +555,7 @@ internal sealed class DiscordPresenceController
             catch (Exception)
             {
                 // Logged nowhere: a message could carry a peer or a figure. A
-                // failure keeps the last result.
+                // failure keeps the last result until MaxFailuresHeld in a row.
                 payload = null;
             }
 
