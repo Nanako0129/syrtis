@@ -149,10 +149,14 @@ internal static class DiscordDeviceMerge
     internal static readonly TimeSpan DueMargin = TimeSpan.FromSeconds(30);
 
     /// <summary>Failed device calls in a row after which the held merged
-    /// result is dropped (macOS <c>maxFailuresHeld</c>). Without a limit a
-    /// permanently failing call would keep publishing a stale other-device
-    /// graph indefinitely; three is about 15 min at the closed-flyout cadence,
-    /// long enough to ride out a brief outage.</summary>
+    /// result is dropped (macOS <c>maxFailuresHeld</c>). "Failed" is the call
+    /// itself: it threw, or its merged answer is not cost-authoritative. A
+    /// device that is offline or refuses is not a failed call (the core
+    /// answers with that device's last-good figures, as the dashboard shows
+    /// them), so this limit does not age out an unreachable device. Without it
+    /// a call that keeps failing would keep the last merged graph for ever
+    /// while this PC's new usage never reached Discord; below it, a single
+    /// failed call does not make the published figure dip.</summary>
     internal const int MaxFailuresHeld = 3;
 
     internal sealed record State

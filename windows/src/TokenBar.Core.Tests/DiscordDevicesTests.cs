@@ -520,6 +520,16 @@ public sealed class DiscordDevicesTests : IDisposable
     }
 
     [Fact]
+    public void InvalidateRestartsTheFailureCount()
+    {
+        var (state, call) = Holding();
+        state = M.Arrived(state with { InFlight = true }, call, null);
+        state = M.Arrived(state with { InFlight = true }, call, null);
+        Assert.Equal(2, state.Failures);
+        Assert.Equal(0, M.Invalidate(state).Failures);
+    }
+
+    [Fact]
     public void OneAndTwoFailuresKeepTheHeldResultAndTheThirdDropsIt()
     {
         var (state, call) = Holding();
