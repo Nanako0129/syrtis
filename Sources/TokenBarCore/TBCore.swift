@@ -669,11 +669,23 @@ public enum TBCore {
         try unwrap(json.withCString { tb_set_cursor_sync($0) })
     }
 
-    /// One Cursor desktop sync. Blocking (SQLite + network, within a round
-    /// budget of at most 45 min for Sync Now and 20 min in the background):
-    /// never call on the main thread. Single-flight in the core.
+    /// `tb_cursor_sync` mode: `0` background Quick, `1` Full Sync, `2` Quick Sync.
+    public enum CursorSyncMode: Int32, Sendable {
+        case background = 0
+        case full = 1
+        case quick = 2
+    }
+
+    /// One Cursor desktop sync. Blocking (SQLite + network; Full up to 45 min,
+    /// Quick/background up to 20 min): never call on the main thread.
+    /// Single-flight in the core.
+    public static func cursorSync(mode: CursorSyncMode) throws -> CursorSyncStatus {
+        try unwrap(tb_cursor_sync(mode.rawValue))
+    }
+
+    /// Compatibility: `true` = Full Sync, `false` = background Quick.
     public static func cursorSync(explicit: Bool) throws -> CursorSyncStatus {
-        try unwrap(tb_cursor_sync(explicit ? 1 : 0))
+        try cursorSync(mode: explicit ? .full : .background)
     }
 
     // MARK: Remote agent (`tb_remote_*`, ctb.h). Every call blocks: off the

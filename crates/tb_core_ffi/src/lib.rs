@@ -2034,13 +2034,19 @@ unsafe fn set_cursor_sync_from_c(json: *const c_char) -> Result<serde_json::Valu
 
 /// Run one Cursor desktop sync now: every configured profile, one at a
 /// time, within one time budget. Blocking (SQLite reads + network, up to
-/// the round budget): never call on the main thread. The round budget is
-/// 15 min × profiles capped at 45 min for `user_initiated` non-zero (the
-/// user's "Sync now"), and 3 min × profiles capped at 20 min for zero
-/// (background); it is shared by the round, so an earlier profile may use all
-/// of it. A background round still gets the Sync Now budget while some
-/// profile has no complete file, unless that profile's last round could write
-/// no file (not signed in, expired, duplicate, or `Outcome::refused`).
+/// the round budget): never call on the main thread.
+///
+/// `user_initiated` mode (signature unchanged):
+/// - `0` — background Quick (30‑minute timer): delta since
+///   `max(cutover, now−3d)`; 3 min × profiles capped at 20 min
+/// - `1` — Full Sync: full history / month range; 15 min × profiles capped
+///   at 45 min
+/// - `2` — user Quick Sync: same delta as `0`, but may read the Keychain
+/// - any other value — treated as Full for safety
+///
+/// A Quick / Background round still gets the Full budget while some profile
+/// has no complete file, unless that profile's last round could write no
+/// file (not signed in, expired, duplicate, or `Outcome::refused`).
 /// Single-flight: a call made while one runs waits for it and returns its
 /// status. Success data is
 /// `{"state":"ok|partial|expired|notSignedIn|offline|error|disabled|cliPresent",
@@ -2063,16 +2069,17 @@ unsafe fn set_cursor_sync_from_c(json: *const c_char) -> Result<serde_json::Valu
 /// newest complete file's mtime. `cliPresent` = a walk completed but CLI Cursor files
 /// exist and the user has not confirmed the takeover; it carries no `reason`.
 /// A sealed access token adds the `error` reasons `keychain_consent`,
-/// `keychain_denied`, `keychain_unlock` (only a `user_initiated` call or the
-/// process's first call reads the Keychain, once, waiting on the macOS
-/// dialog), `keychain_missing`, `keychain_unavailable`,
-/// `token_sealed_unreadable`, `token_sealed_unsupported` (`cursor_sync`
-/// module doc).
+/// `keychain_denied`, `keychain_unlock` (only Full / Quick or the process's
+/// first call reads the Keychain, once, waiting on the macOS dialog),
+/// `keychain_missing`, `keychain_unavailable`, `token_sealed_unreadable`,
+/// `token_sealed_unsupported` (`cursor_sync` module doc).
 #[no_mangle]
 pub extern "C" fn tb_cursor_sync(user_initiated: i32) -> *mut c_char {
     guarded("tb_cursor_sync", || {
-        let (status, changed) =
-            cursor_sync::sync_now(user_initiated != 0, user_home_dir().as_deref());
+        let (status, changed) = cursor_sync::sync_now(
+            cursor_sync::SyncMode::from_i32(user_initiated),
+            user_home_dir().as_deref(),
+        );
         if changed {
             invalidate_scan_caches();
         }

@@ -19752,7 +19752,7 @@ enum SelfTest {
                 {"id":"B","state":"duplicate","duplicateOf":"default","lastSuccessMs":null},
                 {"id":"C","state":"error","reason":"login_unreadable","lastSuccessMs":null}]}
                 """#.utf8))
-            await controller.runSync(explicit: true, defaults: defaults, arguments: user, sync: { _ in stub })
+            await controller.runSync(explicit: true, defaults: defaults, arguments: user, sync: { (_: CursorSync.SyncMode) in stub })
             ok["rows filled"] = controller.profileStates.count == 4
             ok["permanent reason line"] = controller.profileStates["A"].flatMap(CursorSync.rowLine)
                 == CursorSync.Copy.cantRead.localized
@@ -20127,7 +20127,7 @@ enum SelfTest {
                 let controller = CursorSyncController()
                 await controller.runSync(
                     explicit: true, defaults: defaults, arguments: ["Syrtis"],
-                    sync: { _ in result }, setConsent: spy)
+                    sync: { (_: CursorSync.SyncMode) in result }, setConsent: spy)
                 let answer = GrokBotKeychainConsent.cursorAnswer(defaults: defaults).map { "\($0)" } ?? "nil"
                 out.append("\(tag):\(answer):\(installed.value.last ?? "none"):\(installed.value.count)")
             }
@@ -20216,7 +20216,7 @@ enum SelfTest {
                 log.value = []
                 let controller = CursorSyncController()
                 controller.launch(defaults: defaults, arguments: ["Syrtis"], bundleID: "x.y", setConsent: setter,
-                                  setConfig: { _ in .clean }, sync: { _ in log.value.append("sync"); return result })
+                                  setConfig: { _ in .clean }, sync: { (_: CursorSync.SyncMode) in log.value.append("sync"); return result })
                 for _ in 0..<300 where !log.value.contains("sync") {
                     try? await Task.sleep(nanoseconds: 10_000_000)
                 }
@@ -20225,14 +20225,14 @@ enum SelfTest {
                 // Stop the loop.
                 defaults.set(false, forKey: CursorSync.enabledKey)
                 controller.reconfigure(refresh: false, defaults: defaults, arguments: ["Syrtis"], bundleID: "x.y",
-                                       setConfig: { _ in .clean }, sync: { _ in nil })
+                                       setConfig: { _ in .clean }, sync: { (_: CursorSync.SyncMode) in nil })
             }
             // Allow from idle.
             defaults.removePersistentDomain(forName: suite)
             defaults.set(true, forKey: CursorSync.noticeKey)
             GrokBotKeychainConsent.resetInstalledPayloadForTesting()
             log.value = []
-            let tagged: @Sendable (Bool) -> CursorSyncStatus? = { explicit in log.value.append("sync:\(explicit)"); return ok }
+            let tagged: @Sendable (CursorSync.SyncMode) -> CursorSyncStatus? = { mode in log.value.append("sync:\(mode == .background ? false : true)"); return ok }
             let idle = CursorSyncController()
             await idle.allowKeychainAccess(defaults: defaults, arguments: ["Syrtis"], setConsent: setter, sync: tagged)
             let unasked = log.value.joined(separator: ",")
@@ -20245,8 +20245,8 @@ enum SelfTest {
             defaults.set(true, forKey: CursorSync.noticeKey)
             GrokBotKeychainConsent.resetInstalledPayloadForTesting()
             log.value = []
-            let slow: @Sendable (Bool) -> CursorSyncStatus? = { explicit in
-                log.value.append("sync:\(explicit)"); Thread.sleep(forTimeInterval: 0.3); return ok
+            let slow: @Sendable (CursorSync.SyncMode) -> CursorSyncStatus? = { mode in
+                log.value.append("sync:\(mode == .background ? false : true)"); Thread.sleep(forTimeInterval: 0.3); return ok
             }
             let busy = CursorSyncController()
             let running = Task { @MainActor in

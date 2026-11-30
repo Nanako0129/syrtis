@@ -331,9 +331,16 @@ char *tb_set_cursor_sync(const char *json);
 
 // Sync Cursor usage from the signed-in Cursor desktop app now, every
 // configured profile in turn within one time budget. Blocking (SQLite reads +
-// network, up to the Sync Now round cap): never call on the main thread.
-// `user_initiated` non-zero = the user's "Sync now". Single-flight: a call made
-// while one runs waits for it and returns its status. Success data is
+// network, up to the round cap): never call on the main thread.
+// `user_initiated` mode (signature unchanged):
+//   0 = background Quick (30‑minute timer): delta since max(cutover, now−3d);
+//       3 min × profiles capped at 20 min
+//   1 = Full Sync: full history / month range; 15 min × profiles capped at 45 min
+//   2 = user Quick Sync: same delta as 0, but may read the Keychain
+//   any other value = treated as Full for safety
+// A Quick/Background round still gets the Full budget while some profile has
+// no complete file. Single-flight: a call made while one runs waits for it
+// and returns its status. Success data is
 // `{"state":"ok|partial|expired|notSignedIn|offline|error|disabled|cliPresent",
 // "events":N,"lastSuccessMs":ms|null,"reason"?:"<fixed code>","changed":bool,
 // "profiles":[{"id","state","events","lastSuccessMs","reason"?,
@@ -356,7 +363,7 @@ char *tb_set_cursor_sync(const char *json);
 // `cursor-safe-storage:v1:`) adds these `error` reasons: `keychain_consent`
 // (no "cursor" consent: nothing read), `keychain_denied` (macOS refused:
 // withdraw the consent), `keychain_unlock` (no key in memory and this round
-// may not read: only a `user_initiated` call or the process's first call
+// may not read: only Full Sync, Quick Sync, or the process's first call
 // reads the Keychain, at most once per call, and that read waits for the
 // macOS dialog), `keychain_missing`, `keychain_unavailable`,
 // `token_sealed_unreadable` and `token_sealed_unsupported`.

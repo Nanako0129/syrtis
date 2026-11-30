@@ -287,10 +287,17 @@ fn month_start(index: i32) -> Option<chrono::DateTime<Utc>> {
 /// midnight or at 23:59:59.999 answers availability-only, while 23:59:59Z
 /// pages (discovery §1; `billing_v2.go:51-60`). An event in the month's last
 /// second is the accepted cost.
-fn bounds(index: i32, now_ms: i64) -> Option<(String, String)> {
-    let start = month_start(index)?;
+///
+/// `since_ms`: Quick Sync clamp — `startTime` is at least this instant
+/// (still within the month).
+fn bounds(index: i32, now_ms: i64, since_ms: Option<i64>) -> Option<(String, String)> {
+    let month_begin = month_start(index)?;
     let last = month_start(index + 1)? - chrono::Duration::seconds(1);
     let end = last.min(Utc.timestamp_millis_opt(now_ms).single()?);
+    let start = match since_ms.and_then(|ms| Utc.timestamp_millis_opt(ms).single()) {
+        Some(since) if since > month_begin => since.min(end),
+        _ => month_begin,
+    };
     let format = "%Y-%m-%dT%H:%M:%SZ";
     Some((
         start.format(format).to_string(),
@@ -381,6 +388,7 @@ pub(crate) async fn walk(
     windows: &[i32],
     stop_after_empty: bool,
     now_ms: i64,
+    since_ms: Option<i64>,
     profile_id: &str,
 ) -> Result<Fetched, Stop> {
     use reqwest::header;
@@ -395,7 +403,7 @@ pub(crate) async fn walk(
     let mut dropped: Vec<Dropped> = Vec::new();
     let mut other: Option<String> = None;
     for &month in windows {
-        let Some((start, end)) = bounds(month, now_ms) else {
+        let Some((start, end)) = bounds(month, now_ms, since_ms) else {
             continue;
         };
         let rows_before = rows.len();

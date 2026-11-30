@@ -1474,14 +1474,24 @@ struct SettingsPanel: View {
                     .controlSize(.small)
                     .padding(.horizontal, 10)
                 }
-                Button {
-                    Task { await cursorSync.runSync(explicit: true) }
-                } label: {
-                    Text((cursorSync.syncing ? CursorSync.Copy.syncing : CursorSync.Copy.syncNow).localized)
-                        .font(.caption)
+                HStack(spacing: 12) {
+                    Button {
+                        Task { await cursorSync.runSync(mode: .quick) }
+                    } label: {
+                        Text((cursorSync.syncing ? CursorSync.Copy.syncing : CursorSync.Copy.quickSync).localized)
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(cursorSync.syncing)
+                    Button {
+                        Task { await cursorSync.runSync(mode: .full) }
+                    } label: {
+                        Text((cursorSync.syncing ? CursorSync.Copy.syncing : CursorSync.Copy.fullSync).localized)
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(cursorSync.syncing)
                 }
-                .buttonStyle(.plain)
-                .disabled(cursorSync.syncing)
                 .padding(.horizontal, 10)
             }
             if let line = CursorSync.cleanupLine(
