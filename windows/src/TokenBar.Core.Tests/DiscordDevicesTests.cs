@@ -510,6 +510,94 @@ public sealed class DiscordDevicesTests : IDisposable
         }
     }
 
+    // A state holding Merged for PeerA with the call that is now in flight.
+    private static (M.State State, M.Call Call) Holding()
+    {
+        var decision = Decide(new M.State());
+        var held = M.Arrived(decision.State, decision.Call!, Merged);
+        var next = M.Decide(Local, held, true, true, true, [PeerA], false, At(600));
+        return (next.State, next.Call!);
+    }
+
+    [Fact]
+    public void InvalidateRestartsTheFailureCount()
+    {
+        var (state, call) = Holding();
+        state = M.Arrived(state with { InFlight = true }, call, null);
+        state = M.Arrived(state with { InFlight = true }, call, null);
+        Assert.Equal(2, state.Failures);
+        Assert.Equal(0, M.Invalidate(state).Failures);
+    }
+
+    [Fact]
+    public void OneAndTwoFailuresKeepTheHeldResultAndTheThirdDropsIt()
+    {
+        var (state, call) = Holding();
+        for (var i = 1; i <= M.MaxFailuresHeld; i++)
+        {
+            state = M.Arrived(state with { InFlight = true }, call, null);
+            Assert.Equal(i, state.Failures);
+            if (i < M.MaxFailuresHeld)
+            {
+                Assert.Same(Merged, state.Merged);
+                Assert.Same(Merged, M.Graph(Local, state, true, true, [PeerA]));
+            }
+        }
+
+        Assert.Null(state.Merged);
+        Assert.Empty(state.MergedPeers);
+        Assert.Same(Local, M.Graph(Local, state, true, true, [PeerA]));
+    }
+
+    [Fact]
+    public void ASuccessAfterTheDropRestoresMergingAndResetsTheCount()
+    {
+        var (state, call) = Holding();
+        for (var i = 0; i < M.MaxFailuresHeld; i++)
+        {
+            state = M.Arrived(state with { InFlight = true }, call, null);
+        }
+
+        Assert.Null(state.Merged);
+        state = M.Arrived(state with { InFlight = true }, call, Merged);
+        Assert.Equal(0, state.Failures);
+        Assert.Same(Merged, M.Graph(Local, state, true, true, [PeerA]));
+
+        // The count starts again: two more failures still keep the result.
+        state = M.Arrived(state with { InFlight = true }, call, null);
+        state = M.Arrived(state with { InFlight = true }, call, null);
+        Assert.Same(Merged, state.Merged);
+    }
+
+    [Fact]
+    public void AStaleGenerationFailureDoesNotCount()
+    {
+        var (state, call) = Holding();
+        var stale = call with { Generation = call.Generation + 1 };
+        for (var i = 0; i < M.MaxFailuresHeld + 1; i++)
+        {
+            state = M.Arrived(state with { InFlight = true }, stale, null);
+        }
+
+        Assert.Equal(0, state.Failures);
+        Assert.Same(Merged, state.Merged);
+        Assert.False(state.InFlight);
+    }
+
+    [Fact]
+    public void ANonAuthoritativePayloadCountsAsAFailure()
+    {
+        var (state, call) = Holding();
+        var bad = WithMeta(Merged, PricingMode.LocalOnly, CostCoverage.Complete);
+        for (var i = 0; i < M.MaxFailuresHeld; i++)
+        {
+            state = M.Arrived(state with { InFlight = true }, call, bad);
+        }
+
+        Assert.Equal(M.MaxFailuresHeld, state.Failures);
+        Assert.Null(state.Merged);
+    }
+
     // ---- the controller --------------------------------------------------
 
     private sealed class Rig
