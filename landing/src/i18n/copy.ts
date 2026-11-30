@@ -30,9 +30,9 @@ export const DEPTH_READINGS = [
 
 const en = {
   meta: {
-    title: 'Syrtis — Where your tokens settle',
+    title: 'Syrtis (formerly TokenBar) — Where your tokens settle',
     description:
-      'A free, open-source menu-bar app for macOS, with a tray version for Windows, that shows what your AI coding tools cost.',
+      'Syrtis (formerly TokenBar) is a free, open-source menu-bar app for macOS, with a tray version for Windows, that shows what your AI coding tools cost.',
     ogLocale: 'en_US',
     htmlLang: 'en',
   },
@@ -50,7 +50,7 @@ const en = {
   hero: {
     gloss: 'From σύρω, to drag: sand carried along until it settles into shoals.',
     h1: 'Where your tokens settle.',
-    lede: 'Syrtis is a free, open-source macOS menu-bar app, with a tray version for Windows, that reads the session logs already on your computer to show what your AI coding tools cost. It tallies tokens and spend across 25+ agents on-device, with no account, no telemetry, and no cloud sync.',
+    lede: 'Syrtis (formerly TokenBar) is a free, open-source macOS menu-bar app, with a tray version for Windows, that reads the session logs already on your computer to show what your AI coding tools cost. It tallies tokens and spend across 25+ agents on-device, with no account, no telemetry, and no cloud sync.',
     works: 'Reads session logs from 25+ tools, including Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot, Kiro, and Antigravity.',
     canvasLabel: 'Sand settling into strata and rising above the waterline, reshaped by the current',
   },
@@ -157,9 +157,9 @@ const en = {
 
 const zhTw: typeof en = {
   meta: {
-    title: '積沙成洲｜Syrtis',
+    title: '積沙成洲｜Syrtis（原名 TokenBar）',
     description:
-      'Syrtis 是免費開源的 macOS 選單列軟體（另有 Windows 系統匣版），直接讀本機既有的 AI 寫程式工具紀錄，算累積 token 與花費。支援 25 個以上 agent，不用帳號、零遙測，也不上傳雲端。',
+      'Syrtis（原名 TokenBar）是免費開源的 macOS 選單列軟體（另有 Windows 系統匣版），直接讀本機既有的 AI 寫程式工具紀錄，算累積 token 與花費。支援 25 個以上 agent，不用帳號、零遙測，也不上傳雲端。',
     ogLocale: 'zh_TW',
     htmlLang: 'zh-Hant-TW',
   },
@@ -177,7 +177,7 @@ const zhTw: typeof en = {
   hero: {
     gloss: '源自古希臘文 σύρω（拖曳）：水流帶著細沙走，水緩的地方就沉成沙洲。',
     h1: '積沙成洲',
-    lede: 'Syrtis 是免費開源的 macOS 選單列軟體，也有 Windows 系統匣版。它直接讀電腦裡既有的 AI 寫程式工具紀錄，算出累積的 token 與花費，支援 25 個以上 agent；不用帳號、沒遙測，資料不上雲端。',
+    lede: 'Syrtis（原名 TokenBar）是免費開源的 macOS 選單列軟體，也有 Windows 系統匣版。它直接讀電腦裡既有的 AI 寫程式工具紀錄，算出累積的 token 與花費，支援 25 個以上 agent；不用帳號、沒遙測，資料不上雲端。',
     works: '支援 25 款以上工具的本機紀錄，包含 Claude Code、Codex、Cursor、Gemini CLI、OpenCode、Copilot、Kiro 與 Antigravity。',
     canvasLabel: '細沙層層沉積，隨水流改變形狀並漸漸浮出水面',
   },
