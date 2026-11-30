@@ -42,9 +42,25 @@ internal static class AntigravityAccountsCopy
     /// 20:43:47 UTC), plus one extra write about two minutes before each
     /// (19:41:25, 20:41:05). Text: shared Mac/Windows spec §6 (approved
     /// 2026-10-08) — plan E reads the primary through the captured sign-in
-    /// only while automatic capture keeps the binding fresh.</summary>
+    /// only while automatic capture keeps the binding fresh. macOS v2.12.0
+    /// wording (#596): the merge also needs <see cref="RemoteToggle"/> on.</summary>
     internal const string MergeOnlyUntilRefresh =
-        "Turn this on to keep reading agy's current account through its captured sign-in, shown as one OAUTH card, so Syrtis rarely needs to run agy. With it off, a Capture lasts only until agy next refreshes its sign-in (usually within an hour); after that the main card runs agy again.";
+        "Turn this on to keep reading agy's current account through its captured sign-in. While “Read quota while Antigravity is closed” is on, that account and the main card are shown as one OAUTH card, so Syrtis rarely needs to run agy. With this off, a Capture lasts only until agy next refreshes its sign-in (usually within an hour); after that the main card runs agy again, if that switch is on.";
+
+    // macOS #596 (v2.12.0), approved verbatim by the maintainer with "this
+    // Mac" -> "this PC". The caption is also the confirmation's message; the
+    // buttons reuse ConfirmCancel / ConfirmOk.
+    internal const string RemoteToggle = "Read quota while Antigravity is closed";
+
+    internal const string RemoteCaption =
+        "Off: Syrtis reads the main card's quota only from the Antigravity app running on this PC. On: when the app isn't running, Syrtis uses Antigravity's saved Google sign-in, or the agy CLI, to ask Google for the quota. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension.";
+
+    internal const string RemoteConfirmTitle = "Read quota while Antigravity is closed?";
+
+    internal const string AddedAccountsRisk =
+        "Added accounts are always read with their saved Google sign-in, which carries the same risk.";
+
+    internal static readonly string[] Remote = [RemoteToggle, RemoteCaption, RemoteConfirmTitle, AddedAccountsRisk];
 
     internal const string WhenOn =
         "When on, Syrtis copies the sign-in of each account agy signs into to Windows Credential Manager: once when you turn this on, then each time agy rewrites its saved sign-in (including its routine refresh). Turning it off keeps the copies. An account you remove while this is on stays removed until you sign agy in to it and press Capture.";
@@ -141,5 +157,5 @@ internal static class AntigravityAccountsCopy
     internal static IEnumerable<string> All() =>
         [Summary, "Antigravity account", "Antigravity account {0}", Capture, Capturing, Remove, RemoveNamed, Toggle, Paused, MergeOnlyUntilRefresh,
             WhenOn, .. Info, ConfirmTitle, ConfirmBody, ConfirmOk,
-            ConfirmCancel, Generic, .. Codes.Select(Message)];
+            ConfirmCancel, .. Remote, Generic, .. Codes.Select(Message)];
 }

@@ -2134,8 +2134,14 @@ fn primary_antigravity_success(
 /// result is offered to the primary's agy leg (`BoundOAuth`).
 async fn fetch_antigravity_accounts() -> Vec<AgentUsageSnapshot> {
     let accounts = agent_antigravity::captured_accounts();
+    // With the remote routes off (macOS #596) the primary never takes a bound
+    // result, so agy's login marker is not read for it either. The captured
+    // accounts are fetched as before.
+    let binding = agent_antigravity::remote_fallback_allowed()
+        .then(agent_antigravity::antigravity_binding)
+        .flatten();
     let bound = agent_antigravity::bound_account(
-        agent_antigravity::antigravity_binding().as_ref(),
+        binding.as_ref(),
         &accounts,
         agent_antigravity::login_marker,
     );

@@ -71,6 +71,21 @@ public class AntigravityLocalSettingsTests
         Assert.Equal(before, Bytes(paths.Roaming));
     }
 
+    // macOS #596: a remote-route "on" in the roaming file never turns the
+    // routes on here; the move does not carry it.
+    [Fact]
+    public void TheRemoteRouteSwitchIsNeverMoved()
+    {
+        var paths = new Paths();
+        var roaming = Roaming(paths, KeyA);
+        roaming.SetBool(AntigravityRemoteFallback.Key, true);
+
+        var local = AntigravityLocalSettings.Open(paths.Local, roaming, OnlyAHere, NoLog);
+
+        Assert.True(local.GetBool(AntigravityLocalSettings.MigratedKey, false), "the move ran");
+        Assert.False(AntigravityRemoteFallback.IsOn(local));
+    }
+
     // (2) roamed-in case
     [Fact]
     public void AnAccountWithoutACredentialHereStaysBehindAndTheToggleIsUnanswered()
