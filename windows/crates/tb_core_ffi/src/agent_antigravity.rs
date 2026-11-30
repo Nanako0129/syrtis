@@ -13,8 +13,19 @@
 //!    `GEMINI_CLI_HOME` (falling back to `~/.gemini`), refresh against Google
 //!    (client id/secret scanned from the installed Antigravity.app binary), and
 //!    hit the `cloudcode-pa.googleapis.com` Code Assist quota endpoints.
+//!    After that the `agy` CLI (or a bound captured account in its place,
+//!    plan E).
 //!
-//! Both yield per-model "remaining fraction + reset" which map to `UsageWindow`s.
+//! Route 2 and everything after it run only while the user has allowed them
+//! (`tb_set_antigravity_remote_fallback`, macOS #596); every process starts
+//! with them off. Off, a local miss ends the primary fetch with a fixed
+//! Terminal message — no network request, no subprocess, no agy marker read —
+//! or with `ANTIGRAVITY_UNCONFIGURED_ERROR` when existence checks find no
+//! trace of Antigravity on this PC (`fetch_gated`, `antigravity_in_use`).
+//! Captured accounts are their own opt-in and ignore this flag.
+//!
+//! Every route yields per-model "remaining fraction + reset" which map to
+//! `UsageWindow`s.
 
 use crate::agent_account_scope::{
     self, AccountScope, AccountScopeError, AuthoritativeIdKind, HistoryScope, RefreshCheckpoint,
@@ -168,49 +179,189 @@ where
     }
 }
 
-/// Auto: prefer the live Local IDE API, then the OAuth remote API, and finally
-/// (Windows only) the `agy` CLI usage command when the earlier routes are
-/// unavailable. With `bound` (plan E: agy's current account is a captured
-/// account bound under agy's current login), the agy leg is replaced by that
-/// account's OAuth result when the login is still the same at the decision
-/// point (`with_agy_fallback`).
+/// Auto: prefer the live Local IDE API, then — only while the user has allowed
+/// remote routes (`remote_fallback_allowed`, macOS #596) — the OAuth remote
+/// API, and finally (Windows only) the `agy` CLI usage command when the
+/// earlier routes are unavailable. With `bound` (plan E: agy's current account
+/// is a captured account bound under agy's current login), the agy leg is
+/// replaced by that account's OAuth result when the login is still the same at
+/// the decision point (`with_agy_fallback`). All routing is in `fetch_gated`.
 pub(crate) async fn fetch(
     now: DateTime<Utc>,
     bound: Option<BoundOAuth>,
 ) -> Result<Fetched, ProviderFetchFailure> {
-    let primary = fetch_with(
+    fetch_gated(
         || async move {
             match fetch_local_ide(now).await {
                 Ok(local) if !local.windows.is_empty() => LocalAttempt::Success(local),
                 Ok(_) | Err(_) => LocalAttempt::RouteMiss,
             }
         },
+        antigravity_in_use,
         || fetch_oauth_primary(now),
         |context| fetch_oauth_secondary(context, now),
+        bound,
+        login_marker,
+        || fetch_agy_cli(now),
+    )
+    .await
+}
+
+/// Shown on the primary card when the local IDE route missed and the remote
+/// routes are off but Antigravity is installed or signed in on this PC.
+/// Terminal, and not `ANTIGRAVITY_UNCONFIGURED_ERROR`, so the card keeps its
+/// tab and says what to do. Text identical to macOS; not translated.
+pub(crate) const ANTIGRAVITY_LOCAL_ONLY_ERROR: &str = "Antigravity isn't running. Open it to see quota, or allow reading while it's closed in Settings › Accounts › Antigravity.";
+
+/// Whether the primary card may leave this PC when the IDE is not running:
+/// the OAuth routes, the bound substitution (and its agy login-marker read)
+/// and the `agy` CLI. Off until the host says otherwise
+/// (`tb_set_antigravity_remote_fallback`), so a process that never heard from
+/// C# never reaches Google on the primary's behalf. Captured accounts are
+/// their own opt-in and do not read this.
+static REMOTE_FALLBACK_ALLOWED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(REMOTE_FALLBACK_DEFAULT);
+const REMOTE_FALLBACK_DEFAULT: bool = false;
+
+pub(crate) fn remote_fallback_allowed() -> bool {
+    REMOTE_FALLBACK_ALLOWED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Serialises tests that set `REMOTE_FALLBACK_ALLOWED`.
+#[cfg(test)]
+pub(crate) static REMOTE_FALLBACK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const REMOTE_FALLBACK_INVALID_JSON: &str = "invalid_remote_fallback_json";
+
+/// `tb_set_antigravity_remote_fallback`: `{"allowed":true|false}`. `None` (a
+/// NULL pointer) turns it off with `{"allowed":false}`. Anything else turns it
+/// off first, then fails with one fixed code: a bad input never leaves the
+/// remote routes on, and the input is never echoed.
+pub(crate) fn set_remote_fallback(raw: Option<&[u8]>) -> Result<Value, String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    REMOTE_FALLBACK_ALLOWED.store(false, SeqCst);
+    let Some(raw) = raw else {
+        return Ok(json!({ "allowed": false }));
+    };
+    // `from_slice` also rejects bytes that are not UTF-8.
+    let allowed = serde_json::from_slice::<Value>(raw)
+        .ok()
+        .and_then(|input| input.as_object()?.get("allowed")?.as_bool())
+        .ok_or_else(|| REMOTE_FALLBACK_INVALID_JSON.to_string())?;
+    REMOTE_FALLBACK_ALLOWED.store(allowed, SeqCst);
+    Ok(json!({ "allowed": allowed }))
+}
+
+/// Every primary route, gated. The local route first; on a miss, the rest
+/// only while `remote_fallback_allowed()`, which this function reads itself
+/// (never a parameter). With it off nothing after the local route runs — no
+/// OAuth (creds read, token refresh, client scan, Code Assist), no agy
+/// login-marker read, no bound substitution, no agy — and `bound` is ignored;
+/// the answer is one of two fixed Terminal failures: the unconfigured marker
+/// when `in_use` finds no trace of Antigravity (so an unconfigured card stays
+/// hidden), the local-only message otherwise.
+///
+/// The flag is read again before each later step starts (secondary call,
+/// login-marker read, agy run), so a switch turned off mid-fetch starts no new
+/// step; a step already running (the primary's token refresh and the requests
+/// after it) may finish. An agy run stopped that way surfaces the earlier
+/// routes' failure, as an unavailable agy does.
+async fn fetch_gated<
+    Local,
+    LocalFuture,
+    InUse,
+    Primary,
+    PrimaryFuture,
+    Secondary,
+    SecondaryFuture,
+    Context,
+    Marker,
+    Agy,
+    AgyFuture,
+>(
+    local_attempt: Local,
+    in_use: InUse,
+    primary_remote_attempt: Primary,
+    secondary_remote_attempt: Secondary,
+    bound: Option<BoundOAuth>,
+    post_marker: Marker,
+    agy: Agy,
+) -> Result<Fetched, ProviderFetchFailure>
+where
+    Local: FnOnce() -> LocalFuture,
+    LocalFuture: std::future::Future<Output = LocalAttempt>,
+    InUse: FnOnce() -> bool,
+    Primary: FnOnce() -> PrimaryFuture,
+    PrimaryFuture: std::future::Future<Output = PrimaryAttempt<Context>>,
+    Secondary: FnOnce(Context) -> SecondaryFuture,
+    SecondaryFuture: std::future::Future<Output = Result<Fetched, ProviderFetchFailure>>,
+    Marker: FnOnce() -> Option<String>,
+    Agy: FnOnce() -> AgyFuture,
+    AgyFuture: std::future::Future<Output = Result<Fetched, AgyFailure>>,
+{
+    if let LocalAttempt::Success(fetched) = local_attempt().await {
+        return Ok(fetched);
+    }
+    if !remote_fallback_allowed() {
+        return Err(ProviderFetchFailure::terminal(if in_use() {
+            ANTIGRAVITY_LOCAL_ONLY_ERROR
+        } else {
+            ANTIGRAVITY_UNCONFIGURED_ERROR
+        }));
+    }
+    let primary = fetch_with(
+        || async { LocalAttempt::RouteMiss },
+        primary_remote_attempt,
+        |context| async move {
+            if !remote_fallback_allowed() {
+                return Err(ProviderFetchFailure::terminal(ANTIGRAVITY_LOCAL_ONLY_ERROR));
+            }
+            secondary_remote_attempt(context).await
+        },
     )
     .await;
-    agy_leg(primary, now, bound).await
+    with_agy_fallback(
+        primary,
+        bound,
+        || remote_fallback_allowed().then(post_marker).flatten(),
+        || async move {
+            if !remote_fallback_allowed() {
+                return Err(AgyFailure::Unavailable);
+            }
+            agy().await
+        },
+    )
+    .await
 }
 
-#[cfg(windows)]
-async fn agy_leg(
-    primary: Result<Fetched, ProviderFetchFailure>,
-    now: DateTime<Utc>,
-    bound: Option<BoundOAuth>,
-) -> Result<Fetched, ProviderFetchFailure> {
-    with_agy_fallback(primary, bound, login_marker, || fetch_agy_cli(now)).await
+/// Any trace of Antigravity on this PC, from existence checks only: the shared
+/// Google creds file (`<gemini home>/oauth_creds.json`), the IDE's
+/// `language_server.exe` where the OAuth client scan would look, or `agy.exe`
+/// where the agy route would find it. No Credential Manager call, no client
+/// scan, no file opened, no process started.
+fn antigravity_in_use() -> bool {
+    let local_app_data = std::env::var_os("LOCALAPPDATA");
+    antigravity_in_use_with(
+        gemini_home()
+            .map(|home| home.join("oauth_creds.json"))
+            .as_deref(),
+        local_app_data.as_deref(),
+        std::env::var_os("ProgramFiles").as_deref(),
+        std::env::var_os("PATH").as_deref(),
+    )
 }
 
-/// This repository ships Windows only; its non-Windows build exists to run the
-/// tests, so the CLI leg (and the substitution that replaces it) is not wired
-/// there.
-#[cfg(not(windows))]
-async fn agy_leg(
-    primary: Result<Fetched, ProviderFetchFailure>,
-    _now: DateTime<Utc>,
-    _bound: Option<BoundOAuth>,
-) -> Result<Fetched, ProviderFetchFailure> {
-    primary
+fn antigravity_in_use_with(
+    creds: Option<&Path>,
+    local_app_data: Option<&std::ffi::OsStr>,
+    program_files: Option<&std::ffi::OsStr>,
+    path: Option<&std::ffi::OsStr>,
+) -> bool {
+    creds.is_some_and(Path::exists)
+        || windows_client_artifact_candidates(local_app_data, program_files)
+            .iter()
+            .any(|candidate| candidate.exists())
+        || agy_executable_from(local_app_data, path, Path::is_file).is_some()
 }
 
 // ── agy CLI route ───────────────────────────────────────────────────────────
@@ -221,7 +372,6 @@ async fn agy_leg(
 // browser OAuth flow and waits. So a background poll may spawn it only when
 // agy's credential exists, the route is not latched, and DNS resolves.
 
-#[cfg(any(windows, test))]
 const AGY_PAUSED_MESSAGE: &str =
     "Antigravity CLI quota check paused after a failed attempt. Restart Syrtis, or sign in to agy again, to retry.";
 
@@ -230,7 +380,6 @@ const AGY_PAUSED_MESSAGE: &str =
 /// printed "Authentication required. Please visit the URL to log in:" on
 /// stderr and kept waiting past its own `--print-timeout 30s`, so a timeout is
 /// most likely agy waiting for a browser sign-in.
-#[cfg(any(windows, test))]
 const AGY_TIMED_OUT_MESSAGE: &str =
     "Antigravity CLI quota check timed out; agy was probably waiting for a sign-in. Sign in to agy again, or restart Syrtis, to retry.";
 
@@ -243,7 +392,8 @@ const AGY_STDOUT_CAP: u64 = 1 << 20;
 
 /// Why the `agy` leg produced no windows. Only the two pauses are ever shown;
 /// every other reason surfaces the earlier routes' failure instead.
-#[cfg(any(windows, test))]
+// Paused / TimedOut come only from the Windows agy run (`fetch_agy_cli_gated`).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 enum AgyFailure {
     Paused,
@@ -328,7 +478,6 @@ static AGY_LATCH: AgyLatch = AgyLatch::new();
 /// before this fetch. An `Ok` or Transient primary is returned exactly as
 /// before, and nothing is read for the substitution without `bound`. A
 /// substituted poll never calls `agy`, so it neither sets nor clears the latch.
-#[cfg(any(windows, test))]
 async fn with_agy_fallback<Marker, Agy, AgyFuture>(
     primary: Result<Fetched, ProviderFetchFailure>,
     bound: Option<BoundOAuth>,
@@ -484,7 +633,6 @@ impl BoundOAuth {
     /// carries the pre-fetch marker (which is what lets the C# dedup tell it
     /// from the `oauth_creds.json` route), and has no cache binding, so the
     /// primary slot's last-good is cleared as after an agy-route success.
-    #[cfg(any(windows, test))]
     pub(crate) fn substitute(self, post_marker: Option<String>) -> Option<Fetched> {
         if post_marker.as_deref() != Some(self.marker_pre.as_str()) {
             return None;
@@ -497,7 +645,6 @@ impl BoundOAuth {
     }
 }
 
-#[cfg(any(windows, test))]
 fn should_try_agy_fallback(failure: &ProviderFetchFailure) -> bool {
     matches!(failure, ProviderFetchFailure::Terminal { .. })
 }
@@ -508,7 +655,6 @@ fn should_try_agy_fallback(failure: &ProviderFetchFailure) -> bool {
 /// file planted in the working directory or a script wrapper never runs.
 /// Not cached: agy may be installed after launch, and the fixed path sees that
 /// even though the process's PATH snapshot does not.
-#[cfg(any(windows, test))]
 fn agy_executable_from(
     local_app_data: Option<&std::ffi::OsStr>,
     path: Option<&std::ffi::OsStr>,
@@ -617,6 +763,14 @@ async fn fetch_agy_cli(now: DateTime<Utc>) -> Result<Fetched, AgyFailure> {
         run_agy_cli,
     )
     .await
+}
+
+/// This repository ships Windows only; its non-Windows build exists to run the
+/// tests, so the CLI leg is not wired there (and `login_marker` reads nothing
+/// there, so neither is the substitution that replaces it).
+#[cfg(not(windows))]
+async fn fetch_agy_cli(_now: DateTime<Utc>) -> Result<Fetched, AgyFailure> {
+    Err(AgyFailure::Unavailable)
 }
 
 /// Existence and `LastWritten` of agy's Credential Manager entry, nothing
@@ -2640,7 +2794,6 @@ fn client_artifact_candidates() -> Vec<PathBuf> {
     )
 }
 
-#[cfg(any(windows, test))]
 fn windows_client_artifact_candidates(
     local_app_data: Option<&std::ffi::OsStr>,
     program_files: Option<&std::ffi::OsStr>,
@@ -5526,6 +5679,191 @@ mod tests {
                 TransportErrorFacts::synthetic(true, false, TransportPhase::Request, None),
             ),
         )
+    }
+
+    #[derive(Default)]
+    struct RemoteCalls {
+        oauth: std::cell::Cell<u32>,
+        secondary: std::cell::Cell<u32>,
+        marker: std::cell::Cell<u32>,
+        agy: std::cell::Cell<u32>,
+    }
+
+    impl RemoteCalls {
+        fn counts(&self) -> (u32, u32, u32, u32) {
+            (self.oauth.get(), self.secondary.get(), self.marker.get(), self.agy.get())
+        }
+    }
+
+    /// `fetch_gated` (the function `fetch` wraps) with every outward step
+    /// counted: an OAuth primary that is forbidden, a secondary that finds no
+    /// login, a bound offer whose post-marker read decides (None: no
+    /// substitution), and agy answering. `off_in_primary` turns the switch
+    /// off while the primary step runs.
+    async fn gated_fetch(
+        calls: &RemoteCalls,
+        local: LocalAttempt,
+        in_use: bool,
+        off_in_primary: bool,
+    ) -> Result<Fetched, ProviderFetchFailure> {
+        let bound = BoundOAuth {
+            marker_pre: "m".to_string(),
+            fetched: orchestration_fetched("bound"),
+        };
+        fetch_gated(
+            || async { local },
+            || in_use,
+            || async {
+                calls.oauth.set(calls.oauth.get() + 1);
+                if off_in_primary {
+                    set_remote_fallback(Some(br#"{"allowed":false}"#)).unwrap();
+                }
+                PrimaryAttempt::Forbidden(())
+            },
+            |()| async {
+                calls.secondary.set(calls.secondary.get() + 1);
+                Err(ProviderFetchFailure::terminal(ANTIGRAVITY_UNCONFIGURED_ERROR))
+            },
+            Some(bound),
+            || {
+                calls.marker.set(calls.marker.get() + 1);
+                None
+            },
+            || async {
+                calls.agy.set(calls.agy.get() + 1);
+                Ok(orchestration_fetched("agy"))
+            },
+        )
+        .await
+    }
+
+    fn terminal_display(result: Result<Fetched, ProviderFetchFailure>) -> String {
+        match result {
+            Err(ProviderFetchFailure::Terminal { display }) => display,
+            other => panic!("expected a Terminal failure, got {other:?}"),
+        }
+    }
+
+    /// macOS #596: with the remote routes off, a local miss reaches no OAuth
+    /// route, no agy marker read and no agy run (the bound offer is ignored);
+    /// the card says to open Antigravity, or stays unconfigured when nothing on
+    /// this PC suggests it is used. With them on, today's routing runs every
+    /// leg; turned off mid-fetch, no later step starts.
+    // The std lock is held across awaits on purpose: it serialises the
+    // process-wide flag.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn remote_routes_off_stop_after_the_local_route() {
+        let _guard = REMOTE_FALLBACK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        set_remote_fallback(Some(br#"{"allowed":false}"#)).unwrap();
+
+        let calls = RemoteCalls::default();
+        let shown =
+            terminal_display(gated_fetch(&calls, LocalAttempt::RouteMiss, true, false).await);
+        assert_eq!(shown, ANTIGRAVITY_LOCAL_ONLY_ERROR);
+        let shown =
+            terminal_display(gated_fetch(&calls, LocalAttempt::RouteMiss, false, false).await);
+        assert_eq!(shown, ANTIGRAVITY_UNCONFIGURED_ERROR, "unconfigured stays unconfigured");
+        assert_eq!(
+            calls.counts(),
+            (0, 0, 0, 0),
+            "nothing after the local route may run while the remote routes are off"
+        );
+        let local = gated_fetch(
+            &calls,
+            LocalAttempt::Success(orchestration_fetched("cli")),
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(local.source, "cli", "the local route still answers");
+
+        // Control: on, every leg runs as before.
+        set_remote_fallback(Some(br#"{"allowed":true}"#)).unwrap();
+        let fetched = gated_fetch(&calls, LocalAttempt::RouteMiss, true, false)
+            .await
+            .unwrap();
+        assert_eq!(fetched.source, "agy");
+        assert_eq!(calls.counts(), (1, 1, 1, 1));
+
+        // Turned off while the primary runs: the step finishes, none starts.
+        set_remote_fallback(Some(br#"{"allowed":true}"#)).unwrap();
+        let calls = RemoteCalls::default();
+        let shown =
+            terminal_display(gated_fetch(&calls, LocalAttempt::RouteMiss, true, true).await);
+        assert_eq!(shown, ANTIGRAVITY_LOCAL_ONLY_ERROR);
+        assert_eq!(calls.counts(), (1, 0, 0, 0));
+        set_remote_fallback(None).unwrap();
+    }
+
+    /// The default is off, and every malformed input turns it off.
+    #[test]
+    fn remote_fallback_defaults_off_and_fails_closed() {
+        // A runtime check (not `const`), so flipping the default fails a test
+        // rather than the build.
+        assert!(
+            !std::hint::black_box(REMOTE_FALLBACK_DEFAULT),
+            "remote routes default to off"
+        );
+        let _guard = REMOTE_FALLBACK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for bad in [&b"{"[..], b"[]", br#"{"allowed":"yes"}"#, br#"{}"#, b"\xff"] {
+            set_remote_fallback(Some(br#"{"allowed":true}"#)).unwrap();
+            assert_eq!(
+                set_remote_fallback(Some(bad)).unwrap_err(),
+                REMOTE_FALLBACK_INVALID_JSON
+            );
+            assert!(!remote_fallback_allowed());
+        }
+        set_remote_fallback(None).unwrap();
+    }
+
+    /// The "in use" signals are existence checks on the three fixed places; a
+    /// bare profile has none.
+    #[test]
+    fn antigravity_in_use_reads_only_existence() {
+        let root = std::env::temp_dir().join(format!(
+            "tokenbar-antigravity-in-use-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let creds = root.join("gemini").join("oauth_creds.json");
+        let local_app_data = root.join("LocalAppData");
+        let program_files = root.join("ProgramFiles");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(creds.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let path_env = bin.clone().into_os_string();
+        let in_use = |creds: Option<&Path>, path: Option<&std::ffi::OsStr>| {
+            antigravity_in_use_with(
+                creds,
+                Some(local_app_data.as_os_str()),
+                Some(program_files.as_os_str()),
+                path,
+            )
+        };
+
+        assert!(!in_use(Some(&creds), Some(&path_env)), "a bare profile");
+        std::fs::write(&creds, b"").unwrap();
+        assert!(in_use(Some(&creds), Some(&path_env)), "the shared creds file");
+        assert!(!in_use(None, Some(&path_env)));
+
+        let ide = program_files
+            .join("Antigravity")
+            .join("resources/bin/language_server.exe");
+        std::fs::create_dir_all(ide.parent().unwrap()).unwrap();
+        std::fs::write(&ide, b"").unwrap();
+        assert!(in_use(None, None), "the IDE where the client scan looks");
+        std::fs::remove_file(&ide).unwrap();
+        assert!(!in_use(None, None));
+
+        std::fs::write(bin.join("agy.exe"), b"").unwrap();
+        assert!(in_use(None, Some(&path_env)), "agy.exe where the agy route looks");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[tokio::test]

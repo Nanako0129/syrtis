@@ -32,6 +32,13 @@ public sealed partial class SettingsWindow
         public TextBlock? Paused { get; set; }
         public bool SyncingToggle { get; set; }
         public bool Toggling { get; set; }
+
+        /// <summary>The remote-route switch (macOS #596).</summary>
+        public ToggleSwitch? Remote { get; set; }
+
+        /// <summary>Where the account rows start in <see cref="Body"/>: after
+        /// the remote-route switch and its caption.</summary>
+        public int RowsStart { get; set; }
     }
 
     /// <summary>One captured account's row, kept across redraws (MA-43).</summary>
@@ -113,10 +120,10 @@ public sealed partial class SettingsWindow
             row.Remove.IsEnabled = !busy;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
                 row.Remove, AntigravityAccountsCopy.RemoveNamed.Localized(account.Label));
-            if (body.Children.IndexOf(row.Grid) != i)
+            if (body.Children.IndexOf(row.Grid) != section.RowsStart + i)
             {
                 body.Children.Remove(row.Grid);
-                body.Children.Insert(i, row.Grid);
+                body.Children.Insert(section.RowsStart + i, row.Grid);
             }
         }
 
@@ -169,6 +176,9 @@ public sealed partial class SettingsWindow
     private void BuildAntigravityControls(SettingsStore store, AgySection section, AntigravityAutoCapture capture)
     {
         var body = section.Body;
+        BuildAntigravityRemoteSwitch(store, section);
+        section.RowsStart = body.Children.Count;
+
         section.Capture = new Button
         {
             FontSize = 12,
@@ -176,6 +186,7 @@ public sealed partial class SettingsWindow
         };
         section.Capture.Click += async (_, _) => await capture.ManualCapture();
         body.Children.Add(section.Capture);
+        body.Children.Add(Hint(AntigravityAccountsCopy.AddedAccountsRisk.Localized()));
 
         section.Error = WarningLine("");
         section.Error.Visibility = Visibility.Collapsed;
@@ -222,6 +233,63 @@ public sealed partial class SettingsWindow
         section.Paused = WarningLine(AntigravityAccountsCopy.Paused.Localized());
         section.Paused.Visibility = Visibility.Collapsed;
         body.Children.Add(section.Paused);
+    }
+
+    /// <summary>macOS #596: whether the primary card may use Google sign-in or
+    /// agy while Antigravity is closed. On asks first (the caption is the
+    /// question's body) and nothing is stored or pushed before the user
+    /// confirms; Cancel and light dismiss leave it off. Off needs no
+    /// question.</summary>
+    private void BuildAntigravityRemoteSwitch(SettingsStore store, AgySection section)
+    {
+        var remote = new ToggleSwitch
+        {
+            IsOn = AntigravityRemoteFallback.IsOn(store),
+            OnContent = null,
+            OffContent = null,
+        };
+        section.Remote = remote;
+        remote.Toggled += async (_, _) =>
+        {
+            if (section.SyncingToggle)
+            {
+                return;
+            }
+
+            if (!remote.IsOn)
+            {
+                AntigravityRemoteFallback.Set(store, false, TbCore.SetAntigravityRemoteFallback, DevLog.Write);
+            }
+            else if (await ConfirmFlyout(remote, AntigravityAccountsCopy.RemoteConfirmTitle,
+                         AntigravityAccountsCopy.RemoteCaption, AntigravityAccountsCopy.ConfirmOk,
+                         AntigravityAccountsCopy.ConfirmCancel))
+            {
+                AntigravityRemoteFallback.Set(store, true, TbCore.SetAntigravityRemoteFallback, DevLog.Write);
+            }
+
+            // From the store, on this build's switch (a Cancel reverts it) and
+            // on the current one: a page rebuilt while the question was open
+            // built its switch from the store as it was then.
+            SyncAntigravityRemote(store, section);
+            if (_agy is { } current && current != section)
+            {
+                SyncAntigravityRemote(store, current);
+            }
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remote, AntigravityAccountsCopy.RemoteToggle.Localized());
+        section.Body.Children.Add(ToggleRow(AntigravityAccountsCopy.RemoteToggle.Localized(), remote));
+        section.Body.Children.Add(Hint(AntigravityAccountsCopy.RemoteCaption.Localized()));
+    }
+
+    private static void SyncAntigravityRemote(SettingsStore store, AgySection section)
+    {
+        var on = AntigravityRemoteFallback.IsOn(store);
+        if (section.Remote is { } remote && remote.IsOn != on)
+        {
+            section.SyncingToggle = true;
+            remote.IsOn = on;
+            section.SyncingToggle = false;
+        }
     }
 
     private static TextBlock WarningLine(string text)

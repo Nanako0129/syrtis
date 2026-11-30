@@ -125,6 +125,11 @@ public class AccountsPageCopyTests
         Assert.Subset(
             AntigravityAccountsCopy.All().ToHashSet(),
             AgyRows(false).Select(r => r.Text).Append(AntigravityAccountsCopy.Summary).ToHashSet());
+        // macOS #596: the switch, its caption (also the question's body), the
+        // question and the added-accounts sentence.
+        Assert.Equal(4, AntigravityAccountsCopy.Remote.Distinct().Count());
+        Assert.Subset(AntigravityAccountsCopy.All().ToHashSet(), AntigravityAccountsCopy.Remote.ToHashSet());
+        Assert.Contains("this PC", AntigravityAccountsCopy.RemoteCaption);
         Assert.Contains(SettingsCopy.AccountsPage, SettingsCopy.All);
         Assert.Contains(SettingsCopy.MoreInfo, SettingsCopy.All);
     }
