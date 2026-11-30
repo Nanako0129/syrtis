@@ -1451,6 +1451,92 @@ public class AntigravityAccountsTests
         }
     }
 
+    // ---- remote-route switch (macOS #596) -------------------------------------
+
+    /// <summary>The automatic-capture sentence names the remote-route switch,
+    /// so each translation must quote that switch's own translation.</summary>
+    [Theory]
+    [InlineData("strings-zh-Hant.json")]
+    [InlineData("strings-zh-Hans.json")]
+    public void TheAutoOffSentenceQuotesTheTranslatedRemoteSwitch(string table)
+    {
+        var entries = JsonSerializer.Deserialize<Dictionary<string, string>>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, table)))!;
+
+        Assert.Contains($"“{AntigravityAccountsCopy.RemoteToggle}”", AntigravityAccountsCopy.MergeOnlyUntilRefresh);
+        Assert.Contains($"「{entries[AntigravityAccountsCopy.RemoteToggle]}」",
+            entries[AntigravityAccountsCopy.MergeOnlyUntilRefresh]);
+    }
+
+    /// <summary>Off when nothing (or no bool) was stored, and the launch push
+    /// sends exactly what the getter reads.</summary>
+    [Fact]
+    public void TheRemoteSwitchDefaultsOffAndTheLaunchPushSendsTheStoredChoice()
+    {
+        var store = TempStore();
+        var pushed = new List<bool>();
+        Assert.False(AntigravityRemoteFallback.IsOn(store));
+        AntigravityRemoteFallback.Apply(store, pushed.Add, _ => { });
+
+        store.SetString(AntigravityRemoteFallback.Key, "true");
+        Assert.False(AntigravityRemoteFallback.IsOn(store), "only a JSON bool turns it on");
+        AntigravityRemoteFallback.Apply(store, pushed.Add, _ => { });
+
+        store.SetBool(AntigravityRemoteFallback.Key, true);
+        AntigravityRemoteFallback.Apply(store, pushed.Add, _ => { });
+        Assert.Equal(new[] { false, false, true }, pushed);
+    }
+
+    /// <summary>Off reaches the core before the store, on after it, each change
+    /// is saved, and each refreshes the cards as an account change does.</summary>
+    [Fact]
+    public void TurningTheRemoteSwitchOffPushesFirstAndOnStoresFirst()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "tokenbar-tests", Guid.NewGuid().ToString("N"), "settings.json");
+        var store = new SettingsStore(path);
+        var seen = new List<(bool, bool)>(); // (pushed, stored at that moment)
+        void Push(bool on) => seen.Add((on, AntigravityRemoteFallback.IsOn(store)));
+        var changed = 0;
+        void OnChanged() => Interlocked.Increment(ref changed);
+        AntigravityAccounts.Changed += OnChanged;
+        try
+        {
+            AntigravityRemoteFallback.Set(store, true, Push, _ => { });
+            Assert.True(new SettingsStore(path).GetBool(AntigravityRemoteFallback.Key, false));
+            AntigravityRemoteFallback.Set(store, false, Push, _ => { });
+            Assert.False(new SettingsStore(path).GetBool(AntigravityRemoteFallback.Key, true));
+        }
+        finally
+        {
+            AntigravityAccounts.Changed -= OnChanged;
+        }
+
+        Assert.Equal(new[] { (true, true), (false, true) }, seen);
+        // At least: Changed is static, and another class may raise it meanwhile.
+        Assert.True(Volatile.Read(ref changed) >= 2);
+    }
+
+    /// <summary>A push that throws is logged by exception type only; the
+    /// choice is still stored.</summary>
+    [Fact]
+    public void AThrowingRemoteSwitchPushIsLoggedByTypeOnly()
+    {
+        var store = TempStore();
+        var log = new List<string>();
+        void Throw(bool _) => throw new InvalidOperationException("SENTINEL-596");
+
+        AntigravityRemoteFallback.Apply(store, Throw, log.Add);
+        AntigravityRemoteFallback.Set(store, true, Throw, log.Add);
+
+        Assert.Equal(2, log.Count);
+        Assert.All(log, line =>
+        {
+            Assert.Contains(nameof(InvalidOperationException), line);
+            Assert.DoesNotContain("SENTINEL", line);
+        });
+        Assert.True(AntigravityRemoteFallback.IsOn(store));
+    }
+
     // ---- DTO -------------------------------------------------------------------
 
     [Fact]
