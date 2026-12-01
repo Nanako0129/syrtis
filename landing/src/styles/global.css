@@ -234,6 +234,7 @@ footer {
   font-size: 0.84rem;
   font-weight: 600;
   letter-spacing: 0.02em;
+  text-transform: none;
 }
 .footer-col ul {
   list-style: none;

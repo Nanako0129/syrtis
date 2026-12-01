@@ -4,11 +4,12 @@
 // post-v2.0 signing PR; the footer's "Source (macOS)" link points at the
 // repo itself, never `${repo}/releases`.
 import { t, type Locale } from '../i18n/copy'
-const { locale = 'en' } = Astro.props as { locale?: Locale }
+const { locale = 'en', essay = false } = Astro.props as { locale?: Locale; essay?: boolean }
 const c = t(locale)
 const base = import.meta.env.BASE_URL
 const homeHref = locale === 'en' ? base : `${base}zh-tw/`
-const otherLocaleHref = locale === 'en' ? `${base}zh-tw/` : base
+const tail = essay ? 'why-syrtis/' : ''
+const otherLocaleHref = locale === 'en' ? `${base}zh-tw/${tail}` : `${base}${tail}`
 const essayHref = `${homeHref}why-syrtis/`
 const nyanakoHref = locale === 'en' ? 'https://nyanako.com/en/' : 'https://nyanako.com/'
 ---
