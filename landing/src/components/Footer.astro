@@ -6,14 +6,46 @@
 import { t, type Locale } from '../i18n/copy'
 const { locale = 'en' } = Astro.props as { locale?: Locale }
 const c = t(locale)
-const essayHref = `${import.meta.env.BASE_URL}${locale === 'en' ? '' : 'zh-tw/'}why-syrtis/`
+const base = import.meta.env.BASE_URL
+const homeHref = locale === 'en' ? base : `${base}zh-tw/`
+const otherLocaleHref = locale === 'en' ? `${base}zh-tw/` : base
+const essayHref = `${homeHref}why-syrtis/`
+const nyanakoHref = locale === 'en' ? 'https://nyanako.com/en/' : 'https://nyanako.com/'
 ---
 
-<footer>
-  <span><span>{c.footer.text}</span><br /><span>{c.footer.platforms}</span></span>
-  <nav aria-label={c.footer.linksLabel}>
-    <a href="https://github.com/Nanako0129/syrtis">{c.footer.mac}</a>
-    <a href="https://github.com/Nanako0129/Syrtis-Windows">{c.footer.win}</a>
-    <a href={essayHref}>{c.footer.essay}</a>
+<footer class="site-footer">
+  <nav class="footer-grid" aria-label={c.footer.linksLabel}>
+    <div class="footer-col">
+      <h2>{c.footer.worksHeading}</h2>
+      <ul>
+        <li><a href="https://bopomola.nyanako.com/">{c.footer.works.bopomola}</a></li>
+        <li><a href={homeHref}>{c.footer.works.syrtis}</a></li>
+        <li><a href="https://photophore.nyanako.com/">{c.footer.works.photophore}</a></li>
+        <li><a href="https://brew.nyanako.com/">{c.footer.works.brew}</a></li>
+      </ul>
+    </div>
+    <div class="footer-col">
+      <h2>{c.footer.siteHeading}</h2>
+      <ul>
+        <li><a href={homeHref}>{c.footer.home}</a></li>
+        <li><a href={`${homeHref}#install`}>{c.footer.install}</a></li>
+        <li><a href={essayHref}>{c.footer.essay}</a></li>
+        <li><a href="https://github.com/Nanako0129/syrtis">{c.footer.mac}</a></li>
+        <li><a href="https://github.com/Nanako0129/Syrtis-Windows">{c.footer.win}</a></li>
+        <li><a href={otherLocaleHref} lang={locale === 'en' ? 'zh-Hant-TW' : 'en'} hreflang={locale === 'en' ? 'zh-Hant-TW' : 'en'}>{c.footer.langSwitch}</a></li>
+      </ul>
+    </div>
+    <div class="footer-col">
+      <h2>{c.footer.aboutHeading}</h2>
+      <ul>
+        <li><a href={nyanakoHref}>{c.footer.nyanako}</a></li>
+        <li><a href="https://nyanako.com/brand/">{c.footer.brand}</a></li>
+        <li><a href="https://github.com/Nanako0129">{c.footer.github}</a></li>
+      </ul>
+    </div>
   </nav>
+  <div class="footer-colophon">
+    <span>{c.footer.text}</span>
+    <span>{c.footer.platforms}</span>
+  </div>
 </footer>
