@@ -9,7 +9,10 @@ const c = t(locale)
   <div>
     <div class="greek" lang="grc">Σύρτις</div>
     <div class="gloss">{c.hero.gloss}</div>
-    <h1>{c.hero.h1}</h1>
+    <h1>
+      <span class="hero-brand">{c.hero.brand}</span>{' '}
+      <span class="hero-headline">{c.hero.h1}</span>
+    </h1>
     <p class="lede">{c.hero.lede}</p>
     <Install locale={locale} />
     <p class="works">{c.hero.works}</p>
