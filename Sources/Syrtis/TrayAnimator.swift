@@ -654,7 +654,9 @@ final class TrayAnimator {
         defaults: UserDefaults = .standard,
         autoCapture: AntigravityAutoCapture? = nil
     ) -> Task<Void, Never>? {
-        guard defaults.bool(forKey: AntigravityAutoCapture.enabledKey) else { return nil }
+        guard AntigravityCapturedAccountsGate.isOn(defaults: defaults),
+              defaults.bool(forKey: AntigravityAutoCapture.enabledKey)
+        else { return nil }
         return Task {
             await prepareAntigravityAutoCapture(defaults: defaults, autoCapture: autoCapture)?.value
         }
@@ -663,17 +665,18 @@ final class TrayAnimator {
     /// What both poll loops await before a quota fetch. Off: the capture
     /// machinery does not run (no marker query); only the stored binding is
     /// handed to the core, whose live marker check decides whether it is used.
-    /// On: the marker is read and a changed login forgets the current account
-    /// first, THEN the binding is handed over, so a cleared binding reaches
-    /// the core before the fetch; the returned capture attempt runs on its own.
-    /// `setBinding` is the test seam (default: the real core call; it holds no
-    /// secret and an invalid binding is cleared by the core).
+    /// When the multi-account gate itself is off, clears the binding and skips
+    /// all marker queries.
     @discardableResult
     static func prepareAntigravityAutoCapture(
         defaults: UserDefaults = .standard,
         autoCapture: AntigravityAutoCapture? = nil,
         setBinding: (String?, String?) -> Void = { _ = try? TBCore.setAntigravityBinding(key: $0, marker: $1) }
     ) async -> Task<Void, Never>? {
+        guard AntigravityCapturedAccountsGate.isOn(defaults: defaults) else {
+            setBinding(nil, nil)
+            return nil
+        }
         let capture = autoCapture ?? .shared
         guard defaults.bool(forKey: AntigravityAutoCapture.enabledKey) else {
             setBinding(capture.currentAgyKey, capture.currentAgyMarker)

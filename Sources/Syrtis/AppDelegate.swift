@@ -157,7 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AntigravityAccounts.installLabelResolver()
         AntigravityAccounts.apply()
         // Synchronous, before `animator.start()` below runs the first poll.
+        AntigravityLocalIdeRpc.apply(wake: false)
         AntigravityRemoteFallback.apply(wake: false)
+        AntigravityCapturedAccountsGate.apply(wake: false)
 
         // After the Syrtis rename, repoint a Dock tile still pinned to the
         // old bundle file name. Background queue; a no-op unless it matches.

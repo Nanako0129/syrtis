@@ -18202,9 +18202,11 @@ enum SelfTest {
             defer { defaults.removePersistentDomain(forName: remoteSuite) }
             expect(
                 AccountsCopy.antigravityRemote.allSatisfy(AccountsCopy.translated.contains)
-                    && AccountsCopy.antigravityRemote.count == 4
-                    && !AntigravityRemoteFallback.isOn(defaults: defaults),
-                "AGY-REMOTE the switch copy is translated and the switch defaults to off")
+                    && AccountsCopy.antigravityRemote.count == 11
+                    && !AntigravityLocalIdeRpc.isOn(defaults: defaults)
+                    && !AntigravityRemoteFallback.isOn(defaults: defaults)
+                    && !AntigravityCapturedAccountsGate.isOn(defaults: defaults),
+                "AGY-REMOTE every tier gate copy is translated and all three switches default to off")
         } else {
             expect(false, "AGY-REMOTE could not open its UserDefaults suite")
         }
@@ -20979,6 +20981,7 @@ enum SelfTest {
                 let name = "Syrtis.SelfTest.AG5.\(UUID().uuidString)"
                 suites.append(name)
                 let defaults = UserDefaults(suiteName: name)!
+                defaults.set(true, forKey: AntigravityCapturedAccountsGate.storageKey)
                 return (AntigravityAutoCapture(io: fake.io(), defaults: defaults), defaults)
             }
             @MainActor func until(_ condition: () -> Bool) async {
@@ -20989,6 +20992,30 @@ enum SelfTest {
                 }
             }
             let otherKey = String(repeating: "ef", count: 32)
+
+            // Multi-account master gate off: auto-capture, prepareForFetch, and
+            // manualCapture stay inert and clear any core binding.
+            do {
+                let fake = AGAutoFake(key: agKey, label: agEmail)
+                let gatedSuite = "Syrtis.SelfTest.AG5.GateOff.\(UUID().uuidString)"
+                suites.append(gatedSuite)
+                let gatedDefaults = UserDefaults(suiteName: gatedSuite)!
+                gatedDefaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
+                let gatedAc = AntigravityAutoCapture(io: fake.io(), defaults: gatedDefaults)
+                var bindings: [(String?, String?)] = []
+                let task = await TrayAnimator.prepareAntigravityAutoCapture(
+                    defaults: gatedDefaults,
+                    autoCapture: gatedAc,
+                    setBinding: { bindings.append(($0, $1)) })
+                await gatedAc.manualCapture()
+                check("AG-5 captured-accounts gate off: inert poll, cleared binding, manualCapture blocked",
+                      task == nil
+                          && TrayAnimator.pollAntigravityAutoCapture(defaults: gatedDefaults, autoCapture: gatedAc) == nil
+                          && !gatedAc.isEnabled
+                          && fake.read { $0.markerCalls == 0 && $0.attempts == 0 }
+                          && bindings.count == 1 && bindings[0].0 == nil && bindings[0].1 == nil
+                          && gatedAc.message == AccountsCopy.agyCapturedDisabled)
+            }
 
             // Toggle gate at the call site: off, the hook starts nothing and
             // the core sees no marker query at all.

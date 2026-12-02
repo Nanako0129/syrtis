@@ -2067,13 +2067,15 @@ fn primary_antigravity_outcome(
 /// (conditions 1-3; the marker is read only then), that account is fetched
 /// first and its raw result is offered to the primary's agy leg.
 async fn fetch_antigravity_accounts(id: ProviderId) -> Vec<AgentUsageSnapshot> {
+    if !agent_antigravity::captured_accounts_allowed() {
+        return vec![fetch_antigravity(id, None).await];
+    }
     let accounts = agent_antigravity::captured_accounts();
     if accounts.is_empty() {
         return vec![fetch_antigravity(id, None).await];
     }
-    // With the remote routes off (#596) the primary never takes a bound
-    // result, so agy's login marker is not read for it either. The captured
-    // accounts below are fetched as before.
+    // With OAuth remote routes off, the primary never takes a bound result,
+    // so agy's login marker is not read for it either.
     let binding = agent_antigravity::remote_fallback_allowed()
         .then(agent_antigravity::antigravity_binding)
         .flatten();
