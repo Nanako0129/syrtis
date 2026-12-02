@@ -1033,6 +1033,20 @@ async fn resolve_agy_tier_acp(
 }
 
 #[cfg(target_os = "macos")]
+const ACP_PROTOCOL_VERSION: i64 = 1;
+#[cfg(target_os = "macos")]
+const ACP_CLEANUP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn valid_acp_initialize_response(msg: &Value) -> bool {
+    if msg.get("error").is_some_and(|error| !error.is_null()) {
+        return false;
+    }
+    msg.pointer("/result/protocolVersion")
+        .and_then(Value::as_i64)
+        == Some(1)
+}
+
+#[cfg(target_os = "macos")]
 async fn fetch_agy_tier_acp_from(executable: &Path) -> Option<String> {
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
@@ -1053,12 +1067,31 @@ async fn fetch_agy_tier_acp_from(executable: &Path) -> Option<String> {
             "id": 1,
             "method": "initialize",
             "params": {
-                "protocolVersion": 1,
+                "protocolVersion": ACP_PROTOCOL_VERSION,
                 "clientCapabilities": {},
                 "clientInfo": { "name": "syrtis", "version": "1.0" }
             }
         }))
         .ok()?;
+        stdin.write_all(init_req.as_bytes()).await.ok()?;
+        stdin.write_all(b"\n").await.ok()?;
+        stdin.flush().await.ok()?;
+
+        let mut lines = BufReader::new(stdout).lines();
+        let mut initialized = false;
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if msg.get("id").and_then(Value::as_i64) == Some(1) {
+                initialized = valid_acp_initialize_response(&msg);
+                break;
+            }
+        }
+        if !initialized {
+            return None;
+        }
+
         let new_req = serde_json::to_string(&json!({
             "jsonrpc": "2.0",
             "id": 2,
@@ -1066,13 +1099,10 @@ async fn fetch_agy_tier_acp_from(executable: &Path) -> Option<String> {
             "params": { "cwd": "/tmp", "mcpServers": [] }
         }))
         .ok()?;
-        stdin.write_all(init_req.as_bytes()).await.ok()?;
-        stdin.write_all(b"\n").await.ok()?;
         stdin.write_all(new_req.as_bytes()).await.ok()?;
         stdin.write_all(b"\n").await.ok()?;
         stdin.flush().await.ok()?;
 
-        let mut lines = BufReader::new(stdout).lines();
         let mut tier = None;
         let mut session_id = None;
         while let Ok(Some(line)) = lines.next_line().await {
@@ -1080,6 +1110,9 @@ async fn fetch_agy_tier_acp_from(executable: &Path) -> Option<String> {
                 continue;
             };
             if msg.get("id").and_then(Value::as_i64) == Some(2) {
+                if msg.get("error").is_some_and(|error| !error.is_null()) {
+                    break;
+                }
                 let result = msg.get("result");
                 tier = result.and_then(parse_acp_tier_from_session_new);
                 session_id = result
@@ -1102,14 +1135,20 @@ async fn fetch_agy_tier_acp_from(executable: &Path) -> Option<String> {
             }
         }
         drop(stdin);
-        let _ = child.wait().await;
         tier
     };
 
-    tokio::time::timeout(ACP_TIER_TIMEOUT, io_future)
+    let tier = tokio::time::timeout(ACP_TIER_TIMEOUT, io_future)
         .await
         .ok()
-        .flatten()
+        .flatten();
+    if tokio::time::timeout(ACP_CLEANUP_TIMEOUT, child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.start_kill();
+    }
+    tier
 }
 
 fn parse_acp_tier_from_session_new(result: &Value) -> Option<String> {
@@ -6158,6 +6197,19 @@ mod tests {
             Some("G1 Pro Tier")
         );
         assert_eq!(parse_acp_tier_from_session_new(&json!({})), None);
+        assert!(valid_acp_initialize_response(&json!({
+            "id": 1,
+            "result": { "protocolVersion": 1 }
+        })));
+        assert!(!valid_acp_initialize_response(&json!({
+            "id": 1,
+            "error": { "code": -32600, "message": "failed" }
+        })));
+        assert!(!valid_acp_initialize_response(&json!({
+            "id": 1,
+            "result": { "protocolVersion": 2 }
+        })));
+        assert!(!valid_acp_initialize_response(&json!({ "id": 1 })));
     }
 
     #[allow(clippy::await_holding_lock)]
@@ -8950,6 +9002,20 @@ mod captured_account_tests {
     #[tokio::test]
     #[ignore = "reads agy's login and writes the login keychain; run by the maintainer"]
     async fn real_capture_fetch_remove_round_trip() {
+        struct GateRestore(bool);
+        impl Drop for GateRestore {
+            fn drop(&mut self) {
+                let payload = if self.0 {
+                    br#"{"allowed":true}"#.as_slice()
+                } else {
+                    br#"{"allowed":false}"#.as_slice()
+                };
+                let _ = set_captured_accounts_enabled(Some(payload));
+            }
+        }
+        let _restore = GateRestore(captured_accounts_allowed());
+        set_captured_accounts_enabled(Some(br#"{"allowed":true}"#)).unwrap();
+
         let account = match capture().await {
             Ok(account) => {
                 println!("capture: pass (key {})", &account.key[..8]);

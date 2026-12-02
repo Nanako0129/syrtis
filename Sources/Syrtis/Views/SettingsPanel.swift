@@ -2249,7 +2249,7 @@ enum AccountsCopy {
     static let confirmBody = "Syrtis reads agy's current sign-in now and again each time agy rewrites its saved sign-in, and keeps a copy of each account in this Mac's login keychain without asking again. To check a new sign-in, Syrtis sends agy's refresh token to Google's token service. macOS may ask you to allow access to agy's keychain item. Accounts you remove while this is on stay removed until you sign agy in to them and press Capture. Using internal APIs and multi-account pooling violates Antigravity TOS and risks account suspension."
     static let confirmOk = "Turn On"
     static let confirmCancel = "Cancel"
-    static let autoOff = "Turn this on to keep reading agy's current account through its captured sign-in. While “Use OAuth direct internal API (Cloud Code)” is on, that account and the main card are shown as one OAUTH card. With this off, a Capture lasts only until agy next refreshes its sign-in (usually within an hour)."
+    static let autoOff = "Turn this on to keep reading agy's current account through its captured sign-in. While “Use OAuth direct internal API (Cloud Code)” is on, that account appears in place of the main card as an OAUTH card only when agy cannot answer; otherwise the main card shows agy's result. With this off, a Capture lasts only until agy next refreshes its sign-in (usually within an hour)."
     static let remove = "Remove deletes only the copy on this Mac. Google still accepts it until you revoke access in Google Account → third-party access, which also signs Antigravity out of that account."
 
     static let localIdeToggle = "Read from running Antigravity IDE (internal local RPC)"
