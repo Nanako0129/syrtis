@@ -161,6 +161,10 @@ const BACKGROUND_BUDGET_CAP: Duration = Duration::from_secs(20 * 60);
 /// Quick Sync's window: the old API reads `[now − this, now]`; Billing V2
 /// reads from `max(cutover, now − this)`.
 const QUICK_LOOKBACK_MS: i64 = 3 * 24 * 60 * 60 * 1000;
+/// Quick Sync asks both endpoints from one second before its `since`, so a
+/// row stamped exactly at `since` is answered even if Cursor reads the lower
+/// bound as exclusive. The merge rules keep using `since` itself.
+pub(crate) const INCLUSIVE_SLACK_MS: i64 = 1000;
 
 /// `tb_cursor_sync` mode: `0` background (the 30-minute timer; plans and
 /// commits as main's `user_initiated == 0`: old API from `startDate "0"`,
@@ -1018,8 +1022,11 @@ fn refresh_if_same(path: &Path, bytes: &[u8]) -> bool {
 /// the lock, which is what guarantees that no usage file is written after a
 /// concurrent disable or removal, because those delete under the same lock.
 ///
-/// `since`: a Quick round's old-API delta (S3), the same instant its
-/// request started from. The live file, read under the lock, keeps its rows
+/// `since`: a Quick round's old-API delta (S3); its request asked from one
+/// second earlier (`walk`), so a row stamped exactly at `since` comes back
+/// even from a server that reads `startDate` as exclusive. With no live file
+/// under the lock nothing is written (see the guard below). The live file,
+/// read under the lock, keeps its rows
 /// before `since` and its rows with no readable time; `events` adds only its
 /// rows at or after `since` (a delta row with no readable time is dropped:
 /// the stored file owns those, and a Full or Background round refreshes
@@ -1044,6 +1051,14 @@ fn commit_file(
         None => events,
         Some(since) => {
             let live = read_live(dir, stem).map_err(|_| failed())?;
+            // The live file `run` chose Quick for is gone (or no longer a
+            // regular file): the delta alone is three days of history, so
+            // write nothing and report the round as an incomplete walk does
+            // (Partial, `too_many_pages`: the history read is not whole). The
+            // next round finds no live file and runs Full.
+            if live.sha256.is_none() {
+                return Err(Stop::new(State::Partial, Some("too_many_pages")));
+            }
             merged = live
                 .rows
                 .into_iter()
@@ -2356,8 +2371,11 @@ async fn walk(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
+    // Asked from one second before `start_ms` in case Cursor reads
+    // `startDate` as exclusive; `commit_file` still merges at `start_ms`, so
+    // the extra second's rows are dropped there.
     let start_date = start_ms
-        .map(|ms| ms.to_string())
+        .map(|ms| ms.saturating_sub(INCLUSIVE_SLACK_MS).to_string())
         .unwrap_or_else(|| "0".to_string());
     let deadline = Instant::now() + limits.budget;
     let mut events: Vec<Event> = Vec::new();

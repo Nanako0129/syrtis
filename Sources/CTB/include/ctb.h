@@ -345,15 +345,18 @@ char *tb_set_cursor_quota(const char *json);
 // configured profile in turn within one time budget. Blocking (SQLite reads +
 // network, up to the round cap): never call on the main thread.
 // `user_initiated` is a mode (signature unchanged; before Quick Sync any
-// non-zero meant the user's "Sync now"):
-//   0 = background (30-minute timer), unchanged: full old-API history,
-//       Billing V2's last three months plus never-read ones;
+// non-zero meant the user's "Sync now", that is Full):
+//   0 = background (30-minute timer): full old-API history, Billing V2's
+//       last three months plus never-read ones;
 //       3 min x profiles capped at 20 min
-//   1 = Full Sync, unchanged: every month in range;
-//       15 min x profiles capped at 45 min
-//   2 = Quick Sync (new): per-account delta of the last 3 days, with the
-//       budget and Keychain rule of 1
+//   1 = Full Sync: every month in range; 15 min x profiles capped at 45 min
+//   2 = Quick Sync: per-account delta of the last 3 days, with the budget
+//       and Keychain rule of 1. Changed meaning: `2` used to be Full (any
+//       non-zero was); a caller passing 2 for Full now gets Quick.
 //   any other value = Full, as before
+// Every mode, 0 and 1 included: the old endpoint's page 1 now also counts
+// as Billing V2 when it lists rows and every row lacks token meters (stubs),
+// not only when `usageEventsDisplay` is missing.
 // A background round still gets the Full budget while some profile has no
 // complete file. Single-flight: a call made while one runs waits for it and
 // returns its status. Success data is

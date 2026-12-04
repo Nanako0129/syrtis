@@ -2048,16 +2048,23 @@ pub unsafe extern "C" fn tb_set_cursor_quota(json: *const c_char) -> *mut c_char
 /// the round budget): never call on the main thread.
 ///
 /// `user_initiated` is a mode (signature unchanged from main, where any
-/// non-zero meant the user's "Sync now"):
-/// - `0` — background (the 30-minute timer), exactly as main's zero: full
+/// non-zero meant the user's "Sync now", that is Full):
+/// - `0` — background (the 30-minute timer), planned as main's zero: full
 ///   old-API history, Billing V2's last three months plus never-read ones;
 ///   3 min × profiles capped at 20 min.
-/// - `1` — Full Sync, exactly as main's non-zero: every month in range;
+/// - `1` — Full Sync, planned as main's non-zero: every month in range;
 ///   15 min × profiles capped at 45 min.
-/// - `2` — Quick Sync (new): a per-account delta of the last 3 days
+/// - `2` — Quick Sync: a per-account delta of the last 3 days
 ///   (`cursor_sync` module doc, Rounds); the user-started budget and
-///   Keychain rule of `1`.
+///   Keychain rule of `1`. This is a change of meaning: on main `2` was
+///   Full, like any non-zero value; a caller that passed `2` for Full now
+///   gets Quick.
 /// - any other value — Full, as on main.
+///
+/// Every mode, `0` and `1` included, changed in one way: the old endpoint's
+/// page 1 now also counts as Billing V2 when it lists rows and every row
+/// lacks token meters (stubs), not only when `usageEventsDisplay` is
+/// missing, so such an account switches to Billing V2 in any mode.
 ///
 /// A background round still gets the user-started budget while some profile
 /// has no complete file, unless that profile's last round could write no

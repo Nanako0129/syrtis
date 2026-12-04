@@ -4464,7 +4464,7 @@ fn quick_v2_keeps_the_rows_before_its_window() {
     assert_eq!(outcome.events, 4);
     let v2 = v2_requests(&seen);
     assert_eq!(v2.len(), 1, "every month was read whole already");
-    assert_eq!(query(&v2[0])["startTime"], "2026-03-22T12:00:00Z");
+    assert_eq!(query(&v2[0])["startTime"], "2026-03-22T11:59:59Z");
     assert_eq!(query(&v2[0])["endTime"], "2026-03-25T12:00:00Z");
     assert_eq!(live_times(&f.dir), [d1, d10, d20, d24]);
 
@@ -4523,7 +4523,7 @@ fn quick_v2_on_the_second_keeps_the_previous_month() {
     let v2 = v2_requests(&seen);
     assert_eq!(v2.len(), 2);
     assert_eq!(query(&v2[0])["startTime"], "2026-04-01T00:00:00Z");
-    assert_eq!(query(&v2[1])["startTime"], "2026-03-30T12:00:00Z");
+    assert_eq!(query(&v2[1])["startTime"], "2026-03-30T11:59:59Z");
     assert_eq!(query(&v2[1])["endTime"], "2026-03-31T23:59:59Z");
     assert_eq!(live_times(&f.dir), [mar5, mar20, mar31, apr1]);
 }
@@ -4561,7 +4561,7 @@ fn quick_v2_reads_a_never_read_month_whole() {
     assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
     let v2 = v2_requests(&seen);
     assert_eq!(v2.len(), 2, "March and the never-read December");
-    assert_eq!(query(&v2[0])["startTime"], "2026-03-22T12:00:00Z");
+    assert_eq!(query(&v2[0])["startTime"], "2026-03-22T11:59:59Z");
     assert_eq!(query(&v2[1])["startTime"], "2025-12-01T00:00:00Z");
     assert_eq!(query(&v2[1])["endTime"], "2025-12-31T23:59:59Z");
     assert_eq!(live_times(&f.dir), [dec10, mar20, mar24]);
@@ -4600,7 +4600,7 @@ fn quick_v2_clamps_start_time_to_since() {
     assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
     let v2 = v2_requests(&seen);
     assert_eq!(v2.len(), 1);
-    assert_eq!(query(&v2[0])["startTime"], "2026-03-24T06:00:00Z");
+    assert_eq!(query(&v2[0])["startTime"], "2026-03-24T05:59:59Z");
     assert_eq!(query(&v2[0])["endTime"], "2026-03-25T12:00:00Z");
     assert_eq!(live_times(&f.dir), [cutover, cutover + HOUR]);
 }
@@ -4642,7 +4642,8 @@ fn old_requests(seen: &[Seen]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The pinned now of the old-API Quick tests and its 3-day `startDate`.
+/// The pinned now of the old-API Quick tests and its `startDate`: 3 days
+/// back, less the one-second slack (`INCLUSIVE_SLACK_MS`).
 const QUICK_NOW: (i32, u32, u32, u32) = (2026, 3, 25, 12);
 
 fn quick_now() -> i64 {
@@ -4651,7 +4652,7 @@ fn quick_now() -> i64 {
 }
 
 fn quick_start_date() -> String {
-    (quick_now() - QUICK_LOOKBACK_MS).to_string()
+    (quick_now() - QUICK_LOOKBACK_MS - INCLUSIVE_SLACK_MS).to_string()
 }
 
 /// Pins now and writes `rows` as a Full Sync's old walk would.
@@ -4839,6 +4840,96 @@ fn quick_with_a_trusted_sidecar_skips_the_old_endpoint() {
     assert_eq!(v2_requests(&seen).len(), 1);
     let live = std::fs::read(expected_file(&f.dir)).unwrap();
     assert_eq!(sidecar_json(&f.dir)["liveSha256"], sha256_hex(&live));
+}
+
+/// A Quick commit whose live file vanished after `run` chose Quick writes
+/// nothing: the delta alone is three days of history. It stops Partial with
+/// `too_many_pages`, as an incomplete walk does; the next round finds no live
+/// file and runs Full. Control: with the live file there, the same commit
+/// writes. Mutation: delete the `live.sha256.is_none()` guard in
+/// `commit_file`: a three-day file is written.
+#[test]
+fn a_quick_commit_whose_live_file_vanished_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("cursor");
+    let user_stem = stem(USER).unwrap();
+    let since = utc(2026, 3, 22, 12);
+    let delta: Vec<Event> =
+        serde_json::from_value(serde_json::json!([old_row("r", since + HOUR)])).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(expected_file(&dir), page(1, &["old"])).unwrap();
+    assert!(commit_file(&dir, &user_stem, &delta, &|| true, Some(since)).is_ok());
+    // The round decided Quick; the live file goes before the commit.
+    std::fs::remove_file(expected_file(&dir)).unwrap();
+    let stop = commit_file(&dir, &user_stem, &delta, &|| true, Some(since)).unwrap_err();
+    assert_eq!(stop, Stop::new(State::Partial, Some("too_many_pages")));
+    assert!(!expected_file(&dir).exists(), "a three-day file was written");
+}
+
+/// A server that reads both lower bounds as exclusive: it answers only the
+/// rows strictly after the old endpoint's `startDate` or Billing V2's
+/// `startTime` the request carried.
+fn serve_after_bound(old: Vec<serde_json::Value>, v2: Vec<serde_json::Value>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api/usage", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let request = read_request(&mut stream);
+            let reply = if request.head.contains("query-billing-items") {
+                let bound = timestamp_ms(&query(&request)["startTime"]).unwrap();
+                let rows: Vec<_> = v2
+                    .iter()
+                    .filter(|i| timestamp_ms(i["eventTime"].as_str().unwrap()).unwrap() > bound)
+                    .cloned()
+                    .collect();
+                v2_page(&rows, None)
+            } else {
+                let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+                let bound: i64 = body["startDate"].as_str().unwrap().parse().unwrap();
+                let rows: Vec<_> = old.iter().filter(|r| row_ms(r) > bound).cloned().collect();
+                old_page(&rows)
+            };
+            let Reply::Raw(bytes) = reply else { unreachable!() };
+            let _ = stream.write_all(&bytes);
+        }
+    });
+    url
+}
+
+/// Quick old API against an exclusive `startDate`: a stored row stamped
+/// exactly at `since` is asked for again (the request starts one second
+/// earlier) and is written exactly once. Mutation: in `walk`, drop the
+/// `saturating_sub(INCLUSIVE_SLACK_MS)`: the server leaves the row out and
+/// the merge, which replaces rows at or after `since`, loses it.
+#[test]
+fn quick_old_api_keeps_a_row_exactly_at_since_with_an_exclusive_bound() {
+    let (old, since) = (utc(2026, 3, 10, 9), quick_now() - QUICK_LOOKBACK_MS);
+    let rows = vec![old_row("old", old), old_row("s", since)];
+    let f = quick_old_fixture(&rows);
+    let url = serve_after_bound(rows, Vec::new());
+    let outcome = run_with(&f.db, &f.dir, &url, quick_limits(), &|| true);
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(live_times(&f.dir), [old, since]);
+}
+
+/// Quick Billing V2 against an exclusive `startTime`: a V2 row exactly at
+/// `since` (now − 3 d) survives once beside a newer one in the same window.
+/// Mutation: in `cursor_billing_v2::bounds`, ask from `since` itself (drop
+/// the `- INCLUSIVE_SLACK_MS`): the month has fresh rows, so its live rows at
+/// or after `since` are replaced and the row at `since` is lost.
+#[test]
+fn quick_v2_keeps_a_row_exactly_at_since_with_an_exclusive_bound() {
+    let now = utc(2026, 3, 25, 12);
+    pin_now(now);
+    let f = fixture();
+    let (d10, since, d24) = (utc(2026, 3, 10, 9), now - QUICK_LOOKBACK_MS, utc(2026, 3, 24, 9));
+    let items = vec![item("d10", d10), item("s", since), item("d24", d24)];
+    full_v2_round(&f, &[&items]);
+    let url = serve_after_bound(Vec::new(), items);
+    let outcome = run_with(&f.db, &f.dir, &url, quick_limits(), &|| true);
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(live_times(&f.dir), [d10, since, d24]);
 }
 
 /// S3: token meters on the old endpoint are read as leniently as `Num`

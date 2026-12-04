@@ -280,15 +280,19 @@ fn month_start(index: i32) -> Option<chrono::DateTime<Utc>> {
 /// pages (discovery §1; `billing_v2.go:51-60`). An event in the month's last
 /// second is the accepted cost.
 ///
-/// `since_ms`: a Quick Sync window's clamp; `startTime` is then this instant
-/// when it falls inside the month (`v2_windows` sends one only for the
-/// month `since` falls in).
+/// `since_ms`: a Quick Sync window's clamp; `startTime` is then one second
+/// before it (`INCLUSIVE_SLACK_MS`, not before the month's start) when it
+/// falls inside the month (`v2_windows` sends one only for the month `since`
+/// falls in). `Fetched::clamps` keeps `since` itself for the merge.
 fn bounds(index: i32, now_ms: i64, since_ms: Option<i64>) -> Option<(String, String)> {
     let month_begin = month_start(index)?;
     let last = month_start(index + 1)? - chrono::Duration::seconds(1);
     let end = last.min(Utc.timestamp_millis_opt(now_ms).single()?);
     let start = match since_ms.and_then(|ms| Utc.timestamp_millis_opt(ms).single()) {
-        Some(since) if since > month_begin => since.min(end),
+        Some(since) if since > month_begin => (since
+            - chrono::Duration::milliseconds(crate::cursor_sync::INCLUSIVE_SLACK_MS))
+        .max(month_begin)
+        .min(end),
         _ => month_begin,
     };
     let format = "%Y-%m-%dT%H:%M:%SZ";
