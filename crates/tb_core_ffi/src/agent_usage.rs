@@ -1725,8 +1725,10 @@ pub(crate) const QUOTA_PROVIDERS: &[QuotaProvider] = &[
         id: ProviderId::Copilot,
         fetch: |id| provider_fetch(async move { fetch_copilot(id).await.into_iter().collect() }),
     },
-    // Cursor only appears when a Cursor IDE login exists (default and/or
-    // sync-registered profiles). Separate from usage sync and Grok Bot sand.
+    // Cursor only appears while the Cursor quota switch is on
+    // (`tb_set_cursor_quota`, default off) and a Cursor IDE login exists
+    // (default and/or sync-registered profiles). Separate from usage sync
+    // and Grok Bot sand.
     QuotaProvider {
         id: ProviderId::Cursor,
         fetch: |id| provider_fetch(fetch_cursor_accounts(id)),
@@ -1798,44 +1800,49 @@ async fn fetch_grokbot(id: ProviderId) -> Option<AgentUsageSnapshot> {
 }
 
 async fn fetch_cursor_accounts(id: ProviderId) -> Vec<AgentUsageSnapshot> {
-    let results = agent_cursor::fetch_all().await;
-    if results.is_empty() {
-        return Vec::new();
-    }
-    let now = Utc::now();
-    let mut out = Vec::with_capacity(results.len());
-    for result in results {
-        let account = match &result {
-            Ok(data) => data.account_key.clone(),
-            Err(_) => None,
-        };
-        let account_ref = account.as_deref();
-        let outcome = cursor_outcome(result, now);
-        let failure_source = cursor_failure_source(&outcome);
-        if let Some(snapshot) =
-            apply_provider_outcome(id, account_ref, failure_source, outcome)
-        {
-            out.push(snapshot);
-        }
-    }
-    out
+    agent_cursor::fetch_all()
+        .await
+        .into_iter()
+        .filter_map(|account| cursor_snapshot(&PROVIDER_LAST_GOOD, id, account, Utc::now()))
+        .collect()
+}
+
+/// One Cursor account's card. The account key comes with the result, so a
+/// failed fetch stays on its own row (and its own last-good slot) rather
+/// than landing on the primary's.
+fn cursor_snapshot(
+    cache: &Mutex<ProviderLastGoodCache>,
+    id: ProviderId,
+    (account, result): agent_cursor::CursorAccount,
+    now: DateTime<Utc>,
+) -> Option<AgentUsageSnapshot> {
+    let outcome = cursor_outcome(result, account.clone(), now);
+    let failure_source = cursor_failure_source(&outcome);
+    apply_provider_outcome_with(
+        cache,
+        id,
+        account.as_deref(),
+        failure_source,
+        now,
+        outcome,
+        |snapshot| enrich_snapshot(snapshot, now.timestamp()),
+    )
 }
 
 fn cursor_failure_source(outcome: &ProviderFetchOutcome) -> &'static str {
-    let ProviderFetchOutcome::Failure(ProviderFetchFailure::Terminal { display }) = outcome else {
-        return "oauth";
-    };
-    if display == agent_cursor::KEYCHAIN_CONSENT_MESSAGE {
-        return "keychain-consent";
+    match outcome {
+        ProviderFetchOutcome::Failure(ProviderFetchFailure::Terminal { display })
+            if display == agent_cursor::NEEDS_KEY_MESSAGE =>
+        {
+            "cursor-needs-key"
+        }
+        _ => "oauth",
     }
-    if display == agent_cursor::KEYCHAIN_DENIED_MESSAGE {
-        return "keychain-denied";
-    }
-    "oauth"
 }
 
 fn cursor_outcome(
     result: Result<agent_cursor::CursorAccountData, ProviderFetchFailure>,
+    account_key: Option<String>,
     now: DateTime<Utc>,
 ) -> ProviderFetchOutcome {
     match result {
@@ -1844,7 +1851,7 @@ fn cursor_outcome(
             snapshot: AgentUsageSnapshot {
                 agy_login_marker: None,
                 bound_account_key: None,
-                account_key: data.account_key,
+                account_key,
                 client_id: ProviderId::Cursor,
                 source: "oauth".to_string(),
                 updated_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
@@ -7749,6 +7756,39 @@ mod tests {
             TransportPhase::Request,
             None,
         ))
+    }
+
+    /// pr602 S5 (review 1810): a failed Cursor account's card keeps its own
+    /// account key; a NeedsKey failure is published as `cursor-needs-key`.
+    #[test]
+    fn cursor_failure_keeps_its_account_key() {
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+        let now = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        let failed = cursor_snapshot(
+            &cache,
+            ProviderId::Cursor,
+            (
+                Some("user_B".to_string()),
+                Err(ProviderFetchFailure::terminal("Cursor usage API returned 500.")),
+            ),
+            now,
+        )
+        .unwrap();
+        assert_eq!(failed.account_key.as_deref(), Some("user_B"));
+        assert_eq!(failed.source, "oauth");
+
+        let needs_key = cursor_snapshot(
+            &cache,
+            ProviderId::Cursor,
+            (
+                Some("user_C".to_string()),
+                Err(ProviderFetchFailure::terminal(agent_cursor::NEEDS_KEY_MESSAGE)),
+            ),
+            now,
+        )
+        .unwrap();
+        assert_eq!(needs_key.account_key.as_deref(), Some("user_C"));
+        assert_eq!(needs_key.source, "cursor-needs-key");
     }
 
     #[test]

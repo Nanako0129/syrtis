@@ -1833,6 +1833,33 @@ pub(crate) fn drop_sealed_key() {
     cache.generation = cache.generation.wrapping_add(1);
 }
 
+/// Why `open_with_held_key` returned no token.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HeldKeyError {
+    /// No key in memory, or no "cursor" consent: nothing was decrypted.
+    NoKey,
+    /// The held key did not open this blob (`token_sealed_unreadable`).
+    Unopened,
+}
+
+/// The Cursor quota path's only way to a sealed token's plaintext (plan
+/// pr602 S5, B5'): the key this sync already holds, never a Keychain read.
+/// Takes no `KeyFetch`, so `read_key` is unreachable from here; the key is
+/// borrowed under the cache lock and never returned or cloned. Consent is
+/// checked under that lock, as in `SealedRound::open`: a revoke writes the
+/// registry and then drops the key under this lock, so the answer read here
+/// holds until the decrypt is done.
+pub(crate) fn open_with_held_key(blob: &[u8]) -> Result<String, HeldKeyError> {
+    let cache = sealed_key();
+    if !crate::keychain_consent::allowed("cursor") {
+        return Err(HeldKeyError::NoKey);
+    }
+    let Some(key) = cache.key.as_ref() else {
+        return Err(HeldKeyError::NoKey);
+    };
+    cursor_desktop::unseal(blob, key).map_err(|_| HeldKeyError::Unopened)
+}
+
 fn read_key(fetch: &KeyFetch<'_>) -> Result<cursor_desktop::Key, &'static str> {
     #[cfg(target_os = "macos")]
     {
@@ -3099,6 +3126,13 @@ pub(crate) fn reset_sealed_for_test() {
 #[cfg(test)]
 pub(crate) fn sealed_key_cached_for_test() -> bool {
     sealed_key().key.is_some()
+}
+
+/// Put the key derived from `password` in the cache, as a round that read
+/// the Keychain would. Callers hold `TEST_LOCK` and the consent `TEST_LOCK`.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn hold_key_for_test(password: &[u8]) {
+    sealed_key().key = Some(cursor_desktop::Key::from_password(password).unwrap());
 }
 
 #[cfg(test)]

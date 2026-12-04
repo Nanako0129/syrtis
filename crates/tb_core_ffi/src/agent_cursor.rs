@@ -1,9 +1,19 @@
 //! Cursor subscription quota (plan / remaining / reset).
 //!
 //! Separate from Cursor usage sync and from Grok Bot's sand weekly meter.
-//! Reads the same local Cursor logins as sync (`state.vscdb` + optional
-//! sealed Safe Storage), then queries cursor.com dashboard endpoints.
-//! Credentials are read-only and never logged or persisted by Syrtis.
+//! Off by default: `tb_set_cursor_quota` turns it on, and `fetch_all_with`
+//! checks that switch before anything else, so while it is off no Cursor
+//! login database is read, no key is used and nothing is requested.
+//!
+//! When on, it reads the same local Cursor logins as sync: the default
+//! profile with `read_login_resolved` and every added sync profile with
+//! `read_login_checked`, as the sync does. A sealed token
+//! (`cursor-safe-storage:`) is opened only with the key Cursor sync already
+//! holds in memory (`cursor_sync::open_with_held_key`); this module never
+//! reads the Keychain. No held key (or no "cursor" consent) gives that
+//! account a `NEEDS_KEY_MESSAGE` row. The token then goes, as the
+//! `WorkosCursorSessionToken` cookie, only to the cursor.com dashboard
+//! endpoints below. Credentials are never logged or persisted by Syrtis.
 
 use crate::agent_account_scope::{
     self, AccountScope, AccountScopeError, AuthoritativeIdKind, HistoryScope,
@@ -14,40 +24,75 @@ use crate::agent_usage::{
     ProviderFetchFailure, ResponseReadFailure, TransportErrorFacts, TransportPhase, UsageWindow,
 };
 use crate::cursor_desktop::{self, CursorLogin, StoredToken};
-use crate::cursor_sync;
-use crate::keychain_consent;
+use crate::cursor_sync::{self, HeldKeyError};
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::Value;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) const WEEKLY_WINDOW_KEY: &str = "weekly.v1";
 pub(crate) const CYCLE_WINDOW_KEY: &str = "cycle.v1";
 
-const PLAN_INFO_URL: &str = "https://cursor.com/api/dashboard/get-plan-info";
-const PERIOD_USAGE_URL: &str = "https://cursor.com/api/dashboard/get-current-period-usage";
-const USAGE_STATUS_URL: &str = "https://cursor.com/api/dashboard/v2/usage-status?scope=user";
-const USAGE_SUMMARY_URL: &str = "https://cursor.com/api/usage-summary";
-const AUTH_ME_URL: &str = "https://cursor.com/api/auth/me";
+/// Production base of every quota request. Tests pass a loopback base.
+const BASE_URL: &str = "https://cursor.com";
+const PLAN_INFO_PATH: &str = "/api/dashboard/get-plan-info";
+const PERIOD_USAGE_PATH: &str = "/api/dashboard/get-current-period-usage";
+const USAGE_STATUS_PATH: &str = "/api/dashboard/v2/usage-status?scope=user";
+const USAGE_SUMMARY_PATH: &str = "/api/usage-summary";
+const AUTH_ME_PATH: &str = "/api/auth/me";
 const ORIGIN: &str = "https://cursor.com";
 
-/// Display string the outcome adapter maps to `source: "keychain-consent"`.
-pub(crate) const KEYCHAIN_CONSENT_MESSAGE: &str = "Cursor Keychain consent required.";
+/// Display string of a sealed login the held key could not open because
+/// there is none (sync off, not yet read, or no consent). The outcome
+/// adapter maps it to `source: "cursor-needs-key"`; Swift shows its own line.
+pub(crate) const NEEDS_KEY_MESSAGE: &str = "Cursor sign-in is encrypted and no key is held.";
 
-/// Display string mapped to `source: "keychain-denied"` after an OS Deny.
-pub(crate) const KEYCHAIN_DENIED_MESSAGE: &str =
-    "Cannot access the Cursor login in Keychain. Allow access to Cursor Safe Storage, then refresh.";
+/// The Cursor quota switch (`tb_set_cursor_quota`). In-memory, off at every
+/// launch: the caller re-applies the user's stored choice.
+static QUOTA_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// The error a bad or NULL `tb_set_cursor_quota` payload returns.
+pub(crate) const QUOTA_PAYLOAD_INVALID: &str = "cursor_quota_invalid";
+
+/// Apply `{"enabled":bool}`. Fail-closed: anything else (NULL, bad UTF-8,
+/// bad JSON, a missing or non-bool `enabled`) turns the switch off and is
+/// `QUOTA_PAYLOAD_INVALID`.
+pub(crate) fn set_quota_from_json(raw: Option<&str>) -> Result<Value, String> {
+    apply_quota(&QUOTA_ENABLED, raw)
+}
+
+/// `set_quota_from_json` on a given switch, so tests never turn the
+/// process's switch on (a parallel test polling providers would then read
+/// the real Cursor login).
+fn apply_quota(switch: &AtomicBool, raw: Option<&str>) -> Result<Value, String> {
+    let enabled = raw
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|value| value.get("enabled")?.as_bool());
+    switch.store(enabled == Some(true), Ordering::SeqCst);
+    match enabled {
+        Some(enabled) => Ok(serde_json::json!({ "enabled": enabled })),
+        None => Err(QUOTA_PAYLOAD_INVALID.to_string()),
+    }
+}
+
+pub(crate) fn quota_enabled() -> bool {
+    QUOTA_ENABLED.load(Ordering::SeqCst)
+}
 
 #[derive(Debug)]
 pub(crate) struct CursorAccountData {
     pub identity: Option<AgentIdentity>,
-    pub account_key: Option<String>,
     pub account_scope: Result<AccountScope, AccountScopeError>,
     pub history_scope: Result<HistoryScope, AccountScopeError>,
     pub cache_binding: Option<ProviderCacheBinding>,
     pub windows: Vec<UsageWindow>,
 }
+
+/// One account's row: its account key (`None` = the primary row) and its
+/// result. The key is decided before the fetch, so a failed fetch keeps it.
+pub(crate) type CursorAccount = (Option<String>, Result<CursorAccountData, ProviderFetchFailure>);
 
 struct Session {
     user_id: String,
@@ -55,179 +100,221 @@ struct Session {
     db_path: PathBuf,
 }
 
-/// One signed-in Cursor account ready to query, or a consent gate for a sealed
-/// login that cannot be opened yet.
-enum ResolvedLogin {
-    Session(Session),
-    NeedsConsent,
-    Denied,
+/// One Cursor login database: the profile id (`default` or a sync profile
+/// id), its path, and whether it is an added profile (read with the
+/// owner/symlink checks).
+#[derive(Clone)]
+struct LoginDb {
+    id: String,
+    path: PathBuf,
+    added: bool,
 }
 
-/// Discover default + sync-registered profile databases, resolve tokens
-/// (consent-gated for sealed), dedupe by JWT user id, and fetch each account.
-pub(crate) async fn fetch_all() -> Vec<Result<CursorAccountData, ProviderFetchFailure>> {
-    let resolved = match tokio::task::spawn_blocking(resolve_logins).await {
+type Scopes = (AccountScope, Result<HistoryScope, AccountScopeError>);
+type LoginReader = dyn Fn(&LoginDb) -> Result<Option<CursorLogin>, &'static str> + Send + Sync;
+type SealedOpener = dyn Fn(&[u8]) -> Result<String, HeldKeyError> + Send + Sync;
+type ScopeResolver = dyn Fn(&Session) -> Result<Scopes, ProviderFetchFailure> + Send + Sync;
+
+/// Everything `fetch_all_with` depends on. Production: `Seam::production`;
+/// tests count login-DB reads, key-source calls and requests through it.
+#[derive(Clone)]
+struct Seam {
+    enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+    base_url: String,
+    login_dbs: Arc<dyn Fn() -> Vec<LoginDb> + Send + Sync>,
+    read_login: Arc<LoginReader>,
+    open_sealed: Arc<SealedOpener>,
+    scopes: Arc<ScopeResolver>,
+}
+
+impl Seam {
+    fn production() -> Self {
+        Self {
+            enabled: Arc::new(quota_enabled),
+            base_url: BASE_URL.to_string(),
+            login_dbs: Arc::new(login_dbs),
+            read_login: Arc::new(read_login),
+            open_sealed: Arc::new(cursor_sync::open_with_held_key),
+            scopes: Arc::new(|session| {
+                let scope = resolve_scope(session)?;
+                let history = agent_account_scope::resolve_history_scope(
+                    "cursor",
+                    Some((AuthoritativeIdKind::OpaqueId, &session.user_id)),
+                );
+                Ok((scope, history))
+            }),
+        }
+    }
+}
+
+pub(crate) async fn fetch_all() -> Vec<CursorAccount> {
+    fetch_all_with(Seam::production()).await
+}
+
+/// Every signed-in Cursor account's row, in login order; empty while the
+/// switch is off or when no login exists.
+async fn fetch_all_with(seam: Seam) -> Vec<CursorAccount> {
+    // First, before any listing or read (plan pr602 B6'): off means no
+    // `state.vscdb` read, no key use and no request.
+    if !(seam.enabled)() {
+        return Vec::new();
+    }
+    let resolver = seam.clone();
+    let resolved = match tokio::task::spawn_blocking(move || resolve_logins(&resolver)).await {
         Ok(v) => v,
         Err(_) => {
-            return vec![Err(ProviderFetchFailure::terminal(
-                "Could not read the Cursor login.",
-            ))]
+            return vec![(
+                None,
+                Err(ProviderFetchFailure::terminal("Could not read the Cursor login.")),
+            )]
         }
     };
 
-    let mut sessions = Vec::new();
-    let mut needs_consent = false;
-    let mut denied = false;
-    for item in resolved {
-        match item {
-            ResolvedLogin::Session(session) => sessions.push(session),
-            ResolvedLogin::NeedsConsent => needs_consent = true,
-            ResolvedLogin::Denied => denied = true,
-        }
-    }
-
-    if sessions.is_empty() {
-        if denied {
-            return vec![Err(ProviderFetchFailure::terminal(
-                KEYCHAIN_DENIED_MESSAGE,
-            ))];
-        }
-        if needs_consent {
-            return vec![Err(ProviderFetchFailure::terminal(
-                KEYCHAIN_CONSENT_MESSAGE,
-            ))];
-        }
-        return Vec::new();
-    }
-
-    // When several Cursor accounts are signed in, every card needs a stable
-    // account_key so the rows stay distinct; the UI shows identity.email.
-    let multi = sessions.len() > 1;
-    let mut out = Vec::with_capacity(sessions.len());
-    for session in sessions {
-        let account_key = multi.then(|| session.user_id.clone());
-        out.push(fetch_account(session, account_key).await);
-    }
-    out
-}
-
-fn resolve_logins() -> Vec<ResolvedLogin> {
-    let mut out = Vec::new();
-    let mut seen_users = HashSet::new();
-    let mut key_cache: Option<cursor_desktop::Key> = None;
-
-    for (_id, db) in login_dbs() {
-        match open_login(&db, &mut key_cache) {
-            Ok(Some(session)) => {
-                if seen_users.insert(session.user_id.clone()) {
-                    out.push(ResolvedLogin::Session(session));
-                }
+    // Keyed rows whenever more than one account was found, counted over every
+    // login (opened, needing a key, or unusable), so one account failing does
+    // not turn another's row from keyed to primary. The UI shows the email.
+    let multi = resolved.accounts > 1;
+    let mut out = Vec::with_capacity(resolved.logins.len());
+    for login in resolved.logins {
+        match login {
+            Resolved::Session(session) => {
+                let key = multi.then(|| session.user_id.clone());
+                out.push((key, fetch_account(&seam, session).await));
             }
-            Ok(None) => {}
-            Err(LoginOpen::NeedsConsent) => out.push(ResolvedLogin::NeedsConsent),
-            Err(LoginOpen::Denied) => out.push(ResolvedLogin::Denied),
-            Err(LoginOpen::Other) => {}
+            Resolved::NeedsKey(account) => out.push((
+                multi.then_some(account),
+                Err(ProviderFetchFailure::terminal(NEEDS_KEY_MESSAGE)),
+            )),
         }
     }
     out
 }
 
-fn login_dbs() -> Vec<(String, PathBuf)> {
-    let mut out = vec![("default".into(), cursor_desktop::state_db_path())];
+enum Resolved {
+    Session(Session),
+    /// A sealed login with no held key, by its account (stored user id, or
+    /// the profile id when the database names none).
+    NeedsKey(String),
+}
+
+struct ResolvedLogins {
+    logins: Vec<Resolved>,
+    /// Distinct accounts among every login found.
+    accounts: usize,
+}
+
+fn resolve_logins(seam: &Seam) -> ResolvedLogins {
+    let mut accounts: Vec<String> = Vec::new();
+    let mut logins: Vec<Resolved> = Vec::new();
+    let mut note = |account: &str| {
+        if !accounts.iter().any(|a| a == account) {
+            accounts.push(account.to_string());
+        }
+    };
+    for db in (seam.login_dbs)() {
+        let Ok(Some(login)) = (seam.read_login)(&db) else {
+            continue;
+        };
+        let stored = login.stored_user_id().unwrap_or(&db.id).to_string();
+        let token = match cursor_desktop::stored_token(&login.access_token) {
+            StoredToken::Plain => Ok(login.access_token.clone()),
+            StoredToken::Sealed(blob) => (seam.open_sealed)(&blob),
+            StoredToken::Refused(_) => Err(HeldKeyError::Unopened),
+        };
+        match token {
+            Ok(token) => match open_session(&login, token, &db.path) {
+                Some(session) => {
+                    note(&session.user_id);
+                    let seen = logins
+                        .iter()
+                        .any(|l| matches!(l, Resolved::Session(s) if s.user_id == session.user_id));
+                    if !seen {
+                        logins.push(Resolved::Session(session));
+                    }
+                }
+                None => note(&stored),
+            },
+            Err(HeldKeyError::NoKey) => {
+                note(&stored);
+                logins.push(Resolved::NeedsKey(stored));
+            }
+            Err(HeldKeyError::Unopened) => note(&stored),
+        }
+    }
+    // A sealed login whose account another profile opened is that account:
+    // one row. Repeated sealed logins of one account: one row.
+    let mut kept: Vec<String> = Vec::new();
+    let opened: Vec<String> = logins
+        .iter()
+        .filter_map(|l| match l {
+            Resolved::Session(s) => Some(s.user_id.clone()),
+            Resolved::NeedsKey(_) => None,
+        })
+        .collect();
+    logins.retain(|l| match l {
+        Resolved::Session(_) => true,
+        Resolved::NeedsKey(account) => {
+            let keep = !opened.contains(account) && !kept.contains(account);
+            kept.push(account.clone());
+            keep
+        }
+    });
+    ResolvedLogins {
+        logins,
+        accounts: accounts.len(),
+    }
+}
+
+/// The default profile, plus every added sync profile while Cursor sync is on.
+fn login_dbs() -> Vec<LoginDb> {
+    let mut out = vec![LoginDb {
+        id: "default".into(),
+        path: cursor_desktop::state_db_path(),
+        added: false,
+    }];
     let config = cursor_sync::config();
     if config.enabled {
         for profile in &config.profiles {
-            out.push((
-                profile.id.clone(),
-                profile.root.join("User/globalStorage/state.vscdb"),
-            ));
+            out.push(LoginDb {
+                id: profile.id.clone(),
+                path: profile.root.join("User/globalStorage/state.vscdb"),
+                added: true,
+            });
         }
     }
     out
 }
 
-enum LoginOpen {
-    NeedsConsent,
-    Denied,
-    Other,
+/// Read as the sync reads: an added profile with the owner/symlink checks,
+/// the default profile following a symlink.
+fn read_login(db: &LoginDb) -> Result<Option<CursorLogin>, &'static str> {
+    if db.added {
+        cursor_desktop::read_login_checked(&db.path)
+    } else {
+        cursor_desktop::read_login_resolved(&db.path)
+    }
 }
 
-fn open_login(
-    db: &Path,
-    key_cache: &mut Option<cursor_desktop::Key>,
-) -> Result<Option<Session>, LoginOpen> {
-    let login = match cursor_desktop::read_login_resolved(db) {
-        Ok(Some(login)) => login,
-        Ok(None) => return Ok(None),
-        Err(_) => return Err(LoginOpen::Other),
-    };
-    let plaintext = match resolve_token(&login, key_cache) {
-        Ok(token) => token,
-        Err(LoginOpen::NeedsConsent) => return Err(LoginOpen::NeedsConsent),
-        Err(LoginOpen::Denied) => return Err(LoginOpen::Denied),
-        Err(LoginOpen::Other) => return Err(LoginOpen::Other),
-    };
-    let (user_id, exp) = match jwt_user_exp(&plaintext) {
-        Some(v) => v,
-        None => return Err(LoginOpen::Other),
-    };
+/// A usable session from an opened token: a Cursor JWT, not expiring within
+/// a minute, whose user agrees with the stored ids (S-1).
+fn open_session(login: &CursorLogin, token: String, db: &Path) -> Option<Session> {
+    let (user_id, exp) = jwt_user_exp(&token)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
     if exp <= now + 60.0 {
-        return Err(LoginOpen::Other);
+        return None;
     }
-    // Soft check: refuse when a stored glass/profile id disagrees (S-1).
-    for stored in [&login.glass_user_id, &login.profile_user_id]
+    let agrees = [&login.glass_user_id, &login.profile_user_id]
         .into_iter()
         .flatten()
-    {
-        if stored != &user_id {
-            return Err(LoginOpen::Other);
-        }
-    }
-    Ok(Some(Session {
+        .all(|stored| stored == &user_id);
+    agrees.then(|| Session {
         user_id,
-        access_token: plaintext,
+        access_token: token,
         db_path: db.to_path_buf(),
-    }))
-}
-
-fn resolve_token(
-    login: &CursorLogin,
-    key_cache: &mut Option<cursor_desktop::Key>,
-) -> Result<String, LoginOpen> {
-    match cursor_desktop::stored_token(&login.access_token) {
-        StoredToken::Plain => Ok(login.access_token.clone()),
-        StoredToken::Sealed(blob) => {
-            if !keychain_consent::allowed("cursor") {
-                return Err(LoginOpen::NeedsConsent);
-            }
-            #[cfg(target_os = "macos")]
-            {
-                if key_cache.is_none() {
-                    use crate::macos_safe_storage::{cursor_keychain_fetch, read_cursor_key};
-                    let key = read_cursor_key(&cursor_keychain_fetch).map_err(|e| {
-                        use crate::macos_safe_storage::KeychainError;
-                        match e {
-                            KeychainError::Denied => LoginOpen::Denied,
-                            KeychainError::NotFound | KeychainError::Other => LoginOpen::Other,
-                        }
-                    })?;
-                    *key_cache = Some(key);
-                }
-                let key = key_cache.as_ref().ok_or(LoginOpen::Other)?;
-                cursor_desktop::unseal(&blob, key).map_err(|_| LoginOpen::Other)
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let _ = blob;
-                Err(LoginOpen::Other)
-            }
-        }
-        StoredToken::Refused(_) => Err(LoginOpen::Other),
-    }
+    })
 }
 
 fn jwt_user_exp(token: &str) -> Option<(String, f64)> {
@@ -245,15 +332,11 @@ fn jwt_user_exp(token: &str) -> Option<(String, f64)> {
 }
 
 async fn fetch_account(
+    seam: &Seam,
     session: Session,
-    account_key: Option<String>,
 ) -> Result<CursorAccountData, ProviderFetchFailure> {
-    let scope = resolve_scope(&session)?;
+    let (scope, history) = (seam.scopes)(&session)?;
     let binding = Some(ProviderCacheBinding::primary(scope.clone()));
-    let history = agent_account_scope::resolve_history_scope(
-        "cursor",
-        Some((AuthoritativeIdKind::OpaqueId, &session.user_id)),
-    );
 
     let client = provider_http_client_builder()
         .timeout(Duration::from_secs(30))
@@ -267,27 +350,30 @@ async fn fetch_account(
         "WorkosCursorSessionToken={}%3A%3A{}",
         session.user_id, session.access_token
     );
+    let url = |path: &str| format!("{}{path}", seam.base_url);
 
-    let plan_body = dashboard_post(&client, PLAN_INFO_URL, &cookie, binding.clone()).await?;
+    let plan_body = dashboard_post(&client, &url(PLAN_INFO_PATH), &cookie, binding.clone()).await?;
     let plan = parse_plan_info(&plan_body).map_err(ProviderFetchFailure::terminal)?;
 
     // Best-effort: email is display-only. Prefer auth/me; fall back to the
     // access-token JWT so multi-account cards still show a login address when
     // the profile endpoint blips. A failure must not hide the quota.
-    let email = match dashboard_get(&client, AUTH_ME_URL, &cookie, binding.clone()).await {
+    let email = match dashboard_get(&client, &url(AUTH_ME_PATH), &cookie, binding.clone()).await {
         Ok(body) => parse_auth_me_email(&body),
         Err(_) => None,
     }
     .or_else(|| jwt_email(&session.access_token));
 
-    let now = Utc::now();
     let mapped = if plan.weekly || plan.merged {
-        let period = dashboard_post(&client, PERIOD_USAGE_URL, &cookie, binding.clone()).await?;
-        let status = dashboard_get(&client, USAGE_STATUS_URL, &cookie, binding.clone()).await?;
-        map_weekly(&plan, &period, &status, now).map_err(ProviderFetchFailure::terminal)?
+        let period =
+            dashboard_post(&client, &url(PERIOD_USAGE_PATH), &cookie, binding.clone()).await?;
+        let status =
+            dashboard_get(&client, &url(USAGE_STATUS_PATH), &cookie, binding.clone()).await?;
+        map_weekly(&plan, &period, &status, Utc::now()).map_err(ProviderFetchFailure::terminal)?
     } else {
-        let summary = dashboard_get(&client, USAGE_SUMMARY_URL, &cookie, binding.clone()).await?;
-        map_cycle(&plan, &summary, now).map_err(ProviderFetchFailure::terminal)?
+        let summary =
+            dashboard_get(&client, &url(USAGE_SUMMARY_PATH), &cookie, binding.clone()).await?;
+        map_cycle(&plan, &summary, Utc::now()).map_err(ProviderFetchFailure::terminal)?
     };
 
     Ok(CursorAccountData {
@@ -295,13 +381,13 @@ async fn fetch_account(
             email,
             plan: Some(mapped.plan_name),
         }),
-        account_key,
         account_scope: Ok(scope),
         history_scope: history,
         cache_binding: binding,
         windows: mapped.windows,
     })
 }
+
 
 fn parse_auth_me_email(body: &str) -> Option<String> {
     let payload: Value = serde_json::from_str(body).ok()?;
@@ -776,6 +862,313 @@ mod tests {
         assert_eq!(parse_auth_me_email(r#"{"email":"not-an-email"}"#), None);
         assert_eq!(parse_auth_me_email(r#"{"email":""}"#), None);
         assert_eq!(parse_auth_me_email("{}"), None);
+    }
+
+    // --- quota switch, held key, identity (plan pr602 S5) -----------------
+
+    use std::io::{Read as _, Write as _};
+    use std::sync::atomic::AtomicUsize;
+
+    const USER_A: &str = "user_CANARYuser0123456789AB";
+    const USER_B: &str = "user_OTHERuser01234567890CD";
+    const USER_C: &str = "user_THIRDuser01234567890EF";
+    // Same fixture as `cursor_sync::tests` (derivation documented there):
+    // `SEALED_B64` is `SEALED_JWT` (user USER_A, exp 2100) sealed with the
+    // Safe Storage key derived from `SAFE_STORAGE_PASSWORD`.
+    const SEALED_JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhdXRoMHx1c2VyX0NBTkFSWXVzZXIwMTIzNDU2Nzg5QUIiLCJ0eXBlIjoic2Vzc2lvbiIsImV4cCI6NDEwMjQ0NDgwMH0.CANARYsignatureXYZ";
+    const SAFE_STORAGE_PASSWORD: &str = "test-cursor-safe-storage-password";
+    const SEALED_B64: &str = "djEw8+TB1Z9KP2LSnhnAOkoG/rZDMNM60WA8aBrDF0Lq8b14ETjZU4oAM+GymBTJs96k6GThmCKnEb/p0ZUgRWybj9Rib1g/ETjaK1eV89hF9gFgNu5njPzKseH2vAwHut3sNkaXvPaj8914JEU6bGWqafewhtl0WpfESqAMUcBhkpx/K8NnNPDYgsoK1K2uDDwX";
+
+    fn sealed() -> String {
+        format!("cursor-safe-storage:v1:{SEALED_B64}")
+    }
+
+    fn jwt(user: &str, exp: f64) -> String {
+        use base64::Engine as _;
+        let claims = serde_json::json!({ "sub": format!("auth0|{user}"), "type": "session", "exp": exp });
+        let encode = |v: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v);
+        format!("{}.{}.sig", encode(r#"{"alg":"HS256"}"#), encode(&claims.to_string()))
+    }
+
+    fn live(user: &str) -> String {
+        jwt(user, 4102444800.0)
+    }
+
+    /// A `state.vscdb` holding `token` (JSON-quoted, as Cursor stores it) for `user`.
+    fn login_db(dir: &Path, token: &str, user: &str) -> LoginDb {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join("state.vscdb");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)")
+            .unwrap();
+        for (key, value) in [
+            ("cursorAuth/accessToken", format!("\"{token}\"")),
+            ("glass.lastSignedInAuthId", format!("glass-{user}")),
+        ] {
+            conn.execute(
+                "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, value],
+            )
+            .unwrap();
+        }
+        LoginDb {
+            id: dir.file_name().unwrap().to_string_lossy().into_owned(),
+            path,
+            added: false,
+        }
+    }
+
+    /// Loopback stand-in for cursor.com: answers a monthly plan for every
+    /// account, 401 to any request whose cookie names `refuse`. Counts requests.
+    fn serve(refuse: Option<&'static str>) -> (String, Arc<AtomicUsize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let count = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).to_string();
+                let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                let (status, body) = if refuse.is_some_and(|user| head.contains(user)) {
+                    ("401 Unauthorized", "{}".to_string())
+                } else if path.starts_with(PLAN_INFO_PATH) {
+                    ("200 OK", r#"{"planInfo":{"planName":"Pro","includedUsagePeriod":"INCLUDED_USAGE_PERIOD_MONTHLY"}}"#.to_string())
+                } else if path.starts_with(USAGE_SUMMARY_PATH) {
+                    ("200 OK", r#"{"billingCycleStart":"2099-01-01T00:00:00Z","billingCycleEnd":"2099-02-01T00:00:00Z","individualUsage":{"plan":{"totalPercentUsed":12.5}}}"#.to_string())
+                } else {
+                    ("404 Not Found", "{}".to_string())
+                };
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        (base, hits)
+    }
+
+    struct Counts {
+        reads: Arc<AtomicUsize>,
+        keys: Arc<AtomicUsize>,
+    }
+
+    fn seam(enabled: bool, base: &str, dbs: Vec<LoginDb>) -> (Seam, Counts) {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let keys = Arc::new(AtomicUsize::new(0));
+        let (r, k) = (reads.clone(), keys.clone());
+        let seam = Seam {
+            enabled: Arc::new(move || enabled),
+            base_url: base.to_string(),
+            login_dbs: Arc::new(move || dbs.clone()),
+            read_login: Arc::new(move |db| {
+                r.fetch_add(1, Ordering::SeqCst);
+                read_login(db)
+            }),
+            open_sealed: Arc::new(move |blob| {
+                k.fetch_add(1, Ordering::SeqCst);
+                cursor_sync::open_with_held_key(blob)
+            }),
+            // Hermetic: never the installation's scope store.
+            scopes: Arc::new(|session| {
+                Ok((
+                    AccountScope::for_test(&session.user_id),
+                    Ok(HistoryScope::for_test(&session.user_id)),
+                ))
+            }),
+        };
+        (seam, Counts { reads, keys })
+    }
+
+    fn run(seam: Seam) -> Vec<CursorAccount> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(fetch_all_with(seam))
+    }
+
+    /// The sync's lock, then the consent registry's (the order `cursor_sync`
+    /// tests take them), with a clean registry and no held key.
+    fn sealed_lock() -> (
+        std::sync::MutexGuard<'static, ()>,
+        std::sync::MutexGuard<'static, ()>,
+    ) {
+        let guards = (
+            cursor_sync::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner()),
+            crate::keychain_consent::TEST_LOCK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+        crate::keychain_consent::reset_for_test();
+        cursor_sync::reset_sealed_for_test();
+        guards
+    }
+
+    /// Consent granted and the key already held, as after a sync round.
+    #[cfg(target_os = "macos")]
+    fn grant_and_hold_key() {
+        crate::keychain_consent::set_from_json(r#"{"cursor":true}"#).unwrap();
+        cursor_sync::hold_key_for_test(SAFE_STORAGE_PASSWORD.as_bytes());
+    }
+
+    fn keys(rows: &[CursorAccount]) -> Vec<Option<&str>> {
+        rows.iter().map(|(key, _)| key.as_deref()).collect()
+    }
+
+    /// B6' (a): switch off, with everything a request would need in place (a
+    /// sealed token, the key held, consent given) → no login read, no key
+    /// use, no request. Control: the same fixture with the switch on uses the
+    /// key and reaches the server.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn switch_off_reads_nothing_uses_no_key_and_sends_nothing() {
+        let _guard = sealed_lock();
+        grant_and_hold_key();
+        let tmp = tempfile::tempdir().unwrap();
+        let db = login_db(&tmp.path().join("default"), &sealed(), USER_A);
+
+        let (base, hits) = serve(None);
+        let (off, counts) = seam(false, &base, vec![db.clone()]);
+        assert!(run(off).is_empty());
+        assert_eq!(counts.reads.load(Ordering::SeqCst), 0, "login DB read while off");
+        assert_eq!(counts.keys.load(Ordering::SeqCst), 0, "key used while off");
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "request sent while off");
+
+        let (base, hits) = serve(None);
+        let (on, counts) = seam(true, &base, vec![db]);
+        let rows = run(on);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].1.is_ok(), "{:?}", rows[0].1.as_ref().err());
+        assert!(counts.reads.load(Ordering::SeqCst) > 0);
+        assert!(counts.keys.load(Ordering::SeqCst) > 0, "control never used the key");
+        assert!(hits.load(Ordering::SeqCst) > 0, "control sent nothing");
+    }
+
+    /// B5 (b): a held key with the consent revoked opens nothing (the key
+    /// is still cached, so only the consent check stops it). Control: with
+    /// consent the same key opens the token.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn held_key_without_consent_opens_nothing() {
+        let _guard = sealed_lock();
+        let blob = match cursor_desktop::stored_token(&sealed()) {
+            StoredToken::Sealed(blob) => blob,
+            other => panic!("{other:?}"),
+        };
+        cursor_sync::hold_key_for_test(SAFE_STORAGE_PASSWORD.as_bytes());
+        assert_eq!(
+            cursor_sync::open_with_held_key(&blob),
+            Err(HeldKeyError::NoKey)
+        );
+        assert!(cursor_sync::sealed_key_cached_for_test());
+
+        crate::keychain_consent::set_from_json(r#"{"cursor":true}"#).unwrap();
+        assert_eq!(cursor_sync::open_with_held_key(&blob).as_deref(), Ok(SEALED_JWT));
+    }
+
+    /// No key held (consent given): the sealed account gets its own NeedsKey
+    /// row; nothing is sent for it.
+    #[test]
+    fn no_held_key_is_needs_key_and_sends_nothing() {
+        let _guard = sealed_lock();
+        crate::keychain_consent::set_from_json(r#"{"cursor":true}"#).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let db = login_db(&tmp.path().join("default"), &sealed(), USER_A);
+        let (base, hits) = serve(None);
+        let (on, _) = seam(true, &base, vec![db]);
+        let rows = run(on);
+        assert_eq!(keys(&rows), [None]);
+        assert!(matches!(&rows[0].1, Err(ProviderFetchFailure::Terminal { display }) if display == NEEDS_KEY_MESSAGE));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    /// (c) A failed fetch keeps its account key, and one account failing (at
+    /// the server, or at resolve time) does not change another's key.
+    #[test]
+    fn identity_is_stable_when_one_account_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = login_db(&tmp.path().join("a"), &live(USER_A), USER_A);
+        let b = login_db(&tmp.path().join("b"), &live(USER_B), USER_B);
+
+        let (base, _) = serve(None);
+        let rows = run(seam(true, &base, vec![a.clone(), b.clone()]).0);
+        assert_eq!(keys(&rows), [Some(USER_A), Some(USER_B)]);
+        assert!(rows.iter().all(|(_, r)| r.is_ok()));
+
+        let (base, _) = serve(Some(USER_B));
+        let rows = run(seam(true, &base, vec![a.clone(), b]).0);
+        assert_eq!(keys(&rows), [Some(USER_A), Some(USER_B)]);
+        assert!(rows[0].1.is_ok());
+        assert!(rows[1].1.is_err());
+
+        // B's token expired: no row for B, and A keeps its key.
+        let expired = login_db(&tmp.path().join("c"), &jwt(USER_B, 1.0), USER_B);
+        let (base, _) = serve(None);
+        let rows = run(seam(true, &base, vec![a, expired]).0);
+        assert_eq!(keys(&rows), [Some(USER_A)]);
+    }
+
+    /// (c) A sealed account with no held key keeps its own row beside an
+    /// account whose session opened.
+    #[test]
+    fn needs_key_row_beside_a_working_account() {
+        let _guard = sealed_lock();
+        let tmp = tempfile::tempdir().unwrap();
+        let a = login_db(&tmp.path().join("a"), &live(USER_C), USER_C);
+        let sealed_db = login_db(&tmp.path().join("s"), &sealed(), USER_A);
+        let (base, _) = serve(None);
+        let rows = run(seam(true, &base, vec![a, sealed_db]).0);
+        assert_eq!(keys(&rows), [Some(USER_C), Some(USER_A)]);
+        assert!(rows[0].1.is_ok());
+        assert!(matches!(&rows[1].1, Err(ProviderFetchFailure::Terminal { display }) if display == NEEDS_KEY_MESSAGE));
+    }
+
+    /// (d) The setter is fail-closed: anything but `{"enabled":bool}` turns
+    /// the switch off with the fixed error.
+    #[test]
+    fn quota_setter_is_fail_closed() {
+        let switch = AtomicBool::new(false);
+        for (raw, ok, on) in [
+            (Some(r#"{"enabled":true}"#), true, true),
+            (Some(r#"{"enabled":false}"#), true, false),
+            (None, false, false),
+            (Some(""), false, false),
+            (Some("not json"), false, false),
+            (Some("{}"), false, false),
+            (Some(r#"{"enabled":"true"}"#), false, false),
+            (Some(r#"{"enabled":1}"#), false, false),
+            (Some(r#"{"enabled":null}"#), false, false),
+            (Some("[true]"), false, false),
+            (Some("true"), false, false),
+        ] {
+            switch.store(true, Ordering::SeqCst);
+            let result = apply_quota(&switch, raw);
+            assert_eq!(result.is_ok(), ok, "{raw:?}");
+            if !ok {
+                assert_eq!(result.unwrap_err(), QUOTA_PAYLOAD_INVALID, "{raw:?}");
+            }
+            assert_eq!(switch.load(Ordering::SeqCst), on, "{raw:?}");
+        }
+    }
+
+    /// The process starts with the switch off. No test turns it on (they use
+    /// `apply_quota` on their own switch or a `Seam`), so this holds in any order.
+    #[test]
+    fn quota_switch_starts_off() {
+        assert!(!quota_enabled());
     }
 
     #[test]

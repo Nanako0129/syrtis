@@ -2018,6 +2018,29 @@ unsafe fn set_cursor_sync_from_c(json: *const c_char) -> Result<serde_json::Valu
     Ok(result)
 }
 
+/// Turn the Cursor quota provider on or off: `{"enabled":bool}`. Success
+/// data is `{"enabled":bool}`. In-memory and off at every launch, so the
+/// caller re-applies the user's choice before the first `tb_agent_usage`.
+/// Fail-closed: NULL, invalid UTF-8, bad JSON or a missing / non-bool
+/// `enabled` turns it off and returns the error `cursor_quota_invalid`.
+/// While off, the `cursor` provider (still listed by `tb_quota_provider_ids`)
+/// reads no Cursor login database, uses no key and sends no request
+/// (`agent_cursor::fetch_all_with`).
+///
+/// # Safety
+/// `json` must be NULL or a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn tb_set_cursor_quota(json: *const c_char) -> *mut c_char {
+    guarded("tb_set_cursor_quota", || {
+        let raw = if json.is_null() {
+            None
+        } else {
+            unsafe { CStr::from_ptr(json) }.to_str().ok()
+        };
+        envelope(agent_cursor::set_quota_from_json(raw))
+    })
+}
+
 /// Run one Cursor desktop sync now: every configured profile, one at a
 /// time, within one time budget. Blocking (SQLite reads + network, up to
 /// the round budget): never call on the main thread.
