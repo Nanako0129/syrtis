@@ -10,18 +10,7 @@ publish = false
 # Windows, libtb_core_ffi.dylib for the macOS-side test loop). staticlib is
 # what the macOS app links via SwiftPM. Keeping both here means the Windows
 # repo's vendor re-sync is a byte-identical copy (no local re-apply).
-# `rlib` is required so feature bins (e.g. cursor_quota_probe) can link the
-# crate; Swift still consumes staticlib and Windows still consumes cdylib.
-crate-type = ["cdylib", "staticlib", "rlib"]
-
-[features]
-# Local diagnostic bin only. Shipping Swift/staticlib builds omit this.
-cursor-quota-probe = []
-
-[[bin]]
-name = "cursor_quota_probe"
-path = "src/bin/cursor_quota_probe.rs"
-required-features = ["cursor-quota-probe"]
+crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
 tokscale-core = { path = "../../vendor/tokscale-core" }

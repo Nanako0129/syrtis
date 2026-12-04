@@ -3,15 +3,6 @@
 //! `usageEventsDisplay` (plan CURSOR-BV2-M r4, design 6; the switch, the
 //! history sidecar and the commit live in `cursor_sync`).
 //!
-//! New-billing dashboards in the browser live on grok.com, but the Cursor
-//! IDE `WorkosCursorSessionToken` authenticates
-//! [`BILLING_ITEMS_URL`](BILLING_ITEMS_URL) on cursor.com and 401s on grok.
-//! Production walks cursor.com first. A secondary attempt at
-//! [`BILLING_ITEMS_URL_GROK`](BILLING_ITEMS_URL_GROK) runs only when the
-//! cursor.com walk reports `billing_v2_unavailable` (browser-only hosts).
-//! Auth expiry on that secondary path is not retried. Redirects are still
-//! never followed.
-//!
 //! Security contract (r4 S4-S8, S10, S11):
 //! - The URL is a constant base plus `query_pairs_mut`; the server's cursor
 //!   is at most 4096 bytes, never repeats, and never reaches a reason.
@@ -35,23 +26,10 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use std::time::Instant;
 
-/// Cursor host — works with the IDE `WorkosCursorSessionToken` (live items).
 pub(crate) const BILLING_ITEMS_URL: &str =
     "https://cursor.com/api/dashboard/v2/query-billing-items";
-/// Browser new-billing host — IDE cookie usually 401s; kept for unavailable fallback.
-pub(crate) const BILLING_ITEMS_URL_GROK: &str =
-    "https://grok.com/dashboard/api/dashboard/v2/query-billing-items";
 /// Items per page (whereToken's fixed size; the cap is unpublished).
 const PAGE_SIZE: &str = "100";
-
-/// `Origin` / `Referer` for the host that owns `base` (never free-form).
-fn site_headers(base: &str) -> (&'static str, &'static str) {
-    if base.contains("://grok.com/") {
-        ("https://grok.com", "https://grok.com/dashboard")
-    } else {
-        ("https://cursor.com", "https://cursor.com/dashboard")
-    }
-}
 const MAX_CURSOR_BYTES: usize = 4096;
 /// Design 5: a background walk with no cutover ends after this many
 /// consecutive calendar months that gave no rows.
@@ -432,7 +410,6 @@ pub(crate) async fn walk(
                 debug.set_ctx(profile_id, "v2", pages, Some(month));
             }
             // S-3: fetch_page_body re-reads the switch before every attempt.
-            let (origin, referer) = site_headers(base);
             let body = fetch_page_body(
                 deadline,
                 limits.page_timeout,
@@ -444,8 +421,8 @@ pub(crate) async fn walk(
                     client
                         .get(url.clone())
                         .header(header::COOKIE, cookie.clone())
-                        .header(header::ORIGIN, origin)
-                        .header(header::REFERER, referer)
+                        .header(header::ORIGIN, "https://cursor.com")
+                        .header(header::REFERER, "https://cursor.com/dashboard")
                         .header(header::ACCEPT, "application/json")
                         .header(header::USER_AGENT, "TokenBar")
                         .timeout(timeout)
@@ -538,30 +515,6 @@ pub(crate) async fn walk(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn production_billing_items_prefer_cursor_host() {
-        assert_eq!(
-            super::BILLING_ITEMS_URL,
-            "https://cursor.com/api/dashboard/v2/query-billing-items"
-        );
-        assert_eq!(
-            super::BILLING_ITEMS_URL_GROK,
-            "https://grok.com/dashboard/api/dashboard/v2/query-billing-items"
-        );
-        assert_eq!(
-            super::site_headers(super::BILLING_ITEMS_URL),
-            ("https://cursor.com", "https://cursor.com/dashboard")
-        );
-        assert_eq!(
-            super::site_headers(super::BILLING_ITEMS_URL_GROK),
-            ("https://grok.com", "https://grok.com/dashboard")
-        );
-        assert_eq!(
-            super::site_headers("http://127.0.0.1:9/api/dashboard/v2/query-billing-items"),
-            ("https://cursor.com", "https://cursor.com/dashboard")
-        );
-    }
-
     /// D2 on the exact decimal. Mutations: `Some(cents.max(1))` ->
     /// `Some(cents)`; `if digits.is_empty() || negative {` -> `if negative {`;
     /// `.is_some_and(|digit| *digit >= b'5')` -> `.is_some_and(|digit| *digit > b'5')`.

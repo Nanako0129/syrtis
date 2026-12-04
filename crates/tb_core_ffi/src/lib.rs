@@ -31,21 +31,7 @@ mod agents_report;
 mod claude_config_dirs;
 mod cursor_billing_v2;
 mod cursor_desktop;
-#[cfg(all(feature = "cursor-quota-probe", target_os = "macos"))]
-mod cursor_quota_probe;
 mod cursor_sync;
-
-/// Local diagnostic entry for `cursor_quota_probe` bin (feature-gated).
-#[cfg(all(feature = "cursor-quota-probe", target_os = "macos"))]
-pub fn run_cursor_quota_probe(args: &[String]) -> i32 {
-    cursor_quota_probe::run(args)
-}
-
-#[cfg(all(feature = "cursor-quota-probe", not(target_os = "macos")))]
-pub fn run_cursor_quota_probe(_args: &[String]) -> i32 {
-    eprintln!("cursor_quota_probe: macOS only");
-    2
-}
 mod extra_scan_paths;
 mod filter_parity_probe;
 mod hourly_report;

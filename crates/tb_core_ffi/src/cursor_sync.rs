@@ -61,9 +61,7 @@
 //! `usageEventsDisplay`, **or** only stub rows with no token meters (new
 //! billing leaves a near-empty old list while history lives on Billing V2),
 //! that profile's round reads `query-billing-items` (`cursor_billing_v2`)
-//! with the same client and cookie. Production walks cursor.com (IDE cookie);
-//! grok.com is only tried on `billing_v2_unavailable`. Redirects are never
-//! followed. The live `usage.<stem>.json` stays the one file the engine
+//! with the same client and cookie. The live `usage.<stem>.json` stays the one file the engine
 //! reads; beside it, the dot-prefixed sidecar
 //! `.cursor-sync.history.<stem>.json` (never scanned) keeps the old rows
 //! frozen at the first V2 commit, the cutover, and the months V2 has read
@@ -2669,7 +2667,7 @@ async fn billing_v2(
             ],
         );
     }
-    let fetched = match walk_billing_items(
+    let fetched = match cursor_billing_v2::walk(
         client,
         target.billing_url,
         cookie,
@@ -2681,7 +2679,6 @@ async fn billing_v2(
         now_ms,
         plan.since_ms,
         profile_id,
-        limits.debug.as_deref(),
     )
     .await
     {
@@ -2690,65 +2687,6 @@ async fn billing_v2(
     };
     let dropped = fetched.dropped_after(plan.cutover);
     (commit_v2(dir, stem, fetched, now_ms, enabled), dropped)
-}
-
-/// Production walks cursor.com (IDE cookie). On `billing_v2_unavailable`
-/// only, try grok.com once. Tests inject a loopback `billing_url` and never
-/// fall through to a live host.
-async fn walk_billing_items(
-    client: &reqwest::Client,
-    billing_url: &str,
-    cookie: &reqwest::header::HeaderValue,
-    user: &str,
-    limits: Limits,
-    enabled: &dyn Fn() -> bool,
-    windows: &[i32],
-    stop_after_empty: bool,
-    now_ms: i64,
-    since_ms: Option<i64>,
-    profile_id: &str,
-    debug: Option<&SyncDebugLog>,
-) -> Result<cursor_billing_v2::Fetched, Stop> {
-    match cursor_billing_v2::walk(
-        client,
-        billing_url,
-        cookie,
-        user,
-        limits.clone(),
-        enabled,
-        windows,
-        stop_after_empty,
-        now_ms,
-        since_ms,
-        profile_id,
-    )
-    .await
-    {
-        Ok(fetched) => Ok(fetched),
-        Err(stop)
-            if stop == Stop::error("billing_v2_unavailable")
-                && billing_url == cursor_billing_v2::BILLING_ITEMS_URL =>
-        {
-            if let Some(debug) = debug {
-                debug.event("v2_fallback_grok", &[("why", "billing_v2_unavailable")]);
-            }
-            cursor_billing_v2::walk(
-                client,
-                cursor_billing_v2::BILLING_ITEMS_URL_GROK,
-                cookie,
-                user,
-                limits,
-                enabled,
-                windows,
-                stop_after_empty,
-                now_ms,
-                since_ms,
-                profile_id,
-            )
-            .await
-        }
-        Err(stop) => Err(stop),
-    }
 }
 
 // ---------------------------------------------------------------------------
