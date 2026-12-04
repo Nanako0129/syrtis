@@ -138,7 +138,6 @@ enum CursorSync {
     typealias SetConfig = @Sendable (String) -> Push?
     typealias SyncMode = TBCore.CursorSyncMode
     typealias Sync = @Sendable (SyncMode) -> CursorSyncStatus?
-    typealias LegacySync = @Sendable (Bool) -> CursorSyncStatus?
     /// The real core calls; tests inject spies in their place.
     static let coreSetConfig: SetConfig = { json in
         guard let result = try? TBCore.setCursorSync(json: json) else { return nil }
@@ -151,10 +150,6 @@ enum CursorSync {
                 uniquingKeysWith: { first, _ in first }))
     }
     static let coreSync: Sync = { try? TBCore.cursorSync(mode: $0) }
-
-    static func adapt(_ legacy: @escaping LegacySync) -> Sync {
-        { mode in legacy(mode != .background) }
-    }
 
     /// `{"enabled","bundleId","profiles":[{"id","root"}],"cliTakeoverConfirmed"}`
     /// for `tb_set_cursor_sync`. The core derives every directory from the
@@ -216,8 +211,6 @@ enum CursorSync {
         static let quickSync = "Quick Sync"
         static let fullSync = "Full Sync"
         static let syncing = "Syncing…"
-        /// Kept for older SelfTest / localization keys that still name Sync Now.
-        static let syncNow = fullSync
         static let cliQuestion = "You also have Cursor usage from tokscale CLI on this Mac. Use Syrtis's own sync instead? Choose this only if it's the same Cursor account, or that account's usage will no longer be shown."
         static let useSyrtis = "Use Syrtis Sync"
         static let keepCLI = "Keep tokscale CLI Data"
@@ -684,69 +677,6 @@ final class CursorSyncController: ObservableObject {
             if result.changed { Self.refreshModel() }
         } while (rerunPending || pendingMode != nil) && CursorSync.shouldSync(defaults: defaults, arguments: arguments)
         pendingMode = nil
-    }
-
-    /// Compatibility for SelfTest spies that still pass `explicit:`.
-    func runSync(
-        explicit: Bool, defaults: UserDefaults = .standard,
-        arguments: [String] = CommandLine.arguments,
-        sync: @escaping CursorSync.Sync = CursorSync.coreSync,
-        setConsent: @escaping @Sendable (String) -> Void = GrokBotKeychainConsent.coreSetConsent
-    ) async {
-        await runSync(
-            mode: explicit ? .full : .background,
-            defaults: defaults, arguments: arguments, sync: sync, setConsent: setConsent)
-    }
-
-
-    /// Compatibility for SelfTest spies still using `(Bool) -> CursorSyncStatus?`.
-    func runSync(
-        explicit: Bool, defaults: UserDefaults = .standard,
-        arguments: [String] = CommandLine.arguments,
-        sync: @escaping CursorSync.LegacySync,
-        setConsent: @escaping @Sendable (String) -> Void = GrokBotKeychainConsent.coreSetConsent
-    ) async {
-        await runSync(
-            mode: explicit ? .full : .background,
-            defaults: defaults,
-            arguments: arguments,
-            sync: CursorSync.adapt(sync),
-            setConsent: setConsent)
-    }
-
-    func reconfigure(
-        refresh: Bool, defaults: UserDefaults = .standard,
-        arguments: [String] = CommandLine.arguments,
-        bundleID: String? = Bundle.main.bundleIdentifier,
-        setConfig: @escaping CursorSync.SetConfig = CursorSync.coreSetConfig,
-        sync: @escaping CursorSync.LegacySync,
-        setConsent: @escaping @Sendable (String) -> Void = GrokBotKeychainConsent.coreSetConsent
-    ) {
-        reconfigure(
-            refresh: refresh,
-            defaults: defaults,
-            arguments: arguments,
-            bundleID: bundleID,
-            setConfig: setConfig,
-            sync: CursorSync.adapt(sync),
-            setConsent: setConsent)
-    }
-
-    func launch(
-        defaults: UserDefaults = .standard,
-        arguments: [String] = CommandLine.arguments,
-        bundleID: String? = Bundle.main.bundleIdentifier,
-        setConsent: @escaping @Sendable (String) -> Void = GrokBotKeychainConsent.coreSetConsent,
-        setConfig: @escaping CursorSync.SetConfig = CursorSync.coreSetConfig,
-        sync: @escaping CursorSync.LegacySync
-    ) {
-        launch(
-            defaults: defaults,
-            arguments: arguments,
-            bundleID: bundleID,
-            setConsent: setConsent,
-            setConfig: setConfig,
-            sync: CursorSync.adapt(sync))
     }
 
     /// The model's normal refresh: drop Swift scan caches and bump the

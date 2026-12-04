@@ -9339,8 +9339,9 @@ enum SelfTest {
             }
         }
         // Claude, Codex and Copilot carry a session and a weekly window each,
-        // Grok Bot a weekly one: seven, and no other client.
-        expect(demoCurveWindows == 7,
+        // Cursor and Grok Bot a weekly one: eight, and no other client
+        // (`DemoData.quotaHistoryClients`).
+        expect(demoCurveWindows == 8,
                "#228: the demo serves curves for exactly its history subscriptions' windows (\(demoCurveWindows) served)")
         expect(demoCurveChecks,
                "#228: every demo curve has enough observed cycles, a weekday-heavy heatmap, a running cycle matching its card, and no completed-cycle reading at the running cycle's start")
@@ -9377,7 +9378,7 @@ enum SelfTest {
             m.refreshWindowQuotaHalves()
             return (m.quotaWindowSummaries.count, m.quotaHeatmapWindows.count)
         }
-        expect(demoLens?.summaries == 7 && demoLens?.heatmaps == 7,
+        expect(demoLens?.summaries == 8 && demoLens?.heatmaps == 8,
                "#228: the demo quota lens publishes strip rows and heatmap windows "
                    + "(\(demoLens?.summaries ?? -1) rows, \(demoLens?.heatmaps ?? -1) grids)")
 
@@ -19027,7 +19028,7 @@ enum SelfTest {
             let configCalls = UncheckedBox<[String]>([])
             let partial = try? JSONDecoder().decode(
                 CursorSyncStatus.self, from: Data(#"{"state":"partial","events":0,"lastSuccessMs":null,"changed":false}"#.utf8))
-            let sync: @Sendable (Bool) -> CursorSyncStatus? = { _ in syncCalls.value += 1; return partial }
+            let sync: CursorSync.Sync = { _ in syncCalls.value += 1; return partial }
             // CONSENT-CONFIRM: drives the controller methods only. The
             // SettingsPanel wiring (popover isPresented setter -> cancelEnable,
             // Continue -> confirmEnable, the row's onDisappear -> cancelEnable)
@@ -19082,12 +19083,12 @@ enum SelfTest {
                 "CONSENT-CONFIRM Settings switch gate: \(consent.filter { !$0.1 }.map(\.0))")
             let controller = CursorSyncController()
             // 1. Notice not acknowledged -> no sync.
-            await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis"], sync: sync)
+            await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis"], sync: sync)
             let beforeAck = syncCalls.value
             // 2. Acknowledged but a test mode -> no sync.
             defaults.set(true, forKey: CursorSync.noticeKey)
             for flag in ["--demo", "--smoke", "--selftest"] {
-                await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis", flag], sync: sync)
+                await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis", flag], sync: sync)
             }
             let testModes = syncCalls.value
             // 3. Test mode: reconfigure makes no core call at all.
@@ -19141,7 +19142,7 @@ enum SelfTest {
                 pushes.value.append(json.contains(#""enabled":true"#) ? "on" : "off")
                 return .clean
             }
-            let none: @Sendable (Bool) -> CursorSyncStatus? = { _ in nil }
+            let none: CursorSync.Sync = { _ in nil }
             let controller = CursorSyncController()
             controller.reconfigure(refresh: false, defaults: defaults, arguments: ["Syrtis"], bundleID: "x.y",
                                    setConfig: slowOn, sync: none)
@@ -19172,19 +19173,19 @@ enum SelfTest {
                     from: Data(#"{"state":"ok","events":7,"lastSuccessMs":1,"changed":\#(changed)}"#.utf8))
             }
             let next = UncheckedBox<CursorSyncStatus?>(status(true))
-            let sync: @Sendable (Bool) -> CursorSyncStatus? = { _ in next.value }
+            let sync: CursorSync.Sync = { _ in next.value }
             let generation = { UserDefaults.standard.integer(forKey: ClaudeExtraRoots.generationKey) }
             let controller = CursorSyncController()
             let g0 = generation()
-            await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis"], sync: sync)
+            await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis"], sync: sync)
             let first = generation() != g0
             // Same count, bytes changed: still a refresh.
             let g1 = generation()
-            await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis"], sync: sync)
+            await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis"], sync: sync)
             let sameCountChanged = generation() != g1
             next.value = status(false)
             let g2 = generation()
-            await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis"], sync: sync)
+            await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis"], sync: sync)
             let identical = generation() != g2
             defaults.set(false, forKey: CursorSync.enabledKey)
             controller.reconfigure(refresh: false, defaults: defaults, arguments: ["Syrtis"], bundleID: "x.y",
@@ -19192,7 +19193,7 @@ enum SelfTest {
             defaults.set(true, forKey: CursorSync.enabledKey)
             next.value = status(true)
             let g3 = generation()
-            await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis"], sync: sync)
+            await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis"], sync: sync)
             let afterOffOn = generation() != g3
             return [first, sameCountChanged, identical, afterOffOn]
         }
@@ -19206,10 +19207,10 @@ enum SelfTest {
             defaults.set(true, forKey: CursorSync.noticeKey)
             let ok = try? JSONDecoder().decode(
                 CursorSyncStatus.self, from: Data(#"{"state":"ok","events":3,"lastSuccessMs":1,"changed":true}"#.utf8))
-            let slow: @Sendable (Bool) -> CursorSyncStatus? = { _ in Thread.sleep(forTimeInterval: 0.3); return ok }
+            let slow: CursorSync.Sync = { _ in Thread.sleep(forTimeInterval: 0.3); return ok }
             let controller = CursorSyncController()
             let running = Task { @MainActor in
-                await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis"], sync: slow)
+                await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis"], sync: slow)
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
             defaults.set(false, forKey: CursorSync.enabledKey)
@@ -19233,7 +19234,7 @@ enum SelfTest {
             let log = UncheckedBox<[String]>([])
             let ok = try? JSONDecoder().decode(
                 CursorSyncStatus.self, from: Data(#"{"state":"ok","events":2,"lastSuccessMs":1,"changed":true}"#.utf8))
-            let slowSync: @Sendable (Bool) -> CursorSyncStatus? = { _ in
+            let slowSync: CursorSync.Sync = { _ in
                 log.value.append("sync"); Thread.sleep(forTimeInterval: 0.2); return ok
             }
             let slowPush: CursorSync.SetConfig = { _ in
@@ -19243,13 +19244,13 @@ enum SelfTest {
             // Sync Now right after a reconfigure: the push must land first.
             controller.reconfigure(refresh: false, defaults: defaults, arguments: ["Syrtis"], bundleID: "x.y",
                                    setConfig: slowPush, sync: slowSync)
-            await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis"], sync: slowSync)
+            await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis"], sync: slowSync)
             let firstTwo = Array(log.value.prefix(2))
             // A reconfigure while a sync runs: that result is discarded and a
             // rerun follows, ending with a fresh state.
             log.value = []
             let running = Task { @MainActor in
-                await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis"], sync: slowSync)
+                await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis"], sync: slowSync)
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
             controller.reconfigure(refresh: false, defaults: defaults, arguments: ["Syrtis"], bundleID: "x.y",
@@ -19278,13 +19279,13 @@ enum SelfTest {
             let log = UncheckedBox<[String]>([])
             let ok = try? JSONDecoder().decode(
                 CursorSyncStatus.self, from: Data(#"{"state":"ok","events":1,"lastSuccessMs":1,"changed":true}"#.utf8))
-            let sync: @Sendable (Bool) -> CursorSyncStatus? = { _ in log.value.append("sync"); return ok }
+            let sync: CursorSync.Sync = { _ in log.value.append("sync"); return ok }
             let controller = CursorSyncController()
             controller.reconfigure(refresh: false, defaults: defaults, arguments: ["Syrtis"], bundleID: "x.y",
                                    setConfig: { _ in Thread.sleep(forTimeInterval: 0.3); log.value.append("push1"); return .clean },
                                    sync: sync)
             let running = Task { @MainActor in
-                await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis"], sync: sync)
+                await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis"], sync: sync)
             }
             // Checkpoint: past the initial guards and waiting on the push.
             for _ in 0..<200 where !controller.syncing {
@@ -19315,12 +19316,12 @@ enum SelfTest {
             defaults.removePersistentDomain(forName: suite)
             defaults.set(true, forKey: CursorSync.noticeKey)
             let syncs = UncheckedBox<Int>(0)
-            let sync: @Sendable (Bool) -> CursorSyncStatus? = { _ in syncs.value += 1; return nil }
+            let sync: CursorSync.Sync = { _ in syncs.value += 1; return nil }
             let controller = CursorSyncController()
             controller.reconfigure(refresh: false, defaults: defaults, arguments: ["Syrtis"], bundleID: "x.y",
                                    setConfig: { _ in Thread.sleep(forTimeInterval: 0.3); return .clean }, sync: sync)
             let running = Task { @MainActor in
-                await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis"], sync: sync)
+                await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis"], sync: sync)
             }
             // Checkpoint: past the initial guards and waiting on the push.
             for _ in 0..<200 where !controller.syncing {
@@ -19348,7 +19349,7 @@ enum SelfTest {
             defaults.removePersistentDomain(forName: suite)
             defaults.set(true, forKey: CursorSync.noticeKey)
             let pushes = UncheckedBox<Int>(0)
-            let none: @Sendable (Bool) -> CursorSyncStatus? = { _ in nil }
+            let none: CursorSync.Sync = { _ in nil }
             let controller = CursorSyncController()
             var seen: [Bool] = []
             for (on, failed) in [(false, true), (true, false), (false, false)] {
@@ -19378,7 +19379,7 @@ enum SelfTest {
             defer { defaults.removePersistentDomain(forName: suite) }
             defaults.removePersistentDomain(forName: suite)
             defaults.set(true, forKey: CursorSync.noticeKey)
-            let none: @Sendable (Bool) -> CursorSyncStatus? = { _ in nil }
+            let none: CursorSync.Sync = { _ in nil }
             let controller = CursorSyncController()
             var seen: [Bool] = []
             let push: (Bool, CursorSync.Push?) async -> Void = { on, result in
@@ -19413,7 +19414,7 @@ enum SelfTest {
             CursorSync.saveProfiles(
                 [.init(id: first, root: "/Volumes/selftest/a"), .init(id: second, root: "/Volumes/selftest/b")],
                 defaults: defaults)
-            let none: @Sendable (Bool) -> CursorSyncStatus? = { _ in nil }
+            let none: CursorSync.Sync = { _ in nil }
             let controller = CursorSyncController()
             let push: (CursorSync.Push?, Bool) async -> Void = { result, on in
                 defaults.set(on, forKey: CursorSync.enabledKey)
@@ -19466,12 +19467,12 @@ enum SelfTest {
                     from: Data(#"{"state":"ok","events":1,"lastSuccessMs":1,"changed":true,"profiles":[\#(rows)],"cleanupFailedProfiles":[\#(failedJSON)]}"#.utf8))
             }
             let next = UncheckedBox<CursorSyncStatus?>(status("duplicate", [b]))
-            let sync: @Sendable (Bool) -> CursorSyncStatus? = { _ in next.value }
+            let sync: CursorSync.Sync = { _ in next.value }
             let controller = CursorSyncController()
             var ok: [Bool] = []
             let round: (CursorSyncStatus?) async -> Void = { result in
                 next.value = result
-                await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis"], sync: sync)
+                await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis"], sync: sync)
             }
             await round(status("duplicate", [b]))
             ok.append(controller.staleProfiles == [b] && controller.staleCleanupFailed
@@ -19516,7 +19517,7 @@ enum SelfTest {
             defaults.set(true, forKey: CursorSync.noticeKey)
             let first = "0A1B2C3D-0000-4000-8000-00000000000A"
             CursorSync.saveProfiles([.init(id: first, root: "/Volumes/selftest/a")], defaults: defaults)
-            let none: @Sendable (Bool) -> CursorSyncStatus? = { _ in nil }
+            let none: CursorSync.Sync = { _ in nil }
             let controller = CursorSyncController()
             let onPush: CursorSync.SetConfig = { _ in
                 Thread.sleep(forTimeInterval: 0.3)
@@ -19615,14 +19616,14 @@ enum SelfTest {
             defaults.removePersistentDomain(forName: suite)
             defaults.set(true, forKey: CursorSync.noticeKey)
             let syncs = UncheckedBox<Int>(0)
-            let sync: @Sendable (Bool) -> CursorSyncStatus? = { _ in syncs.value += 1; return nil }
+            let sync: CursorSync.Sync = { _ in syncs.value += 1; return nil }
             let controller = CursorSyncController()
             controller.reconfigure(refresh: false, defaults: defaults, arguments: ["Syrtis"], bundleID: "x.y",
                                    setConfig: { _ in nil }, sync: sync)
             for _ in 0..<200 where controller.state == nil {
                 try? await Task.sleep(nanoseconds: 10_000_000)
             }
-            await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis"], sync: sync)
+            await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis"], sync: sync)
             let line = CursorSync.statusLine(state: controller.state, lastSuccessMs: nil) ?? "nil"
             // Stop the loop.
             defaults.set(false, forKey: CursorSync.enabledKey)
@@ -19752,7 +19753,7 @@ enum SelfTest {
                 {"id":"B","state":"duplicate","duplicateOf":"default","lastSuccessMs":null},
                 {"id":"C","state":"error","reason":"login_unreadable","lastSuccessMs":null}]}
                 """#.utf8))
-            await controller.runSync(explicit: true, defaults: defaults, arguments: user, sync: { (_: CursorSync.SyncMode) in stub })
+            await controller.runSync(mode: .full, defaults: defaults, arguments: user, sync: { (_: CursorSync.SyncMode) in stub })
             ok["rows filled"] = controller.profileStates.count == 4
             ok["permanent reason line"] = controller.profileStates["A"].flatMap(CursorSync.rowLine)
                 == CursorSync.Copy.cantRead.localized
@@ -19804,11 +19805,11 @@ enum SelfTest {
             let mixed = try? JSONDecoder().decode(
                 CursorSyncStatus.self,
                 from: Data(#"{"state":"error","reason":"account_mismatch","events":4,"lastSuccessMs":1,"changed":true}"#.utf8))
-            let sync: @Sendable (Bool) -> CursorSyncStatus? = { _ in mixed }
+            let sync: CursorSync.Sync = { _ in mixed }
             let generation = { UserDefaults.standard.integer(forKey: ClaudeExtraRoots.generationKey) }
             let controller = CursorSyncController()
             let before = generation()
-            await controller.runSync(explicit: true, defaults: defaults, arguments: ["Syrtis"], sync: sync)
+            await controller.runSync(mode: .full, defaults: defaults, arguments: ["Syrtis"], sync: sync)
             return mixed != nil && generation() != before && controller.state == "error"
                 && controller.reason == "account_mismatch"
                 && CursorSync.statusLine(state: controller.state, lastSuccessMs: controller.lastSuccessMs,
@@ -20126,7 +20127,7 @@ enum SelfTest {
                 let result = status(json)
                 let controller = CursorSyncController()
                 await controller.runSync(
-                    explicit: true, defaults: defaults, arguments: ["Syrtis"],
+                    mode: .full, defaults: defaults, arguments: ["Syrtis"],
                     sync: { (_: CursorSync.SyncMode) in result }, setConsent: spy)
                 let answer = GrokBotKeychainConsent.cursorAnswer(defaults: defaults).map { "\($0)" } ?? "nil"
                 out.append("\(tag):\(answer):\(installed.value.last ?? "none"):\(installed.value.count)")
@@ -20250,7 +20251,7 @@ enum SelfTest {
             }
             let busy = CursorSyncController()
             let running = Task { @MainActor in
-                await busy.runSync(explicit: false, defaults: defaults, arguments: ["Syrtis"], sync: slow, setConsent: setter)
+                await busy.runSync(mode: .background, defaults: defaults, arguments: ["Syrtis"], sync: slow, setConsent: setter)
             }
             for _ in 0..<200 where !busy.syncing { try? await Task.sleep(nanoseconds: 5_000_000) }
             busy.askKeychainAccess()
@@ -20855,18 +20856,23 @@ enum SelfTest {
             curDefaults.removePersistentDomain(forName: curSuite)
             AccountIdentity.cursorLabel = { _ in nil }
         }
-        let curPayload = try! JSONDecoder().decode(AgentUsagePayload.self, from: Data("""
+        func curPayloadUsing(_ used: Int) -> AgentUsagePayload {
+            try! JSONDecoder().decode(AgentUsagePayload.self, from: Data("""
             {"generatedAt":"t","publicationGeneration":1,"agents":[
               {"clientId":"cursor","accountKey":"\(curUser)","source":"oauth","updatedAt":"t",
                "identity":{"email":"\(curEmail)","plan":"Premium"},
-               "windows":[{"cardId":"weekly.v1","label":"Weekly","usedPercent":42,
-                 "remainingPercent":58,"resetsAt":"\(m3nResetIso)",
+               "windows":[{"cardId":"weekly.v1","label":"Weekly","usedPercent":\(used),
+                 "remainingPercent":\(100 - used),"resetsAt":"\(m3nResetIso)",
                  "durationSeconds":\(m3nDuration),"windowMinutes":\(m3nDuration / 60),
                  "paceStatus":{"state":"learningHistory","windowKey":"weekly.v1",
                                "durationSeconds":\(m3nDuration),"durationSource":"provider",
                                "completeCycles":1}}]}
             ]}
             """.utf8))
+        }
+        // 42% used at about half the window elapsed is under pace (the no-burn
+        // control below); 90% is ahead of it, so it burns.
+        let curPayload = curPayloadUsing(42)
         CursorAccountEmails.remember(from: curPayload, defaults: curDefaults)
         expect(
             CursorAccountEmails.email(for: curUser, defaults: curDefaults) == curEmail,
@@ -20902,10 +20908,12 @@ enum SelfTest {
         expect(curSummary?.tightestAccountKey == curUser,
                "CUR-email control: the cursor account is the tightest window")
         curShowsEmail(curSummary.map { QuotaSummaryLine.tightestName($0) }, "the tightest line")
+        expect(QuotaSummaryFold.build(payload: curPayload, paceMode: .linear, now: burnNow)?.burning == nil,
+               "CUR-email control: an under-pace cursor account is not burning")
         let curBurn = QuotaSummaryFold.build(
-            payload: curPayload, paceMode: .linear, now: burnNow)
+            payload: curPayloadUsing(90), paceMode: .linear, now: burnNow)
         expect(curBurn?.burning?.accountKey == curUser,
-               "CUR-email control: the cursor account is burning fastest")
+               "CUR-email control: an ahead-of-pace cursor account is burning fastest")
         curShowsEmail(curBurn?.burning.map { QuotaSummaryLine.burnName($0) }, "the burn line")
         curShowsEmail(
             QuotaHeatmapCard.label(QuotaHeatmapWindow(
@@ -20926,6 +20934,37 @@ enum SelfTest {
                 clientId: "cursor", accounts: [nil, curUser], primaryEmail: nil
             ).contains { $0.label == curEmail },
             "CUR-email weekly window account pills show the login email")
+
+        // CUR-quota. The Cursor quota switch is off by default (an absent key),
+        // never reaches the core as on in a test mode, and is on for a user
+        // session that turned it on (the control). The NeedsKey card line
+        // follows the Cursor sync switch.
+        do {
+            let suite = "Syrtis.SelfTest.CURQ.\(UUID().uuidString)"
+            let d = UserDefaults(suiteName: suite)!
+            defer { d.removePersistentDomain(forName: suite) }
+            let offByDefault = !CursorQuota.isOn(defaults: d)
+                && !CursorQuota.coreEnabled(defaults: d, arguments: ["Syrtis"])
+            d.set(true, forKey: CursorQuota.storageKey)
+            let userOn = CursorQuota.coreEnabled(defaults: d, arguments: ["Syrtis"])
+            let testModesOff = ["--demo", "--smoke", "--selftest"].allSatisfy {
+                !CursorQuota.coreEnabled(defaults: d, arguments: ["Syrtis", $0])
+            }
+            expect(offByDefault && userOn && testModesOff,
+                   "CUR-quota switch defaults off, stays off in test modes, and is on once turned on "
+                       + "(default off \(offByDefault), user on \(userOn), test modes off \(testModesOff))")
+            expect(CursorQuota.storageKey == "tokenbar.cursor.quotaEnabled",
+                   "CUR-quota UserDefaults key")
+            let needsKey = try! JSONDecoder().decode(AgentUsageSnapshot.self, from: Data("""
+                {"clientId":"cursor","source":"\(CursorQuota.needsKeySource)","updatedAt":"t",
+                 "windows":[],"error":"Cursor sign-in is encrypted and no key is held."}
+                """.utf8))
+            expect(needsKey.isSetupPlaceholder && needsKey.setupBadgeKey == "Set up",
+                   "CUR-quota a NeedsKey card is a setup prompt (Set up), not a red error")
+            expect(CursorQuota.needsKeyLine(syncOn: true) == CursorQuota.Copy.needsKeySyncOn
+                       && CursorQuota.needsKeyLine(syncOn: false) == CursorQuota.Copy.needsKeySyncOff,
+                   "CUR-quota NeedsKey line follows the Cursor sync switch")
+        }
 
         // AG-2. The window-usage scan never receives a captured Antigravity
         // key: it is not a Claude config directory and Antigravity has no

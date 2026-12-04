@@ -162,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CursorAccountEmails.installLabelResolver()
         // Synchronous, before `animator.start()` below runs the first poll.
         AntigravityRemoteFallback.apply(wake: false)
+        CursorQuota.apply(wake: false)
 
         // After the Syrtis rename, repoint a Dock tile still pinned to the
         // old bundle file name. Background queue; a no-op unless it matches.

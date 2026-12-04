@@ -276,8 +276,9 @@ char *tb_antigravity_auto_capture(const char *removed_keys_json);
 // not read while its id is absent, so macOS cannot raise its authorization
 // dialog before the app has asked the user itself. Each gate sits immediately
 // before the decrypt rather than at "a login exists", so a plaintext-stored
-// secret keeps working ungated: Grok Bot's desktop login, and for "cursor" the
-// usage sync's sealed (`cursor-safe-storage:`) access token. A payload that
+// secret keeps working ungated: Grok Bot's desktop login, and for "cursor" a
+// sealed (`cursor-safe-storage:`) access token, read by the usage sync and
+// opened by the quota path only with the key the sync already holds. A payload that
 // does not grant "cursor" also drops the Cursor key the sync keeps in memory.
 //
 // It is NOT a process-wide no-Keychain guarantee. The Claude provider reads
@@ -328,6 +329,17 @@ char *tb_set_keychain_consent(const char *json);
 // `cliTakeoverConfirmed`), reports read Cursor from the newest synced file of
 // each account only.
 char *tb_set_cursor_sync(const char *json);
+
+// Turn the Cursor quota provider on or off: `{"enabled":bool}`. Success data
+// is `{"enabled":bool}`. In-memory and off at every launch: re-apply the
+// user's choice before the first `tb_agent_usage`. Fail-closed: NULL, invalid
+// UTF-8, bad JSON or a missing / non-bool `enabled` turns it off and returns
+// the error `cursor_quota_invalid`. While off, the `cursor` provider (still
+// listed by `tb_quota_provider_ids`) reads no Cursor login database, uses no
+// key and sends no request. While on, a sealed sign-in is opened only with
+// the key Cursor sync already holds (never a Keychain read); without one its
+// card has `source: "cursor-needs-key"`.
+char *tb_set_cursor_quota(const char *json);
 
 // Sync Cursor usage from the signed-in Cursor desktop app now, every
 // configured profile in turn within one time budget. Blocking (SQLite reads +
