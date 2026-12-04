@@ -13,10 +13,12 @@
 //! `agent_grokbot::decode_desktop_secret`, which checks it immediately before
 //! its `decrypt` call — at the decrypt and not at "a desktop login exists",
 //! because a `plaintext:v1:` secret needs no key and there is nothing to ask
-//! about. `cursor`: `cursor_sync::SealedRound::open` and
-//! `agent_cursor::resolve_token`, both checked only for a sealed
-//! (`cursor-safe-storage:`) token, before the cached key is used or the
-//! Keychain is read; a plaintext Cursor token never consults it. A payload
+//! about. `cursor`: `cursor_sync::SealedRound::open` (the usage sync, which
+//! may read the Keychain) and `cursor_sync::open_with_held_key` (the quota
+//! path, which only uses the key the sync already holds), both checked only
+//! for a sealed (`cursor-safe-storage:`) token, under the key-cache lock,
+//! before the cached key is used or the Keychain is read; a plaintext Cursor
+//! token never consults it. A payload
 //! that does not grant `cursor` also drops the Cursor key the sync keeps in
 //! memory (`cursor_sync::drop_sealed_key`).
 //!

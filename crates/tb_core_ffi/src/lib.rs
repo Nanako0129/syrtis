@@ -1797,8 +1797,10 @@ pub unsafe extern "C" fn tb_antigravity_remove(key: *const c_char) -> *mut c_cha
 /// app has asked the user. Two clients are wired: `grok-bot`, whose gate sits
 /// in `agent_grokbot::decode_desktop_secret` immediately before the decrypt —
 /// not at "a desktop login exists", so a plaintext-stored secret keeps working
-/// ungated — and `cursor`, checked by the usage sync only for a sealed
-/// (`cursor-safe-storage:`) access token (`cursor_sync::SealedRound`). A
+/// ungated — and `cursor`, checked only for a sealed (`cursor-safe-storage:`)
+/// access token, by the usage sync (`cursor_sync::SealedRound`) and by the
+/// quota path, which uses only the key the sync holds
+/// (`cursor_sync::open_with_held_key`). A
 /// payload that does not grant `cursor` also drops the Cursor key the sync
 /// keeps in memory. Full-replace: the caller sends both answers together.
 ///
