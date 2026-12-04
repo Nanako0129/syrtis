@@ -986,79 +986,72 @@ fn refresh_if_same(path: &Path, bytes: &[u8]) -> bool {
 /// the lock, which is what guarantees that no usage file is written after a
 /// concurrent disable or removal, because those delete under the same lock.
 ///
-/// `merge`: Quick Sync old-API path — keep existing live rows and union the
-/// delta by event key (never replace with a delta-only list). Full Sync
-/// replaces and drops the Billing V2 sidecar.
+/// `since`: a Quick round's old-API delta (S3), the same instant its
+/// request started from. The live file, read under the lock, keeps its rows
+/// before `since` and its rows with no readable time; `events` adds only its
+/// rows at or after `since` (a delta row with no readable time is dropped:
+/// the stored file owns those, and a Full or Background round refreshes
+/// them). So a row revised or removed upstream inside the window is
+/// corrected, and a server that ignores `startDate` counts nothing twice.
+/// None: `events` replace the file. Returns the commit and the row count
+/// written.
+// ponytail: a row Cursor changes or removes more than 3 days after its time
+// stays as stored until the next Background or Full round, which replace the
+// whole file; widen QUICK_LOOKBACK_MS if late revisions show up.
 fn commit_file(
     dir: &Path,
     stem: &str,
     events: &[Event],
     still_wanted: &dyn Fn() -> bool,
-    merge: bool,
+    since: Option<i64>,
 ) -> Result<(Committed, usize), Stop> {
     let failed = || Stop::error("write_failed");
     let _lock = lock_dir(dir, still_wanted)?;
-    let final_events: Vec<Event> = if merge {
-        let live = read_live(dir, stem).map_err(|_| failed())?;
-        merge_events(live.rows, events)
-    } else {
-        events.to_vec()
+    let merged: Vec<Event>;
+    let events = match since {
+        None => events,
+        Some(since) => {
+            let live = read_live(dir, stem).map_err(|_| failed())?;
+            merged = live
+                .rows
+                .into_iter()
+                .filter(|event| event_ms(event).is_none_or(|ms| ms < since))
+                .chain(
+                    events
+                        .iter()
+                        .filter(|event| event_ms(event).is_some_and(|ms| ms >= since))
+                        .cloned(),
+                )
+                .collect();
+            &merged
+        }
     };
-    let written = final_events.len();
     let payload = serde_json::to_vec(&UsageFile {
-        total_usage_events_count: written,
-        usage_events_display: &final_events,
+        total_usage_events_count: events.len(),
+        usage_events_display: events,
     })
     .map_err(|_| failed())?;
     let final_name = live_name(stem);
     let changed = write_atomic(dir, &final_name, &payload)?;
-    // Full old walk brings the full history back, so this stem's Billing V2
-    // sidecar is not kept. Quick merge leaves the sidecar alone (an old-path
-    // account usually has none). A failed live write returns above and leaves
-    // a matching V2 pair. A non-file at that name never gets here (`run`
-    // refuses the round first).
-    let removal = if merge {
-        remove_usage_files(dir, &[&final_name, &sidecar_name(stem)], false)
-    } else {
-        remove_usage_files(dir, &[&final_name], true)
-    };
+    // An old walk brings the full old history back, so this stem's Billing
+    // V2 sidecar is not kept: the pass below deletes it, only once the live
+    // file holds the old walk's rows. A Quick merge is an old-walk commit as
+    // well: `run` sends a stem whose sidecar matches its live file to the V2
+    // delta instead, so any sidecar here is stale. A failed live write
+    // returns above and leaves the V2 live file and its sidecar a matching
+    // pair, so the next V2 round does not freeze V2 rows as old history. A
+    // sidecar that outlives this commit (reported as a cleanup failure) no
+    // longer matches the live file's SHA-256: it is stale, and the next V2
+    // commit freezes this file afresh (`commit_v2`). A non-file at that name
+    // never gets here (`run` refuses the round first).
+    let removal = remove_usage_files(dir, &[&final_name], true);
     Ok((
         Committed {
             changed: changed || removal.usage > 0,
             cleanup_failed: removal.failed,
         },
-        written,
+        events.len(),
     ))
-}
-
-/// Dedupe key for old-API merge.
-///
-/// `conversationId` is not unique per event (one conversation can emit many
-/// rows), so keying on it would collapse historical rows. Use the full event
-/// payload to keep every distinct row while removing exact duplicates.
-fn event_merge_key(event: &Event) -> String {
-    serde_json::to_string(event).unwrap_or_else(|_| {
-        let id = event.conversation_id.as_deref().unwrap_or("");
-        let ts = event_ms(event).map(|ms| ms.to_string()).unwrap_or_default();
-        let model = event.model.as_deref().unwrap_or("");
-        format!("fallback|{id}|{ts}|{model}")
-    })
-}
-
-fn merge_events(existing: Vec<Event>, delta: &[Event]) -> Vec<Event> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::with_capacity(existing.len() + delta.len());
-    for event in existing {
-        if seen.insert(event_merge_key(&event)) {
-            out.push(event);
-        }
-    }
-    for event in delta {
-        if seen.insert(event_merge_key(event)) {
-            out.push(event.clone());
-        }
-    }
-    out
 }
 
 /// `dir` as a real directory, locked exclusively (released when the returned
@@ -1369,7 +1362,8 @@ fn commit_v2(
         .filter(|row| in_window(row.month, row.ms))
         .map(|row| (row.month, &row.event))
         .collect();
-    let with_rows: std::collections::BTreeSet<i32> = fresh.iter().map(|(month, _)| *month).collect();
+    let with_rows: std::collections::BTreeSet<i32> =
+        fresh.iter().map(|(month, _)| *month).collect();
     history.fetched.extend(
         fetched
             .months
@@ -2257,6 +2251,8 @@ fn lacks_usage_events(body: &[u8]) -> bool {
     }
 }
 
+/// A token meter above zero, read leniently as `Num` reads one: a JSON
+/// number or a numeric string.
 fn old_event_has_token_meters(row: &serde_json::Value) -> bool {
     let Some(usage) = row.get("tokenUsage").and_then(|v| v.as_object()) else {
         return false;
@@ -2266,7 +2262,10 @@ fn old_event_has_token_meters(row: &serde_json::Value) -> bool {
         .any(|key| {
             usage
                 .get(*key)
-                .and_then(|v| v.as_f64())
+                .and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
+                })
                 .is_some_and(|n| n > 0.0)
         })
 }
@@ -2282,8 +2281,8 @@ fn client(target: &Target<'_>) -> Result<reqwest::Client, Stop> {
 
 /// The old endpoint's complete history, or None when its page 1 is a 2xx
 /// Billing V2 shim (D1a: no `usageEventsDisplay`, or only token-less stubs).
-/// `start_ms`: Full / first catch-up uses `0`; Quick / Background delta uses
-/// the since-cutover / 3-day lower bound as a millisecond string.
+/// `start_ms`: a Quick round's delta start (`startDate`, Unix ms); None
+/// asks for the whole history (`"0"`).
 async fn walk(
     client: &reqwest::Client,
     target: &Target<'_>,
@@ -2475,33 +2474,31 @@ async fn run(
         Err(stop) => return stopped(stop),
     };
     let profile_id = slot.id.as_str();
-    // Quick without a complete file: full catch-up for this profile.
-    let profile_mode = if limits.mode == SyncMode::Quick && complete_file(dir).is_none() {
-        SyncMode::Full
-    } else {
-        limits.mode
-    };
-    let limits = Limits {
-        mode: profile_mode,
+    let now_ms = now_ms();
+    // S3: Quick reads a delta only for an account whose own live file
+    // exists (`complete_file(dir)` is per profile, and another account's
+    // file would leave this one with three days of history); otherwise the
+    // profile runs Full.
+    let quick = limits.mode == SyncMode::Quick
+        && std::fs::symlink_metadata(dir.join(live_name(&stem))).is_ok_and(|meta| meta.is_file());
+    let mut limits = Limits {
+        mode: if limits.mode == SyncMode::Quick && !quick {
+            SyncMode::Full
+        } else {
+            limits.mode
+        },
         ..limits
     };
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
-    let old_start_ms = if profile_mode != SyncMode::Quick {
-        None
-    } else {
-        let cutover = read_history(dir, &stem)
-            .ok()
-            .flatten()
-            .and_then(|h| h.cutover_ms)
-            .or_else(|| {
-                read_live(dir, &stem)
-                    .ok()
-                    .and_then(|live| cutover_of(&live.rows, now_ms))
-            });
-        Some(quick_since_ms(cutover, now_ms))
-    };
+    // B4': a Quick stem whose Billing V2 sidecar describes its live file
+    // goes straight to the V2 delta; the old endpoint is not asked, so its
+    // answer cannot fail the round or merge over the V2 rows.
+    let trusted_v2 = quick
+        && matches!(
+            (read_history(dir, &stem), read_live(dir, &stem)),
+            (Ok(Some(history)), Ok(live)) if history.trusts(&live)
+        );
+    // B3: computed once, for the request and the merge.
+    let mut since = quick.then(|| now_ms.saturating_sub(QUICK_LOOKBACK_MS));
     if let Some(debug) = limits.debug.as_deref() {
         let budget_ms = limits.budget.as_millis().to_string();
         let timeout_ms = limits.page_timeout.as_millis().to_string();
@@ -2511,67 +2508,34 @@ async fn run(
             &[
                 ("budget_ms", &budget_ms),
                 ("timeout_ms", &timeout_ms),
-                ("mode", profile_mode.log_label()),
+                ("mode", limits.mode.log_label()),
             ],
         );
     }
     let walk_started = Instant::now();
-    let events = match walk(
-        &client,
-        target,
-        &cookie,
-        limits.clone(),
-        enabled,
-        profile_id,
-        old_start_ms,
-    )
-    .await
-    {
-        Ok(Some(events)) => events,
-        Ok(None) => {
-            let limits = Limits {
+    let events = if trusted_v2 {
+        None
+    } else {
+        loop {
+            let attempt = Limits {
                 budget: limits.budget.saturating_sub(walk_started.elapsed()),
-                ..limits
+                ..limits.clone()
             };
-            let debug = limits.debug.clone();
-            let (synced, dropped) = billing_v2(
-                &client,
-                target,
-                dir,
-                &stem,
-                &user,
-                &cookie,
-                limits,
-                enabled,
-                profile_id,
-            )
-            .await;
-            drop(cookie);
-            return match synced {
-                Ok((committed, events)) => {
-                    claim(&stem, true);
-                    if let Some(debug) = debug.as_deref() {
-                        let events_s = events.to_string();
-                        let took_ms = walk_started.elapsed().as_millis().to_string();
-                        debug.set_ctx(profile_id, "v2", 0, None);
-                        debug.event(
-                            "profile_ok",
-                            &[("events", &events_s), ("took_ms", &took_ms), ("path", "v2")],
-                        );
-                    }
-                    Outcome {
-                        events,
-                        changed: committed.changed,
-                        cleanup_failed: committed.cleanup_failed,
-                        dropped,
-                        ..stopped(Stop::new(State::Ok, None))
-                    }
+            match walk(&client, target, &cookie, attempt, enabled, profile_id, since).await {
+                Ok(Some(events)) => break Some(events),
+                // B4: a delta page 1 that reads as Billing V2 (no list, or
+                // only stubs) with no trusted sidecar: the profile runs Full,
+                // so the switch is decided on the whole history.
+                Ok(None) if since.is_some() => {
+                    since = None;
+                    limits.mode = SyncMode::Full;
                 }
+                Ok(None) => break None,
                 Err(stop) => {
                     if covers_account(stop) {
                         claim(&stem, true);
                     }
-                    if let Some(debug) = debug.as_deref() {
+                    if let Some(debug) = limits.debug.as_deref() {
                         let took_ms = walk_started.elapsed().as_millis().to_string();
                         let reason = stop.reason.unwrap_or("error");
                         let state = match stop.state {
@@ -2585,59 +2549,99 @@ async fn run(
                             State::CliPresent => "cliPresent",
                             State::Duplicate => "duplicate",
                         };
-                        debug.set_ctx(profile_id, "v2", 0, None);
+                        debug.set_ctx(profile_id, "old", 0, None);
                         debug.event(
                             "profile_fail",
                             &[
                                 ("state", state),
                                 ("reason", reason),
                                 ("took_ms", &took_ms),
-                                ("path", "v2"),
+                                ("path", "old"),
                             ],
                         );
                     }
-                    Outcome {
-                        dropped,
-                        ..stopped(stop)
-                    }
+                    return stopped(stop);
                 }
-            };
-        }
-        Err(stop) => {
-            if covers_account(stop) {
-                claim(&stem, true);
             }
-            if let Some(debug) = limits.debug.as_deref() {
-                let took_ms = walk_started.elapsed().as_millis().to_string();
-                let reason = stop.reason.unwrap_or("error");
-                let state = match stop.state {
-                    State::Ok => "ok",
-                    State::Partial => "partial",
-                    State::Expired => "expired",
-                    State::NotSignedIn => "notSignedIn",
-                    State::Offline => "offline",
-                    State::Error => "error",
-                    State::Disabled => "disabled",
-                    State::CliPresent => "cliPresent",
-                    State::Duplicate => "duplicate",
-                };
-                debug.set_ctx(profile_id, "old", 0, None);
-                debug.event(
-                    "profile_fail",
-                    &[
-                        ("state", state),
-                        ("reason", reason),
-                        ("took_ms", &took_ms),
-                        ("path", "old"),
-                    ],
-                );
-            }
-            return stopped(stop);
         }
     };
+    let Some(events) = events else {
+        let limits = Limits {
+            budget: limits.budget.saturating_sub(walk_started.elapsed()),
+            ..limits
+        };
+        let debug = limits.debug.clone();
+        let (synced, dropped) = billing_v2(
+            &client,
+            target,
+            dir,
+            &stem,
+            &user,
+            &cookie,
+            limits,
+            enabled,
+            profile_id,
+        )
+        .await;
+        drop(cookie);
+        return match synced {
+            Ok((committed, events)) => {
+                claim(&stem, true);
+                if let Some(debug) = debug.as_deref() {
+                    let events_s = events.to_string();
+                    let took_ms = walk_started.elapsed().as_millis().to_string();
+                    debug.set_ctx(profile_id, "v2", 0, None);
+                    debug.event(
+                        "profile_ok",
+                        &[("events", &events_s), ("took_ms", &took_ms), ("path", "v2")],
+                    );
+                }
+                Outcome {
+                    events,
+                    changed: committed.changed,
+                    cleanup_failed: committed.cleanup_failed,
+                    dropped,
+                    ..stopped(Stop::new(State::Ok, None))
+                }
+            }
+            Err(stop) => {
+                if covers_account(stop) {
+                    claim(&stem, true);
+                }
+                if let Some(debug) = debug.as_deref() {
+                    let took_ms = walk_started.elapsed().as_millis().to_string();
+                    let reason = stop.reason.unwrap_or("error");
+                    let state = match stop.state {
+                        State::Ok => "ok",
+                        State::Partial => "partial",
+                        State::Expired => "expired",
+                        State::NotSignedIn => "notSignedIn",
+                        State::Offline => "offline",
+                        State::Error => "error",
+                        State::Disabled => "disabled",
+                        State::CliPresent => "cliPresent",
+                        State::Duplicate => "duplicate",
+                    };
+                    debug.set_ctx(profile_id, "v2", 0, None);
+                    debug.event(
+                        "profile_fail",
+                        &[
+                            ("state", state),
+                            ("reason", reason),
+                            ("took_ms", &took_ms),
+                            ("path", "v2"),
+                        ],
+                    );
+                }
+                Outcome {
+                    dropped,
+                    ..stopped(stop)
+                }
+            }
+        };
+    };
     drop(cookie);
-    let merge = profile_mode == SyncMode::Quick;
-    match commit_file(dir, &stem, &events, enabled, merge) {
+    match commit_file(dir, &stem, &events, enabled, since) {
         Ok((committed, written)) => {
             claim(&stem, true);
             if let Some(debug) = limits.debug.as_deref() {

@@ -3006,12 +3006,12 @@ fn a_commit_no_longer_wanted_creates_no_dir_and_no_lock() {
         .join("app")
         .join(PROFILES_DIR_NAME)
         .join(PROFILE_A);
-    let stop = commit_file(&dir, &stem(USER).unwrap(), &[], &|| false, false).unwrap_err();
+    let stop = commit_file(&dir, &stem(USER).unwrap(), &[], &|| false, None).unwrap_err();
     assert_eq!(stop, Stop::new(State::Disabled, None));
     assert!(!tmp.path().join("app").exists(), "something was created");
     // Control: wanted, it creates the dir, lock and file.
     assert!(
-        commit_file(&dir, &stem(USER).unwrap(), &[], &|| true, false)
+        commit_file(&dir, &stem(USER).unwrap(), &[], &|| true, None)
             .unwrap()
             .0
             .changed
@@ -4429,8 +4429,8 @@ fn without_model(id: &str, ms: i64) -> serde_json::Value {
 /// `startTime` answers the whole month: its rows before `since` are not
 /// written again, and a model-less item before `since` is not counted as
 /// dropped (control: one inside the window is). Mutations: in `commit_v2`,
-/// `replaced` without `&& in_window(month, ms)` (the first round loses
-/// d1/d10/d20, as 8ac2e09f did); `fresh` without the `in_window` filter
+/// `replaced` without `&& in_window(month, ms)`, the rule at 8ac2e09f (the
+/// first round loses d1/d10/d20); `fresh` without the `in_window` filter
 /// (the second round writes d1/d10/d20 twice); in `dropped_after`, delete
 /// the `self.clamp(item.month)` term (the second round counts 1).
 #[test]
@@ -4450,7 +4450,7 @@ fn quick_v2_keeps_the_rows_before_its_window() {
 
     let (outcome, seen) = run_v2(
         &f,
-        vec![old_migrated(), v2_page(&[item("d24", d24)], None)],
+        vec![v2_page(&[item("d24", d24)], None)],
         quick_limits(),
     );
     assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
@@ -4465,7 +4465,7 @@ fn quick_v2_keeps_the_rows_before_its_window() {
     ignored.push(without_model("early", d10 + HOUR));
     let (outcome, _) = run_v2(
         &f,
-        vec![old_migrated(), v2_page(&ignored, None)],
+        vec![v2_page(&ignored, None)],
         quick_limits(),
     );
     assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
@@ -4475,7 +4475,6 @@ fn quick_v2_keeps_the_rows_before_its_window() {
     let (outcome, _) = run_v2(
         &f,
         vec![
-            old_migrated(),
             v2_page(&[item("d24", d24), without_model("late", d24 + HOUR)], None),
         ],
         quick_limits(),
@@ -4487,7 +4486,7 @@ fn quick_v2_keeps_the_rows_before_its_window() {
 /// S2 with now on the 2nd: `since` falls in the previous month, which is
 /// read from `since` while the current month is read whole; the previous
 /// month's rows before `since` stay. Mutation: `replaced` without `&&
-/// in_window(month, ms)` loses Mar 5 and Mar 20 (8ac2e09f did).
+/// in_window(month, ms)` (the rule at 8ac2e09f) loses Mar 5 and Mar 20.
 #[test]
 fn quick_v2_on_the_second_keeps_the_previous_month() {
     pin_now(utc(2026, 4, 2, 12));
@@ -4508,7 +4507,6 @@ fn quick_v2_on_the_second_keeps_the_previous_month() {
     let (outcome, seen) = run_v2(
         &f,
         vec![
-            old_migrated(),
             v2_page(&[item("apr1", apr1)], None),
             v2_page(&[item("mar31", mar31)], None),
         ],
@@ -4528,8 +4526,8 @@ fn quick_v2_on_the_second_keeps_the_previous_month() {
 /// it in `fetched`; the clamped month is not recorded. Mutations: in
 /// `v2_windows`, clamp every window (`(month == since_month)
 /// .then_some(since)` -> `Some(since)`): December is asked from March 22;
-/// drop `|| unread` from the Quick arm: December is never asked (8ac2e09f
-/// planned so); `history.fetched.extend` without the clamp filter: March is
+/// drop `|| unread` from the Quick arm: December is never asked (the plan
+/// at 8ac2e09f had no such arm); `history.fetched.extend` without the clamp filter: March is
 /// recorded.
 #[test]
 fn quick_v2_reads_a_never_read_month_whole() {
@@ -4548,7 +4546,6 @@ fn quick_v2_reads_a_never_read_month_whole() {
     let (outcome, seen) = run_v2(
         &f,
         vec![
-            old_migrated(),
             v2_page(&[item("mar24", mar24)], None),
             v2_page(&[item("dec10", dec10)], None),
         ],
@@ -4590,7 +4587,7 @@ fn quick_v2_clamps_start_time_to_since() {
     assert_eq!(sidecar_json(&f.dir)["cutoverMs"], cutover);
     let (outcome, seen) = run_v2(
         &f,
-        vec![old_migrated(), v2_page(&[item("v", cutover + HOUR)], None)],
+        vec![v2_page(&[item("v", cutover + HOUR)], None)],
         quick_limits(),
     );
     assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
@@ -4601,57 +4598,258 @@ fn quick_v2_clamps_start_time_to_since() {
     assert_eq!(live_times(&f.dir), [cutover, cutover + HOUR]);
 }
 
-/// Quick old-API merge keeps prior live rows and adds the delta.
-#[test]
-fn quick_old_api_merges_delta_into_live_file() {
-    let f = fixture();
-    let older = month_start_ms(1) + HOUR;
-    let newer = month_start_ms(0) + HOUR;
-    seed_by_old_walk(&f, &[old_row("keep", older)]);
-    assert_eq!(live_rows(&f.dir).len(), 1);
-    let (outcome, seen) = run_v2(
-        &f,
-        vec![old_page(&[old_row("new", newer)])],
-        Limits {
-            mode: SyncMode::Quick,
-            ..v2_limits(false)
-        },
-    );
-    assert_eq!(outcome.stop.state, State::Ok);
-    assert!(v2_requests(&seen).is_empty());
-    let rows = live_rows(&f.dir);
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    let ids: Vec<_> = rows
-        .iter()
-        .filter_map(|r| r.get("conversationId").and_then(|v| v.as_str()))
-        .collect();
-    assert!(ids.contains(&"keep"), "{ids:?}");
-    assert!(ids.contains(&"new"), "{ids:?}");
+/// Like `serve`, but the old endpoint and Billing V2 each answer from their
+/// own queue, so a test can tell which one a round asked.
+fn serve_routed(old: Vec<Reply>, v2: Vec<Reply>) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api/usage", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let queues = Arc::new(Mutex::new((old.into_iter(), v2.into_iter())));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let request = read_request(&mut stream);
+            let is_v2 = request.head.contains("query-billing-items");
+            log.lock().unwrap().push(request);
+            let next = {
+                let mut queues = queues.lock().unwrap();
+                if is_v2 { queues.1.next() } else { queues.0.next() }
+            };
+            let bytes = match next {
+                Some(Reply::Raw(bytes)) => bytes,
+                _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec(),
+            };
+            let _ = stream.write_all(&bytes);
+        }
+    });
+    (url, seen)
 }
 
-/// Quick old-API merge must not collapse multiple rows from the same
-/// conversation id across different timestamps.
-#[test]
-fn quick_old_api_merge_keeps_distinct_rows_with_same_conversation_id() {
+/// The old endpoint's request bodies, in order.
+fn old_requests(seen: &[Seen]) -> Vec<serde_json::Value> {
+    seen.iter()
+        .filter(|s| s.head.starts_with("POST /api/usage"))
+        .map(|s| serde_json::from_str(&s.body).unwrap())
+        .collect()
+}
+
+/// The pinned now of the old-API Quick tests and its 3-day `startDate`.
+const QUICK_NOW: (i32, u32, u32, u32) = (2026, 3, 25, 12);
+
+fn quick_now() -> i64 {
+    let (y, m, d, h) = QUICK_NOW;
+    utc(y, m, d, h)
+}
+
+fn quick_start_date() -> String {
+    (quick_now() - QUICK_LOOKBACK_MS).to_string()
+}
+
+/// Pins now and writes `rows` as a Full Sync's old walk would.
+fn quick_old_fixture(rows: &[serde_json::Value]) -> Fixture {
+    pin_now(quick_now());
     let f = fixture();
-    let t1 = month_start_ms(1) + HOUR;
-    let t2 = t1 + 60_000;
-    seed_by_old_walk(&f, &[old_row("same-conv", t1)]);
-    let (outcome, seen) = run_v2(
-        &f,
-        vec![old_page(&[old_row("same-conv", t2)])],
-        Limits {
-            mode: SyncMode::Quick,
-            ..v2_limits(false)
-        },
-    );
-    assert_eq!(outcome.stop.state, State::Ok);
+    let (outcome, _) = run_v2(&f, vec![old_page(rows)], v2_limits(true));
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    f
+}
+
+/// S3: an event Cursor revised inside the 3-day window replaces the stored
+/// one; it is not kept beside it. The request starts at now − 3 d. Mutation:
+/// in `commit_file`, keep every stored row (`ms < since` -> `true`): the
+/// old and the revised copy are both written (8ac2e09f merged by
+/// whole-event JSON, which keeps both copies too).
+#[test]
+fn quick_old_api_replaces_a_revised_event() {
+    let (old, recent) = (utc(2026, 3, 10, 9), utc(2026, 3, 24, 9));
+    let f = quick_old_fixture(&[old_row("old", old), old_row("r", recent)]);
+    let mut revised = old_row("r", recent);
+    revised["tokenUsage"]["inputTokens"] = 99.into();
+    let (outcome, seen) = run_v2(&f, vec![old_page(&[revised])], quick_limits());
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(outcome.events, 2);
+    let old_bodies = old_requests(&seen);
+    assert_eq!(old_bodies.len(), 1);
+    assert_eq!(old_bodies[0]["startDate"], quick_start_date());
     assert!(v2_requests(&seen).is_empty());
     let rows = live_rows(&f.dir);
+    assert_eq!(rows.iter().map(row_ms).collect::<Vec<_>>(), [old, recent]);
+    assert_eq!(rows[1]["tokenUsage"]["inputTokens"], 99);
+}
+
+/// S3: an event Cursor removed inside the window disappears; the rows
+/// before the window stay. Mutation: as above (the removed row stays).
+#[test]
+fn quick_old_api_drops_an_event_removed_in_its_window() {
+    let (old, recent) = (utc(2026, 3, 10, 9), utc(2026, 3, 24, 9));
+    let f = quick_old_fixture(&[old_row("old", old), old_row("r", recent)]);
+    let (outcome, _) = run_v2(&f, vec![old_page(&[])], quick_limits());
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(live_rows(&f.dir).iter().map(row_ms).collect::<Vec<_>>(), [old]);
+}
+
+/// S3: the window is `[now − 3 d, now]` whatever the newest stored row is,
+/// so an event that reaches Cursor late, dated before the newest row, is
+/// still picked up. Mutation: `since` = max(newest stored row, now − 3 d)
+/// (8ac2e09f's rule): `startDate` is the newest row and the late event is
+/// lost.
+#[test]
+fn quick_old_api_picks_up_a_late_event_in_its_window() {
+    let (old, late, newest) = (utc(2026, 3, 10, 9), utc(2026, 3, 23, 9), utc(2026, 3, 24, 9));
+    let f = quick_old_fixture(&[old_row("old", old), old_row("n", newest)]);
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![old_page(&[old_row("late", late), old_row("n", newest)])],
+        quick_limits(),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(old_requests(&seen)[0]["startDate"], quick_start_date());
+    assert_eq!(
+        live_rows(&f.dir).iter().map(row_ms).collect::<Vec<_>>(),
+        [old, late, newest]
+    );
+}
+
+/// B3: a server that ignores `startDate` answers the whole history; after
+/// two Quick rounds the file holds as many rows as one Full Sync wrote.
+/// Mutation: in `commit_file`, take every delta row (drop the `ms >= since`
+/// filter): the row before the window is written again each round.
+#[test]
+fn quick_old_api_against_a_server_ignoring_start_date_counts_once() {
+    let rows = [
+        old_row("old", utc(2026, 3, 10, 9)),
+        old_row("r", utc(2026, 3, 24, 9)),
+    ];
+    let f = quick_old_fixture(&rows);
+    let full = live_rows(&f.dir).len();
+    for _ in 0..2 {
+        let (outcome, _) = run_v2(&f, vec![old_page(&rows)], quick_limits());
+        assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+        assert_eq!(live_rows(&f.dir).len(), full);
+    }
+}
+
+/// B3: a row with no timestamp, stored and returned again by every delta,
+/// is written exactly once after any number of Quick rounds (the stored
+/// file owns it). Mutation: in `commit_file`, keep delta rows with no time
+/// (`is_some_and(|ms| ms >= since)` -> `is_none_or(|ms| ms >= since)`): one
+/// more copy per round.
+#[test]
+fn quick_old_api_keeps_a_timestamp_less_row_once() {
+    let mut untimed = old_row("untimed", 0);
+    untimed.as_object_mut().unwrap().remove("timestamp");
+    let recent = old_row("r", utc(2026, 3, 24, 9));
+    let f = quick_old_fixture(&[untimed.clone(), recent.clone()]);
+    for _ in 0..3 {
+        let (outcome, _) = run_v2(&f, vec![old_page(&[untimed.clone(), recent.clone()])], quick_limits());
+        assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    }
+    let rows = live_rows(&f.dir);
     assert_eq!(rows.len(), 2, "{rows:?}");
-    let times: Vec<i64> = rows.iter().map(row_ms).collect();
-    assert!(times.contains(&t1), "{times:?}");
-    assert!(times.contains(&t2), "{times:?}");
+    assert_eq!(rows.iter().filter(|row| row.get("timestamp").is_none()).count(), 1);
+}
+
+/// S3: Quick is a delta only for an account whose own live file exists.
+/// Another account's file in the same profile (the user switched accounts)
+/// does not make it one: the round reads the whole history from `"0"` and
+/// the commit drops the other account's file, as a Full round does.
+/// Mutation: decide `quick` with `complete_file(dir).is_some()` (8ac2e09f's
+/// rule): `startDate` is now − 3 d and only three days are written.
+#[test]
+fn quick_after_an_account_switch_reads_the_whole_history() {
+    pin_now(quick_now());
+    let f = fixture();
+    std::fs::create_dir_all(&f.dir).unwrap();
+    let previous = f.dir.join(format!("usage.{}.json", stem(OTHER_USER).unwrap()));
+    std::fs::write(&previous, page(1, &["other"])).unwrap();
+    let rows = [
+        old_row("old", utc(2026, 3, 10, 9)),
+        old_row("r", utc(2026, 3, 24, 9)),
+    ];
+    let (outcome, seen) = run_v2(&f, vec![old_page(&rows)], quick_limits());
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(old_requests(&seen)[0]["startDate"], "0");
+    assert_eq!(live_rows(&f.dir).len(), 2);
+    assert!(!previous.exists(), "the other account's file was kept");
+}
+
+/// B4: with no trusted sidecar, a delta page 1 that reads as Billing V2
+/// (only stubs without token meters) makes the profile run Full: the old
+/// endpoint is asked again from `"0"` and the switch is decided on that.
+/// Mutation: delete the `Ok(None) if since.is_some()` arm (8ac2e09f had no
+/// such rerun): one old request, and V2 is chosen from three days of rows.
+#[test]
+fn quick_stub_page_without_a_sidecar_reruns_as_full() {
+    let cutover = utc(2026, 3, 24, 9);
+    let f = quick_old_fixture(&[old_row("old", utc(2026, 3, 10, 9)), old_row("r", cutover)]);
+    let stub = serde_json::json!({
+        "conversationId": "stub",
+        "timestamp": cutover.to_string(),
+        "model": "cursor-grok-4.5-high",
+        "chargedCents": 0
+    });
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![
+            old_page(&[stub.clone()]),
+            old_page(&[stub]),
+            v2_page(&[item("v", cutover + HOUR)], None),
+        ],
+        quick_limits(),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    let starts: Vec<_> = old_requests(&seen).iter().map(|b| b["startDate"].clone()).collect();
+    assert_eq!(starts, [quick_start_date(), "0".to_string()]);
+    assert_eq!(v2_requests(&seen).len(), 1, "the cutover's month");
+    assert_eq!(live_rows(&f.dir).len(), 3);
+    assert!(sidecar_path(&f.dir).exists());
+}
+
+/// B4 / B4': a stem whose sidecar describes its live file goes straight to
+/// the V2 delta in a Quick round; whatever the old endpoint would say (here
+/// an empty list) is never asked, the V2 rows in the window stay, the new
+/// one is written, and the sidecar still describes the live file.
+/// Mutation: `trusted_v2` -> `false`: the empty old list merges over the
+/// window and drops d24, and no V2 request is made (8ac2e09f also ran the
+/// old walk first here).
+#[test]
+fn quick_with_a_trusted_sidecar_skips_the_old_endpoint() {
+    pin_now(quick_now());
+    let f = fixture();
+    let (d20, d24, d25) = (utc(2026, 3, 20, 9), utc(2026, 3, 24, 9), utc(2026, 3, 25, 6));
+    full_v2_round(&f, &[&[item("d20", d20), item("d24", d24)]]);
+    let (url, seen) = serve_routed(
+        vec![json_ok(r#"{"usageEventsDisplay":[]}"#)],
+        vec![v2_page(&[item("d24", d24), item("d25", d25)], None)],
+    );
+    let outcome = run_with(&f.db, &f.dir, &url, quick_limits(), &|| true);
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(live_times(&f.dir), [d20, d24, d25]);
+    assert!(old_requests(&seen).is_empty(), "the old endpoint was asked");
+    assert_eq!(v2_requests(&seen).len(), 1);
+    let live = std::fs::read(expected_file(&f.dir)).unwrap();
+    assert_eq!(sidecar_json(&f.dir)["liveSha256"], sha256_hex(&live));
+}
+
+/// S3: token meters on the old endpoint are read as leniently as `Num`
+/// reads them (number or numeric string); a page whose rows carry string
+/// meters is an old-API page, not a Billing V2 stub. Mutation: drop the
+/// `.or_else(|| v.as_str()?…)` (8ac2e09f read numbers only).
+#[test]
+fn string_token_meters_are_not_a_billing_v2_stub() {
+    assert!(!lacks_usage_events(
+        br#"{"usageEventsDisplay":[{"tokenUsage":{"inputTokens":"12"}}]}"#
+    ));
+    // Controls: zero meters and no meters are stubs; an empty list is not.
+    assert!(lacks_usage_events(
+        br#"{"usageEventsDisplay":[{"tokenUsage":{"inputTokens":"0"}}]}"#
+    ));
+    assert!(lacks_usage_events(br#"{"usageEventsDisplay":[{"model":"m"}]}"#));
+    assert!(!lacks_usage_events(br#"{"usageEventsDisplay":[]}"#));
+    assert!(lacks_usage_events(b"{}"));
 }
 
 /// Design 5b: a background round reads only M-2..M; month M-5's V2 rows
