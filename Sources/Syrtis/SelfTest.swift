@@ -25549,6 +25549,149 @@ enum SelfTest {
 
         SSHRemoteSelfTest.run { ok, label in expect(ok, label) }
 
+        // MARK: - Performance regressions (updater probe cap, derived live rate)
+        do {
+            // 1. UpdaterService.runProbeLoop settles after first answer, caps transient retries at 3,
+            //    recognizes Sparkle's noUpdateError, and exits cleanly on cancellation.
+            func runProbeCase(
+                settleOnAttempt: Int?,
+                maxSteadySleeps: Int = 2,
+                cancelOnSleepIndex: Int? = nil
+            ) -> (probes: Int, sleeps: [TimeInterval]) {
+                let sleeps = UncheckedBox<[TimeInterval]>([])
+                let probes = UncheckedBox<Int>(0)
+                let settled = UncheckedBox<Bool>(false)
+                let steadySleeps = UncheckedBox<Int>(0)
+                _ = awaitMainActorValue {
+                    await UpdaterService.runProbeLoop(
+                        sleep: { interval in
+                            sleeps.value.append(interval)
+                            if let cancelAt = cancelOnSleepIndex, sleeps.value.count == cancelAt {
+                                throw CancellationError()
+                            }
+                            if interval == 6 * 3600 {
+                                steadySleeps.value += 1
+                                if steadySleeps.value >= maxSteadySleeps {
+                                    throw CancellationError()
+                                }
+                            }
+                        },
+                        probe: {
+                            probes.value += 1
+                            if settleOnAttempt == probes.value {
+                                settled.value = true
+                            }
+                        },
+                        isSettled: { settled.value })
+                    return true
+                }
+                return (probes.value, sleeps.value)
+            }
+
+            let settledFirst = runProbeCase(settleOnAttempt: 1)
+            expect(
+                settledFirst.probes == 2 && settledFirst.sleeps == [5, 60, 21600, 21600],
+                "updater probe loop settles after 1 check and switches to 6h cadence")
+
+            let transientCap = runProbeCase(settleOnAttempt: nil)
+            expect(
+                transientCap.probes == 4 && transientCap.sleeps == [5, 60, 60, 60, 21600, 21600],
+                "updater probe loop caps unsettled startup retries at 3 before 6h cadence")
+
+            let retryThenSettle = runProbeCase(settleOnAttempt: 2)
+            expect(
+                retryThenSettle.probes == 3 && retryThenSettle.sleeps == [5, 60, 60, 21600, 21600],
+                "updater probe loop retries once and settles on second attempt")
+
+            let cancelled = runProbeCase(settleOnAttempt: nil, cancelOnSleepIndex: 2)
+            expect(
+                cancelled.probes == 1 && cancelled.sleeps == [5, 60],
+                "updater probe loop exits cleanly when cancelled during sleep")
+
+            let noUpdateErr = NSError(domain: "SUSparkleErrorDomain", code: 1001)
+            let otherErr = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+            expect(
+                UpdaterService.isNoUpdateError(noUpdateErr) && !UpdaterService.isNoUpdateError(otherErr),
+                "UpdaterService.isNoUpdateError distinguishes Sparkle noUpdateError from network errors")
+
+            // 2. LiveRate.derivedTokensPerMin distinguishes nil vs 0, filters hidden clients, and recovers.
+            enum TraceProbeError: Error { case boom }
+            final class ScriptedTraceSource: UsageDataSource, @unchecked Sendable {
+                let allowsQuotaCachePersistence = false
+                private let lock = NSLock()
+                private var queue: [Result<[TraceBucket], Error>]
+                init(_ queue: [Result<[TraceBucket], Error>]) { self.queue = queue }
+                func graph(year: String?, priority: TaskPriority) async throws -> UsagePayload { DemoData.payload(for: year) }
+                func refreshGraph(year: String?, priority: TaskPriority) async throws -> UsagePayload { DemoData.payload(for: year) }
+                func modelReport(year: String?, priority: TaskPriority) async throws -> ModelReport { DemoData.modelReport(for: year) }
+                func hourlyReport(year: String?, clients: [String]?, priority: TaskPriority) async throws -> HourlyReport { DemoData.hourlyReport(for: year, clients: clients) }
+                func agentsReport(year: String?, clients: [String]?, priority: TaskPriority) async throws -> AgentsReport { DemoData.agentsReport(for: year, clients: clients) }
+                func agentUsage() async throws -> AgentUsagePayload { DemoData.publishedAgentUsage }
+                func tokensPerMin() async throws -> Double { DemoData.tokensPerMin }
+                func usageTrace(windowSecs: Int64) async throws -> [TraceBucket] {
+                    _ = windowSecs
+                    return try lock.withLock { queue.isEmpty ? .success([]) : queue.removeFirst() }.get()
+                }
+            }
+            let traceOk = awaitMainActorValue {
+                let populated = [
+                    TraceBucket(client: "claude-code", agent: "cli", model: "opus", tokens: 1205, messages: 2, tokensPerMin: 120.5),
+                    TraceBucket(client: "codex", agent: "cli", model: "gpt", tokens: 795, messages: 1, tokensPerMin: 79.5),
+                ]
+                let recovered = [
+                    TraceBucket(client: "codex", agent: "cli", model: "gpt", tokens: 420, messages: 1, tokensPerMin: 42.0),
+                ]
+                let model = DashboardModel(
+                    source: ScriptedTraceSource([.success([]), .success(populated), .failure(TraceProbeError.boom), .success(recovered)]),
+                    initialYear: nil)
+                let beforeLoad = LiveRate.derivedTokensPerMin(trace: model.liveTrace, hidden: [])
+                await model.fetchTraceOnce()
+                let settledEmpty = LiveRate.derivedTokensPerMin(trace: model.liveTrace, hidden: [])
+                await model.fetchTraceOnce()
+                let totalAll = LiveRate.derivedTokensPerMin(trace: model.liveTrace, hidden: [])
+                let totalFiltered = LiveRate.derivedTokensPerMin(trace: model.liveTrace, hidden: ["claude"])
+                let totalAllHidden = LiveRate.derivedTokensPerMin(trace: model.liveTrace, hidden: ["claude", "codex"])
+                await model.fetchTraceOnce()
+                let afterError = LiveRate.derivedTokensPerMin(trace: model.liveTrace, hidden: [])
+                await model.fetchTraceOnce()
+                let afterRecovery = LiveRate.derivedTokensPerMin(trace: model.liveTrace, hidden: [])
+                return beforeLoad == nil && settledEmpty == 0.0 && totalAll == 200.0
+                    && totalFiltered == 79.5 && totalAllHidden == 0.0 && afterError == nil && afterRecovery == 42.0
+            }
+            expect(
+                traceOk == true,
+                "derivedTokensPerMin distinguishes unloaded/error (nil) from settled empty (0), filters hidden clients, and recovers")
+
+            // 3. Unhidden derivedTokensPerMin matches tb_tokens_per_min integer-sum + Float/10.0
+            //    rounding on cross-bucket .5 boundaries and saturates without trapping on large counts.
+            let halfBoundary = [
+                TraceBucket(client: "claude-code", agent: "cli", model: "a", tokens: 42, messages: 1, tokensPerMin: Double(Float(42) / Float(10.0))),
+                TraceBucket(client: "claude-code", agent: "cli", model: "b", tokens: 3, messages: 1, tokensPerMin: Double(Float(3) / Float(10.0))),
+            ]
+            let halfDerived = LiveRate.derivedTokensPerMin(trace: halfBoundary, hidden: [])
+            let halfExpected = Double(Float(Int64(45)) / Float(10.0))
+            let halfDisplay = halfDerived.map { Format.compactTokens(Int64($0.rounded())) }
+            let largeParity = [
+                TraceBucket(client: "claude-code", agent: "cli", model: "a", tokens: 10_000_003, messages: 2, tokensPerMin: Double(Float(10_000_003) / Float(10.0))),
+                TraceBucket(client: "codex", agent: "cli", model: "b", tokens: 4, messages: 1, tokensPerMin: Double(Float(4) / Float(10.0))),
+            ]
+            let largeDerived = LiveRate.derivedTokensPerMin(trace: largeParity, hidden: [])
+            let largeExpected = Double(Float(Int64(10_000_007)) / Float(10.0))
+            let saturated = [
+                TraceBucket(client: "claude-code", agent: "cli", model: "a", tokens: Int64.max - 10, messages: 1, tokensPerMin: 0),
+                TraceBucket(client: "codex", agent: "cli", model: "b", tokens: 100, messages: 1, tokensPerMin: 0),
+            ]
+            let satDerived = LiveRate.derivedTokensPerMin(trace: saturated, hidden: [])
+            let satExpected = Double(Float(Int64.max) / Float(10.0))
+            let halfFiltered = LiveRate.derivedTokensPerMin(trace: halfBoundary, hidden: ["claude"])
+            expect(
+                halfDerived == halfExpected && halfDisplay == "5"
+                    && largeDerived == largeExpected
+                    && satDerived == satExpected
+                    && halfFiltered == 0.0,
+                "derivedTokensPerMin matches tb_tokens_per_min Float rounding on cross-bucket .5 boundary and saturating large counts")
+        }
+
         accountsDefaults.restore()
 
         if failures > 0 {

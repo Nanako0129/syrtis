@@ -21,4 +21,25 @@ enum LiveRate {
         let rows = try await source.usageTrace(windowSecs: 600)
         return TraceBucket.totalRate(rows, hidden: hidden)
     }
+
+    /// Derives the displayed live token rate from the 10-minute trace buckets
+    /// fetched by `DashboardModel.pollTrace()`. Returns `nil` before a trace
+    /// fetch succeeds or after a failed fetch, and `0` only when a settled
+    /// trace has no visible activity.
+    ///
+    /// When no clients are hidden, folds integer `tokens` with saturating Int64
+    /// addition and computes `Double(Float(total) / 10.0)` so rounding matches
+    /// `tb_tokens_per_min` (`rate_in_window(600)`) bit-for-bit rather than
+    /// summing pre-rounded per-bucket floats.
+    nonisolated static func derivedTokensPerMin(
+        trace: [TraceBucket]?,
+        hidden: Set<String>
+    ) -> Double? {
+        guard let trace else { return nil }
+        guard hidden.isEmpty else {
+            return TraceBucket.totalRate(trace, hidden: hidden)
+        }
+        let totalTokens = trace.reduce(Int64(0)) { $0.saturatingAdding($1.tokens) }
+        return Double(Float(totalTokens) / Float(10.0))
+    }
 }

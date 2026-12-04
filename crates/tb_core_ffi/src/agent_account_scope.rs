@@ -526,16 +526,26 @@ fn bind_current_credential<B: Backend>(
     let directory = ensure_storage_dir(backend)?;
     with_metadata_lock(backend, process_lock, &directory, || {
         let mut payload = load_metadata(backend, &directory, key)?;
+        let bindings_before = payload.bindings.len();
         let lineage = match lineage_for_fingerprint(&payload, provider, &fingerprint)? {
             Some(lineage) => lineage,
             None => encode_lineage_id(&backend.random_bytes(LINEAGE_ID_BYTES)?)?,
         };
         add_binding(&mut payload, provider, &slot, &fingerprint, &lineage)?;
-        payload
+        let slot_changed = payload
             .current_fingerprint_by_slot
-            .insert(slot, fingerprint);
+            .get(&slot)
+            .map(String::as_str)
+            != Some(fingerprint.as_str());
+        if slot_changed {
+            payload
+                .current_fingerprint_by_slot
+                .insert(slot, fingerprint);
+        }
         validate_payload(&payload)?;
-        save_metadata(backend, &directory, key, &payload)?;
+        if payload.bindings.len() != bindings_before || slot_changed {
+            save_metadata(backend, &directory, key, &payload)?;
+        }
         scope_from_lineage(key, provider, &lineage)
     })
 }
@@ -560,6 +570,7 @@ fn transfer_credential_with<B: Backend>(
     let directory = ensure_storage_dir(backend)?;
     with_metadata_lock(backend, process_lock, &directory, || {
         let mut payload = load_metadata(backend, &directory, key)?;
+        let bindings_before = payload.bindings.len();
         let old_lineage = lineage_for_fingerprint(&payload, provider, &old_fingerprint)?;
         let new_lineage = lineage_for_fingerprint(&payload, provider, &new_fingerprint)?;
         let lineage = match (old_lineage, new_lineage) {
@@ -571,11 +582,20 @@ fn transfer_credential_with<B: Backend>(
         };
         add_binding(&mut payload, provider, &slot, &old_fingerprint, &lineage)?;
         add_binding(&mut payload, provider, &slot, &new_fingerprint, &lineage)?;
-        payload
+        let slot_changed = payload
             .current_fingerprint_by_slot
-            .insert(slot, new_fingerprint);
+            .get(&slot)
+            .map(String::as_str)
+            != Some(new_fingerprint.as_str());
+        if slot_changed {
+            payload
+                .current_fingerprint_by_slot
+                .insert(slot, new_fingerprint);
+        }
         validate_payload(&payload)?;
-        save_metadata(backend, &directory, key, &payload)?;
+        if payload.bindings.len() != bindings_before || slot_changed {
+            save_metadata(backend, &directory, key, &payload)?;
+        }
         scope_from_lineage(key, provider, &lineage)
     })
 }
@@ -3223,5 +3243,72 @@ mod tests {
                 assert!(!std::ptr::eq(*a, *b), "two providers share one refresh lock");
             }
         }
+    }
+
+    #[test]
+    fn bind_current_credential_skips_save_when_unchanged_and_writes_on_change_or_missing() {
+        let backend = TestBackend::new("dirty-check-bind");
+        let lock = Mutex::new(());
+        let write_count = |backend: &TestBackend| {
+            backend
+                .events()
+                .iter()
+                .filter(|operation| **operation == FsOperation::ReplaceFile)
+                .count()
+        };
+
+        // Initial bind creates installation key (1 replace) + metadata file (1 replace).
+        let first = resolve_test(&backend, &lock, b"marker-a").unwrap();
+        let writes_after_initial = write_count(&backend);
+        assert_eq!(writes_after_initial, 2, "key + initial metadata write");
+
+        // Repeat bind with identical marker must skip metadata write completely.
+        let second = resolve_test(&backend, &lock, b"marker-a").unwrap();
+        assert_eq!(first, second, "stable scope on unchanged repeat");
+        assert_eq!(
+            write_count(&backend),
+            writes_after_initial,
+            "unchanged repeat must perform 0 extra writes"
+        );
+
+        // Switching to a different marker mutates metadata and MUST persist.
+        let third = resolve_test(&backend, &lock, b"marker-b").unwrap();
+        assert_ne!(first, third, "distinct marker yields distinct scope");
+        let writes_after_change = write_count(&backend);
+        assert_eq!(
+            writes_after_change,
+            writes_after_initial + 1,
+            "changed marker must persist metadata"
+        );
+
+        // Switching back to a previously known marker still changes current_fingerprint_by_slot.
+        let back_to_first = resolve_test(&backend, &lock, b"marker-a").unwrap();
+        assert_eq!(back_to_first, first);
+        let writes_after_switch_back = write_count(&backend);
+        assert_eq!(
+            writes_after_switch_back,
+            writes_after_change + 1,
+            "slot pointer flip must persist metadata"
+        );
+
+        // Repeating the now-current marker again skips writes.
+        assert_eq!(resolve_test(&backend, &lock, b"marker-a").unwrap(), first);
+        assert_eq!(write_count(&backend), writes_after_switch_back);
+
+        // Missing file (e.g. removed or freshly quarantined after corruption) MUST write again.
+        fs::write(backend.directory.join(METADATA_FILE), b"corrupt").unwrap();
+        assert_eq!(
+            resolve_test(&backend, &lock, b"marker-a"),
+            Err(AccountScopeError::MetadataCorrupt)
+        );
+        assert!(!backend.directory.join(METADATA_FILE).exists());
+        let recreated = resolve_test(&backend, &lock, b"marker-a").unwrap();
+        assert_ne!(recreated, first, "new lineage after corrupt quarantine");
+        assert_eq!(
+            write_count(&backend),
+            writes_after_switch_back + 1,
+            "missing file after quarantine must persist fresh metadata"
+        );
+        backend.cleanup();
     }
 }

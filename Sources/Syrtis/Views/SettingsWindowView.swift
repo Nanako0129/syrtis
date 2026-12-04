@@ -42,7 +42,6 @@ struct SettingsWindowView: View {
     // model still defaults cachesSnapshot to false: it must never overwrite the
     // popover's restore snapshot with its independently polled data.
     @State private var model = DashboardModel(initialYear: nil)
-    @State private var tokensPerMin: Double?
     /// Set only when a caller asked for a specific place; the intro card is
     /// the one caller today. Nil means an ordinary open, which must land
     /// wherever the user last was.
@@ -203,9 +202,6 @@ struct SettingsWindowView: View {
         }
         .task { await model.pollTrace() }
         .task { await model.pollGraph() }
-        // Key the rate poll on the hidden raw so a hide toggle restarts it and
-        // re-fetches the filtered rate immediately, instead of lagging ≤10s.
-        .task(id: tabsHiddenRaw) { await pollTokensPerMin() }
         // The preview card's Chart layout needs quota curves, and nothing here
         // was asking for them — so picking Chart changed the radio button and
         // nothing else, which reads as a broken setting rather than a setting
@@ -365,15 +361,14 @@ struct SettingsWindowView: View {
         }
     }
 
-    /// Same cadence as the popover: the staticlib tail re-parses at most
-    /// every 10s. Feeds the rate tray mode and the preview's spin speed.
-    private func pollTokensPerMin() async {
-        while !Task.isCancelled {
-            let rate = await model.tokensPerMin()
-            if Task.isCancelled { break }
-            tokensPerMin = rate
-            try? await Task.sleep(for: .seconds(10))
-        }
+    /// Derived from `model.pollTrace()`'s 10-minute trace buckets instead of
+    /// running a duplicate 10s `tokensPerMin` polling loop. Stays `nil` until a
+    /// trace fetch succeeds (or whenever the latest fetch fails), and reacts
+    /// immediately to `tabsHiddenRaw` changes without an extra FFI call.
+    private var tokensPerMin: Double? {
+        LiveRate.derivedTokensPerMin(
+            trace: model.liveTrace,
+            hidden: hiddenClients)
     }
 }
 
