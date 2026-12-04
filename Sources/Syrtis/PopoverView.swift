@@ -24,7 +24,6 @@ struct PopoverView: View {
     // The popover's model owns the shared restore snapshot — its per-open
     // teardown/rebuild is exactly what the cache exists to speed up.
     @State private var model = DashboardModel(cachesSnapshot: true)
-    @State private var tokensPerMin: Double?
     /// True while Cmd has been held alone for a beat — shows shortcut pins.
     @State private var cmdHeld = false
     /// Quick settings card under the header (#490), toggled by the header button.
@@ -340,10 +339,6 @@ struct PopoverView: View {
         .task(id: "\(hiddenRaw)|\(model.payload?.meta.generatedAt ?? "")") {
             await model.clearYearIfHiddenOnly(hidden: ClientRegistry.hiddenTabClients(ClientRegistry.parseIdSet(hiddenRaw)))
         }
-        // Keyed on the hidden raw so a hide toggle restarts the loop and
-        // re-fetches the filtered rate immediately (badge would otherwise lag
-        // ≤10s). The loop fetches first, then sleeps.
-        .task(id: hiddenRaw) { await pollTokensPerMin() }
         // Keyed on the account generation, not unkeyed. The quota cards come
         // from this loop, and the loop sleeps 60s between fetches — so removing
         // a Claude account cleared the registry immediately while its card sat
@@ -1165,14 +1160,13 @@ struct PopoverView: View {
 
     // MARK: - Live rate
 
-    /// Poll the live rate every 10s while the popover content is on screen;
-    /// `.task` cancels this loop when the popover closes.
-    private func pollTokensPerMin() async {
-        while !Task.isCancelled {
-            let rate = await model.tokensPerMin()
-            if Task.isCancelled { break }
-            tokensPerMin = rate
-            try? await Task.sleep(for: .seconds(10))
-        }
+    /// Derived from `model.pollTrace()`'s 10-minute trace buckets instead of
+    /// running a duplicate 10s `tokensPerMin` polling loop. Stays `nil` until a
+    /// trace fetch succeeds (or whenever the latest fetch fails), and reacts
+    /// immediately to `hiddenRaw` changes without an extra FFI call.
+    private var tokensPerMin: Double? {
+        LiveRate.derivedTokensPerMin(
+            trace: model.liveTrace,
+            hidden: ClientRegistry.hiddenTabClients(ClientRegistry.parseIdSet(hiddenRaw)))
     }
 }
