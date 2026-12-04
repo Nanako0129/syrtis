@@ -20955,6 +20955,21 @@ enum SelfTest {
                        + "(default off \(offByDefault), user on \(userOn), test modes off \(testModesOff))")
             expect(CursorQuota.storageKey == "tokenbar.cursor.quotaEnabled",
                    "CUR-quota UserDefaults key")
+            // `apply` is what launch (AppDelegate) and the Settings switch
+            // call. With the switch on the e-mail cache stays (the control);
+            // off, it is removed. Delete the removal in `apply` to watch the
+            // second half go red. In a test mode `apply` pushes off to the
+            // core, which is already off.
+            d.set(CursorAccountEmails.payloadJSON(["user_01SELFTEST": "a@example.com"]),
+                  forKey: CursorAccountEmails.storageKey)
+            CursorQuota.apply(defaults: d, wake: false)
+            let keptWhileOn = CursorAccountEmails.email(for: "user_01SELFTEST", defaults: d) == "a@example.com"
+            d.set(false, forKey: CursorQuota.storageKey)
+            CursorQuota.apply(defaults: d, wake: false)
+            let clearedWhenOff = d.object(forKey: CursorAccountEmails.storageKey) == nil
+            expect(keptWhileOn && clearedWhenOff,
+                   "CUR-quota switching off (or launching off) removes the Cursor e-mail cache "
+                       + "(kept while on \(keptWhileOn), cleared when off \(clearedWhenOff))")
             let needsKey = try! JSONDecoder().decode(AgentUsageSnapshot.self, from: Data("""
                 {"clientId":"cursor","source":"\(CursorQuota.needsKeySource)","updatedAt":"t",
                  "windows":[],"error":"Cursor sign-in is encrypted and no key is held."}

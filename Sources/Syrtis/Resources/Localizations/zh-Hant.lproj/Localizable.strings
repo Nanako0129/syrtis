@@ -759,8 +759,8 @@
 /* Cursor quota (plan pr602 P1/P2; draft, shown to the maintainer before merge) */
 "Cursor quota" = "Cursor 額度";
 "Off by default. When on, Syrtis reads your Cursor plan and usage from cursor.com with the Cursor sign-in on this Mac, each time quotas refresh." = "預設關閉。開啟後，每次更新額度時，Syrtis 會用這台 Mac 上的 Cursor 登入資訊向 cursor.com 讀取方案與用量。";
-"Cursor stores its sign-in encrypted. Allow Keychain access in Settings › Accounts › Cursor." = "Cursor 以加密方式儲存登入資訊。請到 設定 › 帳號 › Cursor 允許鑰匙圈存取。";
-"Cursor stores its sign-in encrypted. Turn on Cursor sync in Settings › Accounts › Cursor to read it." = "Cursor 以加密方式儲存登入資訊。請到 設定 › 帳號 › Cursor 開啟 Cursor 同步才能讀取。";
+"Cursor stores its sign-in encrypted. Allow Keychain access in Settings › Accounts › Cursor, then sync once." = "Cursor 以加密方式儲存登入資訊。請到 設定 › 帳號 › Cursor 允許鑰匙圈存取，再同步一次。";
+"Cursor stores its sign-in encrypted. To read it, turn on Cursor sync in Settings › Accounts › Cursor and allow Keychain access." = "Cursor 以加密方式儲存登入資訊。要讀取它，請到 設定 › 帳號 › Cursor 開啟 Cursor 同步並允許鑰匙圈存取。";
 "Billing cycle" = "計費週期";
 
 /* Settings Devices page (SA-3c) */

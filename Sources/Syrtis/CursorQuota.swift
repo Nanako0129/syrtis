@@ -26,7 +26,13 @@ enum CursorQuota {
 
     /// Push the choice to the core (an atomic store, safe on the main
     /// thread). `wake` refreshes the quota cards so the change shows at once.
+    /// With the stored switch off (at launch or on a change) the cached
+    /// Cursor e-mails (`CursorAccountEmails`) are removed: only this
+    /// provider fills them.
     static func apply(defaults: UserDefaults = .standard, wake: Bool) {
+        if !isOn(defaults: defaults) {
+            defaults.removeObject(forKey: CursorAccountEmails.storageKey)
+        }
         _ = try? TBCore.setCursorQuota(enabled: coreEnabled(defaults: defaults))
         guard wake else { return }
         Task { @MainActor in
@@ -50,7 +56,7 @@ enum CursorQuota {
     enum Copy {
         static let toggle = "Cursor quota"
         static let caption = "Off by default. When on, Syrtis reads your Cursor plan and usage from cursor.com with the Cursor sign-in on this Mac, each time quotas refresh."
-        static let needsKeySyncOn = "Cursor stores its sign-in encrypted. Allow Keychain access in Settings › Accounts › Cursor."
-        static let needsKeySyncOff = "Cursor stores its sign-in encrypted. Turn on Cursor sync in Settings › Accounts › Cursor to read it."
+        static let needsKeySyncOn = "Cursor stores its sign-in encrypted. Allow Keychain access in Settings › Accounts › Cursor, then sync once."
+        static let needsKeySyncOff = "Cursor stores its sign-in encrypted. To read it, turn on Cursor sync in Settings › Accounts › Cursor and allow Keychain access."
     }
 }
