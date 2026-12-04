@@ -49,11 +49,9 @@ final class TrayAnimator {
 #if DEBUG
     private let cpuTest = TrayAnimationCPUTestConfiguration.current
 #endif
-    /// Frame sets keyed by "<style>|<dark|light>".
-    /// Cat and parrot load at init; sand sets load on first use
-    /// (`loadSandFramesIfNeeded`), since 1,152 frames are wasted on everyone
-    /// who never picks the style.
-    private var frames: [String: [NSImage]]
+    /// Frame sets keyed by "<style>|<dark|light>", loaded lazily on first use
+    /// so unused styles and appearances are never decoded from disk at launch.
+    private var frames: [String: [NSImage]] = [:]
     private var loadTask: Task<Void, Never>?
     private var quotaTask: Task<Void, Never>?
     private var presentedAnimationKey: String?
@@ -82,12 +80,6 @@ final class TrayAnimator {
         self.cachedQuotaRemaining = source.allowsQuotaCachePersistence
             ? UserDefaults.standard.object(forKey: Self.lastRemainingKey) as? Double
             : nil
-        var sets: [String: [NSImage]] = [:]
-        for (style, dir) in [("cat", "anim-cat2"), ("parrot", "anim-parrot")] {
-            sets["\(style)|dark"] = Self.loadFrames(directory: dir)
-            sets["\(style)|light"] = Self.loadFrames(directory: "\(dir)-light")
-        }
-        frames = sets
     }
 
     /// The bar's frame box. Art is fitted into it, never stretched to it.
@@ -405,10 +397,42 @@ final class TrayAnimator {
         notify()
     }
 
+    private static func frameDirectory(frameStyle: String, dark: Bool) -> String? {
+        let base: String
+        switch frameStyle {
+        case "cat": base = "anim-cat2"
+        case "parrot": base = "anim-parrot"
+        default:
+            guard frameStyle.hasPrefix("sand"),
+                  let level = Int(frameStyle.dropFirst("sand".count)),
+                  (0..<Self.sandLevels).contains(level)
+            else { return nil }
+            base = "anim-sand\(level)"
+        }
+        return dark ? base : "\(base)-light"
+    }
+
+    private func loadFramesIfNeeded(frameStyle: String, dark: Bool) -> [NSImage] {
+        let key = "\(frameStyle)|\(dark ? "dark" : "light")"
+        if let cached = frames[key] { return cached }
+        guard let directory = Self.frameDirectory(frameStyle: frameStyle, dark: dark) else {
+            return []
+        }
+        let loaded = Self.loadFrames(directory: directory)
+        frames[key] = loaded
+        return loaded
+    }
+
+    private func resolveFrames(style: String, dark: Bool) -> (key: String, frames: [NSImage]) {
+        let resolvedStyle = frameStyle(style)
+        let key = "\(resolvedStyle)|\(dark ? "dark" : "light")"
+        let loaded = loadFramesIfNeeded(frameStyle: resolvedStyle, dark: dark)
+        if !loaded.isEmpty { return (key, loaded) }
+        return ("cat|dark", loadFramesIfNeeded(frameStyle: "cat", dark: true))
+    }
+
     private func currentFrames() -> [NSImage] {
-        let dark = controller?.isDarkAppearance ?? true
-        return frames["\(frameStyle(currentStyle))|\(dark ? "dark" : "light")"]
-            ?? frames["cat|dark"] ?? []
+        resolveFrames(style: currentStyle, dark: controller?.isDarkAppearance ?? true).frames
     }
 
     private var animateEnabled: Bool {
@@ -516,20 +540,11 @@ final class TrayAnimator {
 
     private var sandLevelShown: Int?
 
-    private func loadSandFramesIfNeeded() {
-        guard frames["sand0|dark"] == nil else { return }
-        for level in 0..<Self.sandLevels {
-            frames["sand\(level)|dark"] = Self.loadFrames(directory: "anim-sand\(level)")
-            frames["sand\(level)|light"] = Self.loadFrames(directory: "anim-sand\(level)-light")
-        }
-    }
-
     /// The frame-set key for a style: the sand style resolves to its level.
     /// `load` already holds the pace-scaled rate; every threshold is below the
     /// cap, so `load * 10_000` reads it back without a second pace lookup.
     private func frameStyle(_ style: String) -> String {
         guard style == Self.sandStyle else { return style }
-        loadSandFramesIfNeeded()
         let level = Self.sandLevel(tokensPerMinute: load * 10_000, current: sandLevelShown)
         sandLevelShown = level
         return "sand\(level)"
@@ -544,8 +559,7 @@ final class TrayAnimator {
         }
 
         let dark = controller?.isDarkAppearance ?? true
-        let frameKey = "\(frameStyle(style))|\(dark ? "dark" : "light")"
-        let set = frames[frameKey] ?? frames["cat|dark"] ?? []
+        let (frameKey, set) = resolveFrames(style: style, dark: dark)
         guard let first = set.first else {
             controller?.setAnimatedFrames([], speed: animationSpeed)
             return

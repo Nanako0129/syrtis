@@ -41,6 +41,7 @@ const jsonLd = {
   '@context': 'https://schema.org',
   '@type': 'SoftwareApplication',
   name: 'Syrtis',
+  alternateName: ['TokenBar'],
   applicationCategory: 'DeveloperApplication',
   operatingSystem: 'macOS 14+ (Apple Silicon); Windows x64/ARM64',
   offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
@@ -48,6 +49,12 @@ const jsonLd = {
   url: canonical,
   screenshot: new URL(`${base}screenshots/en/overview.webp`, Astro.site).href,
   license: 'https://opensource.org/licenses/MIT',
+  publisher: {
+    '@type': 'Organization',
+    '@id': 'https://nyanako.com/#org',
+    name: 'Nyanako',
+    url: 'https://nyanako.com/',
+  },
 }
 ---
 

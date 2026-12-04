@@ -633,6 +633,10 @@ private struct DashboardSnapshot {
     /// a payload that may never arrive.
     private(set) var agentUsageAttempted = false
     private(set) var trace: [TraceBucket] = []
+    /// Most recent live trace from `pollTrace()`, or `nil` before a fetch
+    /// succeeds / after a fetch fails so derived live rates distinguish
+    /// unknown from a settled zero.
+    private(set) var liveTrace: [TraceBucket]?
 
     // Memo for the hidden-client Overview slice: lensContent re-evals on every
     // ~10s trace poll, and re-aggregating UsageStats (incl. Streaks' full-range
@@ -2596,13 +2600,21 @@ private struct DashboardSnapshot {
     /// re-parses at most every 10s, so this matches its cadence.
     func pollTrace() async {
         while !Task.isCancelled {
-            let buckets = try? await source.usageTrace(windowSecs: 600)
+            await fetchTraceOnce()
             if Task.isCancelled { break }
-            if let buckets {
-                trace = buckets
-                refreshSnapshotLiveData() // keep the reopen cache's live trace current
-            }
             try? await Task.sleep(for: .seconds(10))
+        }
+    }
+
+    func fetchTraceOnce() async {
+        let buckets = try? await source.usageTrace(windowSecs: 600)
+        if Task.isCancelled { return }
+        if let buckets {
+            trace = buckets
+            liveTrace = buckets
+            refreshSnapshotLiveData() // keep the reopen cache's live trace current
+        } else {
+            liveTrace = nil
         }
     }
 
@@ -2902,13 +2914,6 @@ private struct DashboardSnapshot {
         default:
             break
         }
-    }
-
-    /// Shared async live-rate helper for PopoverView and SettingsWindowView.
-    /// The source remains the only owner of raw usage calls; hidden-client
-    /// filtering follows the same policy as the tray and live-session card.
-    func tokensPerMin() async -> Double? {
-        try? await LiveRate.current(source: source)
     }
 }
 

@@ -22,6 +22,9 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate {
 
     @ObservationIgnored private var controller: SPUStandardUpdaterController?
     @ObservationIgnored private var probeTask: Task<Void, Never>?
+    @ObservationIgnored private var initialCheckCompleted = false
+
+    nonisolated static let maxInitialAttempts = 3
 
     private override init() {
         super.init()
@@ -30,18 +33,33 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate {
             startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
         probeTask = Task { [weak self] in
             // Let the updater session finish starting before the first probe
-            // (a check fired straight from init gets swallowed), retry once
-            // shortly after, then settle into a slow cadence.
-            try? await Task.sleep(for: .seconds(5))
-            while !Task.isCancelled {
-                self?.controller?.updater.checkForUpdateInformation()
-                try? await Task.sleep(for: .seconds(60))
-                if self?.availableVersion != nil { break }
-            }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(6 * 3600))
-                self?.controller?.updater.checkForUpdateInformation()
-            }
+            // (a check fired straight from init gets swallowed), retry briefly
+            // only if the initial check fails transiently, then settle into the
+            // 6-hour cadence once an answer arrives or the retry cap hits.
+            await Self.runProbeLoop(
+                probe: { self?.controller?.updater.checkForUpdateInformation() },
+                isSettled: { self?.initialCheckCompleted ?? true }
+            )
+        }
+    }
+
+    static func runProbeLoop(
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void = {
+            try await Task.sleep(for: .seconds($0))
+        },
+        probe: @escaping @MainActor () -> Void,
+        isSettled: @escaping @MainActor () -> Bool
+    ) async {
+        guard (try? await sleep(5)) != nil, !Task.isCancelled else { return }
+        for attempt in 1...maxInitialAttempts {
+            guard !Task.isCancelled else { return }
+            probe()
+            guard (try? await sleep(60)) != nil, !Task.isCancelled else { return }
+            if isSettled() || attempt >= maxInitialAttempts { break }
+        }
+        while !Task.isCancelled {
+            guard (try? await sleep(6 * 3600)) != nil, !Task.isCancelled else { return }
+            probe()
         }
     }
 
@@ -58,13 +76,38 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate {
         UserDefaults.standard.bool(forKey: "tokenbar.updates.beta") ? ["beta"] : []
     }
 
+    nonisolated static func isNoUpdateError(_ error: any Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == SUSparkleErrorDomain
+            && nsError.code == Int(SUError.noUpdateError.rawValue)
+    }
+
     nonisolated func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         let version = item.displayVersionString
-        Task { @MainActor in self.availableVersion = version }
+        Task { @MainActor in
+            self.availableVersion = version
+            self.initialCheckCompleted = true
+        }
     }
 
     nonisolated func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
-        Task { @MainActor in self.availableVersion = nil }
+        Task { @MainActor in
+            self.availableVersion = nil
+            self.initialCheckCompleted = true
+        }
+    }
+
+    nonisolated func updater(
+        _ updater: SPUUpdater,
+        didFinishUpdateCycleFor updateCheck: SPUUpdateCheck,
+        error: (any Error)?
+    ) {
+        if let error, !Self.isNoUpdateError(error) { return }
+        let noUpdate = error != nil
+        Task { @MainActor in
+            if noUpdate { self.availableVersion = nil }
+            self.initialCheckCompleted = true
+        }
     }
 }
 
