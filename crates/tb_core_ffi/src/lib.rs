@@ -2022,17 +2022,22 @@ unsafe fn set_cursor_sync_from_c(json: *const c_char) -> Result<serde_json::Valu
 /// time, within one time budget. Blocking (SQLite reads + network, up to
 /// the round budget): never call on the main thread.
 ///
-/// `user_initiated` mode (signature unchanged):
-/// - `0` — background Quick (30‑minute timer): delta since
-///   `max(cutover, now−3d)`; 3 min × profiles capped at 20 min
-/// - `1` — Full Sync: full history / month range; 15 min × profiles capped
-///   at 45 min
-/// - `2` — user Quick Sync: same delta as `0`, but may read the Keychain
-/// - any other value — treated as Full for safety
+/// `user_initiated` is a mode (signature unchanged from main, where any
+/// non-zero meant the user's "Sync now"):
+/// - `0` — background (the 30-minute timer), exactly as main's zero: full
+///   old-API history, Billing V2's last three months plus never-read ones;
+///   3 min × profiles capped at 20 min.
+/// - `1` — Full Sync, exactly as main's non-zero: every month in range;
+///   15 min × profiles capped at 45 min.
+/// - `2` — Quick Sync (new): a per-account delta of the last 3 days
+///   (`cursor_sync` module doc, Rounds); the user-started budget and
+///   Keychain rule of `1`.
+/// - any other value — Full, as on main.
 ///
-/// A Quick / Background round still gets the Full budget while some profile
+/// A background round still gets the user-started budget while some profile
 /// has no complete file, unless that profile's last round could write no
-/// file (not signed in, expired, duplicate, or `Outcome::refused`).
+/// file (not signed in, expired, duplicate, or `Outcome::refused`). The
+/// budget is shared by the round, so an earlier profile may use all of it.
 /// Single-flight: a call made while one runs waits for it and returns its
 /// status. Success data is
 /// `{"state":"ok|partial|expired|notSignedIn|offline|error|disabled|cliPresent",
@@ -2055,8 +2060,9 @@ unsafe fn set_cursor_sync_from_c(json: *const c_char) -> Result<serde_json::Valu
 /// newest complete file's mtime. `cliPresent` = a walk completed but CLI Cursor files
 /// exist and the user has not confirmed the takeover; it carries no `reason`.
 /// A sealed access token adds the `error` reasons `keychain_consent`,
-/// `keychain_denied`, `keychain_unlock` (only Full / Quick or the process's
-/// first call reads the Keychain, once, waiting on the macOS dialog),
+/// `keychain_denied`, `keychain_unlock` (only a Full or Quick call or the
+/// process's first call reads the Keychain, once, waiting on the macOS
+/// dialog),
 /// `keychain_missing`, `keychain_unavailable`, `token_sealed_unreadable`,
 /// `token_sealed_unsupported` (`cursor_sync` module doc).
 #[no_mangle]

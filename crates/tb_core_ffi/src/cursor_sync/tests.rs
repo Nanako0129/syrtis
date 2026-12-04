@@ -2544,6 +2544,12 @@ fn the_round_budget_caps_bind_with_many_profiles() {
         round_budget(SyncMode::Full, &slots, &no_file),
         Duration::from_secs(45 * 60)
     );
+    // Quick Sync is user-started: the full budget, as a profile it turns
+    // into Full (no file for its account yet) needs it.
+    assert_eq!(
+        round_budget(SyncMode::Quick, &slots, &no_file),
+        Duration::from_secs(45 * 60)
+    );
     // Control: below the cap the background budget is per profile.
     assert_eq!(
         round_budget(SyncMode::Background, &slots[..2], &no_file),
@@ -4254,8 +4260,9 @@ fn tokenless_old_stubs_switch_to_billing_v2() {
     replies.extend((0..11).map(|_| v2_empty()));
     let (outcome, seen) = run_v2(&f, replies, v2_limits(true));
     assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
-    assert!(
-        v2_requests(&seen).len() >= 1,
+    assert_eq!(
+        v2_requests(&seen).len(),
+        12,
         "expected Billing V2 after tokenless stub: {seen:?}"
     );
     assert!(
@@ -4793,7 +4800,7 @@ fn quick_stub_page_without_a_sidecar_reruns_as_full() {
     let (outcome, seen) = run_v2(
         &f,
         vec![
-            old_page(&[stub.clone()]),
+            old_page(std::slice::from_ref(&stub)),
             old_page(&[stub]),
             v2_page(&[item("v", cutover + HOUR)], None),
         ],
@@ -4850,6 +4857,50 @@ fn string_token_meters_are_not_a_billing_v2_stub() {
     assert!(lacks_usage_events(br#"{"usageEventsDisplay":[{"model":"m"}]}"#));
     assert!(!lacks_usage_events(br#"{"usageEventsDisplay":[]}"#));
     assert!(lacks_usage_events(b"{}"));
+}
+
+/// B2 / S4: `tb_cursor_sync` mode `0` keeps main's background round; only
+/// `2` is Quick, and any other value is Full. With a live file for the
+/// account, a background old walk still asks from `startDate "0"` and
+/// replaces the file (a stored row the answer lacks is gone), and a Billing
+/// V2 account with a trusted sidecar asks the old endpoint first, then reads
+/// the last three months whole. Mutation: decide `quick` in `run` with
+/// `limits.mode != SyncMode::Full` (the PR head's delta background):
+/// `startDate` is now − 3 d and the V2 round skips the old endpoint.
+#[test]
+fn background_rounds_plan_and_commit_as_on_main() {
+    for (value, mode) in [
+        (0, SyncMode::Background),
+        (1, SyncMode::Full),
+        (2, SyncMode::Quick),
+        (3, SyncMode::Full),
+        (-1, SyncMode::Full),
+    ] {
+        assert_eq!(SyncMode::from_i32(value), mode, "{value}");
+    }
+    let (gone, recent) = (utc(2026, 3, 10, 9), utc(2026, 3, 24, 9));
+    let f = quick_old_fixture(&[old_row("gone", gone), old_row("r", recent)]);
+    let (outcome, seen) = run_v2(&f, vec![old_page(&[old_row("r", recent)])], v2_limits(false));
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(old_requests(&seen)[0]["startDate"], "0");
+    assert_eq!(live_times(&f.dir), [recent]);
+
+    let g = fixture();
+    let d20 = utc(2026, 3, 20, 9);
+    full_v2_round(&g, &[&[item("d20", d20)]]);
+    let (outcome, seen) = run_v2(
+        &g,
+        vec![old_migrated(), v2_page(&[item("d20", d20)], None), v2_empty(), v2_empty()],
+        v2_limits(false),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(old_requests(&seen).len(), 1);
+    let starts: Vec<_> = v2_requests(&seen).iter().map(|s| query(s)["startTime"].clone()).collect();
+    assert_eq!(
+        starts,
+        ["2026-03-01T00:00:00Z", "2026-02-01T00:00:00Z", "2026-01-01T00:00:00Z"]
+    );
+    assert_eq!(live_times(&g.dir), [d20]);
 }
 
 /// Design 5b: a background round reads only M-2..M; month M-5's V2 rows

@@ -332,15 +332,19 @@ char *tb_set_cursor_sync(const char *json);
 // Sync Cursor usage from the signed-in Cursor desktop app now, every
 // configured profile in turn within one time budget. Blocking (SQLite reads +
 // network, up to the round cap): never call on the main thread.
-// `user_initiated` mode (signature unchanged):
-//   0 = background Quick (30‑minute timer): delta since max(cutover, now−3d);
-//       3 min × profiles capped at 20 min
-//   1 = Full Sync: full history / month range; 15 min × profiles capped at 45 min
-//   2 = user Quick Sync: same delta as 0, but may read the Keychain
-//   any other value = treated as Full for safety
-// A Quick/Background round still gets the Full budget while some profile has
-// no complete file. Single-flight: a call made while one runs waits for it
-// and returns its status. Success data is
+// `user_initiated` is a mode (signature unchanged; before Quick Sync any
+// non-zero meant the user's "Sync now"):
+//   0 = background (30-minute timer), unchanged: full old-API history,
+//       Billing V2's last three months plus never-read ones;
+//       3 min x profiles capped at 20 min
+//   1 = Full Sync, unchanged: every month in range;
+//       15 min x profiles capped at 45 min
+//   2 = Quick Sync (new): per-account delta of the last 3 days, with the
+//       budget and Keychain rule of 1
+//   any other value = Full, as before
+// A background round still gets the Full budget while some profile has no
+// complete file. Single-flight: a call made while one runs waits for it and
+// returns its status. Success data is
 // `{"state":"ok|partial|expired|notSignedIn|offline|error|disabled|cliPresent",
 // "events":N,"lastSuccessMs":ms|null,"reason"?:"<fixed code>","changed":bool,
 // "profiles":[{"id","state","events","lastSuccessMs","reason"?,

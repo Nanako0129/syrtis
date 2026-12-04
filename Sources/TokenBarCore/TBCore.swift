@@ -669,21 +669,23 @@ public enum TBCore {
         try unwrap(json.withCString { tb_set_cursor_sync($0) })
     }
 
-    /// `tb_cursor_sync` mode: `0` background Quick, `1` Full Sync, `2` Quick Sync.
+    /// `tb_cursor_sync` mode: `0` background (the timer; full history, as
+    /// before Quick Sync), `1` Full Sync, `2` Quick Sync (3-day delta).
     public enum CursorSyncMode: Int32, Sendable {
         case background = 0
         case full = 1
         case quick = 2
     }
 
-    /// One Cursor desktop sync. Blocking (SQLite + network; Full up to 45 min,
-    /// Quick/background up to 20 min): never call on the main thread.
+    /// One Cursor desktop sync. Blocking (SQLite + network, within a round
+    /// budget of at most 45 min for Full and Quick Sync and 20 min in the
+    /// background): never call on the main thread.
     /// Single-flight in the core.
     public static func cursorSync(mode: CursorSyncMode) throws -> CursorSyncStatus {
         try unwrap(tb_cursor_sync(mode.rawValue))
     }
 
-    /// Compatibility: `true` = Full Sync, `false` = background Quick.
+    /// Compatibility: `true` = Full Sync, `false` = background.
     public static func cursorSync(explicit: Bool) throws -> CursorSyncStatus {
         try cursorSync(mode: explicit ? .full : .background)
     }

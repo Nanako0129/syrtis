@@ -4,8 +4,8 @@
 //! `--user-data-dir` root, walked one at a time): its `state.vscdb`
 //! (read-only; `cursor_desktop::read_login_checked` for an added profile,
 //! `read_login_resolved` for the default) → access token + its
-//! own JWT `sub` → POST `get-filtered-usage-events` on cursor.com, full
-//! history, paginated → a trimmed JSON file `usage.<hmac>.json` in that
+//! own JWT `sub` → POST `get-filtered-usage-events` on cursor.com,
+//! paginated (full history, or a Quick Sync window, below) → a trimmed JSON file `usage.<hmac>.json` in that
 //! profile's Syrtis-owned dir (`<appDir>/cursor-cache` for the default,
 //! `<appDir>/cursor-profiles/<uuid>` for an added one) → the engine scans
 //! the newest copy of each account's file as an extra Cursor root
@@ -25,7 +25,9 @@
 //!   (cursor.com sends an expired session to WorkOS) means `expired`.
 //! - The switch is in Rust, default off, and is re-read before every page (S-3).
 //! - Only the engine parser's fields are deserialised and written (S-6).
-//! - Only a complete walk replaces the file; partial or failed walks leave it.
+//! - Only a complete walk writes the file; partial or failed walks leave it.
+//!   A complete Full or Background walk replaces it; a complete Quick walk
+//!   replaces only its window (Rounds, below).
 //! - Every round re-checks the appDir first; one that no longer passes
 //!   (`check_app_dir`) gets no read, lock, write or takeover file
 //!   (`app_dir_rejected`).
@@ -56,13 +58,36 @@
 //!   redirect, 403 JSON), disabled (removed mid-walk), client_unavailable,
 //!   write_failed — which leaves the account to the next profile on it.
 //!
-//! Billing V2 (plan CURSOR-BV2-M r4): the old walk runs first every round and
-//! keeps every result it has today. When page 1 is a 2xx JSON object without
-//! `usageEventsDisplay`, **or** only stub rows with no token meters (new
-//! billing leaves a near-empty old list while history lives on Billing V2),
-//! that profile's round reads `query-billing-items` (`cursor_billing_v2`)
-//! with the same client and cookie. The live `usage.<stem>.json` stays the one file the engine
-//! reads; beside it, the dot-prefixed sidecar
+//! Rounds (`tb_cursor_sync` mode, `SyncMode`):
+//! - Background (`0`, the 30-minute timer) and Full Sync (`1`; any value but
+//!   `0` and `2`) behave as main's `user_initiated` zero and non-zero: the
+//!   old walk reads the whole history (`startDate "0"`) and replaces the
+//!   file; Billing V2 reads, newest first, every month in range (Full) or
+//!   the last three months plus months never read (Background).
+//! - Quick Sync (`2`, the user's button) is a delta per account. Only an
+//!   account whose own live file exists gets one; any other profile in the
+//!   round runs Full. A stem whose Billing V2 sidecar describes its live
+//!   file skips the old endpoint and reads V2 months overlapping
+//!   `[max(cutover, now − 3 d), now]` (that month's `startTime` clamped to
+//!   it, `commit_v2` replacing only rows at or after it) plus months never
+//!   read, whole. Any other stem asks the old endpoint from `now − 3 d` and
+//!   `commit_file` keeps the stored rows before it, adding the delta's rows
+//!   from it; a delta page 1 that reads as Billing V2 re-runs the profile
+//!   as Full.
+//! - Quick Sync's ceiling: a row Cursor changes or removes more than 3 days
+//!   after its time (Billing V2: before the window's start) stays as stored
+//!   until the next Background round (old API: always; Billing V2: if its
+//!   month is among the last three) or Full Sync. Quick never drops a row
+//!   outside its window and never writes one twice.
+//!
+//! Billing V2 (plan CURSOR-BV2-M r4): the old walk runs first (except the
+//! Quick case above) and keeps every result it has today. When page 1 is a
+//! 2xx JSON object without `usageEventsDisplay`, or only rows with no token
+//! meter above zero (number or numeric string), that profile's round reads
+//! `query-billing-items` (`cursor_billing_v2`) on cursor.com with the same
+//! client and cookie; the cookie goes to no other host. The live
+//! `usage.<stem>.json` stays the one file the engine reads; beside it, the
+//! dot-prefixed sidecar
 //! `.cursor-sync.history.<stem>.json` (never scanned) keeps the old rows
 //! frozen at the first V2 commit, the cutover, and the months V2 has read
 //! (`History`). A V2 commit writes frozen rows ∪ V2 rows after the cutover;
@@ -112,27 +137,36 @@ const MAX_V2_PAGES: u32 = 1280;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// Only a 403 body is read, to tell an auth refusal (JSON) from an HTML wall.
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
-/// D4: per-profile allowance for Full Sync and first sync (no complete file);
-/// the round multiplies it by the profile count up to [`FULL_BUDGET_CAP`]
-/// (#520 multi-profile). Shared by the whole round. Measured profile
-/// `took_ms` up to ~598 s on Billing V2 — 15 min leaves headroom.
+/// D4: per-profile allowance for the first sync (no complete file yet) and
+/// every round the user starts (Full Sync, Quick Sync); the round multiplies
+/// it by the profile count up to [`FULL_BUDGET_CAP`] (#520 multi-profile).
+/// The result is one budget shared by the whole round: an earlier profile
+/// may use all of it. Measured profile `took_ms` up to ~598 s on Billing V2
+/// — 15 min leaves headroom. A budget is a cap: a Quick round that reads
+/// three days ends long before it, but one whose profile falls back to Full
+/// (no file for this account yet, B4) needs the room.
 const FULL_BUDGET: Duration = Duration::from_secs(15 * 60);
-/// Cap on a Full Sync / first-file round across every profile. Measured round
+/// Cap on a user-started / first-file round across every profile. Measured round
 /// `took_ms` ~21 min when every profile finished; 45 min covers that plus a
 /// slow Keychain prompt without starving later profiles.
 const FULL_BUDGET_CAP: Duration = Duration::from_secs(45 * 60);
-/// D4: per-profile allowance for Quick Sync and background (timer) rounds.
-/// Delta walks (~3 days / since cutover) fit; 3 min × profile count, capped
-/// by [`BACKGROUND_BUDGET_CAP`]. A walk that does not fit leaves the existing
-/// complete file and reports `partial`.
+/// D4: per-profile allowance for later background syncs. A Billing V2 profile
+/// can need several minutes (measured ~275–598 s); 3 min × profile count,
+/// capped by [`BACKGROUND_BUDGET_CAP`], shared by the round like the full
+/// budget. A walk that does not fit leaves the existing complete file in
+/// place and reports `partial`.
 const BACKGROUND_BUDGET: Duration = Duration::from_secs(3 * 60);
-/// Cap on a Quick / background round across every profile; binds from 7.
+/// Cap on a background round across every profile; it binds from 7 profiles.
 const BACKGROUND_BUDGET_CAP: Duration = Duration::from_secs(20 * 60);
-/// Quick Sync lookback when a trusted cutover is older than this.
+/// Quick Sync's window: the old API reads `[now − this, now]`; Billing V2
+/// reads from `max(cutover, now − this)`.
 const QUICK_LOOKBACK_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 
-/// `tb_cursor_sync` mode: `0` background Quick (timer), `1` Full Sync,
-/// `2` user Quick Sync. Unknown values map to Full for safety.
+/// `tb_cursor_sync` mode: `0` background (the 30-minute timer; plans and
+/// commits as main's `user_initiated == 0`: old API from `startDate "0"`,
+/// whole-file replace; Billing V2 the last three months plus never-read
+/// ones), `1` Full Sync (main's non-zero), `2` Quick Sync (the delta, see
+/// the module doc). Any other value is Full, as any non-zero was on main.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SyncMode {
     Background,
@@ -149,13 +183,10 @@ impl SyncMode {
         }
     }
 
-    /// Keychain / sealed-token "user started" rounds (Full or Quick).
+    /// The user started it (Full or Quick): it may read the Keychain and
+    /// gets the full budget, as main's `user_initiated != 0` did.
     pub(crate) fn user_started(self) -> bool {
         !matches!(self, Self::Background)
-    }
-
-    fn is_full(self) -> bool {
-        matches!(self, Self::Full)
     }
 
     fn log_label(self) -> &'static str {
@@ -173,11 +204,12 @@ const TRANSIENT_PAGE_BACKOFFS: [Duration; 2] =
     [Duration::from_millis(500), Duration::from_secs(1)];
 /// A token this close to `exp` could expire mid-walk; treat it as expired.
 const EXP_SKEW_SECS: f64 = 60.0;
-/// Debug log under `appDir` (`cursor-sync-debug.log`). Rotated when larger:
-/// the active file is renamed to `cursor-sync-debug.log.old` (previous `.old`
-/// is replaced), then a fresh log starts — at most two generations on disk.
+/// Debug log under `appDir` (`cursor-sync-debug.log`). Rotated at
+/// [`DEBUG_LOG_MAX_BYTES`]: the active file is renamed to
+/// `cursor-sync-debug.log.old` (the previous `.old` is replaced), then a
+/// fresh log starts, so at most two generations are on disk.
 const DEBUG_LOG_NAME: &str = "cursor-sync-debug.log";
-const DEBUG_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
+const DEBUG_LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Switch registry (in-memory, default off; Swift re-applies it at launch).
@@ -1704,8 +1736,8 @@ pub(crate) struct Limits {
     /// (S4). The byte cap is per walk too, old or V2.
     pub(crate) max_v2_pages: u32,
     pub(crate) max_body_bytes: usize,
-    /// Round mode: Full re-reads every month; Quick / Background use a
-    /// since-cutover / 3-day delta when a complete file exists.
+    /// Round mode (`SyncMode`); `run` turns a Quick round into Full for an
+    /// account without its own live file.
     mode: SyncMode,
     /// The round's #520 debug log, set by `sync_with` (`None` when the round
     /// opens none).
@@ -2759,17 +2791,20 @@ impl Slot {
     }
 }
 
-/// The round's budget: 15 min × profiles capped at 45 min for Full Sync and
-/// while some profile has no complete file but could write one; 3 min ×
-/// profiles capped at 20 min for Quick / Background (#520). Shared by the
-/// round, not per profile. A profile whose last round could not write a file
-/// (`writes_no_file`) does not hold every later round at the full budget.
+/// The round's budget: 15 min × profiles capped at 45 min for a round the
+/// user started (Full or Quick Sync) and while some profile has no complete
+/// file but could write one; 3 min × profiles capped at 20 min otherwise
+/// (#520). Shared by the round, not per profile: an earlier profile may use
+/// all of it. A profile whose last round could not write a file however long
+/// it ran (`writes_no_file`) does not hold every later round at the full
+/// budget. One budget still covers the whole round so several profiles
+/// cannot hold `IN_FLIGHT` unboundedly.
 fn round_budget(mode: SyncMode, slots: &[Slot], no_file: &[(String, Option<PathBuf>)]) -> Duration {
     let wants_full = slots
         .iter()
         .any(|slot| complete_file(&slot.dir).is_none() && !no_file.contains(&slot.key()));
     let n = u32::try_from(slots.len()).unwrap_or(u32::MAX).max(1);
-    if mode.is_full() || wants_full {
+    if mode.user_started() || wants_full {
         FULL_BUDGET.saturating_mul(n).min(FULL_BUDGET_CAP)
     } else {
         BACKGROUND_BUDGET
