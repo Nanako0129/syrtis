@@ -1245,25 +1245,27 @@ fn cutover_of(frozen: &[Event], now_ms: i64) -> Option<i64> {
     )
 }
 
-/// The months a V2 round reads, newest first; whether it stops after 3
-/// empty calendar months in a row; the cutover it plans with; and an
-/// optional Quick/Background lower bound clamped into each window's
-/// `startTime` (`None` = Full / first-commit: use the month start).
+/// The months a V2 round reads, newest first, each with the clamp its
+/// `startTime` is read from (None: the whole month); whether it stops after
+/// 3 empty calendar months in a row; and the cutover it plans with.
 struct Plan {
-    windows: Vec<i32>,
+    windows: Vec<(i32, Option<i64>)>,
     stop_after_empty: bool,
     cutover: Option<i64>,
-    since_ms: Option<i64>,
 }
 
-/// Design 5/6 + Quick Sync. Range: the cutover's month (or 11 months back,
-/// whichever is later) to now. Full reads all of it with no early stop.
-/// Quick / Background with a trusted sidecar reads only months overlapping
-/// `[max(cutover, now−3d), now]`. First commit / stale: full-range plan
-/// (cutover from the live file, nothing read yet) with no early stop so no
-/// previously-fetched month drops out. Without cutover on a non-Full plan,
-/// stop after 3 empty calendar months. Read without the lock; the commit
-/// re-reads both files under it.
+/// Design 5/6. Range: the cutover's month (or 11 months back, whichever is
+/// later) to now. A Full round reads all of it with no early stop; a
+/// Background one the last three months (not before the range) plus any
+/// month V2 never read, and with no cutover stops after 3 empty months. A
+/// Quick round with a trusted sidecar reads the months overlapping
+/// `[since, now]` (`since = quick_since_ms`) plus any month V2 never read;
+/// only the month `since` falls in is clamped to it, every other window is
+/// read whole. A Quick round without one plans as Background does.
+/// `history` is the trusted sidecar (None: none, or `stale`); a stale one
+/// plans as a first commit would (cutover from the live file, nothing read
+/// yet), with no early stop, so no month V2 had read drops out. Read
+/// without the lock; the commit re-reads both files under it.
 fn v2_windows(
     history: Option<&History>,
     live: &[Event],
@@ -1271,46 +1273,47 @@ fn v2_windows(
     mode: SyncMode,
     now_ms: i64,
 ) -> Plan {
-    let (cutover, trusted) = match history {
-        Some(history) => (history.cutover_ms, true),
-        None => (cutover_of(live, now_ms), false),
+    let (cutover, fetched) = match history {
+        Some(history) => (history.cutover_ms, Some(&history.fetched)),
+        None => (cutover_of(live, now_ms), None),
     };
-    // Early-stop only on Quick/Background first-commit style (no cutover),
-    // never on Full or a stale sidecar (same spirit as today's `!explicit`).
-    let stop_after_empty = cutover.is_none() && !mode.is_full() && !stale;
-    // Trusted Quick / Background: months overlapping the delta window.
-    // Full, first commit, or stale: every month in the 12‑month range.
-    let delta = !mode.is_full() && trusted && !stale;
+    let explicit = mode == SyncMode::Full;
+    let stop_after_empty = cutover.is_none() && !explicit && !stale;
     let Some(current) = cursor_billing_v2::month_index(now_ms) else {
         return Plan {
             windows: Vec::new(),
             stop_after_empty,
             cutover,
-            since_ms: None,
         };
     };
     let floor = current - 11;
-    let range_first = cutover
+    let first = cutover
         .and_then(cursor_billing_v2::month_index)
         .map_or(floor, |month| month.max(floor));
-    let (windows, since_ms) = if delta {
-        let since = quick_since_ms(cutover, now_ms);
-        let since_month = cursor_billing_v2::month_index(since).unwrap_or(current);
-        let first = since_month.max(range_first);
-        ((first..=current).rev().collect(), Some(since))
-    } else {
-        ((range_first..=current).rev().collect(), None)
-    };
+    let recent = first.max(current - 2);
+    let since = (mode == SyncMode::Quick && history.is_some())
+        .then(|| quick_since_ms(cutover, now_ms))
+        .and_then(|since| Some((since, cursor_billing_v2::month_index(since)?)));
+    let windows = (first..=current)
+        .rev()
+        .filter_map(|month| {
+            let unread = !fetched.is_some_and(|read| read.contains(&month));
+            match since {
+                Some((since, since_month)) => (month >= since_month || unread)
+                    .then_some((month, (month == since_month).then_some(since))),
+                None => (explicit || month >= recent || unread).then_some((month, None)),
+            }
+        })
+        .collect();
     Plan {
         windows,
         stop_after_empty,
         cutover,
-        since_ms,
     }
 }
 
-/// Quick / Background lower bound: `max(cutover, now − 3 days)`.
-pub(crate) fn quick_since_ms(cutover: Option<i64>, now_ms: i64) -> i64 {
+/// Quick Sync's Billing V2 lower bound: `max(cutover, now − 3 days)`.
+fn quick_since_ms(cutover: Option<i64>, now_ms: i64) -> i64 {
     let floor = now_ms.saturating_sub(QUICK_LOOKBACK_MS);
     cutover.map_or(floor, |cut| cut.max(floor))
 }
@@ -1321,7 +1324,11 @@ pub(crate) fn quick_since_ms(cutover: Option<i64>, now_ms: i64) -> i64 {
 /// live file is not the one its last V2 commit wrote), the sidecar is made
 /// afresh from this live file: frozen = its rows, cutover = min(newest,
 /// now), nothing read yet. A month re-read with no rows keeps its rows.
-/// Nothing at all to write (no old rows, no V2 rows): `billing_v2_no_items`,
+/// A month read from a Quick clamp (`Fetched::clamp`) only speaks for rows
+/// at or after the clamp: its fresh rows before the clamp are dropped (a
+/// server that ignores `startTime` must not count them twice), only live
+/// rows at or after the clamp are replaced, and the month is not added to
+/// `fetched` (it was not read whole). Nothing at all to write (no old rows, no V2 rows): `billing_v2_no_items`,
 /// nothing written. Returns the commit and the live file's row count.
 fn commit_v2(
     dir: &Path,
@@ -1353,23 +1360,33 @@ fn commit_v2(
         ),
     };
     let cutover = history.cutover_ms;
+    // At or after this month's clamp, or the month was read whole.
+    let in_window = |month: i32, ms: i64| fetched.clamp(month).is_none_or(|since| ms >= since);
     let fresh: Vec<_> = fetched
         .rows
-        .into_iter()
+        .iter()
         .filter(|row| cutover.is_none_or(|cutover| row.ms > cutover))
+        .filter(|row| in_window(row.month, row.ms))
+        .map(|row| (row.month, &row.event))
         .collect();
-    let with_rows: std::collections::BTreeSet<i32> = fresh.iter().map(|row| row.month).collect();
-    let months = fetched.months;
-    history.fetched.extend(months.iter().copied());
+    let with_rows: std::collections::BTreeSet<i32> = fresh.iter().map(|(month, _)| *month).collect();
+    history.fetched.extend(
+        fetched
+            .months
+            .iter()
+            .copied()
+            .filter(|month| fetched.clamp(*month).is_none()),
+    );
     let replaced = |event: &Event| {
-        event_ms(event)
-            .and_then(cursor_billing_v2::month_index)
-            .is_some_and(|month| with_rows.contains(&month))
+        event_ms(event).is_some_and(|ms| {
+            cursor_billing_v2::month_index(ms)
+                .is_some_and(|month| with_rows.contains(&month) && in_window(month, ms))
+        })
     };
     let frozen_len = history.frozen.len();
     let mut events = history.frozen;
     events.extend(live_v2.into_iter().filter(|event| !replaced(event)));
-    events.extend(fresh.into_iter().map(|row| row.event));
+    events.extend(fresh.into_iter().map(|(_, event)| event.clone()));
     if events.is_empty() {
         return Err(Stop::error("billing_v2_no_items"));
     }
@@ -1910,6 +1927,25 @@ impl<'a> SealedRound<'a> {
     }
 }
 
+/// Unix ms now; a test on this thread may pin it (`NOW_MS`) so a plan's
+/// months do not depend on the wall-clock date.
+fn now_ms() -> i64 {
+    #[cfg(test)]
+    if let Some(ms) = NOW_MS.with(std::cell::Cell::get) {
+        return ms;
+    }
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `now_ms` for rounds run on this thread (`RUNTIME.block_on` polls the
+    /// round on the calling thread).
+    static NOW_MS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
 fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2439,8 +2475,8 @@ async fn run(
         Err(stop) => return stopped(stop),
     };
     let profile_id = slot.id.as_str();
-    // Quick / Background without a complete file: full catch-up for this profile.
-    let profile_mode = if !limits.mode.is_full() && complete_file(dir).is_none() {
+    // Quick without a complete file: full catch-up for this profile.
+    let profile_mode = if limits.mode == SyncMode::Quick && complete_file(dir).is_none() {
         SyncMode::Full
     } else {
         limits.mode
@@ -2452,7 +2488,7 @@ async fn run(
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    let old_start_ms = if profile_mode.is_full() {
+    let old_start_ms = if profile_mode != SyncMode::Quick {
         None
     } else {
         let cutover = read_history(dir, &stem)
@@ -2600,7 +2636,7 @@ async fn run(
         }
     };
     drop(cookie);
-    let merge = !profile_mode.is_full();
+    let merge = profile_mode == SyncMode::Quick;
     match commit_file(dir, &stem, &events, enabled, merge) {
         Ok((committed, written)) => {
             claim(&stem, true);
@@ -2641,9 +2677,7 @@ async fn billing_v2(
     enabled: &dyn Fn() -> bool,
     profile_id: &str,
 ) -> (Result<(Committed, usize), Stop>, usize) {
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
+    let now_ms = now_ms();
     // A live file (or a sidecar, since `run` checked it) the commit could
     // not read fails here, before any V2 request.
     let (Ok(stored), Ok(live)) = (read_history(dir, stem), read_live(dir, stem)) else {
@@ -2677,7 +2711,6 @@ async fn billing_v2(
         &plan.windows,
         plan.stop_after_empty,
         now_ms,
-        plan.since_ms,
         profile_id,
     )
     .await

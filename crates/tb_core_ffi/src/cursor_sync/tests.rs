@@ -4111,14 +4111,6 @@ fn v2_limits(full: bool) -> Limits {
     }
 }
 
-/// First catch-up / Full walks every month in the 12‑month range (newest
-/// first). Append 11 idle month slices after the current-month replies so
-/// the loopback server does not 404 on older windows.
-fn with_month_padding(mut replies: Vec<Reply>) -> Vec<Reply> {
-    replies.extend((0..11).map(|_| v2_empty()));
-    replies
-}
-
 fn run_v2(f: &Fixture, replies: Vec<Reply>, limits: Limits) -> (Outcome, Vec<Seen>) {
     let (url, seen) = serve(replies);
     let outcome = run_with(&f.db, &f.dir, &url, limits, &|| true);
@@ -4385,30 +4377,228 @@ fn a_second_v2_commit_keeps_the_sidecar_and_its_cutover() {
     assert!(rows.iter().any(|row| row_ms(row) == new_ms));
 }
 
-/// Quick Sync clamps each window's `startTime` to `max(month_start, since)`.
+/// Unix ms of `y-m-d h:00:00Z`.
+fn utc(y: i32, m: u32, d: u32, h: u32) -> i64 {
+    use chrono::TimeZone as _;
+    chrono::Utc
+        .with_ymd_and_hms(y, m, d, h, 0, 0)
+        .unwrap()
+        .timestamp_millis()
+}
+
+/// Pins `now_ms` for every round this test thread runs, so the months a
+/// plan reads do not depend on the wall-clock date.
+fn pin_now(ms: i64) {
+    NOW_MS.with(|now| now.set(Some(ms)));
+}
+
+fn quick_limits() -> Limits {
+    Limits {
+        mode: SyncMode::Quick,
+        ..v2_limits(false)
+    }
+}
+
+/// A Full V2 round (no old rows): `months[i]` answers the window `i`
+/// months before the pinned now; the other windows of the 12 are empty.
+fn full_v2_round(f: &Fixture, months: &[&[serde_json::Value]]) {
+    let mut replies = vec![old_migrated()];
+    replies.extend(months.iter().map(|items| v2_page(items, None)));
+    replies.extend((months.len()..12).map(|_| v2_empty()));
+    let (outcome, seen) = run_v2(f, replies, v2_limits(true));
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(v2_requests(&seen).len(), 12);
+}
+
+/// The live file's row times, sorted.
+fn live_times(dir: &Path) -> Vec<i64> {
+    let mut times: Vec<i64> = live_rows(dir).iter().map(row_ms).collect();
+    times.sort_unstable();
+    times
+}
+
+fn without_model(id: &str, ms: i64) -> serde_json::Value {
+    let mut row = item(id, ms);
+    row["displayExtras"] = serde_json::json!({});
+    row
+}
+
+/// S2: a Quick round reads the current month from `since` (now − 3 d) and
+/// replaces only the live rows at or after it; the month's earlier V2 rows
+/// stay, and the window's row is written once. A server that ignores
+/// `startTime` answers the whole month: its rows before `since` are not
+/// written again, and a model-less item before `since` is not counted as
+/// dropped (control: one inside the window is). Mutations: in `commit_v2`,
+/// `replaced` without `&& in_window(month, ms)` (the first round loses
+/// d1/d10/d20, as 8ac2e09f did); `fresh` without the `in_window` filter
+/// (the second round writes d1/d10/d20 twice); in `dropped_after`, delete
+/// the `self.clamp(item.month)` term (the second round counts 1).
 #[test]
-fn quick_v2_clamps_start_time_to_since() {
+fn quick_v2_keeps_the_rows_before_its_window() {
+    let now = utc(2026, 3, 25, 12);
+    pin_now(now);
     let f = fixture();
-    assert_eq!(first_v2_round(&f).stop.state, State::Ok);
-    let cutover = sidecar_json(&f.dir)["cutoverMs"].as_i64();
+    let (d1, d10, d20, d24) = (
+        utc(2026, 3, 1, 9),
+        utc(2026, 3, 10, 9),
+        utc(2026, 3, 20, 9),
+        utc(2026, 3, 24, 9),
+    );
+    let all = [item("d1", d1), item("d10", d10), item("d20", d20), item("d24", d24)];
+    full_v2_round(&f, &[&all]);
+    assert_eq!(live_times(&f.dir), [d1, d10, d20, d24]);
+
     let (outcome, seen) = run_v2(
         &f,
-        vec![old_migrated(), v2_page(&[item("q", month_start_ms(0))], None)],
-        Limits {
-            mode: SyncMode::Quick,
-            ..v2_limits(false)
-        },
+        vec![old_migrated(), v2_page(&[item("d24", d24)], None)],
+        quick_limits(),
     );
-    assert_eq!(outcome.stop.state, State::Ok);
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(outcome.events, 4);
     let v2 = v2_requests(&seen);
-    assert!(!v2.is_empty());
-    let start = query(&v2[0]).get("startTime").cloned().unwrap();
-    let since = quick_since_ms(cutover, now_ms_i64());
-    let since_iso = iso(since).replace(".000Z", "Z");
-    assert!(
-        start.as_str() >= since_iso.as_str(),
-        "startTime {start} before since {since_iso}"
+    assert_eq!(v2.len(), 1, "every month was read whole already");
+    assert_eq!(query(&v2[0])["startTime"], "2026-03-22T12:00:00Z");
+    assert_eq!(query(&v2[0])["endTime"], "2026-03-25T12:00:00Z");
+    assert_eq!(live_times(&f.dir), [d1, d10, d20, d24]);
+
+    let mut ignored = all.to_vec();
+    ignored.push(without_model("early", d10 + HOUR));
+    let (outcome, _) = run_v2(
+        &f,
+        vec![old_migrated(), v2_page(&ignored, None)],
+        quick_limits(),
     );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(live_times(&f.dir), [d1, d10, d20, d24]);
+    assert_eq!(outcome.dropped, 0, "a drop before the window was counted");
+    // Control: a model-less item inside the window is counted.
+    let (outcome, _) = run_v2(
+        &f,
+        vec![
+            old_migrated(),
+            v2_page(&[item("d24", d24), without_model("late", d24 + HOUR)], None),
+        ],
+        quick_limits(),
+    );
+    assert_eq!(outcome.dropped, 1);
+    assert_eq!(live_times(&f.dir), [d1, d10, d20, d24]);
+}
+
+/// S2 with now on the 2nd: `since` falls in the previous month, which is
+/// read from `since` while the current month is read whole; the previous
+/// month's rows before `since` stay. Mutation: `replaced` without `&&
+/// in_window(month, ms)` loses Mar 5 and Mar 20 (8ac2e09f did).
+#[test]
+fn quick_v2_on_the_second_keeps_the_previous_month() {
+    pin_now(utc(2026, 4, 2, 12));
+    let f = fixture();
+    let (mar5, mar20, mar31, apr1) = (
+        utc(2026, 3, 5, 9),
+        utc(2026, 3, 20, 9),
+        utc(2026, 3, 31, 9),
+        utc(2026, 4, 1, 9),
+    );
+    full_v2_round(
+        &f,
+        &[
+            &[item("apr1", apr1)],
+            &[item("mar5", mar5), item("mar20", mar20), item("mar31", mar31)],
+        ],
+    );
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![
+            old_migrated(),
+            v2_page(&[item("apr1", apr1)], None),
+            v2_page(&[item("mar31", mar31)], None),
+        ],
+        quick_limits(),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    let v2 = v2_requests(&seen);
+    assert_eq!(v2.len(), 2);
+    assert_eq!(query(&v2[0])["startTime"], "2026-04-01T00:00:00Z");
+    assert_eq!(query(&v2[1])["startTime"], "2026-03-30T12:00:00Z");
+    assert_eq!(query(&v2[1])["endTime"], "2026-03-31T23:59:59Z");
+    assert_eq!(live_times(&f.dir), [mar5, mar20, mar31, apr1]);
+}
+
+/// S2 / B1: a Quick round also reads every month in range the sidecar never
+/// read, whole (`startTime` the first of the month 00:00:00Z), and records
+/// it in `fetched`; the clamped month is not recorded. Mutations: in
+/// `v2_windows`, clamp every window (`(month == since_month)
+/// .then_some(since)` -> `Some(since)`): December is asked from March 22;
+/// drop `|| unread` from the Quick arm: December is never asked (8ac2e09f
+/// planned so); `history.fetched.extend` without the clamp filter: March is
+/// recorded.
+#[test]
+fn quick_v2_reads_a_never_read_month_whole() {
+    pin_now(utc(2026, 3, 25, 12));
+    let f = fixture();
+    let (dec10, mar20, mar24) = (utc(2025, 12, 10, 9), utc(2026, 3, 20, 9), utc(2026, 3, 24, 9));
+    full_v2_round(&f, &[&[item("mar20", mar20)]]);
+    let (march, december) = (2026 * 12 + 2, 2025 * 12 + 11);
+    let mut sidecar = sidecar_json(&f.dir);
+    sidecar["fetched"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|month| ![march, december].contains(&(month.as_i64().unwrap() as i32)));
+    std::fs::write(sidecar_path(&f.dir), sidecar.to_string()).unwrap();
+
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![
+            old_migrated(),
+            v2_page(&[item("mar24", mar24)], None),
+            v2_page(&[item("dec10", dec10)], None),
+        ],
+        quick_limits(),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    let v2 = v2_requests(&seen);
+    assert_eq!(v2.len(), 2, "March and the never-read December");
+    assert_eq!(query(&v2[0])["startTime"], "2026-03-22T12:00:00Z");
+    assert_eq!(query(&v2[1])["startTime"], "2025-12-01T00:00:00Z");
+    assert_eq!(query(&v2[1])["endTime"], "2025-12-31T23:59:59Z");
+    assert_eq!(live_times(&f.dir), [dec10, mar20, mar24]);
+    let fetched: Vec<i64> = sidecar_json(&f.dir)["fetched"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|month| month.as_i64().unwrap())
+        .collect();
+    assert!(fetched.contains(&i64::from(december)), "{fetched:?}");
+    assert!(!fetched.contains(&i64::from(march)), "{fetched:?}");
+}
+
+/// Quick Sync's V2 window starts at `max(cutover, now − 3 d)`: with the
+/// cutover inside the last three days, the current month is asked from the
+/// cutover, to the second, whatever the wall-clock date (pinned now).
+#[test]
+fn quick_v2_clamps_start_time_to_since() {
+    pin_now(utc(2026, 3, 25, 12));
+    let f = fixture();
+    let cutover = utc(2026, 3, 24, 6);
+    seed_by_old_walk(&f, &[old_row("a", cutover)]);
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![old_migrated(), v2_page(&[item("v", cutover + HOUR)], None)],
+        v2_limits(true),
+    );
+    assert_eq!(outcome, ok(2));
+    assert_eq!(v2_requests(&seen).len(), 1, "the range starts at the cutover's month");
+    assert_eq!(sidecar_json(&f.dir)["cutoverMs"], cutover);
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![old_migrated(), v2_page(&[item("v", cutover + HOUR)], None)],
+        quick_limits(),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    let v2 = v2_requests(&seen);
+    assert_eq!(v2.len(), 1);
+    assert_eq!(query(&v2[0])["startTime"], "2026-03-24T06:00:00Z");
+    assert_eq!(query(&v2[0])["endTime"], "2026-03-25T12:00:00Z");
+    assert_eq!(live_times(&f.dir), [cutover, cutover + HOUR]);
 }
 
 /// Quick old-API merge keeps prior live rows and adds the delta.
@@ -4464,10 +4654,10 @@ fn quick_old_api_merge_keeps_distinct_rows_with_same_conversation_id() {
     assert!(times.contains(&t2), "{times:?}");
 }
 
-/// Design 5b + Quick Sync: a background round reads only the delta months
-/// (typically current, since `max(cutover, now−3d)`); month M-5's V2 rows
-/// stay, and an item dated M-5 inside window M is not written. Mutations:
-/// (A) delete the live_v2 keep filter in `commit_v2`; (B) delete
+/// Design 5b: a background round reads only M-2..M; month M-5's V2 rows
+/// stay, and an item dated M-5 inside window M (a month this round did not
+/// read) is not written. Mutations: (A) delete `events.extend(live_v2
+/// .into_iter().filter(|event| !replaced(event)));`; (B) delete
 /// `rows.retain(|row| months.contains(&row.month));`.
 #[test]
 fn a_background_round_keeps_the_months_it_did_not_re_read() {
@@ -4493,10 +4683,10 @@ fn a_background_round_keeps_the_months_it_did_not_re_read() {
         v2_limits(false),
     );
     assert_eq!(outcome.stop.state, State::Ok);
-    assert!(
-        v2_requests(&seen).len() <= 2,
-        "Quick/Background delta should stay near the current month: {}",
-        v2_requests(&seen).len()
+    assert_eq!(
+        v2_requests(&seen).len(),
+        3,
+        "a background round reads M-2..M"
     );
     assert_eq!(tokens_in_month(&f.dir, 5), ITEM_TOKENS, "month M-5 changed");
     assert_eq!(live_rows(&f.dir).len(), 12);
@@ -4542,11 +4732,14 @@ fn an_item_on_a_window_boundary_is_written_once() {
     let boundary = item(ITEM_ID_CANARY, month_start_ms(0) - 500);
     let (outcome, _) = run_v2(
         &f,
-        with_month_padding(vec![
+        vec![
             old_migrated(),
             v2_page(&[boundary.clone(), item("c", month_start_ms(0))], None),
             v2_page(&[boundary], None),
-        ]),
+            v2_empty(),
+            v2_empty(),
+            v2_empty(),
+        ],
         v2_limits(false),
     );
     assert_eq!(outcome.stop.state, State::Ok);
@@ -4593,10 +4786,12 @@ fn refusals_leave_the_file_and_sidecar_unchanged() {
             1,
         ),
         (
-            // Quick/Background delta is often a single month; refuse page 1.
-            vec![http("429 Too Many Requests", "application/json", "{}")],
+            vec![
+                v2_page(&[current()], None),
+                http("429 Too Many Requests", "application/json", "{}"),
+            ],
             stop(State::Error, Some("rate_limited")),
-            1,
+            2,
         ),
         (
             vec![http("401 Unauthorized", "application/json", "{}")],
@@ -4678,8 +4873,9 @@ fn billing_v2_retries_a_transient_server_error_and_commits() {
 }
 
 /// Design 5: no old file and rows only in the current month: the first
-/// catch-up (Full plan / full budget: no file yet) reads all 12 months and
-/// commits. Mutation: force `profile_mode` to stay Background without a file.
+/// background round (full budget: no file yet) reads M (two pages), M-1,
+/// M-2, M-3 and commits. The request is the GET the plan names. Mutation:
+/// delete `if stop_after_empty && empty_run >= EMPTY_WINDOWS_STOP { break; }`.
 #[test]
 fn no_old_file_and_rows_only_this_month_commit_after_four_windows() {
     let _guard = lock();
@@ -4692,18 +4888,22 @@ fn no_old_file_and_rows_only_this_month_commit_after_four_windows() {
         .no_file
         .clear();
     let f = fixture();
-    let (url, seen) = serve(with_month_padding(vec![
+    let (url, seen) = serve(vec![
         old_migrated(),
         v2_page(&[item("x1", month_start_ms(0))], Some("n1")),
         v2_page(&[item("x2", month_start_ms(0) + 1)], None),
-    ]));
+        v2_empty(),
+        json_ok(r#"{"data":[]}"#),
+        json_ok(r#"{"data":[],"pagination":{}}"#),
+    ]);
     let status = sync_background(&f, &url, &registry(true, &f.dir));
     assert_eq!(status["state"], "ok", "{status}");
     assert_eq!(status["events"], 2);
     assert_eq!(ROUND_BUDGET.with(|b| b.get()), Some(FULL_BUDGET));
     let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 6);
     let v2 = v2_requests(&seen);
-    assert_eq!(v2.len(), 13); // current month: 2 pages + 11 older months
+    assert_eq!(v2.len(), 5);
     let first = query(&v2[0]);
     assert_eq!(first.get("scope").map(String::as_str), Some("user"));
     assert_eq!(first.get("pageSize").map(String::as_str), Some("100"));
@@ -4739,16 +4939,16 @@ fn no_old_file_and_no_rows_writes_nothing() {
     grok["product"] = "grok-bot".into();
     let (outcome, seen) = run_v2(
         &f,
-        with_month_padding(vec![
+        vec![
             old_migrated(),
             v2_empty(),
             v2_page(&[grok], None),
             json_ok(r#"{"data":[]}"#),
-        ]),
+        ],
         v2_limits(false),
     );
     assert_eq!(outcome, stop(State::Error, Some("billing_v2_no_items")));
-    assert_eq!(v2_requests(&seen).len(), 12);
+    assert_eq!(v2_requests(&seen).len(), 3);
     assert!(!expected_file(&f.dir).exists());
     assert!(!sidecar_path(&f.dir).exists());
 }
@@ -4832,10 +5032,13 @@ fn cleanup_deletes_sidecars_and_ignores_another_stems() {
     std::fs::write(f.dir.join(sidecar_of('c')), foreign.to_string()).unwrap();
     let (outcome, _) = run_v2(
         &f,
-        with_month_padding(vec![
+        vec![
             old_migrated(),
             v2_page(&[item("only", month_start_ms(0))], None),
-        ]),
+            v2_empty(),
+            v2_empty(),
+            v2_empty(),
+        ],
         v2_limits(false),
     );
     assert_eq!(outcome, ok(1));
@@ -5165,10 +5368,13 @@ fn bad_event_times_are_dropped_and_a_future_cutover_is_clamped() {
     bad["eventTime"] = "yesterday".into();
     let (outcome, _) = run_v2(
         &f,
-        with_month_padding(vec![
+        vec![
             old_migrated(),
             v2_page(&[bad, item("good", month_start_ms(0))], None),
-        ]),
+            v2_empty(),
+            v2_empty(),
+            v2_empty(),
+        ],
         v2_limits(false),
     );
     assert_eq!(
@@ -5220,13 +5426,16 @@ fn v2_items_map_to_engine_rows() {
     meterless["hasTokenMeters"] = false.into();
     let (outcome, _) = run_v2(
         &f,
-        with_month_padding(vec![
+        vec![
             old_migrated(),
             v2_page(
                 &[included, paid, grok, meterless, euro, garbage, number],
                 None,
             ),
-        ]),
+            v2_empty(),
+            v2_empty(),
+            v2_empty(),
+        ],
         v2_limits(false),
     );
     assert_eq!(outcome, ok(5));
@@ -5281,18 +5490,18 @@ fn v2_items_map_to_engine_rows() {
     }
 }
 
-/// Design 4: a successful Full Sync old walk after V2 commits brings the
-/// full old history back: the sidecar goes and the live file is the old
-/// rows alone. Quick Sync merges instead and keeps the sidecar.
-/// Mutation: in `commit_file`, Full's `remove_usage_files(…, true)` ->
-/// keep the sidecar among survivors.
+/// Design 4: a successful old walk after V2 commits brings the full old
+/// history back: the sidecar goes and the live file is the old rows alone.
+/// Mutation: in `commit_file`, `remove_usage_files(dir, &[&final_name],
+/// true)` -> `remove_usage_files(dir, &[&final_name, &sidecar_name(stem)],
+/// true)`.
 #[test]
 fn an_old_success_after_v2_deletes_the_sidecar() {
     let f = fixture();
     assert_eq!(first_v2_round(&f).stop.state, State::Ok);
     assert!(sidecar_path(&f.dir).exists());
     let rows = [old_row("a", month_start_ms(1) + HOUR)];
-    let (outcome, seen) = run_v2(&f, vec![old_page(&rows)], v2_limits(true));
+    let (outcome, seen) = run_v2(&f, vec![old_page(&rows)], v2_limits(false));
     assert_eq!(outcome, ok(1));
     assert!(v2_requests(&seen).is_empty());
     assert!(
@@ -5436,13 +5645,10 @@ fn a_v2_walk_past_the_old_page_cap_commits() {
             (i + 1 < pages).then_some(next.as_str()),
         )
     }));
-    let (outcome, seen) = run_v2(
-        &f,
-        with_month_padding(replies),
-        Limits::production(Duration::from_secs(120), SyncMode::Background, None),
-    );
+    replies.extend((0..3).map(|_| v2_empty()));
+    let (outcome, seen) = run_v2(&f, replies, Limits::production(Duration::from_secs(120), SyncMode::Background, None));
     assert_eq!(outcome, ok(pages));
-    assert_eq!(v2_requests(&seen).len(), pages + 11);
+    assert_eq!(v2_requests(&seen).len(), pages + 3);
 }
 
 /// D5: a same-stem sidecar Syrtis cannot read (a directory, or a file that
@@ -5515,8 +5721,7 @@ fn a_stale_sidecar_is_frozen_again_from_the_old_walks_file() {
         old_row("b", cutover),
         old_row("c", newest),
     ];
-    // Full Sync replaces the live file (Quick would merge with V2 rows).
-    let (outcome, _) = run_v2(&f, vec![old_page(&rows)], v2_limits(true));
+    let (outcome, _) = run_v2(&f, vec![old_page(&rows)], v2_limits(false));
     assert_eq!(outcome, ok(3));
     std::fs::write(sidecar_path(&f.dir), &stale).unwrap();
     let (outcome, seen) = run_v2(
@@ -5532,7 +5737,7 @@ fn a_stale_sidecar_is_frozen_again_from_the_old_walks_file() {
                 None,
             ),
         ],
-        v2_limits(true),
+        v2_limits(false),
     );
     assert_eq!(outcome, ok(5));
     assert_eq!(v2_requests(&seen).len(), 2);
@@ -5601,16 +5806,18 @@ fn only_drops_that_would_have_been_written_count() {
     partial["displayExtras"] = serde_json::json!({});
     // No cutover here, so only the month filter keeps this one out: M-6 is
     // a month this background walk never reads.
-    // Outside the 12-month Full range (M-0..M-11): never read.
-    let mut unread = item("unread", month_start_ms(14) + HOUR);
+    let mut unread = item("unread", month_start_ms(6) + HOUR);
     unread["displayExtras"] = serde_json::json!({});
     let (outcome, _) = run_v2(
         &f,
-        with_month_padding(vec![
+        vec![
             old_migrated(),
             v2_page(&[partial, unread], Some("n")),
             v2_page(&[item("same", t)], None),
-        ]),
+            v2_empty(),
+            v2_empty(),
+            v2_empty(),
+        ],
         v2_limits(false),
     );
     assert_eq!(
@@ -5660,13 +5867,16 @@ fn rows_without_a_time_or_model_are_dropped_and_counted() {
     no_model["displayExtras"] = serde_json::json!({"userEmail": EMAIL_CANARY});
     let mut empty_model = item("empty-model", t + 2);
     empty_model["displayExtras"]["model"] = "".into();
-    let (url, _) = serve(with_month_padding(vec![
+    let (url, _) = serve(vec![
         old_migrated(),
         v2_page(
             &[item("good", t + 3), bad_time, no_model, empty_model.clone()],
             None,
         ),
-    ]));
+        v2_empty(),
+        v2_empty(),
+        v2_empty(),
+    ]);
     let status = sync_background(&f, &url, &registry(true, &f.dir));
     assert_eq!(status["state"], "ok", "{status}");
     assert_eq!(status["events"], 1);
@@ -5676,7 +5886,12 @@ fn rows_without_a_time_or_model_are_dropped_and_counted() {
     let f = fixture();
     let (outcome, _) = run_v2(
         &f,
-        with_month_padding(vec![old_migrated(), v2_page(&[empty_model], None)]),
+        vec![
+            old_migrated(),
+            v2_page(&[empty_model], None),
+            v2_empty(),
+            v2_empty(),
+        ],
         v2_limits(false),
     );
     assert_eq!(
@@ -5689,12 +5904,12 @@ fn rows_without_a_time_or_model_are_dropped_and_counted() {
     assert!(!expected_file(&f.dir).exists());
 }
 
-/// No cutover: Full Sync reads all 12 months; a first-commit Background
-/// round stops after 3 consecutive empty calendar months. After a trusted
-/// sidecar exists, Quick/Background only re-reads months overlapping the
-/// delta window (typically the current month), so older unread months stay
-/// until a Full Sync. Mutations: `let stop_after_empty = cutover.is_none()
-/// && !mode.is_full() && !stale;` -> drop the mode check; force delta off.
+/// No cutover: Sync Now reads all 12 months; a background round stops after
+/// 3 consecutive empty calendar months, and a gap between its windows
+/// restarts that count. Mutations: `let stop_after_empty =
+/// cutover.is_none() && !explicit;` -> `let stop_after_empty =
+/// cutover.is_none();`; delete the `if previous.is_some_and(|previous|
+/// previous - 1 != month) { empty_run = 0; }` block.
 #[test]
 fn explicit_rounds_read_every_month_and_background_rounds_stop_on_calendar_runs() {
     let only_m5 = |empties_after: usize| {
@@ -5704,12 +5919,10 @@ fn explicit_rounds_read_every_month_and_background_rounds_stop_on_calendar_runs(
         replies.extend((0..empties_after).map(|_| v2_empty()));
         replies
     };
-    // First catch-up upgrades Background → Full (no complete file yet).
     let f = fixture();
-    let (outcome, seen) = run_v2(&f, with_month_padding(only_m5(0)), v2_limits(false));
-    assert_eq!(outcome, ok(1));
-    assert_eq!(v2_requests(&seen).len(), 12);
-    assert_eq!(tokens_in_month(&f.dir, 5), ITEM_TOKENS);
+    let (outcome, seen) = run_v2(&f, only_m5(6), v2_limits(false));
+    assert_eq!(outcome, stop(State::Error, Some("billing_v2_no_items")));
+    assert_eq!(v2_requests(&seen).len(), 3);
 
     let f = fixture();
     let (outcome, seen) = run_v2(&f, only_m5(6), v2_limits(true));
@@ -5717,27 +5930,32 @@ fn explicit_rounds_read_every_month_and_background_rounds_stop_on_calendar_runs(
     assert_eq!(v2_requests(&seen).len(), 12);
     assert_eq!(tokens_in_month(&f.dir, 5), ITEM_TOKENS);
 
-    // After a trusted sidecar: Quick/Background only re-reads the delta
-    // window, not unread distant months.
+    // Round 1 reads M..M-3; round 2 reads M, M-1, M-2, then the never-read
+    // M-4, M-5, …: M-4 follows a gap, so the empty run restarts there.
     let f = fixture();
     let m0 = || v2_page(&[item("m0", month_start_ms(0))], None);
     let (outcome, _) = run_v2(
         &f,
-        with_month_padding(vec![old_migrated(), m0()]),
+        vec![old_migrated(), m0(), v2_empty(), v2_empty(), v2_empty()],
         v2_limits(false),
     );
     assert_eq!(outcome, ok(1));
     let (outcome, seen) = run_v2(
         &f,
-        vec![old_migrated(), m0(), v2_empty()],
+        vec![
+            old_migrated(),
+            m0(),
+            v2_empty(),
+            v2_empty(),
+            v2_empty(),
+            v2_page(&[item("m5", month_start_ms(5) + HOUR)], None),
+            v2_empty(),
+            v2_empty(),
+            v2_empty(),
+        ],
         v2_limits(false),
     );
-    assert_eq!(outcome.stop.state, State::Ok);
-    assert_eq!(outcome.events, 1);
-    assert!(
-        v2_requests(&seen).len() <= 2,
-        "Quick/Background delta should not walk unread distant months: {}",
-        v2_requests(&seen).len()
-    );
-    assert_eq!(tokens_in_month(&f.dir, 0), ITEM_TOKENS);
+    assert_eq!(outcome, ok(2));
+    assert_eq!(v2_requests(&seen).len(), 8);
+    assert_eq!(tokens_in_month(&f.dir, 5), ITEM_TOKENS);
 }
