@@ -21419,6 +21419,20 @@ enum SelfTest {
                           && AntigravityAccounts.load(defaults: defaults).map(\.key) == [agKey])
             }
 
+            // Removed while the multi-account switch is off and automatic
+            // capture is saved on: still listed, so the resume cannot bring it
+            // back. (Control: the case above lists a key removed while on.)
+            do {
+                let fake = AGAutoFake(key: agKey, label: agEmail)
+                let (ac, defaults) = fresh(fake)
+                AntigravityAccounts.save([.init(key: otherKey, label: "b@example.com")], defaults: defaults)
+                await ac.setEnabled(true)
+                defaults.set(false, forKey: AntigravityCapturedAccountsGate.storageKey)
+                await ac.remove(.init(key: otherKey, label: "b@example.com"))
+                check("AG-5 a key removed while the multi-account switch is off is still listed",
+                      !ac.isEnabled && AntigravityAccounts.removedKeys(defaults: defaults) == [otherKey])
+            }
+
             // AG-8 (security review S12). Turning automatic capture on asks
             // first, and nothing is written until the answer: while the
             // confirmation is showing, both poll hooks still see the switch

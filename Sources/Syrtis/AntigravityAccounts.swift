@@ -675,7 +675,11 @@ final class AntigravityAutoCapture: ObservableObject {
             // An invalid key has no keychain item and no card: the core
             // registry rejects it. Dropping the row is all that is left.
             if currentAgyKey == key { currentAgyKey = nil }
-            if isEnabled {
+            // The saved choice, not `isEnabled`: with the multi-account switch
+            // off automatic capture is only paused, and it resumes the moment
+            // the switch comes back on. An account removed meanwhile must
+            // still be on the list by then.
+            if defaults.bool(forKey: Self.enabledKey) {
                 let removed = AntigravityAccounts.removedKeys(defaults: defaults)
                 if !removed.contains(key) {
                     defaults.set(removed + [key], forKey: AntigravityAccounts.removedKeysKey)
