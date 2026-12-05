@@ -536,6 +536,11 @@ fn http_statuses_map_to_states() {
             json_ok("<html>"),
             stop(State::Error, Some("unexpected_response")),
         ),
+        // A non-object row is a malformed old page, not a Billing V2 stub.
+        (
+            json_ok(r#"{"usageEventsDisplay":[null]}"#),
+            stop(State::Error, Some("unexpected_response")),
+        ),
     ];
     for (reply, expected) in cases {
         let f = fixture();
@@ -4948,6 +4953,10 @@ fn string_token_meters_are_not_a_billing_v2_stub() {
     assert!(lacks_usage_events(br#"{"usageEventsDisplay":[{"model":"m"}]}"#));
     assert!(!lacks_usage_events(br#"{"usageEventsDisplay":[]}"#));
     assert!(lacks_usage_events(b"{}"));
+    // A non-object row is malformed, not a stub (it then fails as
+    // `unexpected_response`; see `http_statuses_map_to_states`).
+    assert!(!lacks_usage_events(br#"{"usageEventsDisplay":[null]}"#));
+    assert!(!lacks_usage_events(br#"{"usageEventsDisplay":[{"model":"m"},1]}"#));
 }
 
 /// B2 / S4: `tb_cursor_sync` mode `0` keeps main's background round; only

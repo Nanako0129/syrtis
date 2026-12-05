@@ -2308,7 +2308,9 @@ where
 /// billing often leaves a single stub event with model/chargedCents only
 /// while included Auto history is on `query-billing-items`). An empty
 /// display array is still the old endpoint's "no events" answer — keep the
-/// old walk. Malformed bodies are not a V2 signal.
+/// old walk. Malformed bodies are not a V2 signal, nor is a display list
+/// with a non-object row: that page fails `Page` decoding
+/// (`unexpected_response`).
 fn lacks_usage_events(body: &[u8]) -> bool {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
         return false;
@@ -2319,7 +2321,9 @@ fn lacks_usage_events(body: &[u8]) -> bool {
     match obj.get("usageEventsDisplay") {
         None => true,
         Some(display) => match display.as_array() {
-            Some(rows) if !rows.is_empty() => !rows.iter().any(old_event_has_token_meters),
+            Some(rows) if !rows.is_empty() && rows.iter().all(serde_json::Value::is_object) => {
+                !rows.iter().any(old_event_has_token_meters)
+            }
             _ => false,
         },
     }
