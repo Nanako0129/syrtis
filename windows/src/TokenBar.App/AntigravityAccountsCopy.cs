@@ -68,7 +68,7 @@ internal static class AntigravityAccountsCopy
     internal const string LocalIdeToggle = "Read from running Antigravity IDE (internal local RPC)";
 
     internal const string LocalIdeCaption =
-        "Off by default. Reads the running Antigravity language server's CSRF token from process arguments and calls its local internal RPC (not ACP or headless -p).";
+        "Off by default. When on, Syrtis asks the running Antigravity IDE before agy; when the IDE answers, the card shows the account, plan and pace. It reads the running Antigravity language server's CSRF token from process arguments and calls its local internal RPC (not headless -p). With Antigravity 2.38 the language server no longer receives that token as an argument, so there Syrtis falls back to agy.";
 
     internal const string LocalIdeConfirmTitle = "Enable local IDE internal RPC?";
 
@@ -84,7 +84,7 @@ internal static class AntigravityAccountsCopy
     internal const string CapturedGateToggle = "Multi-account capture & polling (Account Pooling)";
 
     internal const string CapturedGateCaption =
-        "Off by default. Turning this on enables Capture, automatic capture, and polling of saved accounts via Google OAuth and Cloud Code internal APIs (using OAuth client secrets scanned from local binaries); agy's login in Credential Manager is only copied when you press Capture or while automatic capture is on (the default agy route also reads that entry on every check, to see that agy is signed in). Google's Antigravity terms say that using third-party software to access the service can lead to account suspension.";
+        "Off by default. Turning this on enables Capture, automatic capture, and polling of saved accounts via Google OAuth and Cloud Code internal APIs (using OAuth client secrets scanned from local binaries); agy's login in Credential Manager is only copied when you press Capture or while automatic capture is on (the default agy route also reads that entry before each agy run, to see that agy is signed in). Google's Antigravity terms say that using third-party software to access the service can lead to account suspension.";
 
     internal const string CapturedGateConfirmTitle = "Enable multi-account capture and polling?";
 

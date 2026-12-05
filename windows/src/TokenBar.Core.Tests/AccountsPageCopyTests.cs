@@ -155,7 +155,7 @@ public class AccountsPageCopyTests
         // the default route reads agy's login too, so Capture is what copies it.
         Assert.DoesNotContain("once a minute", AntigravityAccountsCopy.CompliantNote, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("is only copied when you press Capture", AntigravityAccountsCopy.CapturedGateCaption);
-        Assert.Contains("the default agy route also reads that entry on every check", AntigravityAccountsCopy.CapturedGateCaption);
+        Assert.Contains("the default agy route also reads that entry before each agy run", AntigravityAccountsCopy.CapturedGateCaption);
         foreach (var text in new[] { AntigravityAccountsCopy.Summary, AntigravityAccountsCopy.CompliantNote })
         {
             Assert.DoesNotContain("ACP", text, StringComparison.OrdinalIgnoreCase);
