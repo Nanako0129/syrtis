@@ -1608,6 +1608,7 @@ struct SettingsPanel: View {
                 AccountsCopy.capturedGateToggle,
                 confirmTitle: AccountsCopy.capturedGateConfirmTitle,
                 confirmBody: AccountsCopy.capturedGateCaption,
+                confirmNote: antigravityAutoCaptureOn ? AccountsCopy.capturedGateAutoCaptureResume : nil,
                 isOn: $antigravityCapturedAccountsOn,
                 confirmPresented: $antigravityCapturedGateConfirm,
                 apply: {
@@ -1715,6 +1716,7 @@ struct SettingsPanel: View {
         _ label: String,
         confirmTitle: String,
         confirmBody: String,
+        confirmNote: String? = nil,
         isOn: Binding<Bool>,
         confirmPresented: Binding<Bool>,
         apply: @escaping () -> Void
@@ -1736,6 +1738,9 @@ struct SettingsPanel: View {
                     Text(confirmTitle.localized)
                         .font(.callout.weight(.semibold))
                     hint(confirmBody)
+                    if let confirmNote {
+                        riskHint(confirmNote)
+                    }
                     HStack {
                         Spacer()
                         Button(AccountsCopy.confirmCancel.localized) {
@@ -2239,17 +2244,17 @@ enum AccountsCopy {
     static let cursorSummary = "Sync usage from the Cursor app."
     static let antigravity = "Antigravity"
     static let antigravitySummary = "Uses agy CLI (-p / ACP) by default; risky routes are off by default."
-    static let compliantNote = "Default: Syrtis queries quota via agy -p /usage and subscription tier via agy acp without opening the Antigravity IDE."
+    static let compliantNote = "Default: About once a minute, Syrtis checks the agy keychain item, queries quota via agy -p /usage, and opens an ACP session via agy acp for subscription tier without opening the Antigravity IDE."
     static let autoToggle = "Capture accounts agy signs into automatically"
     static let recipe = "To add another Google account:\n1. Sign agy in to that account.\n2. Press Capture current agy login.\n3. Sign agy back in to your main account."
     static let captureReads = "Capture reads agy's saved Google sign-in once when you press the button and, while automatic capture is on, again each time agy rewrites its saved sign-in (including its routine refresh). macOS may ask you to allow this. The copy is kept in this Mac's login keychain. Syrtis sends its refresh token to Google's token service and the access token it gets back to Google's Cloud Code quota service, where its requests identify as Antigravity."
     static let autoOn = "When on, Syrtis reads agy's sign-in once when you turn this on, then again each time agy rewrites its saved sign-in (including its routine refresh), and keeps a copy of each account in this Mac's login keychain, updated when it changes. Turning it off keeps the copies. An account you remove while this is on stays removed until you sign agy in to it and press Capture."
     /// The confirmation before the switch turns on (security review S12/S13).
     static let confirmTitle = "Turn on automatic capture?"
-    static let confirmBody = "Syrtis reads agy's current sign-in now and again each time agy rewrites its saved sign-in, and keeps a copy of each account in this Mac's login keychain without asking again. To check a new sign-in, Syrtis sends agy's refresh token to Google's token service. macOS may ask you to allow access to agy's keychain item. Accounts you remove while this is on stay removed until you sign agy in to them and press Capture. Using internal APIs and multi-account pooling violates Antigravity TOS and risks account suspension."
+    static let confirmBody = "Syrtis reads agy's current sign-in now and again each time agy rewrites its saved sign-in, and keeps a copy of each account in this Mac's login keychain without asking again. To check a new sign-in, Syrtis sends agy's refresh token to Google's token service. macOS may ask you to allow access to agy's keychain item. Accounts you remove while this is on stay removed until you sign agy in to them and press Capture. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension."
     static let confirmOk = "Turn On"
     static let confirmCancel = "Cancel"
-    static let autoOff = "Turn this on to keep reading agy's current account through its captured sign-in. While “Use OAuth direct internal API (Cloud Code)” is on, that account appears in place of the main card as an OAUTH card only when agy cannot answer; otherwise the main card shows agy's result. With this off, a Capture lasts only until agy next refreshes its sign-in (usually within an hour)."
+    static let autoOff = "Turn this on to keep reading agy's current account through its captured sign-in. While both “Use OAuth direct internal API (Cloud Code)” and “Multi-account capture & polling (Account Pooling)” are on, that account appears in place of the main card as an OAUTH card only when agy cannot answer; otherwise the main card shows agy's result. With this off, a Capture lasts only until agy next refreshes its sign-in (usually within an hour)."
     static let remove = "Remove deletes only the copy on this Mac. Google still accepts it until you revoke access in Google Account → third-party access, which also signs Antigravity out of that account."
 
     static let localIdeToggle = "Read from running Antigravity IDE (internal local RPC)"
@@ -2257,19 +2262,21 @@ enum AccountsCopy {
     static let localIdeConfirmTitle = "Enable local IDE internal RPC?"
 
     static let remoteToggle = "Use OAuth direct internal API (Cloud Code)"
-    static let remoteCaption = "Off by default. Scans local binaries for OAuth client secrets, spoofs the Antigravity User-Agent, and calls Google's internal v1internal endpoints directly. Violates Antigravity TOS and risks account suspension."
+    static let remoteCaption = "Off by default. Reads and writes back Antigravity's oauth_creds.json, scans local binaries for OAuth client secrets, sends the refresh token to Google, spoofs the Antigravity User-Agent, and calls Google's internal v1internal endpoints directly. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension."
     static let remoteConfirmTitle = "Enable OAuth internal API?"
 
     static let capturedGateToggle = "Multi-account capture & polling (Account Pooling)"
-    static let capturedGateCaption = "Off by default. Extracts agy's keychain secret and OAuth client secrets to poll multiple Google accounts via internal Cloud Code APIs. Violates Antigravity TOS (internal APIs and account pooling) and risks account suspension."
+    static let capturedGateCaption = "Off by default. Turning this on enables Capture, automatic capture, and polling of saved accounts via Google OAuth and Cloud Code internal APIs (using OAuth client secrets scanned from local binaries); agy's keychain login is only read when you press Capture or while automatic capture is on. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension."
     static let capturedGateConfirmTitle = "Enable multi-account capture and polling?"
+    static let capturedGateAutoCaptureResume = "Automatic capture was previously enabled and will resume immediately when you turn this on."
     static let capturedAccountsPaused = "Multi-account polling is paused while this switch is off."
 
     static let antigravityRemote = [
         compliantNote,
         localIdeToggle, localIdeCaption, localIdeConfirmTitle,
         remoteToggle, remoteCaption, remoteConfirmTitle,
-        capturedGateToggle, capturedGateCaption, capturedGateConfirmTitle, capturedAccountsPaused,
+        capturedGateToggle, capturedGateCaption, capturedGateConfirmTitle,
+        capturedGateAutoCaptureResume, capturedAccountsPaused,
     ]
 
     /// Popover order: general paragraphs first, then the toggle group last so

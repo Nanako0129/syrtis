@@ -18193,20 +18193,33 @@ enum SelfTest {
         expect(
             accountsCopyMissing.isEmpty,
             "ACCOUNTS-PAGE every Accounts copy key exists in zh-Hant and zh-Hans: \(accountsCopyMissing)")
-        // #596: the remote-route switch's copy is in the translated list (so
-        // the loop above checks zh-Hant and zh-Hans), and the switch is off
-        // when nothing was ever stored.
+        // #596: the tier-gate copy is in the translated list (so the loop above
+        // checks zh-Hant and zh-Hans), each gate reads back what is stored,
+        // and the three Rust FFI setters round-trip true/false cleanly (ending off).
         let remoteSuite = "com.tokenbar.selftest.antigravity-remote-fallback"
         if let defaults = UserDefaults(suiteName: remoteSuite) {
             defaults.removePersistentDomain(forName: remoteSuite)
             defer { defaults.removePersistentDomain(forName: remoteSuite) }
+            let initiallyOff = !AntigravityLocalIdeRpc.isOn(defaults: defaults)
+                && !AntigravityRemoteFallback.isOn(defaults: defaults)
+                && !AntigravityCapturedAccountsGate.isOn(defaults: defaults)
+            defaults.set(true, forKey: AntigravityLocalIdeRpc.storageKey)
+            defaults.set(true, forKey: AntigravityRemoteFallback.storageKey)
+            defaults.set(true, forKey: AntigravityCapturedAccountsGate.storageKey)
+            let turnedOn = AntigravityLocalIdeRpc.isOn(defaults: defaults)
+                && AntigravityRemoteFallback.isOn(defaults: defaults)
+                && AntigravityCapturedAccountsGate.isOn(defaults: defaults)
+            let ffiRoundTrip = (try? TBCore.setAntigravityLocalIdeRpc(true)) == true
+                && (try? TBCore.setAntigravityLocalIdeRpc(false)) == false
+                && (try? TBCore.setAntigravityRemoteFallback(true)) == true
+                && (try? TBCore.setAntigravityRemoteFallback(false)) == false
+                && (try? TBCore.setAntigravityCapturedAccountsEnabled(true)) == true
+                && (try? TBCore.setAntigravityCapturedAccountsEnabled(false)) == false
             expect(
                 AccountsCopy.antigravityRemote.allSatisfy(AccountsCopy.translated.contains)
-                    && AccountsCopy.antigravityRemote.count == 11
-                    && !AntigravityLocalIdeRpc.isOn(defaults: defaults)
-                    && !AntigravityRemoteFallback.isOn(defaults: defaults)
-                    && !AntigravityCapturedAccountsGate.isOn(defaults: defaults),
-                "AGY-REMOTE every tier gate copy is translated and all three switches default to off")
+                    && AccountsCopy.antigravityRemote.count == 12
+                    && initiallyOff && turnedOn && ffiRoundTrip,
+                "AGY-REMOTE every tier gate copy is translated, storage keys toggle cleanly, and FFI setters round-trip")
         } else {
             expect(false, "AGY-REMOTE could not open its UserDefaults suite")
         }
