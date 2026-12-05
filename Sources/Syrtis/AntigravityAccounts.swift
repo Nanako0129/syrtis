@@ -374,9 +374,12 @@ final class AntigravityAutoCapture: ObservableObject {
         }
     }
 
+    /// The multi-account switch, read from this object's own defaults (the
+    /// quota coordinator asks here, so a test suite's switch is honoured).
+    var capturedAccountsOn: Bool { AntigravityCapturedAccountsGate.isOn(defaults: defaults) }
+
     var isEnabled: Bool {
-        AntigravityCapturedAccountsGate.isOn(defaults: defaults)
-            && defaults.bool(forKey: Self.enabledKey)
+        capturedAccountsOn && defaults.bool(forKey: Self.enabledKey)
     }
 
     /// One check, from a quota poll or right after the toggle turns on. The
@@ -758,8 +761,13 @@ final class AntigravityAutoCapture: ObservableObject {
 /// `.latestPayload`, which every quota consumer reads. Idempotent.
 enum AntigravityDedup {
     static func apply(
-        _ payload: AgentUsagePayload, currentAgyKey: String?, currentAgyMarker: String?
+        _ payload: AgentUsagePayload, currentAgyKey: String?, currentAgyMarker: String?,
+        capturedAccountsOn: Bool = true
     ) -> AgentUsagePayload {
+        // Multi-account switch off: the captured cards are paused, not
+        // failed. Merging one would label the primary's windows "this
+        // account's quota check failed" when nothing was checked.
+        guard capturedAccountsOn else { return payload }
         guard let key = currentAgyKey,
               let marker = currentAgyMarker, marker != "present",
               let primaryIndex = payload.agents.firstIndex(where: {

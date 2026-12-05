@@ -131,7 +131,8 @@ enum AgentUsagePublicationCoordinator {
     private static func antigravityDedup(_ payload: AgentUsagePayload) -> AgentUsagePayload {
         AntigravityDedup.apply(
             payload, currentAgyKey: AntigravityAutoCapture.shared.currentAgyKey,
-            currentAgyMarker: AntigravityAutoCapture.shared.currentAgyMarker)
+            currentAgyMarker: AntigravityAutoCapture.shared.currentAgyMarker,
+            capturedAccountsOn: AntigravityAutoCapture.shared.capturedAccountsOn)
     }
 
     /// Test seam only: back to the state of a process that has published

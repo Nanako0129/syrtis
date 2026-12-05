@@ -22907,7 +22907,18 @@ enum SelfTest {
                        && wcpMerge(raw).agents.count == 1,
                    "WCP2-merge \(name): one card, no history account, the primary's usage, pace reason \(reason.rawValue)")
         }
-        // A K-errored merge relabels only accountScope windows.
+        // Multi-account switch off: the captured card is a paused card with an
+        // error, and must not turn the primary into "quota check failed".
+        // (The loop above is the control: the same payload merges when on.)
+        let wcpPausedRaw = wcpAgyPayload(
+            primary: [wcpAgyUnscoped], captured: [wcpAgyKAvailable], capturedError: "paused")
+        let wcpPaused = AntigravityDedup.apply(
+            wcpPausedRaw, currentAgyKey: wcpAgyKey, currentAgyMarker: "m1", capturedAccountsOn: false)
+        expect(wcpPaused.agents.count == 2
+                   && wcpPrimary(wcpPaused)?.windows.first?.paceStatus.reason
+                       == wcpPrimary(wcpPausedRaw)?.windows.first?.paceStatus.reason
+                   && wcpPrimary(wcpPaused)?.windows.first?.paceStatus.reason != .accountFetchFailed,
+               "WCP2-merge switch off: the paused captured card is kept and the primary is untouched")
         let wcpKErrored = wcpMerge(wcpAgyPayload(
             primary: [wcpAgyUnscoped, wcpAgyPaceJSON(card: "agy.b2.v1", state: "unavailable",
                                                      duration: nil, reason: "history")],
