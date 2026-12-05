@@ -2128,31 +2128,77 @@ fn primary_antigravity_success(
 /// With none registered this is the single `fetch_antigravity` call it was
 /// before. Bounded and ordered like `fetch_claude_accounts`.
 ///
-/// Plan E: the host's binding is read once here. When it names a registered
-/// captured account and agy's live marker equals it (conditions 1-3; the
-/// marker is read only then), that account is fetched first and its raw
-/// result is offered to the primary's agy leg (`BoundOAuth`).
+/// Plan E: the host's binding is read once here, and only while Tiers 2 and 3
+/// are both on. When it names a registered captured account and agy's live
+/// marker equals it (conditions 1-3; the marker is read only then), that
+/// account is fetched first and its raw result is offered to the primary's
+/// OAuth leg (`BoundOAuth`).
 async fn fetch_antigravity_accounts() -> Vec<AgentUsageSnapshot> {
-    let accounts = agent_antigravity::captured_accounts();
-    // With the remote routes off (macOS #596) the primary never takes a bound
-    // result, so agy's login marker is not read for it either. The captured
-    // accounts are fetched as before.
-    let binding = agent_antigravity::remote_fallback_allowed()
-        .then(agent_antigravity::antigravity_binding)
-        .flatten();
-    let bound = agent_antigravity::bound_account(
-        binding.as_ref(),
-        &accounts,
+    fetch_antigravity_accounts_with(
+        agent_antigravity::captured_accounts(),
+        agent_antigravity::antigravity_binding,
         agent_antigravity::login_marker,
-    );
-    antigravity_accounts_with(
-        accounts,
-        bound,
         |oauth| Box::pin(fetch_antigravity(oauth)),
         |account| Box::pin(fetch_antigravity_captured(account)),
         |account, marker_pre| Box::pin(fetch_antigravity_bound(account, marker_pre)),
+        paused_captured_card,
     )
     .await
+}
+
+/// `fetch_antigravity_accounts` with its seams injected; the two gates are
+/// read here, never passed in (macOS `fetch_antigravity_accounts_with`, #605).
+/// Tier 3 off: the primary, then one paused card per registered account
+/// (`paused`), with no binding read, no marker read and no per-account fetch.
+/// Tier 3 on: the binding is read only while Tier 2 is on too; otherwise the
+/// accounts are polled with no binding and no marker read.
+async fn fetch_antigravity_accounts_with<'a, Binding, Marker, Primary, Each, Bound, Paused>(
+    accounts: Vec<agent_antigravity::CapturedAccount>,
+    read_binding: Binding,
+    live_marker: Marker,
+    primary: Primary,
+    each: Each,
+    bound_each: Bound,
+    paused: Paused,
+) -> Vec<AgentUsageSnapshot>
+where
+    Binding: FnOnce() -> Option<agent_antigravity::AntigravityBinding>,
+    Marker: FnOnce() -> Option<String>,
+    Primary: FnOnce(Option<agent_antigravity::BoundOAuth>) -> SnapshotFuture<'a>,
+    Each: Fn(agent_antigravity::CapturedAccount) -> SnapshotFuture<'a>,
+    Bound: FnOnce(agent_antigravity::CapturedAccount, String) -> BoundSnapshotFuture<'a>,
+    Paused: Fn(agent_antigravity::CapturedAccount) -> AgentUsageSnapshot,
+{
+    if accounts.is_empty() {
+        return vec![primary(None).await];
+    }
+    if !agent_antigravity::captured_accounts_allowed() {
+        let mut snapshots = vec![primary(None).await];
+        snapshots.extend(accounts.into_iter().map(paused));
+        return snapshots;
+    }
+    let binding = (agent_antigravity::remote_fallback_allowed()
+        && agent_antigravity::captured_accounts_allowed())
+    .then(read_binding)
+    .flatten();
+    let bound = agent_antigravity::bound_account(binding.as_ref(), &accounts, live_marker);
+    antigravity_accounts_with(accounts, bound, primary, each, bound_each).await
+}
+
+/// A registered captured account while Tier 3 is off: the Terminal
+/// `CAPTURED_ACCOUNTS_DISABLED_ERROR` through the account's own outcome, so the
+/// card carries its key and no label, and its last-good slot is cleared as for
+/// any Terminal failure. Reads nothing.
+fn paused_captured_card(account: agent_antigravity::CapturedAccount) -> AgentUsageSnapshot {
+    captured_card_with(
+        &PROVIDER_LAST_GOOD,
+        &account,
+        Err(ProviderFetchFailure::terminal(
+            agent_antigravity::CAPTURED_ACCOUNTS_DISABLED_ERROR,
+        )),
+        Utc::now(),
+        |_| {},
+    )
 }
 
 type SnapshotFuture<'a> = Pin<Box<dyn Future<Output = AgentUsageSnapshot> + 'a>>;
@@ -16957,6 +17003,117 @@ mod kiro_tests {
             .unwrap()
         );
         assert!(snapshots[0].account_key.is_none());
+    }
+
+    /// macOS #605 gates in `fetch_antigravity_accounts_with`, set through the
+    /// setters under the shared gate lock:
+    /// - Tier 3 off with registered accounts: the primary plus one paused
+    ///   card per account (key, `CAPTURED_ACCOUNTS_DISABLED_ERROR`, no label,
+    ///   no windows), with no binding read, no marker read, no per-account
+    ///   fetch, and no bound offer to the primary;
+    /// - Tier 3 on, Tier 2 off: the accounts are polled, with no binding or
+    ///   marker read;
+    /// - both on: the binding is read and the matching account is bound.
+    // The std lock is held across awaits on purpose: it serialises the
+    // process-wide gates.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn fetch_antigravity_accounts_gate_preserves_paused_cards_and_blocks_polling() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let _guard = agent_antigravity::GATES_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let set = |remote: bool, captured: bool| {
+            let json = |on: bool| if on { &br#"{"allowed":true}"#[..] } else { &br#"{"allowed":false}"#[..] };
+            agent_antigravity::set_remote_fallback(Some(json(remote))).unwrap();
+            agent_antigravity::set_captured_accounts_enabled(Some(json(captured))).unwrap();
+        };
+        let (a, b) = (plan_e_account("paused-sub-a"), plan_e_account("paused-sub-b"));
+        let binding = agent_antigravity::AntigravityBinding {
+            key: a.key.clone(),
+            marker: PLAN_E_MARKER.to_string(),
+        };
+        let card = |key: &str| {
+            let mut snapshot = stub("antigravity");
+            snapshot.account_key = Some(key.to_string());
+            snapshot
+        };
+
+        // `(binding reads, marker reads, each calls, bound calls)` and the cards.
+        let run = |paused_card: fn(agent_antigravity::CapturedAccount) -> AgentUsageSnapshot| {
+            let counts: Rc<[Cell<u32>; 4]> = Rc::default();
+            let binding = binding.clone();
+            let card = &card;
+            let accounts = vec![a.clone(), b.clone()];
+            let (c0, c1, c2, c3) = (Rc::clone(&counts), Rc::clone(&counts), Rc::clone(&counts), Rc::clone(&counts));
+            async move {
+                let snapshots = fetch_antigravity_accounts_with(
+                    accounts,
+                    move || {
+                        c0[0].set(c0[0].get() + 1);
+                        Some(binding)
+                    },
+                    move || {
+                        c1[1].set(c1[1].get() + 1);
+                        Some(PLAN_E_MARKER.to_string())
+                    },
+                    |oauth| {
+                        assert!(oauth.is_none(), "no offer reaches the primary here");
+                        Box::pin(async { stub("antigravity") })
+                    },
+                    move |account| {
+                        c2[2].set(c2[2].get() + 1);
+                        let snapshot = card(&account.key);
+                        Box::pin(async move { snapshot })
+                    },
+                    move |account, _| {
+                        c3[3].set(c3[3].get() + 1);
+                        let snapshot = card(&account.key);
+                        Box::pin(async move { (snapshot, None) })
+                    },
+                    paused_card,
+                )
+                .await;
+                let counts = (counts[0].get(), counts[1].get(), counts[2].get(), counts[3].get());
+                (counts, snapshots)
+            }
+        };
+        fn unexpected_pause(_: agent_antigravity::CapturedAccount) -> AgentUsageSnapshot {
+            panic!("Tier 3 is on: no account is paused")
+        }
+
+        // Tier 3 off (Tier 2 on, so only the captured gate stops the binding).
+        set(true, false);
+        let (counts, snapshots) = run(paused_captured_card).await;
+        assert_eq!(counts, (0, 0, 0, 0));
+        let keys: Vec<Option<&str>> = snapshots.iter().map(|s| s.account_key.as_deref()).collect();
+        assert_eq!(keys, vec![None, Some(a.key.as_str()), Some(b.key.as_str())]);
+        for paused in &snapshots[1..] {
+            assert_eq!(
+                paused.error.as_deref(),
+                Some(agent_antigravity::CAPTURED_ACCOUNTS_DISABLED_ERROR)
+            );
+            assert!(paused.identity.is_none(), "a paused card shows no label");
+            assert!(paused.windows.is_empty());
+            assert_eq!(paused.source, "oauth");
+        }
+
+        // Tier 3 on, Tier 2 off: polled, no binding or marker read.
+        set(false, true);
+        let (counts, snapshots) = run(unexpected_pause).await;
+        assert_eq!(counts, (0, 0, 2, 0));
+        assert_eq!(snapshots.len(), 3);
+
+        // Both on: the binding is read and `a` is bound.
+        set(true, true);
+        let (counts, snapshots) = run(unexpected_pause).await;
+        assert_eq!(counts, (1, 1, 1, 1));
+        assert_eq!(snapshots.len(), 3);
+
+        agent_antigravity::set_remote_fallback(None).unwrap();
+        agent_antigravity::set_captured_accounts_enabled(None).unwrap();
     }
 
     /// Acceptance 5, 6, 7: captured Antigravity accounts compose after the

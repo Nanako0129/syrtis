@@ -14,13 +14,15 @@ public class AccountsPageCopyTests
     private static List<(string Text, bool Heading)> AgyRows(bool? captureEnabled) =>
         AntigravityAccountsCopy.InfoRows(captureEnabled).ToList();
 
+    // The Antigravity line is the macOS #605 sentence (62 characters without
+    // its ACP part), so its cap is that length; Claude's stays at 60.
     [Fact]
     public void EachSectionKeepsOneShortLine()
     {
-        foreach (var summary in new[] { ClaudeAccountsCopy.Summary, AntigravityAccountsCopy.Summary })
+        foreach (var (summary, cap) in new[] { (ClaudeAccountsCopy.Summary, 60), (AntigravityAccountsCopy.Summary, 62) })
         {
             Assert.DoesNotContain('\n', summary);
-            Assert.True(summary.Length <= 60, summary);
+            Assert.True(summary.Length <= cap, summary);
         }
 
         Assert.DoesNotContain(ClaudeAccountsCopy.Summary, ClaudeAccountsCopy.InfoRows().Select(r => r.Text));
@@ -125,12 +127,38 @@ public class AccountsPageCopyTests
         Assert.Subset(
             AntigravityAccountsCopy.All().ToHashSet(),
             AgyRows(false).Select(r => r.Text).Append(AntigravityAccountsCopy.Summary).ToHashSet());
-        // macOS #596: the switch, its caption (also the question's body), the
-        // question and the added-accounts sentence.
-        Assert.Equal(4, AntigravityAccountsCopy.Remote.Distinct().Count());
-        Assert.Subset(AntigravityAccountsCopy.All().ToHashSet(), AntigravityAccountsCopy.Remote.ToHashSet());
-        Assert.Contains("this PC", AntigravityAccountsCopy.RemoteCaption);
+        // macOS #605: the default-route note, then per switch its label, its
+        // caption (also the question's body) and the question, plus the resume
+        // sentence and the paused line; and the new error sentence.
+        Assert.Equal(12, AntigravityAccountsCopy.Tiers.Distinct().Count());
+        Assert.Subset(AntigravityAccountsCopy.All().ToHashSet(), AntigravityAccountsCopy.Tiers.ToHashSet());
+        Assert.Contains(
+            AntigravityAccountsCopy.Message(AntigravityAutoCapture.CapturedAccountsDisabled), AntigravityAccountsCopy.All());
         Assert.Contains(SettingsCopy.AccountsPage, SettingsCopy.All);
         Assert.Contains(SettingsCopy.MoreInfo, SettingsCopy.All);
+    }
+
+    // Windows wording of the macOS #605 copy: no Mac, no keychain; and no ACP
+    // in the summary or the default-route note (this app does not use agy acp).
+    [Fact]
+    public void TheAntigravityCopyIsWrittenForWindows()
+    {
+        foreach (var text in AntigravityAccountsCopy.All())
+        {
+            Assert.DoesNotMatch(@"\bMac\b", text);
+            Assert.DoesNotContain("keychain", text, StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Contains("agy's login in Credential Manager", AntigravityAccountsCopy.CapturedGateCaption);
+        Assert.Contains("agy's Credential Manager entry", AntigravityAccountsCopy.CompliantNote);
+        // No interval: with the flyout closed the tray polls every 300 s. And
+        // the default route reads agy's login too, so Capture is what copies it.
+        Assert.DoesNotContain("once a minute", AntigravityAccountsCopy.CompliantNote, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("is only copied when you press Capture", AntigravityAccountsCopy.CapturedGateCaption);
+        Assert.Contains("the default agy route also reads that entry before each agy run", AntigravityAccountsCopy.CapturedGateCaption);
+        foreach (var text in new[] { AntigravityAccountsCopy.Summary, AntigravityAccountsCopy.CompliantNote })
+        {
+            Assert.DoesNotContain("ACP", text, StringComparison.OrdinalIgnoreCase);
+        }
     }
 }

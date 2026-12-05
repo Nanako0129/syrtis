@@ -19,7 +19,18 @@ public class AntigravityAccountsTests
     private const string KeyB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     private const long Hour = 3600;
 
-    private static SettingsStore TempStore() =>
+    /// <summary>A store with the multi-account switch (Tier 3) on, as every
+    /// test written before #605 assumed (macOS SelfTest's AG-5 suites set it
+    /// the same way). Tests about the switch itself use <see cref="RawStore"/>.</summary>
+    private static SettingsStore TempStore()
+    {
+        var store = RawStore();
+        store.SetBool(AntigravityGate.CapturedAccounts.Key, true);
+        return store;
+    }
+
+    /// <summary>A store with nothing in it: every gate absent (off).</summary>
+    private static SettingsStore RawStore() =>
         new(Path.Combine(Path.GetTempPath(), "tokenbar-tests", Guid.NewGuid().ToString("N"), "settings.json"));
 
     /// <summary>Fake native calls; every call is recorded in order.</summary>
@@ -1121,6 +1132,7 @@ public class AntigravityAccountsTests
     [InlineData("FFI returned NULL", AntigravityAutoCapture.UnexpectedError)]
     [InlineData("FFI envelope missing boolean 'ok'", AntigravityAutoCapture.UnexpectedError)]
     [InlineData("account_mismatch", "account_mismatch")]
+    [InlineData("captured_accounts_disabled", AntigravityAutoCapture.CapturedAccountsDisabled)] // P3-3
     public async Task OnlyAKnownCoreCodeIsRecordedAsTheError(string message, string recorded)
     {
         var io = new FakeIo { CaptureResult = () => throw new TbCoreException(message) };
@@ -1283,6 +1295,7 @@ public class AntigravityAccountsTests
     {
         var dir = Path.Combine(Path.GetTempPath(), "tokenbar-tests", Guid.NewGuid().ToString("N"));
         var store = new SettingsStore(Path.Combine(dir, "settings.json"));
+        store.SetBool(AntigravityGate.CapturedAccounts.Key, true);
         return (store, () =>
         {
             Directory.Delete(dir, recursive: true);
@@ -1451,60 +1464,97 @@ public class AntigravityAccountsTests
         }
     }
 
-    // ---- remote-route switch (macOS #596) -------------------------------------
+    // ---- route switches (macOS #596, #605) -----------------------------------
 
-    /// <summary>The automatic-capture sentence names the remote-route switch,
-    /// so each translation must quote that switch's own translation.</summary>
+    private static readonly AntigravityGate[] Gates =
+        [AntigravityGate.LocalIdeRpc, AntigravityGate.RemoteFallback, AntigravityGate.CapturedAccounts];
+
+    public static TheoryData<string> GateKeys() => new()
+    {
+        AntigravityGate.LocalIdeRpc.Key, AntigravityGate.RemoteFallback.Key, AntigravityGate.CapturedAccounts.Key,
+    };
+
+    private static AntigravityGate Gate(string key) => Gates.Single(g => g.Key == key);
+
+    /// <summary>The automatic-capture sentence names the OAuth switch and the
+    /// multi-account switch, so each translation must quote those switches'
+    /// own translations (zh-Hant 「」, zh-Hans “”, as macOS #605).</summary>
     [Theory]
-    [InlineData("strings-zh-Hant.json")]
-    [InlineData("strings-zh-Hans.json")]
-    public void TheAutoOffSentenceQuotesTheTranslatedRemoteSwitch(string table)
+    [InlineData("strings-zh-Hant.json", "「", "」")]
+    [InlineData("strings-zh-Hans.json", "“", "”")]
+    public void TheAutoOffSentenceQuotesBothTranslatedSwitches(string table, string open, string close)
     {
         var entries = JsonSerializer.Deserialize<Dictionary<string, string>>(
             File.ReadAllText(Path.Combine(AppContext.BaseDirectory, table)))!;
 
-        Assert.Contains($"“{AntigravityAccountsCopy.RemoteToggle}”", AntigravityAccountsCopy.MergeOnlyUntilRefresh);
-        Assert.Contains($"「{entries[AntigravityAccountsCopy.RemoteToggle]}」",
-            entries[AntigravityAccountsCopy.MergeOnlyUntilRefresh]);
+        foreach (var toggle in new[] { AntigravityAccountsCopy.RemoteToggle, AntigravityAccountsCopy.CapturedGateToggle })
+        {
+            Assert.Contains($"“{toggle}”", AntigravityAccountsCopy.MergeOnlyUntilRefresh);
+            Assert.Contains($"{open}{entries[toggle]}{close}", entries[AntigravityAccountsCopy.MergeOnlyUntilRefresh]);
+        }
     }
 
-    /// <summary>Off when nothing (or no bool) was stored, and the launch push
-    /// sends exactly what the getter reads.</summary>
+    /// <summary>Every gate is off when nothing (or no bool) was stored, and
+    /// the launch push sends each gate's own stored choice to its own setter:
+    /// one gate on at a time, so a swapped setter fails.</summary>
     [Fact]
-    public void TheRemoteSwitchDefaultsOffAndTheLaunchPushSendsTheStoredChoice()
+    public void TheGatesDefaultOffAndTheLaunchPushSendsEachStoredChoice()
     {
-        var store = TempStore();
-        var pushed = new List<bool>();
-        Assert.False(AntigravityRemoteFallback.IsOn(store));
-        AntigravityRemoteFallback.Apply(store, pushed.Add, _ => { });
+        var store = RawStore();
+        var pushed = new List<string>();
+        void Launch() => AntigravityGate.ApplyAtLaunch(
+            store,
+            on => pushed.Add($"local:{on}"),
+            on => pushed.Add($"remote:{on}"),
+            on => pushed.Add($"captured:{on}"),
+            _ => { });
 
-        store.SetString(AntigravityRemoteFallback.Key, "true");
-        Assert.False(AntigravityRemoteFallback.IsOn(store), "only a JSON bool turns it on");
-        AntigravityRemoteFallback.Apply(store, pushed.Add, _ => { });
+        Assert.All(Gates, g => Assert.False(g.IsOn(store)));
+        Launch();
+        foreach (var gate in Gates)
+        {
+            store.SetString(gate.Key, "true");
+        }
 
-        store.SetBool(AntigravityRemoteFallback.Key, true);
-        AntigravityRemoteFallback.Apply(store, pushed.Add, _ => { });
-        Assert.Equal(new[] { false, false, true }, pushed);
+        Assert.All(Gates, g => Assert.False(g.IsOn(store), "only a JSON bool turns it on"));
+        Launch();
+        Assert.Equal(Enumerable.Repeat(new[] { "local:False", "remote:False", "captured:False" }, 2).SelectMany(x => x), pushed);
+
+        string[] names = ["local", "remote", "captured"];
+        for (var lit = 0; lit < Gates.Length; lit++)
+        {
+            for (var i = 0; i < Gates.Length; i++)
+            {
+                store.SetBool(Gates[i].Key, i == lit);
+            }
+
+            pushed.Clear();
+            Launch();
+            Assert.Equal(names.Select((n, i) => $"{n}:{i == lit}"), pushed);
+        }
     }
 
-    /// <summary>Off reaches the core before the store, on after it, each change
-    /// is saved, and each refreshes the cards as an account change does.</summary>
-    [Fact]
-    public void TurningTheRemoteSwitchOffPushesFirstAndOnStoresFirst()
+    /// <summary>The shared helper, for each gate: off reaches the core before
+    /// the store, on after it, each change is saved, and each refreshes the
+    /// cards as an account change does.</summary>
+    [Theory]
+    [MemberData(nameof(GateKeys))]
+    public void TurningAGateOffPushesFirstAndOnStoresFirst(string key)
     {
+        var gate = Gate(key);
         var path = Path.Combine(Path.GetTempPath(), "tokenbar-tests", Guid.NewGuid().ToString("N"), "settings.json");
         var store = new SettingsStore(path);
         var seen = new List<(bool, bool)>(); // (pushed, stored at that moment)
-        void Push(bool on) => seen.Add((on, AntigravityRemoteFallback.IsOn(store)));
+        void Push(bool on) => seen.Add((on, gate.IsOn(store)));
         var changed = 0;
         void OnChanged() => Interlocked.Increment(ref changed);
         AntigravityAccounts.Changed += OnChanged;
         try
         {
-            AntigravityRemoteFallback.Set(store, true, Push, _ => { });
-            Assert.True(new SettingsStore(path).GetBool(AntigravityRemoteFallback.Key, false));
-            AntigravityRemoteFallback.Set(store, false, Push, _ => { });
-            Assert.False(new SettingsStore(path).GetBool(AntigravityRemoteFallback.Key, true));
+            gate.Set(store, true, Push, _ => { });
+            Assert.True(new SettingsStore(path).GetBool(gate.Key, false));
+            gate.Set(store, false, Push, _ => { });
+            Assert.False(new SettingsStore(path).GetBool(gate.Key, true));
         }
         finally
         {
@@ -1518,15 +1568,17 @@ public class AntigravityAccountsTests
 
     /// <summary>A push that throws is logged by exception type only; the
     /// choice is still stored.</summary>
-    [Fact]
-    public void AThrowingRemoteSwitchPushIsLoggedByTypeOnly()
+    [Theory]
+    [MemberData(nameof(GateKeys))]
+    public void AThrowingGatePushIsLoggedByTypeOnly(string key)
     {
-        var store = TempStore();
+        var gate = Gate(key);
+        var store = RawStore();
         var log = new List<string>();
-        void Throw(bool _) => throw new InvalidOperationException("SENTINEL-596");
+        void Throw(bool _) => throw new InvalidOperationException("SENTINEL-605");
 
-        AntigravityRemoteFallback.Apply(store, Throw, log.Add);
-        AntigravityRemoteFallback.Set(store, true, Throw, log.Add);
+        gate.Apply(store, Throw, log.Add);
+        gate.Set(store, true, Throw, log.Add);
 
         Assert.Equal(2, log.Count);
         Assert.All(log, line =>
@@ -1534,7 +1586,214 @@ public class AntigravityAccountsTests
             Assert.Contains(nameof(InvalidOperationException), line);
             Assert.DoesNotContain("SENTINEL", line);
         });
-        Assert.True(AntigravityRemoteFallback.IsOn(store));
+        Assert.True(gate.IsOn(store));
+    }
+
+    // ---- multi-account switch (Tier 3) off ------------------------------------
+
+    /// <summary>P3-1: with the switch off, Poll refuses before reading agy's
+    /// marker (the counting fake sees no call), and the fetch runs no
+    /// pre-fetch step, hands the engine a cleared binding and applies no
+    /// dedup, while the stored binding is kept. Control: the same capture
+    /// with the switch on reads the marker and binds.</summary>
+    [Fact]
+    public async Task WithTheMasterSwitchOffPollAndTheFetchReadNoMarkerAndBindNothing()
+    {
+        var store = RawStore();
+        store.SetBool(AntigravityAutoCapture.EnabledKey, true); // the upgrade state
+        store.SetString(AntigravityAutoCapture.CurrentKey, JsonSerializer.Serialize(
+            new Dictionary<string, string> { ["key"] = KeyA, ["marker"] = "M1" }));
+        var io = new FakeIo();
+        var capture = new AntigravityAutoCapture(io.Io, store);
+        string? bound = null;
+
+        await capture.Poll();
+        await capture.Poll("M2");
+        var payload = AntigravityFetch.Run(() => Payload(Primary(), Captured()), null, capture, json => bound = json);
+        await Task.Delay(300); // a pre-fetch step would have started its poll by now
+
+        Assert.Empty(io.Calls);
+        Assert.False(capture.IsEnabled);
+        Assert.Equal("{\"key\":null}", bound);
+        Assert.Equal(2, payload.Agents.Count);
+        Assert.Equal((KeyA, "M1"), capture.Current);
+
+        // Control, switch on: the stored binding reaches the engine and dedup
+        // merges (automatic capture off, so no pre-fetch step clears it), and
+        // a poll with automatic capture on reads the marker.
+        store.SetBool(AntigravityGate.CapturedAccounts.Key, true);
+        store.SetBool(AntigravityAutoCapture.EnabledKey, false);
+        payload = AntigravityFetch.Run(() => Payload(Primary(), Captured()), null, capture, json => bound = json);
+
+        Assert.Equal("{\"key\":\"" + KeyA + "\",\"marker\":\"M1\"}", bound);
+        Assert.Single(payload.Agents);
+        store.SetBool(AntigravityAutoCapture.EnabledKey, true);
+        await capture.Poll();
+        Assert.Contains("marker", io.Calls);
+    }
+
+    /// <summary>P3-3: with the switch off, Capture, turning automatic capture
+    /// on (no question is asked) and SetEnabled(true) are refused before any
+    /// native call, with the "turn it on first" sentence. Turning the switch
+    /// on clears that sentence, and Capture then reaches the core.</summary>
+    [Fact]
+    public async Task WithTheMasterSwitchOffCaptureAndTurningOnAreRefused()
+    {
+        var store = RawStore();
+        var io = new FakeIo();
+        var capture = new AntigravityAutoCapture(io.Io, store);
+        var confirms = 0;
+
+        await capture.ManualCapture();
+        Assert.Equal(AntigravityAutoCapture.CapturedAccountsDisabled, capture.LastErrorCode);
+        Assert.False(await capture.TurnOn(() =>
+        {
+            confirms++;
+            return Task.FromResult(true);
+        }));
+        await capture.SetEnabled(true);
+
+        Assert.Empty(io.Calls);
+        Assert.Equal(0, confirms);
+        Assert.Null(store.GetNullableBool(AntigravityAutoCapture.EnabledKey));
+        Assert.Empty(AntigravityAccounts.Load(store));
+        Assert.Equal(
+            "Turn on multi-account capture & polling first.",
+            AntigravityAccountsCopy.Message(capture.LastErrorCode));
+
+        await capture.SetCapturedAccounts(true, _ => { });
+        Assert.Null(capture.LastErrorCode);
+        await capture.ManualCapture();
+        Assert.Contains("capture", io.Calls);
+    }
+
+    /// <summary>Remove stays available with the switch off, and lists the
+    /// removed key from the STORED automatic-capture choice (macOS #605): on
+    /// (the upgrade state, which resumes later) it is listed, off it is not.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WithTheMasterSwitchOffRemoveListsTheKeyFromTheStoredChoice(bool stored)
+    {
+        var store = RawStore();
+        AntigravityAccounts.Save(store, [new(KeyA, "a@example.com")]);
+        store.SetBool(AntigravityAutoCapture.EnabledKey, stored);
+        var io = new FakeIo();
+        var capture = new AntigravityAutoCapture(io.Io, store);
+        Assert.False(capture.IsEnabled);
+
+        await capture.Remove(KeyA);
+
+        Assert.Contains("remove", io.Calls);
+        Assert.Empty(AntigravityAccounts.Load(store));
+        Assert.Equal(stored ? new[] { KeyA } : [], AntigravityAccounts.RemovedKeys(store));
+    }
+
+    /// <summary>Maintainer decision (as macOS): turning the switch off stores
+    /// automatic capture off, and turning the switch on again does not bring
+    /// it back (no marker read, no attempt). Off pushes before on.</summary>
+    [Fact]
+    public async Task TurningTheMasterSwitchOffStoresAutomaticCaptureOffAndOnDoesNotResumeIt()
+    {
+        var store = TempStore();
+        store.SetBool(AntigravityAutoCapture.EnabledKey, true);
+        var io = new FakeIo();
+        var capture = new AntigravityAutoCapture(io.Io, store);
+        var pushed = new List<bool>();
+
+        await capture.SetCapturedAccounts(false, pushed.Add);
+
+        Assert.False(AntigravityGate.CapturedAccounts.IsOn(store));
+        Assert.False(store.GetBool(AntigravityAutoCapture.EnabledKey, true));
+        Assert.False(capture.ToggleShowsOn);
+
+        await capture.SetCapturedAccounts(true, pushed.Add);
+
+        Assert.True(AntigravityGate.CapturedAccounts.IsOn(store));
+        Assert.False(capture.IsEnabled);
+        Assert.Empty(io.Calls);
+        Assert.Equal([false, true], pushed);
+    }
+
+    /// <summary>The one resume case: automatic capture stored on and the
+    /// switch never set (an upgrade from v1.5.0). Settings shows the resume
+    /// sentence exactly when <see cref="AntigravityAutoCapture.StoredChoice"/>
+    /// is on, and turning the switch on starts an attempt at once.</summary>
+    [Fact]
+    public async Task TheUpgradeStateResumesAutomaticCaptureWhenTheMasterSwitchTurnsOn()
+    {
+        var store = RawStore();
+        store.SetBool(AntigravityAutoCapture.EnabledKey, true);
+        var io = new FakeIo();
+        var capture = new AntigravityAutoCapture(io.Io, store);
+        Assert.Null(store.GetNullableBool(AntigravityGate.CapturedAccounts.Key));
+        Assert.False(capture.IsEnabled);
+        Assert.True(capture.StoredChoice);
+
+        await capture.SetCapturedAccounts(true, _ => { });
+
+        Assert.True(capture.IsEnabled);
+        // The second "marker" is the re-read before binding.
+        Assert.Equal(["marker", "auto", "install", "marker"], io.Calls.ToList());
+    }
+
+    /// <summary>P2-4: with the switch off, the automatic-capture switch shows
+    /// the stored choice; it may be turned off (stored only, no question, no
+    /// native call) but not on (refused before the question, with the "turn
+    /// it on first" sentence).</summary>
+    [Fact]
+    public async Task WithTheMasterSwitchOffTheAutomaticCaptureSwitchShowsTheStoredChoiceAndOnlyTurnsOff()
+    {
+        var store = RawStore();
+        store.SetBool(AntigravityAutoCapture.EnabledKey, true);
+        var io = new FakeIo();
+        var capture = new AntigravityAutoCapture(io.Io, store);
+        var confirms = 0;
+        Assert.True(capture.ToggleShowsOn);
+        Assert.False(capture.IsEnabled);
+
+        await capture.SetEnabled(false);
+
+        Assert.False(capture.ToggleShowsOn);
+        Assert.False(store.GetBool(AntigravityAutoCapture.EnabledKey, true));
+
+        Assert.False(await capture.TurnOn(() =>
+        {
+            confirms++;
+            return Task.FromResult(true);
+        }));
+
+        Assert.False(capture.ToggleShowsOn);
+        Assert.False(store.GetBool(AntigravityAutoCapture.EnabledKey, true));
+        Assert.Equal(AntigravityAutoCapture.CapturedAccountsDisabled, capture.LastErrorCode);
+        Assert.Equal(0, confirms);
+        Assert.Empty(io.Calls);
+    }
+
+    /// <summary>P3-2: a captured card the core paused (Tier 3 off when it
+    /// fetched) is never merged into the primary and never marks it "this
+    /// account's quota check failed", whatever the switch says here; and with
+    /// the switch off, Apply leaves the payload as it is. Controls: the same
+    /// payloads merge with the switch on and an ordinary card
+    /// (DedupMergesWhenEveryGuardHolds, DedupMergesASubstitutedPrimaryUnderTheCapturedHistory),
+    /// and any other captured error marks the primary
+    /// (AMergedCardWithAnErroredCapturedCardKeepsItsOwnHistory).</summary>
+    [Fact]
+    public void APausedCapturedCardIsNeverMergedAndTheSwitchOffLeavesThePayload()
+    {
+        var paused = Captured(error: AntigravityDedup.CapturedAccountsDisabledError, windows: false);
+        foreach (var primary in new[] { Primary(), Substituted(), ErroredPrimary(lastGood: true, marker: "M1", scope: "scope-a") })
+        {
+            var payload = Payload(primary, paused);
+            Assert.Same(payload, AntigravityDedup.Apply(payload, KeyA, "M1", capturedAccountsOn: true));
+            Assert.Same(payload, AntigravityDedup.Apply(payload, KeyA, "M1", capturedAccountsOn: false));
+        }
+
+        foreach (var primary in new[] { Primary(), Substituted() })
+        {
+            var payload = Payload(primary, Captured());
+            Assert.Same(payload, AntigravityDedup.Apply(payload, KeyA, "M1", capturedAccountsOn: false));
+        }
     }
 
     // ---- DTO -------------------------------------------------------------------
