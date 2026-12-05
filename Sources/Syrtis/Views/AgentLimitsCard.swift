@@ -417,17 +417,47 @@ struct AgentLimitsCard: View {
     /// its input — which is exactly the split `known`/`visiblePrimaries`
     /// keeps. Static/testable — SelfTest asserts against this symbol
     /// directly (the M3-b mutation target).
+    ///
+    /// The primary row is added only when it has something to draw: a primary
+    /// (nil-key) snapshot or placeholder rows. A client whose accounts are all
+    /// keyed (Cursor with two or more logins) gets its account rows alone, not
+    /// an empty primary card above them.
     static func expandedWithExtraAccounts(
         known: [String], visiblePrimaries: Set<String>, agents: [AgentUsageSnapshot]
     ) -> [AccountIdentity] {
         var out: [AccountIdentity] = []
         for id in known {
-            if visiblePrimaries.contains(id) {
+            let hasPrimary = placeholderRows[id] != nil
+                || agents.contains { $0.clientId == id && $0.accountKey == nil }
+            if visiblePrimaries.contains(id) && hasPrimary {
                 out.append(AccountIdentity(clientId: id, accountKey: nil))
             }
             out.append(contentsOf: extraAccounts(for: id, in: agents))
         }
         return out
+    }
+
+    /// The client ids a non-opencode card draws rows for, before any hide
+    /// filter. A client is known by its placeholder rows, its primary snapshot,
+    /// or a keyed (extra-account) snapshot, so a client whose accounts are all
+    /// keyed still shows on its own restricted tab. The multi-agent view also
+    /// unions in every client that has a snapshot. Static so SelfTest drives
+    /// both paths without building the View.
+    static func rowClientIds(
+        clients: [String], agents: [AgentUsageSnapshot], restrict: Bool
+    ) -> [String] {
+        let snapshots = snapshotsByRow(agents)
+        func known(_ id: String) -> Bool {
+            placeholderRows[id] != nil
+                || snapshots[AccountIdentity(clientId: id, accountKey: nil)] != nil
+                || !extraAccounts(for: id, in: agents).isEmpty
+        }
+        if restrict {
+            return clients.filter(known)
+        }
+        var seen = Set<String>()
+        return (clients.filter(known) + agents.map(\.clientId))
+            .filter { seen.insert($0).inserted }
     }
 
     private func expandedWithExtraAccounts(
@@ -467,20 +497,15 @@ struct AgentLimitsCard: View {
                 ownQuotaPresent: snapshots[primary("opencode")] != nil, subscriptions: subs)
             return expandedWithExtraAccounts(known: ids, visiblePrimaries: visiblePrimaries(of: ids))
         }
-        func known(_ id: String) -> Bool {
-            Self.placeholderRows[id] != nil || snapshots[primary(id)] != nil
-        }
         // The per-client Agent-limits toggle applies on every surface, not only
         // the multi-agent one. Settings promises it "hides only that client's
         // quota card here and on its own tab".
         //
         if restrict {
-            let ids = clients.filter(known)
+            let ids = Self.rowClientIds(clients: clients, agents: agentUsage?.agents ?? [], restrict: true)
             return expandedWithExtraAccounts(known: ids, visiblePrimaries: visiblePrimaries(of: ids))
         }
-        var seen = Set<String>()
-        var ids = (clients.filter(known) + (agentUsage?.agents.map(\.clientId) ?? []))
-            .filter { seen.insert($0).inserted }
+        var ids = Self.rowClientIds(clients: clients, agents: agentUsage?.agents ?? [], restrict: false)
         // Tab visibility is a multi-agent concern only: a hidden tab cannot be
         // the tab you are on, and filtering by it in the restricted path would
         // depend on a state that path can never be in. Applied to the KNOWN

@@ -18547,6 +18547,57 @@ enum SelfTest {
                 + "limitsHiddenRaw) removes only the primary row, leaving the extra "
                 + "account's row visible and codex untouched")
 
+        // CUR-KEYED. Cursor with two or more logins publishes every account
+        // keyed and no primary. The Cursor tab (restricted) showed no rows at
+        // all, because a client counted as known only by a placeholder or a
+        // primary snapshot; Overview showed an empty primary "Cursor" card above
+        // the accounts. Rows come from the same static helpers `baseClients`
+        // uses. Mutations: drop the `extraAccounts` term from `rowClientIds`'
+        // `known` (restricted case empties); drop `&& hasPrimary` in
+        // `expandedWithExtraAccounts` (Overview case gains a nil-key row).
+        func curAgent(_ key: String?, _ client: String = "cursor") -> String {
+            let keyField = key.map { #""accountKey":"\#($0)","# } ?? ""
+            return #"{"clientId":"\#(client)",\#(keyField)"source":"oauth","updatedAt":"now","#
+                + #""windows":[{"cardId":"weekly.v1","label":"Weekly","usedPercent":10,"remainingPercent":90}]}"#
+        }
+        func curAgents(_ parts: [String]) -> [AgentUsageSnapshot] {
+            try! JSONDecoder().decode(
+                AgentUsagePayload.self,
+                from: Data(#"{"generatedAt":"now","agents":[\#(parts.joined(separator: ","))]}"#.utf8)
+            ).agents
+        }
+        func curRows(_ clients: [String], _ agents: [AgentUsageSnapshot], restrict: Bool) -> [AccountIdentity] {
+            let ids = AgentLimitsCard.rowClientIds(clients: clients, agents: agents, restrict: restrict)
+            return AgentLimitsCard.expandedWithExtraAccounts(
+                known: ids, visiblePrimaries: Set(ids), agents: agents)
+        }
+        let curA = AccountIdentity(clientId: "cursor", accountKey: "user_A")
+        let curB = AccountIdentity(clientId: "cursor", accountKey: "user_B")
+        let curPrimary = AccountIdentity(clientId: "cursor", accountKey: nil)
+        let curKeyed = curAgents([curAgent("user_A"), curAgent("user_B")])
+        expect(curRows(["cursor"], curKeyed, restrict: true) == [curA, curB],
+               "CUR-KEYED the Cursor tab shows both keyed accounts when none is primary; got "
+                   + "\(curRows(["cursor"], curKeyed, restrict: true))")
+        expect(curRows([], curKeyed, restrict: false) == [curA, curB],
+               "CUR-KEYED Overview shows the keyed accounts with no empty primary Cursor card; got "
+                   + "\(curRows([], curKeyed, restrict: false))")
+        // Control: the same accounts plus a primary snapshot keep the primary row.
+        let curWithPrimary = curAgents([curAgent(nil), curAgent("user_A"), curAgent("user_B")])
+        expect(curRows(["cursor"], curWithPrimary, restrict: true) == [curPrimary, curA, curB]
+                   && curRows([], curWithPrimary, restrict: false) == [curPrimary, curA, curB],
+               "CUR-KEYED control: with a primary snapshot both paths keep the primary row first")
+        // Claude (placeholder rows, no snapshot) and Antigravity (a primary
+        // snapshot) keep their primary rows beside the keyed-only Cursor.
+        let curMixed = curAgents([curAgent(nil, "antigravity"), curAgent("user_A"), curAgent("user_B")])
+        expect(curRows(["claude"], curMixed, restrict: false)
+                   == [AccountIdentity(clientId: "claude", accountKey: nil),
+                       AccountIdentity(clientId: "antigravity", accountKey: nil), curA, curB]
+                   && curRows(["claude"], [], restrict: true)
+                   == [AccountIdentity(clientId: "claude", accountKey: nil)]
+                   && curRows(["antigravity"], curMixed, restrict: true)
+                   == [AccountIdentity(clientId: "antigravity", accountKey: nil)],
+               "CUR-KEYED Claude and Antigravity keep their primary rows as before")
+
         // M3-c. Change `agent.clientId == parsed.clientId && agent.accountKey ==
         // accountKey` back to `agent.clientId == parsed.clientId` in both
         // `canonicalSelection` and `resolve` to watch this go red.
