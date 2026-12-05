@@ -3,15 +3,15 @@
 //! Antigravity 2.0 (the IDE and `agy` CLI) does NOT persist per-message token
 //! counts locally, so a contribution-graph breakdown isn't derivable; the quota
 //! interface is the only usable signal. Routes are tiered by TOS compliance,
-//! with all non-ACP/non-`-p` routes off by default:
+//! with all non-`-p` routes off by default:
 //!
-//! - **Tier 0 (default ON, TOS-compliant): Headless CLI `-p` + ACP (`agy`)** —
+//! - **Tier 0 (default ON, TOS-compliant): Headless CLI `-p` (`agy`)** —
 //!   run `agy --print /usage --output-format json` (`-p`) for grouped 5-hour
-//!   and weekly quota buckets, and query `agy acp` (`session/new`
-//!   `_meta.antigravity.tier`, cached per login marker) for the subscription
-//!   tier. Works with Antigravity IDE closed (including CLI-only installs),
-//!   without scanning binaries, reading secrets, calling internal APIs, or
-//!   pooling accounts.
+//!   and weekly quota buckets. The snapshot carries no plan/tier: `agy acp`
+//!   `session/new` was the only source and leaves a conversation database in
+//!   agy's data directory per call, so it is not used. Works with Antigravity
+//!   IDE closed (including CLI-only installs), without scanning binaries,
+//!   reading secrets, calling internal APIs, or pooling accounts.
 //! - **Tier 1 (default OFF, opt-in): Local IDE Loopback RPC (`cli`)** — gated
 //!   by `tb_set_antigravity_local_ide_rpc`. When enabled and Antigravity is
 //!   running, reads `--csrf_token` from `language_server`'s process args and
@@ -185,7 +185,7 @@ where
     }
 }
 
-/// Auto: Tier 0 (`agy` CLI `-p /usage` + ACP tier) runs first with no opt-in
+/// Auto: Tier 0 (`agy` CLI `-p /usage`) runs first with no opt-in
 /// required. If it cannot answer, Tier 1 (Local IDE loopback RPC, off by
 /// default) runs when allowed, then Tier 2 (OAuth remote internal APIs + bound
 /// substitution, off by default) when allowed.
@@ -345,7 +345,7 @@ pub(crate) fn set_captured_accounts_enabled(raw: Option<&[u8]>) -> Result<Value,
 }
 
 /// Tiered primary fetch:
-/// 1. Tier 0 (`agy` CLI `-p` + ACP) always runs first with no opt-in needed.
+/// 1. Tier 0 (`agy` CLI `-p`) always runs first with no opt-in needed.
 /// 2. On Tier 0 failure, Tier 1 (Local IDE RPC) runs only if `local_ide_rpc_allowed()`.
 /// 3. On miss/disabled, Tier 2 (OAuth remote internal APIs) runs only if `remote_fallback_allowed()`.
 /// 4. If nothing answered, returns `ANTIGRAVITY_UNCONFIGURED_ERROR` when `in_use()` is false,
@@ -902,13 +902,12 @@ async fn fetch_agy_cli(now: DateTime<Utc>) -> Result<Fetched, ProviderFetchFailu
     } else {
         None
     };
-    let tier_marker = marker.clone();
     fetch_agy_cli_gated(
         now,
         endpoint_resolves,
         marker,
         &AGY_LATCH,
-        move |now| run_agy_cli_candidates(candidates, now, tier_marker),
+        move |now| run_agy_cli_candidates(candidates, now),
     )
     .await
 }
@@ -919,20 +918,11 @@ async fn fetch_agy_cli(now: DateTime<Utc>) -> Result<Fetched, ProviderFetchFailu
 async fn run_agy_cli_candidates(
     candidates: Vec<PathBuf>,
     now: DateTime<Utc>,
-    marker: Option<String>,
 ) -> Result<Fetched, AgyRunError> {
     let mut last_failure = None;
     for executable in candidates {
         match fetch_agy_cli_from(&executable, now).await {
-            Ok(mut fetched) => {
-                if let Some(plan) = resolve_agy_tier_acp(&executable, marker.as_deref(), now).await {
-                    fetched.identity = Some(AgentIdentity {
-                        email: None,
-                        plan: Some(plan),
-                    });
-                }
-                return Ok(fetched);
-            }
+            Ok(fetched) => return Ok(fetched),
             Err(failure) => last_failure = Some(failure),
         }
     }
@@ -946,262 +936,6 @@ async fn run_agy_cli_candidates(
             spawned: false,
         },
     })
-}
-
-/// Best-effort ACP tier lookup (`agy acp` -> `initialize` -> `session/new` ->
-/// `_meta.antigravity.tier` -> `session/close`), cached per login marker so we
-/// do not spawn `agy acp` on every poll. Never fails the quota fetch.
-#[cfg(target_os = "macos")]
-#[derive(Clone)]
-struct CachedAcpTier {
-    marker: String,
-    plan: Option<String>,
-    fetched_at: DateTime<Utc>,
-}
-
-#[cfg(target_os = "macos")]
-const ACP_TIER_TTL_SECS: i64 = 30 * 60;
-#[cfg(target_os = "macos")]
-const ACP_TIER_MISS_COOLDOWN_SECS: i64 = 5 * 60;
-#[cfg(target_os = "macos")]
-const ACP_TIER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-#[cfg(target_os = "macos")]
-static ACP_TIER_CACHE: std::sync::Mutex<Option<CachedAcpTier>> = std::sync::Mutex::new(None);
-
-#[cfg(target_os = "macos")]
-async fn resolve_agy_tier_acp(
-    executable: &Path,
-    marker: Option<&str>,
-    now: DateTime<Utc>,
-) -> Option<String> {
-    let marker = marker?.to_string();
-    {
-        let cache = ACP_TIER_CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = cache.as_ref().filter(|entry| entry.marker == marker) {
-            let ttl = if entry.plan.is_some() && marker != "present" {
-                ACP_TIER_TTL_SECS
-            } else {
-                ACP_TIER_MISS_COOLDOWN_SECS
-            };
-            if now < entry.fetched_at + chrono::Duration::seconds(ttl) {
-                return entry.plan.clone();
-            }
-        }
-    }
-    let plan = fetch_agy_tier_acp_from(executable).await;
-    let mut cache = ACP_TIER_CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *cache = Some(CachedAcpTier {
-        marker,
-        plan: plan.clone(),
-        fetched_at: now,
-    });
-    plan
-}
-
-#[cfg(target_os = "macos")]
-const ACP_PROTOCOL_VERSION: i64 = 1;
-#[cfg(target_os = "macos")]
-const ACP_CLEANUP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
-
-fn valid_acp_initialize_response(msg: &Value) -> bool {
-    if msg.get("error").is_some_and(|error| !error.is_null()) {
-        return false;
-    }
-    msg.pointer("/result/protocolVersion")
-        .and_then(Value::as_i64)
-        == Some(1)
-}
-
-#[cfg(target_os = "macos")]
-fn acp_session_cwd() -> Option<PathBuf> {
-    let dir = dirs::data_dir()?
-        .join("com.nyanako.tokenbar")
-        .join("agy-acp");
-    ensure_private_empty_acp_cwd(&dir)
-}
-
-/// Ensures `dir` is a real (non-symlink), empty, `0700` directory owned by
-/// this user so `agy acp`'s `session/new` cannot pick up workspace or MCP
-/// config planted by another local user (as `/tmp` would allow). Fails closed
-/// with `None` if anything is unsafe or non-empty.
-#[cfg(target_os = "macos")]
-fn ensure_private_empty_acp_cwd(dir: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
-
-    if !dir.is_absolute() {
-        return None;
-    }
-    let parent = dir.parent()?;
-    if !parent.exists() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)
-            .ok()?;
-    }
-    let uid = crate::cursor_desktop::current_uid();
-    let parent_meta = std::fs::metadata(parent).ok()?;
-    if !parent_meta.is_dir() || parent_meta.uid() != uid {
-        return None;
-    }
-    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(_) => return None,
-    }
-    let path_meta = std::fs::symlink_metadata(dir).ok()?;
-    if !path_meta.file_type().is_dir() || path_meta.uid() != uid {
-        return None;
-    }
-    let file = std::fs::File::open(dir).ok()?;
-    let file_meta = file.metadata().ok()?;
-    if !file_meta.file_type().is_dir()
-        || file_meta.dev() != path_meta.dev()
-        || file_meta.ino() != path_meta.ino()
-        || file_meta.uid() != uid
-    {
-        return None;
-    }
-    file.set_permissions(std::fs::Permissions::from_mode(0o700))
-        .ok()?;
-    if std::fs::read_dir(dir).ok()?.next().is_some() {
-        return None;
-    }
-    Some(dir.to_path_buf())
-}
-
-#[cfg(target_os = "macos")]
-async fn fetch_agy_tier_acp_from(executable: &Path) -> Option<String> {
-    let cwd = acp_session_cwd()?;
-    fetch_agy_tier_acp_from_cwd(executable, &cwd).await
-}
-
-#[cfg(target_os = "macos")]
-async fn fetch_agy_tier_acp_from_cwd(executable: &Path, cwd: &Path) -> Option<String> {
-    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-
-    let cwd_str = cwd.to_str()?;
-    let mut child = tokio::process::Command::new(executable)
-        .arg("acp")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .ok()?;
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
-
-    let io_future = async move {
-        let init_req = serde_json::to_string(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": ACP_PROTOCOL_VERSION,
-                "clientCapabilities": {},
-                "clientInfo": { "name": "syrtis", "version": "1.0" }
-            }
-        }))
-        .ok()?;
-        stdin.write_all(init_req.as_bytes()).await.ok()?;
-        stdin.write_all(b"\n").await.ok()?;
-        stdin.flush().await.ok()?;
-
-        let mut lines = BufReader::new(stdout).lines();
-        let mut initialized = false;
-        while let Ok(Some(line)) = lines.next_line().await {
-            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if msg.get("id").and_then(Value::as_i64) == Some(1) {
-                initialized = valid_acp_initialize_response(&msg);
-                break;
-            }
-        }
-        if !initialized {
-            return None;
-        }
-
-        let new_req = serde_json::to_string(&json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "session/new",
-            "params": { "cwd": cwd_str, "mcpServers": [] }
-        }))
-        .ok()?;
-        stdin.write_all(new_req.as_bytes()).await.ok()?;
-        stdin.write_all(b"\n").await.ok()?;
-        stdin.flush().await.ok()?;
-
-        let mut tier = None;
-        let mut session_id = None;
-        while let Ok(Some(line)) = lines.next_line().await {
-            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if msg.get("id").and_then(Value::as_i64) == Some(2) {
-                if msg.get("error").is_some_and(|error| !error.is_null()) {
-                    break;
-                }
-                let result = msg.get("result");
-                tier = result.and_then(parse_acp_tier_from_session_new);
-                session_id = result
-                    .and_then(|r| r.get("sessionId"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                break;
-            }
-        }
-        if let Some(sid) = session_id {
-            if let Ok(close_req) = serde_json::to_string(&json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "session/close",
-                "params": { "sessionId": sid }
-            })) {
-                let _ = stdin.write_all(close_req.as_bytes()).await;
-                let _ = stdin.write_all(b"\n").await;
-                let _ = stdin.flush().await;
-            }
-        }
-        drop(stdin);
-        tier
-    };
-
-    let tier = tokio::time::timeout(ACP_TIER_TIMEOUT, io_future)
-        .await
-        .ok()
-        .flatten();
-    if tokio::time::timeout(ACP_CLEANUP_TIMEOUT, child.wait())
-        .await
-        .is_err()
-    {
-        let _ = child.start_kill();
-    }
-    tier
-}
-
-fn parse_acp_tier_from_session_new(result: &Value) -> Option<String> {
-    let tier = result.pointer("/_meta/antigravity/tier")?;
-    if let Some(name) = tier
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(name.to_string());
-    }
-    tier.get("id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(clean_plan)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -6087,7 +5821,7 @@ mod tests {
     }
 
     /// With Tier 1 (Local IDE RPC) and Tier 2 (OAuth remote) off by default,
-    /// Tier 0 (`agy` CLI `-p` + ACP) answers without needing either risky route;
+    /// Tier 0 (`agy` CLI `-p`) answers without needing either risky route;
     /// on Tier 0 miss, neither risky route runs.
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
@@ -6237,63 +5971,6 @@ mod tests {
 
         set_local_ide_rpc(None).unwrap();
         set_remote_fallback(None).unwrap();
-    }
-
-    #[test]
-    fn parses_acp_tier_from_session_new_meta() {
-        assert_eq!(
-            parse_acp_tier_from_session_new(&json!({
-                "_meta": { "antigravity": { "tier": { "name": "Google AI Pro", "id": "g1-pro-tier" } } }
-            }))
-            .as_deref(),
-            Some("Google AI Pro")
-        );
-        assert_eq!(
-            parse_acp_tier_from_session_new(&json!({
-                "_meta": { "antigravity": { "tier": { "id": "g1-pro-tier" } } }
-            }))
-            .as_deref(),
-            Some("G1 Pro Tier")
-        );
-        assert_eq!(parse_acp_tier_from_session_new(&json!({})), None);
-        assert!(valid_acp_initialize_response(&json!({
-            "id": 1,
-            "result": { "protocolVersion": 1 }
-        })));
-        assert!(!valid_acp_initialize_response(&json!({
-            "id": 1,
-            "error": { "code": -32600, "message": "failed" }
-        })));
-        assert!(!valid_acp_initialize_response(&json!({
-            "id": 1,
-            "result": { "protocolVersion": 2 }
-        })));
-        assert!(!valid_acp_initialize_response(&json!({ "id": 1 })));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn acp_session_cwd_is_private_empty_and_rejects_symlinks_or_non_empty() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let root = tempfile::tempdir().unwrap();
-        let cwd = root.path().join("com.nyanako.tokenbar").join("agy-acp");
-        let created = ensure_private_empty_acp_cwd(&cwd).expect("creates empty 0700 dir");
-        assert_eq!(created, cwd);
-        assert_eq!(std::fs::symlink_metadata(&cwd).unwrap().permissions().mode() & 0o777, 0o700);
-        // Idempotent when still empty.
-        assert_eq!(ensure_private_empty_acp_cwd(&cwd), Some(cwd.clone()));
-
-        // Non-empty directory fails closed.
-        std::fs::write(cwd.join("planted.json"), b"{}").unwrap();
-        assert_eq!(ensure_private_empty_acp_cwd(&cwd), None);
-        std::fs::remove_file(cwd.join("planted.json")).unwrap();
-        assert_eq!(ensure_private_empty_acp_cwd(&cwd), Some(cwd.clone()));
-
-        // Symlink fails closed.
-        let link = root.path().join("com.nyanako.tokenbar").join("agy-acp-link");
-        std::os::unix::fs::symlink(&cwd, &link).unwrap();
-        assert_eq!(ensure_private_empty_acp_cwd(&link), None);
     }
 
     #[allow(clippy::await_holding_lock)]

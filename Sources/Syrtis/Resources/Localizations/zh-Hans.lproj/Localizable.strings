@@ -644,8 +644,8 @@
 "Extra accounts join your totals." = "额外的账户会并入你的总计。";
 "Add another DSH home's sessions folder; its usage joins your totals." = "添加另一个 DSH home 的 sessions 文件夹；其用量会并入你的总计。";
 "Add the sessions folder of another DeepSeek Harness home, such as <DSH_HOME>/sessions. Its usage joins your DSH totals; homes aren't shown separately, and a session found in two folders counts once." = "添加另一个 DeepSeek Harness home 的 sessions 文件夹，例如 <DSH_HOME>/sessions。其用量会并入你的 DSH 总计，不会分开显示；同一个会话出现在两个文件夹时只计一次。";
-"Uses agy CLI (-p / ACP) by default; risky routes are off by default." = "默认通过 agy CLI（-p / ACP）查询；有风险的路线默认关闭。";
-"Default: About once a minute, Syrtis checks the agy keychain item, queries quota via agy -p /usage, and opens an ACP session via agy acp for subscription tier without opening the Antigravity IDE." = "默认：Syrtis 大约每分钟检查一次 agy 钥匙串项目，通过 agy -p /usage 查询额度，并通过 agy acp 打开 ACP 会话查询订阅等级，无需打开 Antigravity IDE。";
+"Uses agy CLI (-p) by default; risky routes are off by default." = "默认通过 agy CLI（-p）查询；有风险的路线默认关闭。";
+"Default: Syrtis checks the agy keychain item and queries quota via agy -p /usage, without opening the Antigravity IDE." = "默认：Syrtis 检查 agy 钥匙串项目，并通过 agy -p /usage 查询额度，无需打开 Antigravity IDE。";
 "More details" = "详细说明";
 "Antigravity account" = "Antigravity 账户";
 "Capture current agy login" = "捕获当前 agy 登录";
@@ -675,7 +675,7 @@
 "Turn on multi-account capture & polling first." = "请先开启多账户捕获与轮询。";
 "Something went wrong. Try again." = "出现错误，请再试一次。";
 "Read from running Antigravity IDE (internal local RPC)" = "从运行中的 Antigravity IDE 读取（本机内部 RPC）";
-"Off by default. Reads the running Antigravity language server's CSRF token from process arguments and calls its local internal RPC (not ACP or headless -p)." = "默认关闭。从运行中的 Antigravity 语言服务器进程参数读取 CSRF 令牌并调用其本机内部 RPC（非 ACP 或无头 -p 方式）。";
+"Off by default. Reads the running Antigravity language server's CSRF token from process arguments and calls its local internal RPC (not headless -p)." = "默认关闭。从运行中的 Antigravity 语言服务器进程参数读取 CSRF 令牌并调用其本机内部 RPC（非无头 -p 方式）。";
 "Enable local IDE internal RPC?" = "要开启本机 IDE 内部 RPC 吗？";
 "Use OAuth direct internal API (Cloud Code)" = "使用 OAuth 直连内部 API（Cloud Code）";
 "Off by default. Reads and writes back Antigravity's oauth_creds.json, scans local binaries for OAuth client secrets, sends the refresh token to Google, spoofs the Antigravity User-Agent, and calls Google's internal v1internal endpoints directly. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension." = "默认关闭。会读取并写回 Antigravity 的 oauth_creds.json、扫描本地二进制提取 OAuth 客户端密钥、向 Google 发送刷新令牌、伪装 Antigravity User-Agent 并直接调用 Google 的 v1internal 内部接口。Google 的 Antigravity 条款写明，用第三方软件访问服务可能导致账户被停用。";

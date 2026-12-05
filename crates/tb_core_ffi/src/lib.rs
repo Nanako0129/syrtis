@@ -1634,7 +1634,7 @@ pub unsafe extern "C" fn tb_set_antigravity_binding(json: *const c_char) -> *mut
 /// Allow or forbid the primary Antigravity card's OAuth internal API routes
 /// (Tier 2). `json` is `{"allowed":true|false}`; NULL turns them off. Off is
 /// the default of every process: the primary card uses only the compliant
-/// `agy` CLI `-p`/ACP route (and Local IDE RPC when separately enabled).
+/// `agy` CLI `-p` route (and Local IDE RPC when separately enabled).
 /// Success data is `{"allowed":true|false}`. Any other input turns the routes
 /// off first, then fails with `invalid_remote_fallback_json`; the input is
 /// never echoed.
