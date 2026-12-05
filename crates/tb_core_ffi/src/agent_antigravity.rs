@@ -388,7 +388,10 @@ where
         match oauth_attempt().await {
             Ok(fetched) => return Ok(fetched),
             Err(oauth_failure) => {
-                if agy_not_found || agy_not_signed_in {
+                if agy_not_found
+                    || agy_not_signed_in
+                    || matches!(oauth_failure, ProviderFetchFailure::Transient { .. })
+                {
                     return Err(oauth_failure);
                 }
                 return Err(agy_failure);
@@ -6196,6 +6199,40 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ok_oauth.source, "oauth");
+        assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (1, 1, 1));
+
+        // When Tier 0 fails with a CLI terminal error (e.g. paused after a
+        // spawn failure) and Tier 2 returns a Transient failure, preserve the
+        // OAuth Transient and its verified binding so last-good recovery works.
+        let calls = TierCalls::default();
+        let binding = ProviderCacheBinding::primary(AccountScope::for_test("oauth-acct"));
+        let transient = ProviderFetchFailure::transient(
+            "Antigravity network blip",
+            Some(binding.clone()),
+            crate::agent_usage::SafeTransportDiagnostic::from_facts(
+                TransportErrorFacts::synthetic(true, false, TransportPhase::Request, None),
+            ),
+        );
+        let err = tiered_fetch(
+            &calls,
+            Err(ProviderFetchFailure::terminal(AGY_TIMED_OUT)),
+            LocalAttempt::RouteMiss,
+            Err(transient),
+            true,
+        )
+        .await
+        .unwrap_err();
+        match err {
+            ProviderFetchFailure::Transient {
+                display,
+                attempt_binding,
+                ..
+            } => {
+                assert_eq!(display, "Antigravity network blip");
+                assert_eq!(attempt_binding, Some(binding));
+            }
+            other => panic!("expected OAuth Transient failure to be preserved, got {other:?}"),
+        }
         assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (1, 1, 1));
 
         set_local_ide_rpc(None).unwrap();
