@@ -1275,7 +1275,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let a = login_db(&tmp.path().join("a"), &live(USER_A), USER_A);
 
-        let (base, _) = weekly_server(
+        let (base, complete_hits) = weekly_server(
             r#"{"billingCycleStart":"4099000000000","billingCycleEnd":"4099600000000","planUsage":{"totalPercentUsed":30.0}}"#,
         );
         let rows = run(seam(true, &base, vec![a.clone()]).0);
@@ -1283,11 +1283,18 @@ mod tests {
         assert_eq!(data.windows[0].pace_window_key_for_test(), Some(WEEKLY_WINDOW_KEY));
         assert!((data.windows[0].remaining_for_test() - 70.0).abs() < 1e-9);
 
-        let (base, _) = weekly_server(
+        let (base, incomplete_hits) = weekly_server(
             r#"{"billingCycleStart":"4099000000000","billingCycleEnd":"4099600000000","planUsage":{}}"#,
         );
         let rows = run(seam(true, &base, vec![a]).0);
         assert!(rows[0].1.is_err(), "control: missing percent needs usage-status");
+        // The control makes exactly one more request than the complete case:
+        // the usage-status fallback, which the complete case never sends.
+        assert_eq!(
+            incomplete_hits.load(Ordering::SeqCst),
+            complete_hits.load(Ordering::SeqCst) + 1,
+            "usage-status is requested only when the period lacks data"
+        );
     }
 
     /// (c) A sealed account with no held key keeps its own row beside an
