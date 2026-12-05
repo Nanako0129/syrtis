@@ -125,7 +125,22 @@ enum AgentUsagePublicationCoordinator {
     static func resolve(_ candidate: AgentUsagePayload) -> AgentUsagePayload {
         let resolved = state.resolve(candidate, accountSet: accountSet)
         GrokBotKeychainConsent.revokeIfAccessWasDenied(resolved)
+        // Before any view reads accountLabel: upsert Cursor user→email so
+        // Overview, weekly pills, and history pickers resolve addresses from
+        // this publication (and from the UserDefaults cache on relaunch).
+        rememberCursorEmails(from: resolved)
         return antigravityDedup(resolved)
+    }
+
+    /// `CursorAccountEmails.remember`, only while the Cursor quota switch is
+    /// on. Turning it off clears the stored e-mails (`CursorQuota.apply`), but
+    /// a poll already in flight still finishes and publishes here; without
+    /// this check it would write them back until the next launch.
+    static func rememberCursorEmails(
+        from payload: AgentUsagePayload, defaults: UserDefaults = .standard
+    ) {
+        guard CursorQuota.isOn(defaults: defaults) else { return }
+        CursorAccountEmails.remember(from: payload, defaults: defaults)
     }
 
     private static func antigravityDedup(_ payload: AgentUsagePayload) -> AgentUsagePayload {

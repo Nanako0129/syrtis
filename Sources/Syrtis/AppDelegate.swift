@@ -156,10 +156,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // label resolver goes first so no card can render a key as its label.
         AntigravityAccounts.installLabelResolver()
         AntigravityAccounts.apply()
+        // Cursor multi-account emails: cached user→email map, same "resolver
+        // before first paint" rule so Overview / weekly pills do not flash
+        // opaque `user_…` ids after relaunch while the next poll is in flight.
+        CursorAccountEmails.installLabelResolver()
         // Synchronous, before `animator.start()` below runs the first poll.
         AntigravityLocalIdeRpc.apply(wake: false)
         AntigravityRemoteFallback.apply(wake: false)
         AntigravityCapturedAccountsGate.apply(wake: false)
+        CursorQuota.apply(wake: false)
 
         // After the Syrtis rename, repoint a Dock tile still pinned to the
         // old bundle file name. Background queue; a no-op unless it matches.

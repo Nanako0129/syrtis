@@ -690,11 +690,30 @@ public enum TBCore {
         try unwrap(json.withCString { tb_set_cursor_sync($0) })
     }
 
+    /// Turn the Cursor quota provider on or off (`tb_set_cursor_quota`).
+    /// In-memory and off in the core at every launch, so the app re-applies
+    /// it before polling. A refused payload leaves the core off.
+    public static func setCursorQuota(enabled: Bool) throws {
+        let _: CursorQuotaResult = try unwrap(
+            (enabled ? #"{"enabled":true}"# : #"{"enabled":false}"#).withCString { tb_set_cursor_quota($0) })
+    }
+
+    struct CursorQuotaResult: Decodable { let enabled: Bool }
+
+    /// `tb_cursor_sync` mode: `0` background (the timer; full history, as
+    /// before Quick Sync), `1` Full Sync, `2` Quick Sync (3-day delta).
+    public enum CursorSyncMode: Int32, Sendable {
+        case background = 0
+        case full = 1
+        case quick = 2
+    }
+
     /// One Cursor desktop sync. Blocking (SQLite + network, within a round
-    /// budget of at most 45 min for Sync Now and 20 min in the background):
-    /// never call on the main thread. Single-flight in the core.
-    public static func cursorSync(explicit: Bool) throws -> CursorSyncStatus {
-        try unwrap(tb_cursor_sync(explicit ? 1 : 0))
+    /// budget of at most 45 min for Full and Quick Sync and 20 min in the
+    /// background): never call on the main thread.
+    /// Single-flight in the core.
+    public static func cursorSync(mode: CursorSyncMode) throws -> CursorSyncStatus {
+        try unwrap(tb_cursor_sync(mode.rawValue))
     }
 
     // MARK: Remote agent (`tb_remote_*`, ctb.h). Every call blocks: off the
