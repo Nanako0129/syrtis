@@ -974,6 +974,7 @@ mod tests {
     const SAFE_STORAGE_PASSWORD: &str = "test-cursor-safe-storage-password";
     const SEALED_B64: &str = "djEw8+TB1Z9KP2LSnhnAOkoG/rZDMNM60WA8aBrDF0Lq8b14ETjZU4oAM+GymBTJs96k6GThmCKnEb/p0ZUgRWybj9Rib1g/ETjaK1eV89hF9gFgNu5njPzKseH2vAwHut3sNkaXvPaj8914JEU6bGWqafewhtl0WpfESqAMUcBhkpx/K8NnNPDYgsoK1K2uDDwX";
 
+    #[cfg(target_os = "macos")]
     fn sealed() -> String {
         format!("cursor-safe-storage:v1:{SEALED_B64}")
     }
@@ -1106,6 +1107,7 @@ mod tests {
 
     /// The sync's lock, then the consent registry's (the order `cursor_sync`
     /// tests take them), with a clean registry and no held key.
+    #[cfg(target_os = "macos")]
     fn sealed_lock() -> (
         std::sync::MutexGuard<'static, ()>,
         std::sync::MutexGuard<'static, ()>,
@@ -1185,6 +1187,7 @@ mod tests {
 
     /// No key held (consent given): the sealed account gets its own NeedsKey
     /// row; nothing is sent for it.
+    #[cfg(target_os = "macos")]
     #[test]
     fn no_held_key_is_needs_key_and_sends_nothing() {
         let _guard = sealed_lock();
@@ -1289,6 +1292,7 @@ mod tests {
 
     /// (c) A sealed account with no held key keeps its own row beside an
     /// account whose session opened.
+    #[cfg(target_os = "macos")]
     #[test]
     fn needs_key_row_beside_a_working_account() {
         let _guard = sealed_lock();
