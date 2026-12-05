@@ -136,7 +136,8 @@ enum CursorSync {
 
     /// `nil` = the core refused the whole push.
     typealias SetConfig = @Sendable (String) -> Push?
-    typealias Sync = @Sendable (Bool) -> CursorSyncStatus?
+    typealias SyncMode = TBCore.CursorSyncMode
+    typealias Sync = @Sendable (SyncMode) -> CursorSyncStatus?
     /// The real core calls; tests inject spies in their place.
     static let coreSetConfig: SetConfig = { json in
         guard let result = try? TBCore.setCursorSync(json: json) else { return nil }
@@ -148,7 +149,7 @@ enum CursorSync {
                 (result.rejectedProfiles ?? []).map { ($0.index, $0.reason) },
                 uniquingKeysWith: { first, _ in first }))
     }
-    static let coreSync: Sync = { try? TBCore.cursorSync(explicit: $0) }
+    static let coreSync: Sync = { try? TBCore.cursorSync(mode: $0) }
 
     /// `{"enabled","bundleId","profiles":[{"id","root"}],"cliTakeoverConfirmed"}`
     /// for `tb_set_cursor_sync`. The core derives every directory from the
@@ -207,7 +208,8 @@ enum CursorSync {
         /// `error` plus the core's fixed reason code (`%@`), so a screenshot can be diagnosed.
         static let errorWithReason = "Cursor usage couldn't be synced (%@). Syrtis will try again later."
         static let cliPresent = "Showing Cursor usage from tokscale CLI."
-        static let syncNow = "Sync Now"
+        static let quickSync = "Quick Sync"
+        static let fullSync = "Full Sync"
         static let syncing = "Syncing…"
         static let cliQuestion = "You also have Cursor usage from tokscale CLI on this Mac. Use Syrtis's own sync instead? Choose this only if it's the same Cursor account, or that account's usage will no longer be shown."
         static let useSyrtis = "Use Syrtis Sync"
@@ -270,7 +272,7 @@ enum CursorSync {
         /// `keychain_denied`: macOS refused (Deny in its dialog).
         static let keychainDenied = "macOS didn't let Syrtis read Cursor's encrypted sign-in."
         /// `keychain_unlock`: no key in memory, and only a round the user starts reads the Keychain.
-        static let keychainUnlock = "Press Sync Now to read Cursor's encrypted sign-in."
+        static let keychainUnlock = "Press Full Sync or Quick Sync to read Cursor's encrypted sign-in."
         static let keychainAllowAccess = "Allow Keychain access…"
         static let keychainDisclosure = "Cursor 3.27 and later can store its sign-in encrypted. To read it, Syrtis needs the \"Cursor Safe Storage\" key from your Keychain. That key can decrypt everything Cursor stores encrypted; Syrtis uses it only to read the Cursor sign-in of the profiles listed here, keeps it in memory while Syrtis runs, and never saves or logs it. The sign-in is still sent only to cursor.com. Turning on Cursor sync does not grant this; macOS will ask you to allow Syrtis. If Cursor stores its sign-in unencrypted, nothing is asked."
         /// The semantic button key the Grok Bot consent already uses (English
@@ -290,14 +292,14 @@ enum CursorSync {
         /// the walk's one other `type: user` principal (a second other user, another id that is not
         /// `type: user`, an empty id, a missing principal); nothing saved.
         static let billingV2PrincipalMismatch = "Cursor returned usage of another account, so Syrtis saved nothing (%@)."
-        /// Where Sync Now writes technical timing lines when a page times out
+        /// Where sync writes technical timing lines when a page times out
         /// (`cursor-sync-debug.log` under the app's Application Support dir).
         /// No login, cookie, account id or folder path is written there.
-        static let debugLogHint = "If Sync Now times out, open cursor-sync-debug.log in ~/Library/Application Support/com.nyanako.tokenbar for timing details. The file never contains your Cursor login."
+        static let debugLogHint = "If Quick Sync or Full Sync times out, open cursor-sync-debug.log in ~/Library/Application Support/com.nyanako.tokenbar for timing details. The file never contains your Cursor login."
 
         static var all: [String] {
             [title, toggle, privacy, `continue`, cancel, turnOff, lastSynced, partial, partialWithReason, expired, notSignedIn,
-             offline, error, errorWithReason, cliPresent, syncNow, syncing, cliQuestion, useSyrtis, keepCLI, cleanupFailed,
+             offline, error, errorWithReason, cliPresent, quickSync, fullSync, syncing, cliQuestion, useSyrtis, keepCLI, cleanupFailed,
              configRejected, staleCleanupFailed, defaultProfile, addProfile, duplicate, profilesPrivacy, cantAdd, cantRead,
              removeFolder, keychainConsent, keychainDenied, keychainUnlock, keychainAllowAccess, keychainDisclosure, allow,
              billingV2TeamRequired, billingV2Unavailable, billingV2NoItems, billingV2PrincipalMismatch, debugLogHint]
@@ -483,9 +485,10 @@ final class CursorSyncController: ObservableObject {
     private var generation = 0
     /// Set when a sync's result was discarded as stale; the sync reruns.
     private var rerunPending = false
-    /// An explicit sync was asked for while a round ran (e.g. Allow during a
-    /// background round): it runs as soon as that round ends.
-    private var explicitPending = false
+    /// A user sync was asked for while a round ran (e.g. Allow during a
+    /// background round): it runs as soon as that round ends. Allow always
+    /// upgrades to Full; otherwise the last requested Quick/Full is kept.
+    private var pendingMode: CursorSync.SyncMode?
     /// The "Allow Keychain access…" confirmation is open. `allowKeychainAccess`
     /// grants nothing unless this is set.
     @Published private(set) var keychainConfirmPending = false
@@ -565,7 +568,7 @@ final class CursorSyncController: ObservableObject {
             guard run, self?.state != CursorSync.configRejectedState else { return }
             while !Task.isCancelled {
                 await self?.runSync(
-                    explicit: false, defaults: defaults, arguments: arguments, sync: sync, setConsent: setConsent)
+                    mode: .background, defaults: defaults, arguments: arguments, sync: sync, setConsent: setConsent)
                 try? await Task.sleep(for: .seconds(CursorSync.interval))
             }
         }
@@ -595,9 +598,8 @@ final class CursorSyncController: ObservableObject {
     func cancelKeychainAccess() { keychainConfirmPending = false }
 
     /// Allow in the confirmation (Design 7): store the Cursor answer, install
-    /// the composed payload, then run an explicit sync, the one round kind
-    /// (besides the first) that may read the Keychain. Does nothing unless the
-    /// confirmation asked first.
+    /// the composed payload, then run Full Sync (may read the Keychain). Does
+    /// nothing unless the confirmation asked first.
     func allowKeychainAccess(
         defaults: UserDefaults = .standard,
         arguments: [String] = CommandLine.arguments,
@@ -608,34 +610,39 @@ final class CursorSyncController: ObservableObject {
         keychainConfirmPending = false
         GrokBotKeychainConsent.setCursorAnswer(true, defaults: defaults)
         GrokBotKeychainConsent.installNow(defaults: defaults, setConsent: setConsent)
-        await runSync(explicit: true, defaults: defaults, arguments: arguments, sync: sync, setConsent: setConsent)
+        await runSync(mode: .full, defaults: defaults, arguments: arguments, sync: sync, setConsent: setConsent)
     }
 
     /// One sync, off the main thread. Single-flight here as well as in the core:
-    /// a background request while a sync runs is dropped, since that sync's
-    /// result is current; an explicit one runs right after it (it may read the
-    /// Keychain, which the background round may not). A reconfigure during a
-    /// sync makes its result stale; that result is discarded and the sync
-    /// reruns, so the new settings get a fresh result. A result reporting
-    /// `keychain_denied` withdraws the Cursor Keychain answer
-    /// (`revokeCursorIfDenied`, through `setConsent`).
+    /// a background request while a sync runs is dropped; Quick/Full runs right
+    /// after (they may read the Keychain). Allow pending always upgrades to
+    /// Full. A reconfigure during a sync discards the result and reruns.
     func runSync(
-        explicit: Bool, defaults: UserDefaults = .standard,
+        mode: CursorSync.SyncMode, defaults: UserDefaults = .standard,
         arguments: [String] = CommandLine.arguments,
         sync: @escaping CursorSync.Sync = CursorSync.coreSync,
         setConsent: @escaping @Sendable (String) -> Void = GrokBotKeychainConsent.coreSetConsent
     ) async {
         guard CursorSync.shouldSync(defaults: defaults, arguments: arguments) else { return }
         if syncing {
-            if explicit { explicitPending = true }
+            if mode != .background {
+                if mode == .full || pendingMode == .full {
+                    pendingMode = .full
+                } else {
+                    pendingMode = pendingMode ?? mode
+                }
+            }
             return
         }
         syncing = true
         defer { syncing = false }
-        var explicit = explicit
+        var mode = mode
         repeat {
             rerunPending = false
-            if explicitPending { explicit = true; explicitPending = false }
+            if let pending = pendingMode {
+                mode = pending
+                pendingMode = nil
+            }
             // Read the generation BEFORE waiting: a settings change during the
             // wait makes this pass stale (discarded and rerun below).
             let started = generation
@@ -646,8 +653,8 @@ final class CursorSyncController: ObservableObject {
             else { rerunPending = true; continue }
             // The core refused the newest settings: there is nothing to sync.
             if state == CursorSync.configRejectedState { break }
-            let thisExplicit = explicit
-            let result = await Task.detached(priority: .utility) { sync(thisExplicit) }.value
+            let thisMode = mode
+            let result = await Task.detached(priority: .utility) { sync(thisMode) }.value
             // A reconfigure (e.g. turning sync off) happened while this ran:
             // its result describes a configuration that no longer applies.
             guard started == generation, CursorSync.shouldSync(defaults: defaults, arguments: arguments)
@@ -668,8 +675,8 @@ final class CursorSyncController: ObservableObject {
             // duplicate profile's old file was removed), so an unchanged
             // history reloads nothing.
             if result.changed { Self.refreshModel() }
-        } while (rerunPending || explicitPending) && CursorSync.shouldSync(defaults: defaults, arguments: arguments)
-        explicitPending = false
+        } while (rerunPending || pendingMode != nil) && CursorSync.shouldSync(defaults: defaults, arguments: arguments)
+        pendingMode = nil
     }
 
     /// The model's normal refresh: drop Swift scan caches and bump the

@@ -703,7 +703,8 @@
 "Cursor usage couldn't be synced. Syrtis will try again later." = "無法同步 Cursor 用量，Syrtis 稍後會再試。";
 "Cursor usage couldn't be synced (%@). Syrtis will try again later." = "無法同步 Cursor 用量（%@），Syrtis 稍後會再試。";
 "Showing Cursor usage from tokscale CLI." = "目前顯示的是 tokscale CLI 的 Cursor 用量。";
-"Sync Now" = "立即同步";
+"Full Sync" = "完整同步";
+"Quick Sync" = "快速同步";
 "Syncing…" = "同步中…";
 "You also have Cursor usage from tokscale CLI on this Mac. Use Syrtis's own sync instead? Choose this only if it's the same Cursor account, or that account's usage will no longer be shown." = "這台 Mac 上也有 tokscale CLI 的 Cursor 用量。要改用 Syrtis 自己的同步嗎？只有在是同一個 Cursor 帳號時才選，否則那個帳號的用量就不會再顯示。";
 "Use Syrtis Sync" = "改用 Syrtis 同步";
@@ -753,7 +754,7 @@
 /* Cursor encrypted sign-in (plan CURSOR-SS-M; disclosure approved by the maintainer 2026-11-04) */
 "Cursor stores its sign-in encrypted. Syrtis needs your permission to read it." = "Cursor 以加密方式儲存登入資訊，Syrtis 需要你的同意才能讀取。";
 "macOS didn't let Syrtis read Cursor's encrypted sign-in." = "macOS 沒有允許 Syrtis 讀取 Cursor 加密的登入資訊。";
-"Press Sync Now to read Cursor's encrypted sign-in." = "按「立即同步」以讀取 Cursor 加密的登入資訊。";
+"Press Full Sync or Quick Sync to read Cursor's encrypted sign-in." = "按「完整同步」或「快速同步」以讀取 Cursor 加密的登入資訊。";
 "Allow Keychain access…" = "允許存取鑰匙圈…";
 "Cursor 3.27 and later can store its sign-in encrypted. To read it, Syrtis needs the \"Cursor Safe Storage\" key from your Keychain. That key can decrypt everything Cursor stores encrypted; Syrtis uses it only to read the Cursor sign-in of the profiles listed here, keeps it in memory while Syrtis runs, and never saves or logs it. The sign-in is still sent only to cursor.com. Turning on Cursor sync does not grant this; macOS will ask you to allow Syrtis. If Cursor stores its sign-in unencrypted, nothing is asked." = "Cursor 3.27 以後的版本可以用加密方式儲存登入資訊。為了讀取它，Syrtis 需要鑰匙圈裡的「Cursor Safe Storage」金鑰。這把金鑰能解開 Cursor 所有加密儲存的資料；Syrtis 只用它讀取這裡列出的設定檔的 Cursor 登入資訊，只在 Syrtis 執行期間保留在記憶體中，不會儲存或記錄。登入資訊仍然只會送到 cursor.com。開啟 Cursor 同步不等於同意這項存取；macOS 會請你允許 Syrtis。如果 Cursor 沒有加密儲存登入資訊，就不會詢問。";
 
@@ -762,7 +763,14 @@
 "Cursor's new billing didn't provide this account's usage (%@). Syrtis will try again later." = "Cursor 新版計費沒有提供這個帳號的用量（%@），Syrtis 稍後會再試。";
 "Cursor's new billing has no usage for this account yet (%@). Syrtis will try again later." = "Cursor 新版計費目前還沒有這個帳號的用量（%@），Syrtis 稍後會再試。";
 "Cursor returned usage of another account, so Syrtis saved nothing (%@)." = "Cursor 回傳的是其他帳號的用量，因此 Syrtis 沒有儲存任何資料（%@）。";
-"If Sync Now times out, open cursor-sync-debug.log in ~/Library/Application Support/com.nyanako.tokenbar for timing details. The file never contains your Cursor login." = "如果「立即同步」逾時，請開啟 ~/Library/Application Support/com.nyanako.tokenbar 裡的 cursor-sync-debug.log 查看計時詳情。這個檔案不會儲存你的 Cursor 登入資訊。";
+"If Quick Sync or Full Sync times out, open cursor-sync-debug.log in ~/Library/Application Support/com.nyanako.tokenbar for timing details. The file never contains your Cursor login." = "如果「快速同步」或「完整同步」逾時，請開啟 ~/Library/Application Support/com.nyanako.tokenbar 裡的 cursor-sync-debug.log 查看計時詳情。這個檔案不會儲存你的 Cursor 登入資訊。";
+
+/* Cursor quota (plan pr602 P1/P2; draft, shown to the maintainer before merge) */
+"Cursor quota" = "Cursor 額度";
+"Off by default. When on, Syrtis reads your Cursor plan and usage from cursor.com with the Cursor sign-in on this Mac, each time quotas refresh." = "預設關閉。開啟後，每次更新額度時，Syrtis 會用這台 Mac 上的 Cursor 登入資訊向 cursor.com 讀取方案與用量。";
+"Cursor stores its sign-in encrypted. Allow Keychain access in Settings › Accounts › Cursor, then sync once." = "Cursor 以加密方式儲存登入資訊。請到 設定 › 帳號 › Cursor 允許鑰匙圈存取，再同步一次。";
+"Cursor stores its sign-in encrypted. To read it, turn on Cursor sync in Settings › Accounts › Cursor and allow Keychain access." = "Cursor 以加密方式儲存登入資訊。要讀取它，請到 設定 › 帳號 › Cursor 開啟 Cursor 同步並允許鑰匙圈存取。";
+"Billing cycle" = "計費週期";
 
 /* Settings Devices page (SA-3c) */
 "Devices" = "裝置";

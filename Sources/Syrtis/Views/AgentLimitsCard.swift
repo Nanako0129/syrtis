@@ -786,7 +786,7 @@ struct AgentLimitsCard: View {
                 AgentIconView(clientId: id, size: 14)
                 Text(style.displayName)
                     .font(.caption.weight(.semibold))
-                if let account = row.accountLabel {
+                if let account = accountQualifier(row: row, snapshot: snapshot) {
                     Text(account)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -799,6 +799,12 @@ struct AgentLimitsCard: View {
             }
             if snapshot?.source == "unconfigured" {
                 setupPrompt(snapshot)
+            } else if snapshot?.source == CursorQuota.needsKeySource {
+                Text(CursorQuota.needsKeyLine(syncOn: CursorSync.toggleShowsOn(
+                    enabled: CursorSync.enabled(), acknowledged: CursorSync.noticeAcknowledged())).localized)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if let source = snapshot?.source,
                 source == "keychain-consent" || source == "keychain-denied"
             {
@@ -1037,8 +1043,32 @@ struct AgentLimitsCard: View {
     private func detailText(_ snapshot: AgentUsageSnapshot?) -> String? {
         guard let snapshot else { return nil }
         if let line = snapshot.errorLine { return line }
+        // Every Cursor row shows the login email beside the client name
+        // (`accountQualifier`); repeating it next to the plan duplicates it.
+        if snapshot.clientId == "cursor",
+            let email = snapshot.identity?.email,
+            !email.isEmpty
+        {
+            return snapshot.identity?.plan
+        }
         let parts = [snapshot.identity?.email, snapshot.identity?.plan].compactMap(\.self)
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Account qualifier beside the client name. Cursor emails come from
+    /// `AccountIdentity.accountLabel` (cached via `CursorAccountEmails`); a
+    /// live snapshot email wins for the same frame when the cache has not
+    /// caught up yet.
+    private func accountQualifier(
+        row: AccountIdentity, snapshot: AgentUsageSnapshot?
+    ) -> String? {
+        if row.clientId == "cursor",
+            let email = snapshot?.identity?.email?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !email.isEmpty
+        {
+            return email
+        }
+        return row.accountLabel
     }
 
     // MARK: - Window rows

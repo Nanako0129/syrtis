@@ -53,7 +53,7 @@ enum DemoData {
     /// not every client: the lens is read in screenshots, and a real user has
     /// a few subscriptions rather than one per registered client. Every other
     /// client keeps its "nothing recorded yet" state.
-    static let quotaHistoryClients: Set<String> = ["claude", "codex", "copilot", "grok-bot"]
+    static let quotaHistoryClients: Set<String> = ["claude", "codex", "copilot", "cursor", "grok-bot"]
     static var trace: [TraceBucket] { trace(windowSecs: 600) }
     static var tokensPerMin: Double {
         trace(windowSecs: 600).reduce(0) { $0 + $1.tokensPerMin }
@@ -654,6 +654,12 @@ enum DemoData {
                     ],
                 ]
             case _ where id == "grok-bot":
+                windows = [learningHistoryWindow(
+                    cardId: "weekly.v1", label: "Weekly",
+                    used: weeklyUsed, duration: weeklyDuration)]
+            case _ where id == "cursor":
+                // Real Cursor quota uses `weekly.v1` (merged/weekly plans) or
+                // `cycle.v1` (old Free/monthly). Demo shows the weekly shape.
                 windows = [learningHistoryWindow(
                     cardId: "weekly.v1", label: "Weekly",
                     used: weeklyUsed, duration: weeklyDuration)]

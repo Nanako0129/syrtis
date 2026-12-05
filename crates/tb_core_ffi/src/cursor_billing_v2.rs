@@ -207,6 +207,9 @@ pub(crate) struct Fetched {
     pub(crate) rows: Vec<Row>,
     /// The windows read to their last page, newest first.
     pub(crate) months: Vec<i32>,
+    /// The months in `months` read from a Quick Sync lower bound rather than
+    /// whole, with that bound (`walk`'s per-window clamp).
+    clamps: Vec<(i32, i64)>,
     /// `cursor` items left out for an unreadable `eventTime` or no model.
     dropped: Vec<Dropped>,
     /// The ids of the items mapped to rows (in memory only).
@@ -222,17 +225,28 @@ struct Dropped {
 }
 
 impl Fetched {
+    /// The lower bound `month` was read from, or None when it was read whole.
+    pub(crate) fn clamp(&self, month: i32) -> Option<i64> {
+        self.clamps
+            .iter()
+            .find(|(clamped, _)| *clamped == month)
+            .map(|(_, since)| *since)
+    }
+
     /// Dropped items that would otherwise have been written: in a month the
-    /// walk read to the end, after `cutover` (an unreadable time counts), and
-    /// with no complete copy of the same id written; counted once per id.
-    /// Never a row, never counted against `billing_v2_no_items`.
+    /// walk read to the end, after `cutover` and not before that month's
+    /// clamp (an unreadable time counts), and with no complete copy of the
+    /// same id written; counted once per id. Never a row, never counted
+    /// against `billing_v2_no_items`.
     pub(crate) fn dropped_after(&self, cutover: Option<i64>) -> usize {
         self.dropped
             .iter()
             .filter(|item| self.months.contains(&item.month))
             .filter(|item| {
-                item.ms
-                    .is_none_or(|ms| cutover.is_none_or(|cutover| ms > cutover))
+                item.ms.is_none_or(|ms| {
+                    cutover.is_none_or(|cutover| ms > cutover)
+                        && self.clamp(item.month).is_none_or(|since| ms >= since)
+                })
             })
             .filter(|item| !self.ids.contains(&item.id))
             .map(|item| item.id.as_str())
@@ -265,10 +279,22 @@ fn month_start(index: i32) -> Option<chrono::DateTime<Utc>> {
 /// midnight or at 23:59:59.999 answers availability-only, while 23:59:59Z
 /// pages (discovery §1; `billing_v2.go:51-60`). An event in the month's last
 /// second is the accepted cost.
-fn bounds(index: i32, now_ms: i64) -> Option<(String, String)> {
-    let start = month_start(index)?;
+///
+/// `since_ms`: a Quick Sync window's clamp; `startTime` is then one second
+/// before it (`INCLUSIVE_SLACK_MS`, not before the month's start) when it
+/// falls inside the month (`v2_windows` sends one only for the month `since`
+/// falls in). `Fetched::clamps` keeps `since` itself for the merge.
+fn bounds(index: i32, now_ms: i64, since_ms: Option<i64>) -> Option<(String, String)> {
+    let month_begin = month_start(index)?;
     let last = month_start(index + 1)? - chrono::Duration::seconds(1);
     let end = last.min(Utc.timestamp_millis_opt(now_ms).single()?);
+    let start = match since_ms.and_then(|ms| Utc.timestamp_millis_opt(ms).single()) {
+        Some(since) if since > month_begin => (since
+            - chrono::Duration::milliseconds(crate::cursor_sync::INCLUSIVE_SLACK_MS))
+        .max(month_begin)
+        .min(end),
+        _ => month_begin,
+    };
     let format = "%Y-%m-%dT%H:%M:%SZ";
     Some((
         start.format(format).to_string(),
@@ -348,6 +374,8 @@ fn map(item: Item) -> Mapped {
 /// move may still carry `user`.
 /// `stop_after_empty`: end after `EMPTY_WINDOWS_STOP` consecutive calendar
 /// months with no rows (design 5); a gap between windows restarts the count.
+/// Each window carries its own clamp (`bounds`); a window read to its last
+/// page with a clamp is recorded in `Fetched::clamps`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn walk(
     client: &reqwest::Client,
@@ -356,7 +384,7 @@ pub(crate) async fn walk(
     user: &str,
     limits: Limits,
     enabled: &dyn Fn() -> bool,
-    windows: &[i32],
+    windows: &[(i32, Option<i64>)],
     stop_after_empty: bool,
     now_ms: i64,
     profile_id: &str,
@@ -368,12 +396,13 @@ pub(crate) async fn walk(
     let mut ids: HashSet<String> = HashSet::new();
     let mut rows: Vec<Row> = Vec::new();
     let mut months: Vec<i32> = Vec::new();
+    let mut clamps: Vec<(i32, i64)> = Vec::new();
     let mut empty_run = 0usize;
     let mut previous: Option<i32> = None;
     let mut dropped: Vec<Dropped> = Vec::new();
     let mut other: Option<String> = None;
-    for &month in windows {
-        let Some((start, end)) = bounds(month, now_ms) else {
+    for &(month, clamp) in windows {
+        let Some((start, end)) = bounds(month, now_ms, clamp) else {
             continue;
         };
         let rows_before = rows.len();
@@ -481,6 +510,9 @@ pub(crate) async fn walk(
             }
         }
         months.push(month);
+        if let Some(since) = clamp {
+            clamps.push((month, since));
+        }
         if previous.is_some_and(|previous| previous - 1 != month) {
             empty_run = 0;
         }
@@ -500,6 +532,7 @@ pub(crate) async fn walk(
     Ok(Fetched {
         rows,
         months,
+        clamps,
         dropped,
         ids,
     })

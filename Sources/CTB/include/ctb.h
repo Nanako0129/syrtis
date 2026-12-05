@@ -283,8 +283,9 @@ char *tb_antigravity_auto_capture(const char *removed_keys_json);
 // not read while its id is absent, so macOS cannot raise its authorization
 // dialog before the app has asked the user itself. Each gate sits immediately
 // before the decrypt rather than at "a login exists", so a plaintext-stored
-// secret keeps working ungated: Grok Bot's desktop login, and for "cursor" the
-// usage sync's sealed (`cursor-safe-storage:`) access token. A payload that
+// secret keeps working ungated: Grok Bot's desktop login, and for "cursor" a
+// sealed (`cursor-safe-storage:`) access token, read by the usage sync and
+// opened by the quota path only with the key the sync already holds. A payload that
 // does not grant "cursor" also drops the Cursor key the sync keeps in memory.
 //
 // It is NOT a process-wide no-Keychain guarantee. The Claude provider reads
@@ -336,11 +337,36 @@ char *tb_set_keychain_consent(const char *json);
 // each account only.
 char *tb_set_cursor_sync(const char *json);
 
+// Turn the Cursor quota provider on or off: `{"enabled":bool}`. Success data
+// is `{"enabled":bool}`. In-memory and off at every launch: re-apply the
+// user's choice before the first `tb_agent_usage`. Fail-closed: NULL, invalid
+// UTF-8, bad JSON or a missing / non-bool `enabled` turns it off and returns
+// the error `cursor_quota_invalid`. While off, the `cursor` provider (still
+// listed by `tb_quota_provider_ids`) reads no Cursor login database, uses no
+// key and sends no request. While on, a sealed sign-in is opened only with
+// the key Cursor sync already holds (never a Keychain read); without one its
+// card has `source: "cursor-needs-key"`.
+char *tb_set_cursor_quota(const char *json);
+
 // Sync Cursor usage from the signed-in Cursor desktop app now, every
 // configured profile in turn within one time budget. Blocking (SQLite reads +
-// network, up to the Sync Now round cap): never call on the main thread.
-// `user_initiated` non-zero = the user's "Sync now". Single-flight: a call made
-// while one runs waits for it and returns its status. Success data is
+// network, up to the round cap): never call on the main thread.
+// `user_initiated` is a mode (signature unchanged; before Quick Sync any
+// non-zero meant the user's "Sync now", that is Full):
+//   0 = background (30-minute timer): full old-API history, Billing V2's
+//       last three months plus never-read ones;
+//       3 min x profiles capped at 20 min
+//   1 = Full Sync: every month in range; 15 min x profiles capped at 45 min
+//   2 = Quick Sync: per-account delta of the last 3 days, with the budget
+//       and Keychain rule of 1. Changed meaning: `2` used to be Full (any
+//       non-zero was); a caller passing 2 for Full now gets Quick.
+//   any other value = Full, as before
+// Every mode, 0 and 1 included: the old endpoint's page 1 now also counts
+// as Billing V2 when it lists rows and every row lacks token meters (stubs),
+// not only when `usageEventsDisplay` is missing.
+// A background round still gets the Full budget while some profile has no
+// complete file. Single-flight: a call made while one runs waits for it and
+// returns its status. Success data is
 // `{"state":"ok|partial|expired|notSignedIn|offline|error|disabled|cliPresent",
 // "events":N,"lastSuccessMs":ms|null,"reason"?:"<fixed code>","changed":bool,
 // "profiles":[{"id","state","events","lastSuccessMs","reason"?,
@@ -363,7 +389,7 @@ char *tb_set_cursor_sync(const char *json);
 // `cursor-safe-storage:v1:`) adds these `error` reasons: `keychain_consent`
 // (no "cursor" consent: nothing read), `keychain_denied` (macOS refused:
 // withdraw the consent), `keychain_unlock` (no key in memory and this round
-// may not read: only a `user_initiated` call or the process's first call
+// may not read: only Full Sync, Quick Sync, or the process's first call
 // reads the Keychain, at most once per call, and that read waits for the
 // macOS dialog), `keychain_missing`, `keychain_unavailable`,
 // `token_sealed_unreadable` and `token_sealed_unsupported`.

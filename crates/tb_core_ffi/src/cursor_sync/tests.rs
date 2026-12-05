@@ -215,7 +215,7 @@ fn limits() -> Limits {
         max_pages: 10,
         max_v2_pages: 64,
         max_body_bytes: 1024 * 1024,
-        explicit: false,
+        mode: SyncMode::Background,
         debug: None,
         debug_log: false,
         // Production waits 0.5 s and 1 s; the retry logic is the same.
@@ -940,7 +940,8 @@ fn sync_status_with(
         consent: &no_consent,
     };
     let source = || registry.read().unwrap().clone();
-    sync_with(true, None, &target, &source, Some(limits)).0
+    sync_with(
+        SyncMode::Full, None, &target, &source, Some(limits)).0
 }
 
 #[test]
@@ -2183,7 +2184,8 @@ fn sync_round_in(
         consent: &no_consent,
     };
     let source = || registry.read().unwrap().clone();
-    sync_with(true, home, &target, &source, Some(limits)).0
+    sync_with(
+        SyncMode::Full, home, &target, &source, Some(limits)).0
 }
 
 fn states(status: &serde_json::Value) -> Vec<String> {
@@ -2490,7 +2492,7 @@ fn the_round_budget_scales_with_the_profile_count() {
         let registry = RwLock::new(multi(&home, true, profiles));
         let source = || registry.read().unwrap().clone();
         let _ = sync_with(
-            true,
+        SyncMode::Full,
             None,
             &target(&default_db, &url),
             &source,
@@ -2535,16 +2537,22 @@ fn the_round_budget_caps_bind_with_many_profiles() {
     // Every slot's last round wrote no file, so none asks for the full budget.
     let no_file: Vec<_> = slots.iter().map(Slot::key).collect();
     assert_eq!(
-        round_budget(false, &slots, &no_file),
+        round_budget(SyncMode::Background, &slots, &no_file),
         Duration::from_secs(20 * 60)
     );
     assert_eq!(
-        round_budget(true, &slots, &no_file),
+        round_budget(SyncMode::Full, &slots, &no_file),
+        Duration::from_secs(45 * 60)
+    );
+    // Quick Sync is user-started: the full budget, as a profile it turns
+    // into Full (no file for its account yet) needs it.
+    assert_eq!(
+        round_budget(SyncMode::Quick, &slots, &no_file),
         Duration::from_secs(45 * 60)
     );
     // Control: below the cap the background budget is per profile.
     assert_eq!(
-        round_budget(false, &slots[..2], &no_file),
+        round_budget(SyncMode::Background, &slots[..2], &no_file),
         Duration::from_secs(2 * 3 * 60)
     );
 }
@@ -2939,10 +2947,10 @@ fn a_profile_that_cannot_write_a_file_does_not_hold_the_full_budget() {
         ],
     ));
     let (url, _) = serve(vec![json_ok(&page(1, &["a"])); 8]);
-    let round = |explicit: bool| {
+    let round = |mode: SyncMode| {
         let source = || registry.read().unwrap().clone();
         let status = sync_with(
-            explicit,
+            mode,
             None,
             &target(&default_db, &url),
             &source,
@@ -2954,7 +2962,7 @@ fn a_profile_that_cannot_write_a_file_does_not_hold_the_full_budget() {
             ROUND_BUDGET.with(std::cell::Cell::get).unwrap(),
         )
     };
-    let (seen_states, budget) = round(false);
+    let (seen_states, budget) = round(SyncMode::Background);
     assert_eq!(
         seen_states,
         ["ok", "notSignedIn", "duplicate", "error:db_not_file"]
@@ -2965,11 +2973,11 @@ fn a_profile_that_cannot_write_a_file_does_not_hold_the_full_budget() {
         .saturating_mul(4)
         .min(BACKGROUND_BUDGET_CAP);
     assert_eq!(budget, full4, "the default had no file yet");
-    assert_eq!(round(false).1, bg4);
-    assert_eq!(round(true).1, full4, "Sync Now");
-    assert_eq!(round(false).1, bg4);
+    assert_eq!(round(SyncMode::Background).1, bg4);
+    assert_eq!(round(SyncMode::Full).1, full4, "Sync Now");
+    assert_eq!(round(SyncMode::Background).1, bg4);
     registry.write().unwrap().profiles[0].root = tmp.path().join("moved");
-    assert_eq!(round(false).1, full4, "a changed profile's first round");
+    assert_eq!(round(SyncMode::Background).1, full4, "a changed profile's first round");
     // Control: an outage is not a profile that cannot write; it keeps the full
     // budget until a file exists.
     let lonely = tmp.path().join("lonely");
@@ -2980,7 +2988,7 @@ fn a_profile_that_cannot_write_a_file_does_not_hold_the_full_budget() {
     let full2 = FULL_BUDGET.saturating_mul(2).min(FULL_BUDGET_CAP);
     for _ in 0..2 {
         let status = sync_with(
-            false,
+        SyncMode::Background,
             None,
             &target(&tmp.path().join("absent.vscdb"), unreachable),
             &source,
@@ -3004,13 +3012,14 @@ fn a_commit_no_longer_wanted_creates_no_dir_and_no_lock() {
         .join("app")
         .join(PROFILES_DIR_NAME)
         .join(PROFILE_A);
-    let stop = commit_file(&dir, &stem(USER).unwrap(), &[], &|| false).unwrap_err();
+    let stop = commit_file(&dir, &stem(USER).unwrap(), &[], &|| false, None).unwrap_err();
     assert_eq!(stop, Stop::new(State::Disabled, None));
     assert!(!tmp.path().join("app").exists(), "something was created");
     // Control: wanted, it creates the dir, lock and file.
     assert!(
-        commit_file(&dir, &stem(USER).unwrap(), &[], &|| true)
+        commit_file(&dir, &stem(USER).unwrap(), &[], &|| true, None)
             .unwrap()
+            .0
             .changed
     );
     assert!(dir.join(LOCK_FILE_NAME).exists());
@@ -3367,7 +3376,7 @@ fn granted() -> bool {
 }
 
 fn sealed_round(
-    explicit: bool,
+    mode: SyncMode,
     default_db: &Path,
     url: &str,
     registry: &RwLock<Config>,
@@ -3384,7 +3393,7 @@ fn sealed_round(
         consent,
     };
     let source = || registry.read().unwrap().clone();
-    sync_with(explicit, None, &target, &source, Some(limits())).0
+    sync_with(mode, None, &target, &source, Some(limits())).0
 }
 
 /// One sealed default profile (`token` stored JSON-quoted, as Cursor does).
@@ -3414,7 +3423,7 @@ fn sealed_token_with_consent_syncs_like_its_plaintext_twin() {
     let fetch = keychain(&calls, password);
     let twin = sealed_fixture(SEALED_JWT);
     let (url, plain_seen) = serve(vec![json_ok(&page(1, &["a"]))]);
-    let plain = sealed_round(true, &twin.db, &url, &twin.registry, Some(&fetch), &granted);
+    let plain = sealed_round(SyncMode::Full, &twin.db, &url, &twin.registry, Some(&fetch), &granted);
     assert_eq!(plain["state"], "ok", "{plain}");
     assert!(
         calls.borrow().is_empty(),
@@ -3423,7 +3432,7 @@ fn sealed_token_with_consent_syncs_like_its_plaintext_twin() {
 
     let f = sealed_fixture(&sealed(SEALED_B64));
     let (url, sealed_seen) = serve(vec![json_ok(&page(1, &["a"]))]);
-    let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &granted);
+    let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &granted);
     assert_eq!(status["state"], "ok", "{status}");
     assert_eq!(*calls.borrow(), ["Cursor Key"]);
     let (plain_cookie, sealed_cookie) = (cookie_of(&plain_seen), cookie_of(&sealed_seen));
@@ -3454,7 +3463,7 @@ fn plaintext_token_needs_no_consent_and_no_keychain() {
     };
     let f = sealed_fixture(&valid_token());
     let (url, seen) = serve(vec![json_ok(&page(1, &["a"]))]);
-    let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &consent);
+    let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &consent);
     assert_eq!(status["state"], "ok", "{status}");
     assert_eq!(seen.lock().unwrap().len(), 1);
     assert!(calls.borrow().is_empty(), "plaintext reached the Keychain");
@@ -3470,7 +3479,7 @@ fn sealed_token_without_consent_reads_nothing() {
     let fetch = keychain(&calls, password);
     let f = sealed_fixture(&sealed(SEALED_B64));
     let (url, seen) = serve(vec![json_ok(&page(1, &["a"]))]);
-    let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &no_consent);
+    let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &no_consent);
     assert_eq!(states(&status), ["error:keychain_consent"]);
     assert_eq!(status["reason"], "keychain_consent");
     assert!(calls.borrow().is_empty());
@@ -3500,7 +3509,7 @@ fn a_denied_read_is_not_retried_in_the_round() {
     let fetch = keychain(&calls, |_| Err(-128));
     let f = two_sealed(SEALED_B64, SEALED_B64);
     let (url, seen) = serve(vec![json_ok(&page(1, &["a"]))]);
-    let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &granted);
+    let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &granted);
     assert_eq!(
         states(&status),
         ["error:keychain_denied", "error:keychain_denied"]
@@ -3541,7 +3550,7 @@ fn the_legacy_account_is_tried_only_when_the_current_one_is_missing() {
         let fetch = keychain(&calls, answer);
         let f = sealed_fixture(&sealed(SEALED_B64));
         let (url, _) = serve(vec![json_ok(&page(1, &["a"]))]);
-        let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &granted);
+        let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &granted);
         assert_eq!(states(&status), [expected], "{accounts:?}");
         assert_eq!(*calls.borrow(), accounts);
     }
@@ -3558,10 +3567,10 @@ fn the_key_is_read_once_kept_and_dropped_with_the_grant_or_the_switch() {
     let f = two_sealed(SEALED_B64, SEALED_B64);
     let replies = (0..4).map(|_| json_ok(&page(1, &["a"]))).collect();
     let (url, _) = serve(replies);
-    let round = |explicit| sealed_round(explicit, &f.db, &url, &f.registry, Some(&fetch), &granted);
-    assert_eq!(states(&round(true)), ["ok", "duplicate"]);
+    let round = |mode| sealed_round(mode, &f.db, &url, &f.registry, Some(&fetch), &granted);
+    assert_eq!(states(&round(SyncMode::Full)), ["ok", "duplicate"]);
     assert_eq!(calls.borrow().len(), 1, "one read per round");
-    assert_eq!(states(&round(false)), ["ok", "duplicate"]);
+    assert_eq!(states(&round(SyncMode::Background)), ["ok", "duplicate"]);
     assert_eq!(calls.borrow().len(), 1, "a background round read again");
     assert!(sealed_key_cached_for_test());
 
@@ -3569,7 +3578,7 @@ fn the_key_is_read_once_kept_and_dropped_with_the_grant_or_the_switch() {
     crate::keychain_consent::set_from_json(r#"{"grok-bot":true}"#).unwrap();
     assert!(!sealed_key_cached_for_test(), "consent removed, key kept");
     // Control: a payload that grants "cursor" keeps it.
-    assert_eq!(states(&round(true)), ["ok", "duplicate"]);
+    assert_eq!(states(&round(SyncMode::Full)), ["ok", "duplicate"]);
     crate::keychain_consent::set_from_json(r#"{"cursor":true}"#).unwrap();
     assert!(sealed_key_cached_for_test());
 
@@ -3610,7 +3619,7 @@ fn malformed_sealed_tokens_are_fixed_reasons_without_secrets() {
         let fetch = keychain(&calls, password);
         let f = sealed_fixture(token);
         let (url, seen) = serve(vec![json_ok(&page(1, &["a"]))]);
-        let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &granted);
+        let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &granted);
         assert_eq!(states(&status), [format!("error:{reason}")], "{status}");
         assert!(seen.lock().unwrap().is_empty());
         outputs.push(status.to_string());
@@ -3636,8 +3645,8 @@ fn malformed_sealed_tokens_are_fixed_reasons_without_secrets() {
     let fetch = keychain(&calls, password);
     let f = sealed_fixture(&sealed(SEALED_B64));
     let (url, _) = serve(vec![json_ok(&page(1, &["a"]))]);
-    let round = |explicit| sealed_round(explicit, &f.db, &url, &f.registry, Some(&fetch), &granted);
-    assert_eq!(states(&round(true)), ["ok"]);
+    let round = |mode| sealed_round(mode, &f.db, &url, &f.registry, Some(&fetch), &granted);
+    assert_eq!(states(&round(SyncMode::Full)), ["ok"]);
     assert!(sealed_key_cached_for_test());
     // The stored token now needs another key (a rotated Safe Storage key).
     let rotated = login_db(
@@ -3646,13 +3655,13 @@ fn malformed_sealed_tokens_are_fixed_reasons_without_secrets() {
         USER,
     );
     std::fs::copy(rotated, &f.db).unwrap();
-    assert_eq!(states(&round(false)), ["error:token_sealed_unreadable"]);
+    assert_eq!(states(&round(SyncMode::Background)), ["error:token_sealed_unreadable"]);
     assert!(
         !sealed_key_cached_for_test(),
         "a key that opens nothing was kept"
     );
     assert_eq!(calls.borrow().len(), 1);
-    assert_eq!(states(&round(false)), ["error:keychain_unlock"]);
+    assert_eq!(states(&round(SyncMode::Background)), ["error:keychain_unlock"]);
 }
 
 /// Names and contents of every file under `dir`.
@@ -3682,7 +3691,7 @@ fn an_opened_token_is_checked_like_a_plaintext_one() {
     let db = login_db(&tmp.path().join("other"), &sealed(SEALED_B64), OTHER_USER);
     let registry = RwLock::new(multi(&tmp.path().join("home"), true, Vec::new()));
     let (url, seen) = serve(vec![json_ok(&page(1, &["a"]))]);
-    let status = sealed_round(true, &db, &url, &registry, Some(&fetch), &granted);
+    let status = sealed_round(SyncMode::Full, &db, &url, &registry, Some(&fetch), &granted);
     assert_eq!(states(&status), ["error:account_mismatch"]);
     // Synthetic non-JWT plaintext from the `macos_safe_storage` fixture
     // (Python hashlib + OpenSSL, password `test-keychain-password`).
@@ -3690,7 +3699,7 @@ fn an_opened_token_is_checked_like_a_plaintext_one() {
     let calls = std::cell::RefCell::new(Vec::new());
     let fetch = keychain(&calls, |_| Ok(b"test-keychain-password".to_vec()));
     let f = sealed_fixture(&sealed("djEwAO+8/FAQYBswbLPYv43X0Q=="));
-    let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &granted);
+    let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &granted);
     assert_eq!(states(&status), ["error:token_unreadable"]);
     assert_eq!(calls.borrow().len(), 1, "the fixture never reached the key");
     assert!(seen.lock().unwrap().is_empty());
@@ -3705,17 +3714,17 @@ fn only_the_first_or_an_explicit_round_reads_the_keychain() {
     let fetch = keychain(&calls, password);
     let f = sealed_fixture(&valid_token());
     let (url, _) = serve((0..3).map(|_| json_ok(&page(1, &["a"]))).collect());
-    let round = |explicit| sealed_round(explicit, &f.db, &url, &f.registry, Some(&fetch), &granted);
-    assert_eq!(states(&round(false)), ["ok"], "first round, plaintext");
+    let round = |mode| sealed_round(mode, &f.db, &url, &f.registry, Some(&fetch), &granted);
+    assert_eq!(states(&round(SyncMode::Background)), ["ok"], "first round, plaintext");
     // Cursor now stores the token sealed.
     let resealed = login_db(&f.tmp.path().join("resealed"), &sealed(SEALED_B64), USER);
     std::fs::copy(resealed, &f.db).unwrap();
-    assert_eq!(states(&round(false)), ["error:keychain_unlock"]);
+    assert_eq!(states(&round(SyncMode::Background)), ["error:keychain_unlock"]);
     assert!(
         calls.borrow().is_empty(),
         "a background round read the Keychain"
     );
-    assert_eq!(states(&round(true)), ["ok"]);
+    assert_eq!(states(&round(SyncMode::Full)), ["ok"]);
     assert_eq!(calls.borrow().len(), 1);
 
     // No token at all in the first round counts as well.
@@ -3723,9 +3732,9 @@ fn only_the_first_or_an_explicit_round_reads_the_keychain() {
     let tmp = tempfile::tempdir().unwrap();
     let absent = tmp.path().join("absent.vscdb");
     let registry = RwLock::new(multi(&tmp.path().join("home"), true, Vec::new()));
-    let status = sealed_round(false, &absent, &url, &registry, Some(&fetch), &granted);
+    let status = sealed_round(SyncMode::Background, &absent, &url, &registry, Some(&fetch), &granted);
     assert_eq!(states(&status), ["notSignedIn"]);
-    assert_eq!(states(&round(false)), ["error:keychain_unlock"]);
+    assert_eq!(states(&round(SyncMode::Background)), ["error:keychain_unlock"]);
     assert_eq!(
         calls.borrow().len(),
         1,
@@ -3733,7 +3742,7 @@ fn only_the_first_or_an_explicit_round_reads_the_keychain() {
     );
     // Control: in a fresh process the first background round does read.
     reset_sealed_for_test();
-    assert_eq!(states(&round(false)), ["ok"]);
+    assert_eq!(states(&round(SyncMode::Background)), ["ok"]);
     assert_eq!(calls.borrow().len(), 2);
 }
 
@@ -3754,10 +3763,10 @@ fn a_key_read_overtaken_by_a_change_is_not_kept() {
         password(account)
     });
     let live = || consent.load(Ordering::SeqCst);
-    let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &live);
+    let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &live);
     assert_eq!(states(&status), ["error:keychain_consent"]);
     assert!(!sealed_key_cached_for_test());
-    let status = sealed_round(false, &f.db, &url, &f.registry, Some(&fetch), &live);
+    let status = sealed_round(SyncMode::Background, &f.db, &url, &f.registry, Some(&fetch), &live);
     assert_eq!(states(&status), ["error:keychain_consent"]);
     assert_eq!(calls.borrow().len(), 1);
 
@@ -3768,7 +3777,7 @@ fn a_key_read_overtaken_by_a_change_is_not_kept() {
         f.registry.write().unwrap().enabled = false;
         password(account)
     });
-    let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &granted);
+    let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &granted);
     assert_eq!(states(&status), ["disabled"]);
     assert!(!sealed_key_cached_for_test());
     f.registry.write().unwrap().enabled = true;
@@ -3781,14 +3790,14 @@ fn a_key_read_overtaken_by_a_change_is_not_kept() {
         crate::keychain_consent::set_from_json(r#"{"grok-bot":true}"#).unwrap();
         password(account)
     });
-    let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &granted);
+    let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &granted);
     assert_eq!(states(&status), ["error:keychain_consent"]);
     assert!(!sealed_key_cached_for_test());
     assert!(seen.lock().unwrap().is_empty(), "an overtaken key was used");
     // Control: the same read with nothing changing is kept and used.
     reset_sealed_for_test();
     let fetch = keychain(&calls, password);
-    let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &granted);
+    let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &granted);
     assert_eq!(states(&status), ["ok"]);
     assert!(sealed_key_cached_for_test());
     crate::keychain_consent::reset_for_test();
@@ -3806,7 +3815,7 @@ fn no_key_source_means_unsupported_before_consent() {
     };
     let f = sealed_fixture(&sealed(SEALED_B64));
     let (url, seen) = serve(vec![json_ok(&page(1, &["a"]))]);
-    let status = sealed_round(true, &f.db, &url, &f.registry, None, &consent);
+    let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, None, &consent);
     assert_eq!(states(&status), ["error:token_sealed_unsupported"]);
     assert_eq!(asked.get(), 0);
     assert!(seen.lock().unwrap().is_empty());
@@ -3822,14 +3831,14 @@ fn one_profile_failing_to_open_keeps_the_key_for_the_others() {
     let fetch = keychain(&calls, password);
     let f = two_sealed(SEALED_B64, OTHER_SEALED_B64);
     let (url, seen) = serve((0..2).map(|_| json_ok(&page(1, &["a"]))).collect());
-    let round = |explicit| sealed_round(explicit, &f.db, &url, &f.registry, Some(&fetch), &granted);
+    let round = |mode| sealed_round(mode, &f.db, &url, &f.registry, Some(&fetch), &granted);
     assert_eq!(
-        states(&round(true)),
+        states(&round(SyncMode::Full)),
         ["ok", "error:token_sealed_unreadable"]
     );
     assert_eq!(calls.borrow().len(), 1);
     assert_eq!(
-        states(&round(false)),
+        states(&round(SyncMode::Background)),
         ["ok", "error:token_sealed_unreadable"]
     );
     assert_eq!(calls.borrow().len(), 1, "the key was dropped");
@@ -3837,7 +3846,7 @@ fn one_profile_failing_to_open_keeps_the_key_for_the_others() {
 
     // Every profile failing: the key goes.
     let g = two_sealed(OTHER_SEALED_B64, OTHER_SEALED_B64);
-    let status = sealed_round(false, &g.db, &url, &g.registry, Some(&fetch), &granted);
+    let status = sealed_round(SyncMode::Background, &g.db, &url, &g.registry, Some(&fetch), &granted);
     assert_eq!(
         states(&status),
         [
@@ -3861,12 +3870,12 @@ fn the_registry_decides_cursor_consent() {
     let result =
         crate::keychain_consent::set_from_json(r#"{"grok-bot":true,"cursor":false}"#).unwrap();
     assert!(result["rejected"].as_array().unwrap().is_empty());
-    let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &consent);
+    let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &consent);
     assert_eq!(states(&status), ["error:keychain_consent"]);
     assert!(calls.borrow().is_empty());
     // Control: granting "cursor" lets the same round read.
     crate::keychain_consent::set_from_json(r#"{"grok-bot":true,"cursor":true}"#).unwrap();
-    let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &consent);
+    let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &consent);
     assert_eq!(states(&status), ["ok"]);
     assert_eq!(calls.borrow().len(), 1);
     crate::keychain_consent::reset_for_test();
@@ -3887,7 +3896,7 @@ fn consent_is_read_under_the_key_cache_lock() {
     let (url, seen) = serve((0..2).map(|_| json_ok(&page(1, &["a"]))).collect());
     assert_eq!(
         states(&sealed_round(
-            true,
+            SyncMode::Full,
             &f.db,
             &url,
             &f.registry,
@@ -3904,7 +3913,7 @@ fn consent_is_read_under_the_key_cache_lock() {
         held.borrow_mut().push(SEALED_KEY.try_lock().is_err());
         answer.get()
     };
-    let status = sealed_round(false, &f.db, &url, &f.registry, Some(&fetch), &consent);
+    let status = sealed_round(SyncMode::Background, &f.db, &url, &f.registry, Some(&fetch), &consent);
     assert_eq!(states(&status), ["ok"]);
     assert_eq!(
         *held.borrow(),
@@ -3912,7 +3921,7 @@ fn consent_is_read_under_the_key_cache_lock() {
         "consent read outside the key-cache lock"
     );
     answer.set(false);
-    let status = sealed_round(false, &f.db, &url, &f.registry, Some(&fetch), &consent);
+    let status = sealed_round(SyncMode::Background, &f.db, &url, &f.registry, Some(&fetch), &consent);
     assert_eq!(states(&status), ["error:keychain_consent"]);
     assert_eq!(
         seen.lock().unwrap().len(),
@@ -3948,7 +3957,8 @@ fn the_keychain_wait_counts_against_the_round_budget() {
         budget: Duration::from_secs(1),
         ..limits()
     };
-    let status = sync_with(true, None, &target, &source, Some(short)).0;
+    let status = sync_with(
+        SyncMode::Full, None, &target, &source, Some(short)).0;
     assert_eq!(states(&status), ["partial:budget_exhausted"]);
     assert!(
         seen.lock().unwrap().is_empty(),
@@ -3960,7 +3970,8 @@ fn the_keychain_wait_counts_against_the_round_budget() {
         budget: Duration::from_secs(10),
         ..limits()
     };
-    let status = sync_with(true, None, &target, &source, Some(roomy)).0;
+    let status = sync_with(
+        SyncMode::Full, None, &target, &source, Some(roomy)).0;
     assert_eq!(states(&status), ["ok"]);
 }
 
@@ -3989,7 +4000,7 @@ fn a_profile_removed_during_the_dialog_keeps_the_key_for_the_others() {
         password(account)
     });
     let (url, _) = serve(vec![json_ok(&page(1, &["a"]))]);
-    let status = sealed_round(true, &f.db, &url, &f.registry, Some(&fetch), &granted);
+    let status = sealed_round(SyncMode::Full, &f.db, &url, &f.registry, Some(&fetch), &granted);
     assert_eq!(states(&status), ["ok", "disabled", "duplicate"]);
     assert_eq!(calls.borrow().len(), 1);
     assert!(
@@ -4097,11 +4108,11 @@ fn old_row(id: &str, ms: i64) -> serde_json::Value {
     row
 }
 
-fn v2_limits(explicit: bool) -> Limits {
+fn v2_limits(full: bool) -> Limits {
     Limits {
         max_pages: 64,
         max_v2_pages: 64,
-        explicit,
+        mode: if full { SyncMode::Full } else { SyncMode::Background },
         ..limits()
     }
 }
@@ -4230,6 +4241,38 @@ fn unmigrated_account_never_calls_billing_v2() {
     assert!(!sidecar_path(&f.dir).exists());
 }
 
+/// New-billing shim: old page 1 still has `usageEventsDisplay`, but every
+/// row lacks token meters — switch to Billing V2 (caaretai / Personal5).
+#[test]
+fn tokenless_old_stubs_switch_to_billing_v2() {
+    let f = fixture();
+    let stub = serde_json::json!({
+        "conversationId": "stub",
+        "timestamp": "1795847046509",
+        "model": "cursor-grok-4.5-high",
+        "chargedCents": 0
+    });
+    let mut replies = vec![
+        old_page(&[stub]),
+        v2_page(&[item("v-auto", month_start_ms(0))], None),
+    ];
+    // Explicit walks several month windows; idle slices after the first.
+    replies.extend((0..11).map(|_| v2_empty()));
+    let (outcome, seen) = run_v2(&f, replies, v2_limits(true));
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(
+        v2_requests(&seen).len(),
+        12,
+        "expected Billing V2 after tokenless stub: {seen:?}"
+    );
+    assert!(
+        live_rows(&f.dir)
+            .iter()
+            .any(|row| row["model"] == "composer-2.5"),
+        "V2 row should land in the live file"
+    );
+}
+
 /// Nothing is frozen at the switch: a refused V2 round leaves the old file
 /// alone and creates no sidecar, and a later old success writes only its
 /// own rows. Mutation: in `billing_v2`, after `let (windows,
@@ -4339,6 +4382,616 @@ fn a_second_v2_commit_keeps_the_sidecar_and_its_cutover() {
     let rows = live_rows(&f.dir);
     assert_eq!(rows.len(), 5);
     assert!(rows.iter().any(|row| row_ms(row) == new_ms));
+}
+
+/// Unix ms of `y-m-d h:00:00Z`.
+fn utc(y: i32, m: u32, d: u32, h: u32) -> i64 {
+    use chrono::TimeZone as _;
+    chrono::Utc
+        .with_ymd_and_hms(y, m, d, h, 0, 0)
+        .unwrap()
+        .timestamp_millis()
+}
+
+/// Pins `now_ms` for every round this test thread runs, so the months a
+/// plan reads do not depend on the wall-clock date.
+fn pin_now(ms: i64) {
+    NOW_MS.with(|now| now.set(Some(ms)));
+}
+
+fn quick_limits() -> Limits {
+    Limits {
+        mode: SyncMode::Quick,
+        ..v2_limits(false)
+    }
+}
+
+/// A Full V2 round (no old rows): `months[i]` answers the window `i`
+/// months before the pinned now; the other windows of the 12 are empty.
+fn full_v2_round(f: &Fixture, months: &[&[serde_json::Value]]) {
+    let mut replies = vec![old_migrated()];
+    replies.extend(months.iter().map(|items| v2_page(items, None)));
+    replies.extend((months.len()..12).map(|_| v2_empty()));
+    let (outcome, seen) = run_v2(f, replies, v2_limits(true));
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(v2_requests(&seen).len(), 12);
+}
+
+/// The live file's row times, sorted.
+fn live_times(dir: &Path) -> Vec<i64> {
+    let mut times: Vec<i64> = live_rows(dir).iter().map(row_ms).collect();
+    times.sort_unstable();
+    times
+}
+
+fn without_model(id: &str, ms: i64) -> serde_json::Value {
+    let mut row = item(id, ms);
+    row["displayExtras"] = serde_json::json!({});
+    row
+}
+
+/// S2: a Quick round reads the current month from `since` (now − 3 d) and
+/// replaces only the live rows at or after it; the month's earlier V2 rows
+/// stay, and the window's row is written once. A server that ignores
+/// `startTime` answers the whole month: its rows before `since` are not
+/// written again, and a model-less item before `since` is not counted as
+/// dropped (control: one inside the window is). Mutations: in `commit_v2`,
+/// `replaced` without `&& in_window(month, ms)`, the rule at 8ac2e09f (the
+/// first round loses d1/d10/d20); `fresh` without the `in_window` filter
+/// (the second round writes d1/d10/d20 twice); in `dropped_after`, delete
+/// the `self.clamp(item.month)` term (the second round counts 1).
+#[test]
+fn quick_v2_keeps_the_rows_before_its_window() {
+    let now = utc(2026, 3, 25, 12);
+    pin_now(now);
+    let f = fixture();
+    let (d1, d10, d20, d24) = (
+        utc(2026, 3, 1, 9),
+        utc(2026, 3, 10, 9),
+        utc(2026, 3, 20, 9),
+        utc(2026, 3, 24, 9),
+    );
+    let all = [item("d1", d1), item("d10", d10), item("d20", d20), item("d24", d24)];
+    full_v2_round(&f, &[&all]);
+    assert_eq!(live_times(&f.dir), [d1, d10, d20, d24]);
+
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![v2_page(&[item("d24", d24)], None)],
+        quick_limits(),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(outcome.events, 4);
+    let v2 = v2_requests(&seen);
+    assert_eq!(v2.len(), 1, "every month was read whole already");
+    assert_eq!(query(&v2[0])["startTime"], "2026-03-22T11:59:59Z");
+    assert_eq!(query(&v2[0])["endTime"], "2026-03-25T12:00:00Z");
+    assert_eq!(live_times(&f.dir), [d1, d10, d20, d24]);
+
+    let mut ignored = all.to_vec();
+    ignored.push(without_model("early", d10 + HOUR));
+    let (outcome, _) = run_v2(
+        &f,
+        vec![v2_page(&ignored, None)],
+        quick_limits(),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(live_times(&f.dir), [d1, d10, d20, d24]);
+    assert_eq!(outcome.dropped, 0, "a drop before the window was counted");
+    // Control: a model-less item inside the window is counted.
+    let (outcome, _) = run_v2(
+        &f,
+        vec![
+            v2_page(&[item("d24", d24), without_model("late", d24 + HOUR)], None),
+        ],
+        quick_limits(),
+    );
+    assert_eq!(outcome.dropped, 1);
+    assert_eq!(live_times(&f.dir), [d1, d10, d20, d24]);
+}
+
+/// S2 with now on the 2nd: `since` falls in the previous month, which is
+/// read from `since` while the current month is read whole; the previous
+/// month's rows before `since` stay. Mutation: `replaced` without `&&
+/// in_window(month, ms)` (the rule at 8ac2e09f) loses Mar 5 and Mar 20.
+#[test]
+fn quick_v2_on_the_second_keeps_the_previous_month() {
+    pin_now(utc(2026, 4, 2, 12));
+    let f = fixture();
+    let (mar5, mar20, mar31, apr1) = (
+        utc(2026, 3, 5, 9),
+        utc(2026, 3, 20, 9),
+        utc(2026, 3, 31, 9),
+        utc(2026, 4, 1, 9),
+    );
+    full_v2_round(
+        &f,
+        &[
+            &[item("apr1", apr1)],
+            &[item("mar5", mar5), item("mar20", mar20), item("mar31", mar31)],
+        ],
+    );
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![
+            v2_page(&[item("apr1", apr1)], None),
+            v2_page(&[item("mar31", mar31)], None),
+        ],
+        quick_limits(),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    let v2 = v2_requests(&seen);
+    assert_eq!(v2.len(), 2);
+    assert_eq!(query(&v2[0])["startTime"], "2026-04-01T00:00:00Z");
+    assert_eq!(query(&v2[1])["startTime"], "2026-03-30T11:59:59Z");
+    assert_eq!(query(&v2[1])["endTime"], "2026-03-31T23:59:59Z");
+    assert_eq!(live_times(&f.dir), [mar5, mar20, mar31, apr1]);
+}
+
+/// S2 / B1: a Quick round also reads every month in range the sidecar never
+/// read, whole (`startTime` the first of the month 00:00:00Z), and records
+/// it in `fetched`; the clamped month is not recorded. Mutations: in
+/// `v2_windows`, clamp every window (`(month == since_month)
+/// .then_some(since)` -> `Some(since)`): December is asked from March 22;
+/// drop `|| unread` from the Quick arm: December is never asked (the plan
+/// at 8ac2e09f had no such arm); `history.fetched.extend` without the clamp filter: March is
+/// recorded.
+#[test]
+fn quick_v2_reads_a_never_read_month_whole() {
+    pin_now(utc(2026, 3, 25, 12));
+    let f = fixture();
+    let (dec10, mar20, mar24) = (utc(2025, 12, 10, 9), utc(2026, 3, 20, 9), utc(2026, 3, 24, 9));
+    full_v2_round(&f, &[&[item("mar20", mar20)]]);
+    let (march, december) = (2026 * 12 + 2, 2025 * 12 + 11);
+    let mut sidecar = sidecar_json(&f.dir);
+    sidecar["fetched"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|month| ![march, december].contains(&(month.as_i64().unwrap() as i32)));
+    std::fs::write(sidecar_path(&f.dir), sidecar.to_string()).unwrap();
+
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![
+            v2_page(&[item("mar24", mar24)], None),
+            v2_page(&[item("dec10", dec10)], None),
+        ],
+        quick_limits(),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    let v2 = v2_requests(&seen);
+    assert_eq!(v2.len(), 2, "March and the never-read December");
+    assert_eq!(query(&v2[0])["startTime"], "2026-03-22T11:59:59Z");
+    assert_eq!(query(&v2[1])["startTime"], "2025-12-01T00:00:00Z");
+    assert_eq!(query(&v2[1])["endTime"], "2025-12-31T23:59:59Z");
+    assert_eq!(live_times(&f.dir), [dec10, mar20, mar24]);
+    let fetched: Vec<i64> = sidecar_json(&f.dir)["fetched"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|month| month.as_i64().unwrap())
+        .collect();
+    assert!(fetched.contains(&i64::from(december)), "{fetched:?}");
+    assert!(!fetched.contains(&i64::from(march)), "{fetched:?}");
+}
+
+/// Quick Sync's V2 window starts at `max(cutover, now − 3 d)`: with the
+/// cutover inside the last three days, the current month is asked from the
+/// cutover, to the second, whatever the wall-clock date (pinned now).
+#[test]
+fn quick_v2_clamps_start_time_to_since() {
+    pin_now(utc(2026, 3, 25, 12));
+    let f = fixture();
+    let cutover = utc(2026, 3, 24, 6);
+    seed_by_old_walk(&f, &[old_row("a", cutover)]);
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![old_migrated(), v2_page(&[item("v", cutover + HOUR)], None)],
+        v2_limits(true),
+    );
+    assert_eq!(outcome, ok(2));
+    assert_eq!(v2_requests(&seen).len(), 1, "the range starts at the cutover's month");
+    assert_eq!(sidecar_json(&f.dir)["cutoverMs"], cutover);
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![v2_page(&[item("v", cutover + HOUR)], None)],
+        quick_limits(),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    let v2 = v2_requests(&seen);
+    assert_eq!(v2.len(), 1);
+    assert_eq!(query(&v2[0])["startTime"], "2026-03-24T05:59:59Z");
+    assert_eq!(query(&v2[0])["endTime"], "2026-03-25T12:00:00Z");
+    assert_eq!(live_times(&f.dir), [cutover, cutover + HOUR]);
+}
+
+/// Like `serve`, but the old endpoint and Billing V2 each answer from their
+/// own queue, so a test can tell which one a round asked.
+fn serve_routed(old: Vec<Reply>, v2: Vec<Reply>) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api/usage", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let queues = Arc::new(Mutex::new((old.into_iter(), v2.into_iter())));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let request = read_request(&mut stream);
+            let is_v2 = request.head.contains("query-billing-items");
+            log.lock().unwrap().push(request);
+            let next = {
+                let mut queues = queues.lock().unwrap();
+                if is_v2 { queues.1.next() } else { queues.0.next() }
+            };
+            let bytes = match next {
+                Some(Reply::Raw(bytes)) => bytes,
+                _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec(),
+            };
+            let _ = stream.write_all(&bytes);
+        }
+    });
+    (url, seen)
+}
+
+/// The old endpoint's request bodies, in order.
+fn old_requests(seen: &[Seen]) -> Vec<serde_json::Value> {
+    seen.iter()
+        .filter(|s| s.head.starts_with("POST /api/usage"))
+        .map(|s| serde_json::from_str(&s.body).unwrap())
+        .collect()
+}
+
+/// The pinned now of the old-API Quick tests and its `startDate`: 3 days
+/// back, less the one-second slack (`INCLUSIVE_SLACK_MS`).
+const QUICK_NOW: (i32, u32, u32, u32) = (2026, 3, 25, 12);
+
+fn quick_now() -> i64 {
+    let (y, m, d, h) = QUICK_NOW;
+    utc(y, m, d, h)
+}
+
+fn quick_start_date() -> String {
+    (quick_now() - QUICK_LOOKBACK_MS - INCLUSIVE_SLACK_MS).to_string()
+}
+
+/// Pins now and writes `rows` as a Full Sync's old walk would.
+fn quick_old_fixture(rows: &[serde_json::Value]) -> Fixture {
+    pin_now(quick_now());
+    let f = fixture();
+    let (outcome, _) = run_v2(&f, vec![old_page(rows)], v2_limits(true));
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    f
+}
+
+/// S3: an event Cursor revised inside the 3-day window replaces the stored
+/// one; it is not kept beside it. The request starts at now − 3 d. Mutation:
+/// in `commit_file`, keep every stored row (`ms < since` -> `true`): the
+/// old and the revised copy are both written (8ac2e09f merged by
+/// whole-event JSON, which keeps both copies too).
+#[test]
+fn quick_old_api_replaces_a_revised_event() {
+    let (old, recent) = (utc(2026, 3, 10, 9), utc(2026, 3, 24, 9));
+    let f = quick_old_fixture(&[old_row("old", old), old_row("r", recent)]);
+    let mut revised = old_row("r", recent);
+    revised["tokenUsage"]["inputTokens"] = 99.into();
+    let (outcome, seen) = run_v2(&f, vec![old_page(&[revised])], quick_limits());
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(outcome.events, 2);
+    let old_bodies = old_requests(&seen);
+    assert_eq!(old_bodies.len(), 1);
+    assert_eq!(old_bodies[0]["startDate"], quick_start_date());
+    assert!(v2_requests(&seen).is_empty());
+    let rows = live_rows(&f.dir);
+    assert_eq!(rows.iter().map(row_ms).collect::<Vec<_>>(), [old, recent]);
+    assert_eq!(rows[1]["tokenUsage"]["inputTokens"], 99);
+}
+
+/// S3: an event Cursor removed inside the window disappears; the rows
+/// before the window stay. Mutation: as above (the removed row stays).
+#[test]
+fn quick_old_api_drops_an_event_removed_in_its_window() {
+    let (old, recent) = (utc(2026, 3, 10, 9), utc(2026, 3, 24, 9));
+    let f = quick_old_fixture(&[old_row("old", old), old_row("r", recent)]);
+    let (outcome, _) = run_v2(&f, vec![old_page(&[])], quick_limits());
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(live_rows(&f.dir).iter().map(row_ms).collect::<Vec<_>>(), [old]);
+}
+
+/// S3: the window is `[now − 3 d, now]` whatever the newest stored row is,
+/// so an event that reaches Cursor late, dated before the newest row, is
+/// still picked up. Mutation: `since` = max(newest stored row, now − 3 d)
+/// (8ac2e09f's rule): `startDate` is the newest row and the late event is
+/// lost.
+#[test]
+fn quick_old_api_picks_up_a_late_event_in_its_window() {
+    let (old, late, newest) = (utc(2026, 3, 10, 9), utc(2026, 3, 23, 9), utc(2026, 3, 24, 9));
+    let f = quick_old_fixture(&[old_row("old", old), old_row("n", newest)]);
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![old_page(&[old_row("late", late), old_row("n", newest)])],
+        quick_limits(),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(old_requests(&seen)[0]["startDate"], quick_start_date());
+    assert_eq!(
+        live_rows(&f.dir).iter().map(row_ms).collect::<Vec<_>>(),
+        [old, late, newest]
+    );
+}
+
+/// B3: a server that ignores `startDate` answers the whole history; after
+/// two Quick rounds the file holds as many rows as one Full Sync wrote.
+/// Mutation: in `commit_file`, take every delta row (drop the `ms >= since`
+/// filter): the row before the window is written again each round.
+#[test]
+fn quick_old_api_against_a_server_ignoring_start_date_counts_once() {
+    let rows = [
+        old_row("old", utc(2026, 3, 10, 9)),
+        old_row("r", utc(2026, 3, 24, 9)),
+    ];
+    let f = quick_old_fixture(&rows);
+    let full = live_rows(&f.dir).len();
+    for _ in 0..2 {
+        let (outcome, _) = run_v2(&f, vec![old_page(&rows)], quick_limits());
+        assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+        assert_eq!(live_rows(&f.dir).len(), full);
+    }
+}
+
+/// B3: a row with no timestamp, stored and returned again by every delta,
+/// is written exactly once after any number of Quick rounds (the stored
+/// file owns it). Mutation: in `commit_file`, keep delta rows with no time
+/// (`is_some_and(|ms| ms >= since)` -> `is_none_or(|ms| ms >= since)`): one
+/// more copy per round.
+#[test]
+fn quick_old_api_keeps_a_timestamp_less_row_once() {
+    let mut untimed = old_row("untimed", 0);
+    untimed.as_object_mut().unwrap().remove("timestamp");
+    let recent = old_row("r", utc(2026, 3, 24, 9));
+    let f = quick_old_fixture(&[untimed.clone(), recent.clone()]);
+    for _ in 0..3 {
+        let (outcome, _) = run_v2(&f, vec![old_page(&[untimed.clone(), recent.clone()])], quick_limits());
+        assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    }
+    let rows = live_rows(&f.dir);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows.iter().filter(|row| row.get("timestamp").is_none()).count(), 1);
+}
+
+/// S3: Quick is a delta only for an account whose own live file exists.
+/// Another account's file in the same profile (the user switched accounts)
+/// does not make it one: the round reads the whole history from `"0"` and
+/// the commit drops the other account's file, as a Full round does.
+/// Mutation: decide `quick` with `complete_file(dir).is_some()` (8ac2e09f's
+/// rule): `startDate` is now − 3 d and only three days are written.
+#[test]
+fn quick_after_an_account_switch_reads_the_whole_history() {
+    pin_now(quick_now());
+    let f = fixture();
+    std::fs::create_dir_all(&f.dir).unwrap();
+    let previous = f.dir.join(format!("usage.{}.json", stem(OTHER_USER).unwrap()));
+    std::fs::write(&previous, page(1, &["other"])).unwrap();
+    let rows = [
+        old_row("old", utc(2026, 3, 10, 9)),
+        old_row("r", utc(2026, 3, 24, 9)),
+    ];
+    let (outcome, seen) = run_v2(&f, vec![old_page(&rows)], quick_limits());
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(old_requests(&seen)[0]["startDate"], "0");
+    assert_eq!(live_rows(&f.dir).len(), 2);
+    assert!(!previous.exists(), "the other account's file was kept");
+}
+
+/// B4: with no trusted sidecar, a delta page 1 that reads as Billing V2
+/// (only stubs without token meters) makes the profile run Full: the old
+/// endpoint is asked again from `"0"` and the switch is decided on that.
+/// Mutation: delete the `Ok(None) if since.is_some()` arm (8ac2e09f had no
+/// such rerun): one old request, and V2 is chosen from three days of rows.
+#[test]
+fn quick_stub_page_without_a_sidecar_reruns_as_full() {
+    let cutover = utc(2026, 3, 24, 9);
+    let f = quick_old_fixture(&[old_row("old", utc(2026, 3, 10, 9)), old_row("r", cutover)]);
+    let stub = serde_json::json!({
+        "conversationId": "stub",
+        "timestamp": cutover.to_string(),
+        "model": "cursor-grok-4.5-high",
+        "chargedCents": 0
+    });
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![
+            old_page(std::slice::from_ref(&stub)),
+            old_page(&[stub]),
+            v2_page(&[item("v", cutover + HOUR)], None),
+        ],
+        quick_limits(),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    let starts: Vec<_> = old_requests(&seen).iter().map(|b| b["startDate"].clone()).collect();
+    assert_eq!(starts, [quick_start_date(), "0".to_string()]);
+    assert_eq!(v2_requests(&seen).len(), 1, "the cutover's month");
+    assert_eq!(live_rows(&f.dir).len(), 3);
+    assert!(sidecar_path(&f.dir).exists());
+}
+
+/// B4 / B4': a stem whose sidecar describes its live file goes straight to
+/// the V2 delta in a Quick round; whatever the old endpoint would say (here
+/// an empty list) is never asked, the V2 rows in the window stay, the new
+/// one is written, and the sidecar still describes the live file.
+/// Mutation: `trusted_v2` -> `false`: the empty old list merges over the
+/// window and drops d24, and no V2 request is made (8ac2e09f also ran the
+/// old walk first here).
+#[test]
+fn quick_with_a_trusted_sidecar_skips_the_old_endpoint() {
+    pin_now(quick_now());
+    let f = fixture();
+    let (d20, d24, d25) = (utc(2026, 3, 20, 9), utc(2026, 3, 24, 9), utc(2026, 3, 25, 6));
+    full_v2_round(&f, &[&[item("d20", d20), item("d24", d24)]]);
+    let (url, seen) = serve_routed(
+        vec![json_ok(r#"{"usageEventsDisplay":[]}"#)],
+        vec![v2_page(&[item("d24", d24), item("d25", d25)], None)],
+    );
+    let outcome = run_with(&f.db, &f.dir, &url, quick_limits(), &|| true);
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(live_times(&f.dir), [d20, d24, d25]);
+    assert!(old_requests(&seen).is_empty(), "the old endpoint was asked");
+    assert_eq!(v2_requests(&seen).len(), 1);
+    let live = std::fs::read(expected_file(&f.dir)).unwrap();
+    assert_eq!(sidecar_json(&f.dir)["liveSha256"], sha256_hex(&live));
+}
+
+/// A Quick commit whose live file vanished after `run` chose Quick writes
+/// nothing: the delta alone is three days of history. It stops Partial with
+/// `too_many_pages`, as an incomplete walk does; the next round finds no live
+/// file and runs Full. Control: with the live file there, the same commit
+/// writes. Mutation: delete the `live.sha256.is_none()` guard in
+/// `commit_file`: a three-day file is written.
+#[test]
+fn a_quick_commit_whose_live_file_vanished_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("cursor");
+    let user_stem = stem(USER).unwrap();
+    let since = utc(2026, 3, 22, 12);
+    let delta: Vec<Event> =
+        serde_json::from_value(serde_json::json!([old_row("r", since + HOUR)])).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(expected_file(&dir), page(1, &["old"])).unwrap();
+    assert!(commit_file(&dir, &user_stem, &delta, &|| true, Some(since)).is_ok());
+    // The round decided Quick; the live file goes before the commit.
+    std::fs::remove_file(expected_file(&dir)).unwrap();
+    let stop = commit_file(&dir, &user_stem, &delta, &|| true, Some(since)).unwrap_err();
+    assert_eq!(stop, Stop::new(State::Partial, Some("too_many_pages")));
+    assert!(!expected_file(&dir).exists(), "a three-day file was written");
+}
+
+/// A server that reads both lower bounds as exclusive: it answers only the
+/// rows strictly after the old endpoint's `startDate` or Billing V2's
+/// `startTime` the request carried.
+fn serve_after_bound(old: Vec<serde_json::Value>, v2: Vec<serde_json::Value>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api/usage", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let request = read_request(&mut stream);
+            let reply = if request.head.contains("query-billing-items") {
+                let bound = timestamp_ms(&query(&request)["startTime"]).unwrap();
+                let rows: Vec<_> = v2
+                    .iter()
+                    .filter(|i| timestamp_ms(i["eventTime"].as_str().unwrap()).unwrap() > bound)
+                    .cloned()
+                    .collect();
+                v2_page(&rows, None)
+            } else {
+                let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+                let bound: i64 = body["startDate"].as_str().unwrap().parse().unwrap();
+                let rows: Vec<_> = old.iter().filter(|r| row_ms(r) > bound).cloned().collect();
+                old_page(&rows)
+            };
+            let Reply::Raw(bytes) = reply else { unreachable!() };
+            let _ = stream.write_all(&bytes);
+        }
+    });
+    url
+}
+
+/// Quick old API against an exclusive `startDate`: a stored row stamped
+/// exactly at `since` is asked for again (the request starts one second
+/// earlier) and is written exactly once. Mutation: in `walk`, drop the
+/// `saturating_sub(INCLUSIVE_SLACK_MS)`: the server leaves the row out and
+/// the merge, which replaces rows at or after `since`, loses it.
+#[test]
+fn quick_old_api_keeps_a_row_exactly_at_since_with_an_exclusive_bound() {
+    let (old, since) = (utc(2026, 3, 10, 9), quick_now() - QUICK_LOOKBACK_MS);
+    let rows = vec![old_row("old", old), old_row("s", since)];
+    let f = quick_old_fixture(&rows);
+    let url = serve_after_bound(rows, Vec::new());
+    let outcome = run_with(&f.db, &f.dir, &url, quick_limits(), &|| true);
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(live_times(&f.dir), [old, since]);
+}
+
+/// Quick Billing V2 against an exclusive `startTime`: a V2 row exactly at
+/// `since` (now − 3 d) survives once beside a newer one in the same window.
+/// Mutation: in `cursor_billing_v2::bounds`, ask from `since` itself (drop
+/// the `- INCLUSIVE_SLACK_MS`): the month has fresh rows, so its live rows at
+/// or after `since` are replaced and the row at `since` is lost.
+#[test]
+fn quick_v2_keeps_a_row_exactly_at_since_with_an_exclusive_bound() {
+    let now = utc(2026, 3, 25, 12);
+    pin_now(now);
+    let f = fixture();
+    let (d10, since, d24) = (utc(2026, 3, 10, 9), now - QUICK_LOOKBACK_MS, utc(2026, 3, 24, 9));
+    let items = vec![item("d10", d10), item("s", since), item("d24", d24)];
+    full_v2_round(&f, &[&items]);
+    let url = serve_after_bound(Vec::new(), items);
+    let outcome = run_with(&f.db, &f.dir, &url, quick_limits(), &|| true);
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(live_times(&f.dir), [d10, since, d24]);
+}
+
+/// S3: token meters on the old endpoint are read as leniently as `Num`
+/// reads them (number or numeric string); a page whose rows carry string
+/// meters is an old-API page, not a Billing V2 stub. Mutation: drop the
+/// `.or_else(|| v.as_str()?…)` (8ac2e09f read numbers only).
+#[test]
+fn string_token_meters_are_not_a_billing_v2_stub() {
+    assert!(!lacks_usage_events(
+        br#"{"usageEventsDisplay":[{"tokenUsage":{"inputTokens":"12"}}]}"#
+    ));
+    // Controls: zero meters and no meters are stubs; an empty list is not.
+    assert!(lacks_usage_events(
+        br#"{"usageEventsDisplay":[{"tokenUsage":{"inputTokens":"0"}}]}"#
+    ));
+    assert!(lacks_usage_events(br#"{"usageEventsDisplay":[{"model":"m"}]}"#));
+    assert!(!lacks_usage_events(br#"{"usageEventsDisplay":[]}"#));
+    assert!(lacks_usage_events(b"{}"));
+}
+
+/// B2 / S4: `tb_cursor_sync` mode `0` keeps main's background round; only
+/// `2` is Quick, and any other value is Full. With a live file for the
+/// account, a background old walk still asks from `startDate "0"` and
+/// replaces the file (a stored row the answer lacks is gone), and a Billing
+/// V2 account with a trusted sidecar asks the old endpoint first, then reads
+/// the last three months whole. Mutation: decide `quick` in `run` with
+/// `limits.mode != SyncMode::Full` (the PR head's delta background):
+/// `startDate` is now − 3 d and the V2 round skips the old endpoint.
+#[test]
+fn background_rounds_plan_and_commit_as_on_main() {
+    for (value, mode) in [
+        (0, SyncMode::Background),
+        (1, SyncMode::Full),
+        (2, SyncMode::Quick),
+        (3, SyncMode::Full),
+        (-1, SyncMode::Full),
+    ] {
+        assert_eq!(SyncMode::from_i32(value), mode, "{value}");
+    }
+    let (gone, recent) = (utc(2026, 3, 10, 9), utc(2026, 3, 24, 9));
+    let f = quick_old_fixture(&[old_row("gone", gone), old_row("r", recent)]);
+    let (outcome, seen) = run_v2(&f, vec![old_page(&[old_row("r", recent)])], v2_limits(false));
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(old_requests(&seen)[0]["startDate"], "0");
+    assert_eq!(live_times(&f.dir), [recent]);
+
+    let g = fixture();
+    let d20 = utc(2026, 3, 20, 9);
+    full_v2_round(&g, &[&[item("d20", d20)]]);
+    let (outcome, seen) = run_v2(
+        &g,
+        vec![old_migrated(), v2_page(&[item("d20", d20)], None), v2_empty(), v2_empty()],
+        v2_limits(false),
+    );
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(old_requests(&seen).len(), 1);
+    let starts: Vec<_> = v2_requests(&seen).iter().map(|s| query(s)["startTime"].clone()).collect();
+    assert_eq!(
+        starts,
+        ["2026-03-01T00:00:00Z", "2026-02-01T00:00:00Z", "2026-01-01T00:00:00Z"]
+    );
+    assert_eq!(live_times(&g.dir), [d20]);
 }
 
 /// Design 5b: a background round reads only M-2..M; month M-5's V2 rows
@@ -5273,7 +5926,8 @@ fn sync_background(f: &Fixture, url: &str, registry: &RwLock<Config>) -> serde_j
         consent: &no_consent,
     };
     let source = || registry.read().unwrap().clone();
-    sync_with(false, None, &target, &source, Some(limits())).0
+    sync_with(
+        SyncMode::Background, None, &target, &source, Some(limits())).0
 }
 
 fn month_of(back: i32) -> i64 {
@@ -5332,7 +5986,7 @@ fn a_v2_walk_past_the_old_page_cap_commits() {
         )
     }));
     replies.extend((0..3).map(|_| v2_empty()));
-    let (outcome, seen) = run_v2(&f, replies, Limits::production(Duration::from_secs(120), None));
+    let (outcome, seen) = run_v2(&f, replies, Limits::production(Duration::from_secs(120), SyncMode::Background, None));
     assert_eq!(outcome, ok(pages));
     assert_eq!(v2_requests(&seen).len(), pages + 3);
 }

@@ -18,6 +18,7 @@
 mod agent_account_scope;
 mod agent_antigravity;
 mod agent_copilot;
+mod agent_cursor;
 mod agent_factory;
 mod agent_grok;
 mod agent_grokbot;
@@ -1827,8 +1828,10 @@ pub unsafe extern "C" fn tb_antigravity_remove(key: *const c_char) -> *mut c_cha
 /// app has asked the user. Two clients are wired: `grok-bot`, whose gate sits
 /// in `agent_grokbot::decode_desktop_secret` immediately before the decrypt —
 /// not at "a desktop login exists", so a plaintext-stored secret keeps working
-/// ungated — and `cursor`, checked by the usage sync only for a sealed
-/// (`cursor-safe-storage:`) access token (`cursor_sync::SealedRound`). A
+/// ungated — and `cursor`, checked only for a sealed (`cursor-safe-storage:`)
+/// access token, by the usage sync (`cursor_sync::SealedRound`) and by the
+/// quota path, which uses only the key the sync holds
+/// (`cursor_sync::open_with_held_key`). A
 /// payload that does not grant `cursor` also drops the Cursor key the sync
 /// keeps in memory. Full-replace: the caller sends both answers together.
 ///
@@ -2048,15 +2051,56 @@ unsafe fn set_cursor_sync_from_c(json: *const c_char) -> Result<serde_json::Valu
     Ok(result)
 }
 
+/// Turn the Cursor quota provider on or off: `{"enabled":bool}`. Success
+/// data is `{"enabled":bool}`. In-memory and off at every launch, so the
+/// caller re-applies the user's choice before the first `tb_agent_usage`.
+/// Fail-closed: NULL, invalid UTF-8, bad JSON or a missing / non-bool
+/// `enabled` turns it off and returns the error `cursor_quota_invalid`.
+/// While off, the `cursor` provider (still listed by `tb_quota_provider_ids`)
+/// reads no Cursor login database, uses no key and sends no request
+/// (`agent_cursor::fetch_all_with`).
+///
+/// # Safety
+/// `json` must be NULL or a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn tb_set_cursor_quota(json: *const c_char) -> *mut c_char {
+    guarded("tb_set_cursor_quota", || {
+        let raw = if json.is_null() {
+            None
+        } else {
+            unsafe { CStr::from_ptr(json) }.to_str().ok()
+        };
+        envelope(agent_cursor::set_quota_from_json(raw))
+    })
+}
+
 /// Run one Cursor desktop sync now: every configured profile, one at a
 /// time, within one time budget. Blocking (SQLite reads + network, up to
-/// the round budget): never call on the main thread. The round budget is
-/// 15 min × profiles capped at 45 min for `user_initiated` non-zero (the
-/// user's "Sync now"), and 3 min × profiles capped at 20 min for zero
-/// (background); it is shared by the round, so an earlier profile may use all
-/// of it. A background round still gets the Sync Now budget while some
-/// profile has no complete file, unless that profile's last round could write
-/// no file (not signed in, expired, duplicate, or `Outcome::refused`).
+/// the round budget): never call on the main thread.
+///
+/// `user_initiated` is a mode (signature unchanged from main, where any
+/// non-zero meant the user's "Sync now", that is Full):
+/// - `0` — background (the 30-minute timer), planned as main's zero: full
+///   old-API history, Billing V2's last three months plus never-read ones;
+///   3 min × profiles capped at 20 min.
+/// - `1` — Full Sync, planned as main's non-zero: every month in range;
+///   15 min × profiles capped at 45 min.
+/// - `2` — Quick Sync: a per-account delta of the last 3 days
+///   (`cursor_sync` module doc, Rounds); the user-started budget and
+///   Keychain rule of `1`. This is a change of meaning: on main `2` was
+///   Full, like any non-zero value; a caller that passed `2` for Full now
+///   gets Quick.
+/// - any other value — Full, as on main.
+///
+/// Every mode, `0` and `1` included, changed in one way: the old endpoint's
+/// page 1 now also counts as Billing V2 when it lists rows and every row
+/// lacks token meters (stubs), not only when `usageEventsDisplay` is
+/// missing, so such an account switches to Billing V2 in any mode.
+///
+/// A background round still gets the user-started budget while some profile
+/// has no complete file, unless that profile's last round could write no
+/// file (not signed in, expired, duplicate, or `Outcome::refused`). The
+/// budget is shared by the round, so an earlier profile may use all of it.
 /// Single-flight: a call made while one runs waits for it and returns its
 /// status. Success data is
 /// `{"state":"ok|partial|expired|notSignedIn|offline|error|disabled|cliPresent",
@@ -2079,16 +2123,18 @@ unsafe fn set_cursor_sync_from_c(json: *const c_char) -> Result<serde_json::Valu
 /// newest complete file's mtime. `cliPresent` = a walk completed but CLI Cursor files
 /// exist and the user has not confirmed the takeover; it carries no `reason`.
 /// A sealed access token adds the `error` reasons `keychain_consent`,
-/// `keychain_denied`, `keychain_unlock` (only a `user_initiated` call or the
+/// `keychain_denied`, `keychain_unlock` (only a Full or Quick call or the
 /// process's first call reads the Keychain, once, waiting on the macOS
-/// dialog), `keychain_missing`, `keychain_unavailable`,
-/// `token_sealed_unreadable`, `token_sealed_unsupported` (`cursor_sync`
-/// module doc).
+/// dialog),
+/// `keychain_missing`, `keychain_unavailable`, `token_sealed_unreadable`,
+/// `token_sealed_unsupported` (`cursor_sync` module doc).
 #[no_mangle]
 pub extern "C" fn tb_cursor_sync(user_initiated: i32) -> *mut c_char {
     guarded("tb_cursor_sync", || {
-        let (status, changed) =
-            cursor_sync::sync_now(user_initiated != 0, user_home_dir().as_deref());
+        let (status, changed) = cursor_sync::sync_now(
+            cursor_sync::SyncMode::from_i32(user_initiated),
+            user_home_dir().as_deref(),
+        );
         if changed {
             invalidate_scan_caches();
         }
