@@ -10,6 +10,14 @@ namespace TokenBar.Core;
 /// (945dbcc2); Windows has no <c>"present"</c> marker, so there is no
 /// "unavailable" state.
 /// <para>
+/// Everything here except Remove also needs the multi-account switch (Tier 3,
+/// <see cref="CapturedAccountsOn"/>, macOS #605): with it off, Poll returns
+/// before reading agy's marker, Capture and turning automatic capture on are
+/// refused with <see cref="CapturedAccountsDisabled"/>, and
+/// <see cref="IsEnabled"/> is false whatever is stored.
+/// <see cref="SetCapturedAccounts"/> is that switch.
+/// </para>
+/// <para>
 /// Trigger: before each quota fetch, <see cref="AntigravityFetch"/> awaits
 /// <see cref="PrepareForFetch"/> when the toggle is on. <see cref="Poll"/>
 /// reads agy's login marker (attributes only, no secret) and, when it differs
@@ -98,6 +106,12 @@ public sealed class AntigravityAutoCapture
     /// failed (core code <c>keychain_delete_failed</c>).</summary>
     public const string KeychainDeleteFailed = "keychain_delete_failed";
 
+    /// <summary>The code recorded when Capture or turning automatic capture on
+    /// is refused because the multi-account switch (Tier 3,
+    /// <see cref="AntigravityGate.CapturedAccounts"/>) is off; the core
+    /// answers the same code (ctb.h) if its own flag is off.</summary>
+    public const string CapturedAccountsDisabled = "captured_accounts_disabled";
+
     /// <summary>The live instance for this process; set once at launch.</summary>
     public static AntigravityAutoCapture? Shared { get; set; }
 
@@ -171,12 +185,31 @@ public sealed class AntigravityAutoCapture
         }
     }
 
-    /// <summary>The toggle, read as off while the settings do not persist
-    /// (review R1). Poll's commit point checks it before an attempt (Poll
-    /// then checks <see cref="SettingsStore.Persists"/> once more after its
-    /// binding write, G1), and the fetch checks it before
-    /// <see cref="PrepareForFetch"/>.</summary>
-    public bool IsEnabled => _store.Persists && _store.GetBool(EnabledKey, false);
+    /// <summary>The multi-account switch (Tier 3), read from this object's
+    /// own store (the local Antigravity store Settings writes). Off: no
+    /// marker read, no capture, no binding handed to the engine, no dedup
+    /// (<see cref="AntigravityFetch"/>); Remove stays available.</summary>
+    public bool CapturedAccountsOn => AntigravityGate.CapturedAccounts.IsOn(_store);
+
+    /// <summary>The automatic-capture choice as stored, whatever the
+    /// multi-account switch says. It decides whether Remove lists the key
+    /// (with the switch off automatic capture is only paused, and resumes
+    /// when the switch comes back on) and what the Settings switch shows.</summary>
+    public bool StoredChoice => _store.GetBool(EnabledKey, false);
+
+    /// <summary>What the automatic-capture switch in Settings shows: the
+    /// effective state while the multi-account switch is on, the stored
+    /// choice while it is off (security review P2-4: the user can then still
+    /// turn a stored "on" off, through <see cref="SetEnabled"/>, but cannot
+    /// turn it on: <see cref="TurnOn"/> refuses).</summary>
+    public bool ToggleShowsOn => CapturedAccountsOn ? IsEnabled : StoredChoice;
+
+    /// <summary>Automatic capture in effect: the multi-account switch and the
+    /// stored choice, read as off while the settings do not persist (review
+    /// R1). Poll's commit point checks it before an attempt (Poll then checks
+    /// <see cref="SettingsStore.Persists"/> once more after its binding write,
+    /// G1), and the fetch checks it before <see cref="PrepareForFetch"/>.</summary>
+    public bool IsEnabled => _store.Persists && CapturedAccountsOn && StoredChoice;
 
     public bool Busy { get { lock (_gate) { return _busy; } } }
 
@@ -201,6 +234,14 @@ public sealed class AntigravityAutoCapture
     /// ends.</summary>
     public async Task Poll(string? known = null)
     {
+        // Security review P3-1: with the multi-account switch off nothing is
+        // read, not even agy's marker (the commit point below would refuse
+        // anyway, but only after the read).
+        if (!CapturedAccountsOn)
+        {
+            return;
+        }
+
         var marker = known;
         lock (_gate)
         {
@@ -461,7 +502,7 @@ public sealed class AntigravityAutoCapture
     /// Settings turns it on only through <see cref="TurnOn"/>.</summary>
     public async Task SetEnabled(bool on)
     {
-        if (on && RefusedForSettings())
+        if (on && (RefusedForSettings() || RefusedForCapturedAccounts()))
         {
             return;
         }
@@ -491,8 +532,10 @@ public sealed class AntigravityAutoCapture
     /// was turned on.</summary>
     public async Task<bool> TurnOn(Func<Task<bool>> confirm)
     {
-        // Before the confirmation: there is nothing to confirm.
-        if (RefusedForSettings())
+        // Before the confirmation: there is nothing to confirm. With the
+        // multi-account switch off it cannot be turned on (P2-4); Settings
+        // shows the reason.
+        if (RefusedForSettings() || RefusedForCapturedAccounts())
         {
             return false;
         }
@@ -512,7 +555,7 @@ public sealed class AntigravityAutoCapture
     public async Task ManualCapture()
     {
         // Review F1: no list row would survive exit (no card, no Remove).
-        if (RefusedForSettings())
+        if (RefusedForSettings() || RefusedForCapturedAccounts())
         {
             return;
         }
@@ -677,7 +720,14 @@ public sealed class AntigravityAutoCapture
                     }
                 }
 
-                if (IsEnabled)
+                // The stored choice, not IsEnabled (macOS #605): with the
+                // multi-account switch off automatic capture is only paused,
+                // and it resumes when the switch comes back on, so a key
+                // removed meanwhile must already be listed then. Turning the
+                // switch off from Settings stores the choice off
+                // (SetCapturedAccounts), so this lists only in the upgrade
+                // state.
+                if (StoredChoice)
                 {
                     var removed = AntigravityAccounts.RemovedKeys(_store);
                     if (!removed.Contains(key))
@@ -725,6 +775,70 @@ public sealed class AntigravityAutoCapture
 
         Notify(false);
         return true;
+    }
+
+    /// <summary>True, with <see cref="CapturedAccountsDisabled"/> recorded and
+    /// Settings told to redraw, while the multi-account switch is off.</summary>
+    private bool RefusedForCapturedAccounts()
+    {
+        if (CapturedAccountsOn)
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            _errorCode = CapturedAccountsDisabled;
+        }
+
+        Notify(false);
+        return true;
+    }
+
+    /// <summary>The multi-account switch (Tier 3) from Settings, made only
+    /// after the user confirmed turning it on; <paramref name="push"/> is the
+    /// core setter (<see cref="AntigravityGate.Set"/> orders it with the store).
+    /// <para>
+    /// Off also stores automatic capture off when it was stored on (maintainer
+    /// decision, as macOS #605): it does not come back by itself when the
+    /// switch is turned on again.
+    /// </para>
+    /// <para>
+    /// On: a stored automatic-capture choice resumes at once (a poll, as
+    /// <see cref="SetEnabled"/> does). After the "off" above, the choice can
+    /// only still be stored on in the upgrade state (stored by v1.5.0 or
+    /// earlier, multi-account switch never set), and Settings' confirmation
+    /// says it will resume exactly when <see cref="StoredChoice"/> is on. A
+    /// leftover "turn it on first" error is cleared.
+    /// </para></summary>
+    public async Task SetCapturedAccounts(bool on, Action<bool> push)
+    {
+        AntigravityGate.CapturedAccounts.Set(_store, on, push, _log);
+        if (!on)
+        {
+            if (StoredChoice)
+            {
+                await SetEnabled(false).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_errorCode == CapturedAccountsDisabled)
+            {
+                _errorCode = null;
+            }
+
+            _lastAttemptedMarker = null;
+        }
+
+        Notify(false);
+        if (IsEnabled)
+        {
+            await Poll().ConfigureAwait(false);
+        }
     }
 
     private bool SetCurrentLocked(string key, string? marker)
@@ -814,6 +928,7 @@ public sealed class AntigravityAutoCapture
         "refresh_unreachable", "account_mismatch", "invalid_credential_format",
         "keychain_write_failed", KeychainDeleteFailed, "invalid_key",
         "not_signed_in", "paused", "invalid_removed_keys", "marker_unavailable",
+        CapturedAccountsDisabled,
     ];
 
     /// <summary>The core's code when the failure is a TbCoreException whose

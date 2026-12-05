@@ -726,8 +726,8 @@ public partial class App : Application
     /// this PC's Credential Manager backs (one probe per account on the
     /// thread pool, bounded by AntigravityLocalSettings.ProbeTimeout), before
     /// AntigravityAutoCapture is constructed and before any fetch can run.
-    /// The only other native call here is the remote-route switch push at the
-    /// end (an atomic store in the core, no I/O): the shared quota fetch
+    /// The only other native calls here are the three route-switch pushes at
+    /// the end (atomic stores in the core, no I/O): the shared quota fetch
     /// installs the stored list before its first call (AntigravityFetch).</summary>
     private static void StartAntigravityAccounts()
     {
@@ -758,11 +758,16 @@ public partial class App : Application
         // more fetch; the consumers' own refresh would be dropped by their
         // in-flight guard.
         Core.AntigravityAccounts.Changed += Core.AgentUsageFetchCoordinator.Shared.RequestFollowUp;
-        // macOS #596: the core starts with the primary card's remote routes
-        // off; the stored choice goes in synchronously here, before the graph
-        // coordinator and the tray exist, so before the first quota poll.
-        Core.AntigravityRemoteFallback.Apply(
-            store, Interop.TbCore.SetAntigravityRemoteFallback, DevLog.Write);
+        // macOS #605: the core starts with Tiers 1-3 (local IDE RPC, OAuth,
+        // captured accounts) off; the stored choices go in synchronously here,
+        // before the graph coordinator and the tray exist, so before the first
+        // quota poll.
+        Core.AntigravityGate.ApplyAtLaunch(
+            store,
+            Interop.TbCore.SetAntigravityLocalIdeRpc,
+            Interop.TbCore.SetAntigravityRemoteFallback,
+            Interop.TbCore.SetAntigravityCapturedAccountsEnabled,
+            DevLog.Write);
     }
 
     /// <summary>Cursor desktop sync. The core switch is in-memory and starts

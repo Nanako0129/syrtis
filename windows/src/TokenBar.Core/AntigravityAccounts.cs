@@ -222,6 +222,13 @@ public sealed class AntigravityAccountsInstaller(
 /// Google); hand the engine agy's current binding
 /// (<see cref="AntigravityAutoCapture.Current"/>, cleared when there is none);
 /// then apply <see cref="AntigravityDedup"/> to the result.
+/// <para>
+/// With the multi-account switch off (Tier 3,
+/// <see cref="AntigravityAutoCapture.CapturedAccountsOn"/>; security review
+/// P3-1) the pre-fetch step does not run (no marker read), the engine gets a
+/// cleared binding, and dedup leaves the payload as fetched (the captured
+/// accounts are paused cards). The stored binding itself is kept.
+/// </para>
 /// </summary>
 public static class AntigravityFetch
 {
@@ -232,12 +239,13 @@ public static class AntigravityFetch
         Action<string> setBinding)
     {
         installer?.InstallForFetch();
-        if (capture is { IsEnabled: true })
+        var capturedOn = capture?.CapturedAccountsOn == true;
+        if (capturedOn && capture!.IsEnabled)
         {
             _ = capture.PrepareForFetch().GetAwaiter().GetResult();
         }
 
-        var (boundKey, boundMarker) = capture?.Current ?? default;
+        var (boundKey, boundMarker) = capturedOn ? capture!.Current : default;
         try
         {
             setBinding(BindingJson(boundKey, boundMarker));
@@ -254,8 +262,10 @@ public static class AntigravityFetch
             return payload;
         }
 
+        // The switch as it is now, as macOS reads it at publication; a paused
+        // card is never merged whatever it says (AntigravityDedup).
         var (key, marker) = capture.Current;
-        return AntigravityDedup.Apply(payload, key, marker);
+        return AntigravityDedup.Apply(payload, key, marker, capture.CapturedAccountsOn);
     }
 
     /// <summary>The <c>tb_set_antigravity_binding</c> payload:
@@ -306,14 +316,30 @@ public static class AntigravityFetch
 /// account's quota check failed") instead of an unknown identity. Idempotent: a merged
 /// payload has no captured card left to merge.
 /// </para>
+/// <para>
+/// Multi-account switch off (Tier 3, macOS #605): the payload is returned as
+/// it is. And whatever the switch says, a captured card carrying
+/// <see cref="CapturedAccountsDisabledError"/> (paused, nothing was checked)
+/// is never merged and never marks the primary "this account's quota check
+/// failed" (security review P3-2: the core may have read its own flag at a
+/// different moment than this).
+/// </para>
 /// </summary>
 public static class AntigravityDedup
 {
     public const string ClientId = AccountLabel.AntigravityClientId;
 
-    public static AgentUsagePayload Apply(AgentUsagePayload payload, string? currentKey, string? currentMarker)
+    /// <summary>The error the core gives a registered captured account's card
+    /// while Tier 3 is off (agent_antigravity.rs
+    /// <c>CAPTURED_ACCOUNTS_DISABLED_ERROR</c>; text identical to macOS, not
+    /// translated).</summary>
+    public const string CapturedAccountsDisabledError =
+        "Antigravity multi-account polling is off. Enable \"Multi-account capture & polling\" in Settings \u203A Accounts \u203A Antigravity.";
+
+    public static AgentUsagePayload Apply(
+        AgentUsagePayload payload, string? currentKey, string? currentMarker, bool capturedAccountsOn = true)
     {
-        if (currentKey is null || currentMarker is null || currentMarker == "present")
+        if (!capturedAccountsOn || currentKey is null || currentMarker is null || currentMarker == "present")
         {
             return payload;
         }
@@ -333,6 +359,11 @@ public static class AntigravityDedup
 
         var primary = agents[primaryIndex];
         var captured = agents[capturedIndex];
+        if (captured.Error == CapturedAccountsDisabledError)
+        {
+            return payload;
+        }
+
         if (primary.Error is not null)
         {
             // The merge's whole evidence (HasMergeEvidence). An error card the

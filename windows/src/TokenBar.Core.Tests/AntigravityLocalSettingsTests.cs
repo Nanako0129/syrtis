@@ -71,19 +71,26 @@ public class AntigravityLocalSettingsTests
         Assert.Equal(before, Bytes(paths.Roaming));
     }
 
-    // macOS #596: a remote-route "on" in the roaming file never turns the
-    // routes on here; the move does not carry it.
+    // macOS #596/#605: an "on" for any of the three route switches in the
+    // roaming file never turns that route on here; the move does not carry
+    // them. (Automatic capture, which the move does carry, is the control.)
     [Fact]
-    public void TheRemoteRouteSwitchIsNeverMoved()
+    public void TheRouteSwitchesAreNeverMoved()
     {
         var paths = new Paths();
         var roaming = Roaming(paths, KeyA);
-        roaming.SetBool(AntigravityRemoteFallback.Key, true);
+        AntigravityGate[] gates = [AntigravityGate.LocalIdeRpc, AntigravityGate.RemoteFallback, AntigravityGate.CapturedAccounts];
+        foreach (var gate in gates)
+        {
+            roaming.SetBool(gate.Key, true);
+        }
 
         var local = AntigravityLocalSettings.Open(paths.Local, roaming, OnlyAHere, NoLog);
 
         Assert.True(local.GetBool(AntigravityLocalSettings.MigratedKey, false), "the move ran");
-        Assert.False(AntigravityRemoteFallback.IsOn(local));
+        Assert.True(local.GetBool(AntigravityAutoCapture.EnabledKey, false), "control: the move carried the toggle");
+        Assert.All(gates, gate => Assert.Null(local.GetNullableBool(gate.Key)));
+        Assert.All(gates, gate => Assert.Null(new SettingsStore(paths.Local).GetNullableBool(gate.Key)));
     }
 
     // (2) roamed-in case
