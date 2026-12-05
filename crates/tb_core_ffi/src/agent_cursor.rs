@@ -3,7 +3,9 @@
 //! Separate from Cursor usage sync and from Grok Bot's sand weekly meter.
 //! Off by default: `tb_set_cursor_quota` turns it on, and `fetch_all_with`
 //! checks that switch before anything else, so while it is off no Cursor
-//! login database is read, no key is used and nothing is requested.
+//! login database is read, no key is used and nothing is requested. It is
+//! checked again before each account and each request: switched off during
+//! a poll, the poll sends nothing more and returns no rows.
 //!
 //! When on, it reads the same local Cursor logins as sync: the default
 //! profile with `read_login_resolved` and every added sync profile with
@@ -48,6 +50,10 @@ const ORIGIN: &str = "https://cursor.com";
 /// there is none (sync off, not yet read, or no consent). The outcome
 /// adapter maps it to `source: "cursor-needs-key"`; Swift shows its own line.
 pub(crate) const NEEDS_KEY_MESSAGE: &str = "Cursor sign-in is encrypted and no key is held.";
+
+/// Internal marker of a fetch the switch stopped mid-poll. `fetch_all_with`
+/// turns it into the off state (no rows); it is never published.
+const SWITCHED_OFF: &str = "Cursor quota was switched off.";
 
 /// The Cursor quota switch (`tb_set_cursor_quota`). In-memory, off at every
 /// launch: the caller re-applies the user's stored choice.
@@ -176,16 +182,30 @@ async fn fetch_all_with(seam: Seam) -> Vec<CursorAccount> {
     let multi = resolved.accounts > 1;
     let mut out = Vec::with_capacity(resolved.logins.len());
     for login in resolved.logins {
+        // Switched off mid-poll: send nothing more and publish what off
+        // publishes (no rows), not error rows for the accounts left.
+        if !(seam.enabled)() {
+            return Vec::new();
+        }
         match login {
             Resolved::Session(session) => {
                 let key = multi.then(|| session.user_id.clone());
-                out.push((key, fetch_account(&seam, session).await));
+                let result = fetch_account(&seam, session).await;
+                if matches!(&result, Err(ProviderFetchFailure::Terminal { display }) if display == SWITCHED_OFF)
+                {
+                    return Vec::new();
+                }
+                out.push((key, result));
             }
             Resolved::NeedsKey(account) => out.push((
                 multi.then_some(account),
                 Err(ProviderFetchFailure::terminal(NEEDS_KEY_MESSAGE)),
             )),
         }
+    }
+    // Switched off while the last request was in flight: still the off state.
+    if !(seam.enabled)() {
+        return Vec::new();
     }
     out
 }
@@ -351,13 +371,24 @@ async fn fetch_account(
         session.user_id, session.access_token
     );
     let url = |path: &str| format!("{}{path}", seam.base_url);
+    // Checked before every request, so turning the switch off during a
+    // poll stops this account's remaining requests.
+    let still_on = || {
+        if (seam.enabled)() {
+            Ok(())
+        } else {
+            Err(ProviderFetchFailure::terminal(SWITCHED_OFF))
+        }
+    };
 
+    still_on()?;
     let plan_body = dashboard_post(&client, &url(PLAN_INFO_PATH), &cookie, binding.clone()).await?;
     let plan = parse_plan_info(&plan_body).map_err(ProviderFetchFailure::terminal)?;
 
     // Best-effort: email is display-only. Prefer auth/me; fall back to the
     // access-token JWT so multi-account cards still show a login address when
     // the profile endpoint blips. A failure must not hide the quota.
+    still_on()?;
     let email = match dashboard_get(&client, &url(AUTH_ME_PATH), &cookie, binding.clone()).await {
         Ok(body) => parse_auth_me_email(&body),
         Err(_) => None,
@@ -365,12 +396,15 @@ async fn fetch_account(
     .or_else(|| jwt_email(&session.access_token));
 
     let mapped = if plan.weekly || plan.merged {
+        still_on()?;
         let period =
             dashboard_post(&client, &url(PERIOD_USAGE_PATH), &cookie, binding.clone()).await?;
+        still_on()?;
         let status =
             dashboard_get(&client, &url(USAGE_STATUS_PATH), &cookie, binding.clone()).await?;
         map_weekly(&plan, &period, &status, Utc::now()).map_err(ProviderFetchFailure::terminal)?
     } else {
+        still_on()?;
         let summary =
             dashboard_get(&client, &url(USAGE_SUMMARY_PATH), &cookie, binding.clone()).await?;
         map_cycle(&plan, &summary, Utc::now()).map_err(ProviderFetchFailure::terminal)?
@@ -1119,6 +1153,31 @@ mod tests {
         let (base, _) = serve(None);
         let rows = run(seam(true, &base, vec![a, expired]).0);
         assert_eq!(keys(&rows), [Some(USER_A)]);
+    }
+
+    /// Switched off after the first request of a two-account poll: nothing
+    /// more is sent and the poll publishes no rows (not error rows). Control:
+    /// left on, the same poll sends every request and returns both rows.
+    #[test]
+    fn switch_off_mid_poll_stops_the_remaining_requests() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = login_db(&tmp.path().join("a"), &live(USER_A), USER_A);
+        let b = login_db(&tmp.path().join("b"), &live(USER_B), USER_B);
+
+        let (base, hits) = serve(None);
+        let rows = run(seam(true, &base, vec![a.clone(), b.clone()]).0);
+        assert_eq!(keys(&rows), [Some(USER_A), Some(USER_B)]);
+        // Monthly plan: plan-info, auth/me, usage-summary per account.
+        assert_eq!(hits.load(Ordering::SeqCst), 6);
+
+        let (base, hits) = serve(None);
+        let (mut flips, _) = seam(true, &base, vec![a, b]);
+        let seen = hits.clone();
+        // On until the server has received the first request.
+        flips.enabled = Arc::new(move || seen.load(Ordering::SeqCst) == 0);
+        let rows = run(flips);
+        assert!(rows.is_empty(), "{:?}", keys(&rows));
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "requests sent after switch-off");
     }
 
     /// (c) A sealed account with no held key keeps its own row beside an

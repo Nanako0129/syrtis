@@ -2058,7 +2058,8 @@ unsafe fn set_cursor_sync_from_c(json: *const c_char) -> Result<serde_json::Valu
 /// `enabled` turns it off and returns the error `cursor_quota_invalid`.
 /// While off, the `cursor` provider (still listed by `tb_quota_provider_ids`)
 /// reads no Cursor login database, uses no key and sends no request
-/// (`agent_cursor::fetch_all_with`).
+/// (`agent_cursor::fetch_all_with`). Turned off during a poll, that poll
+/// sends nothing more and returns no rows.
 ///
 /// # Safety
 /// `json` must be NULL or a valid NUL-terminated string.
