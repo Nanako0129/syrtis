@@ -844,11 +844,13 @@ mod tests {
             start.timestamp_millis(),
             reset.timestamp_millis()
         );
-        // Summary-shaped zeros must not be consulted by map_weekly.
+        // usage-status cents give a different ratio (1000/4615 = 21.67%), so
+        // a mapper preferring cents over the period percent fails here.
+        // (map_weekly takes no usage-summary input at all.)
         let status = r#"{
             "availability": "available",
             "weeklyIncludedUsage": {
-                "usedCents": 2353,
+                "usedCents": 1000,
                 "budgetCents": 4615,
                 "periodStart": "2026-11-25T09:47:13.442Z",
                 "resetsAt": "2026-12-02T09:47:13.442Z"
