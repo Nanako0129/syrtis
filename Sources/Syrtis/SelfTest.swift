@@ -21036,6 +21036,19 @@ enum SelfTest {
             expect(keptWhileOn && clearedWhenOff,
                    "CUR-quota switching off (or launching off) removes the Cursor e-mail cache "
                        + "(kept while on \(keptWhileOn), cleared when off \(clearedWhenOff))")
+            // A poll that finishes after the switch went off still publishes
+            // through `resolve`; its Cursor e-mails must not be written back.
+            // Control: the same payload with the switch on is remembered.
+            // Delete the `isOn` guard in `rememberCursorEmails` to watch the
+            // first half go red.
+            AgentUsagePublicationCoordinator.rememberCursorEmails(from: curPayload, defaults: d)
+            let notWrittenWhileOff = d.object(forKey: CursorAccountEmails.storageKey) == nil
+            d.set(true, forKey: CursorQuota.storageKey)
+            AgentUsagePublicationCoordinator.rememberCursorEmails(from: curPayload, defaults: d)
+            let writtenWhileOn = CursorAccountEmails.email(for: curUser, defaults: d) == curEmail
+            expect(notWrittenWhileOff && writtenWhileOn,
+                   "CUR-quota a publication after opt-out writes no Cursor e-mail "
+                       + "(none while off \(notWrittenWhileOff), remembered while on \(writtenWhileOn))")
             let needsKey = try! JSONDecoder().decode(AgentUsageSnapshot.self, from: Data("""
                 {"clientId":"cursor","source":"\(CursorQuota.needsKeySource)","updatedAt":"t",
                  "windows":[],"error":"Cursor sign-in is encrypted and no key is held."}
