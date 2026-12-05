@@ -4871,6 +4871,48 @@ fn a_quick_commit_whose_live_file_vanished_writes_nothing() {
     assert!(!expected_file(&dir).exists(), "a three-day file was written");
 }
 
+/// The Billing V2 counterpart: a Quick V2 round whose live file vanishes
+/// while the V2 request is in flight (after the plan, before the commit)
+/// writes nothing and stops Partial with `too_many_pages`, as the old-API
+/// commit does. Control: the same Quick round with the file left in place
+/// writes the delta. Mutation: delete the `quick && live.sha256.is_none()`
+/// guard in `commit_v2`: the stale sidecar is ignored and a file holding
+/// only the delta is written.
+#[test]
+fn a_quick_v2_commit_whose_live_file_vanished_writes_nothing() {
+    pin_now(quick_now());
+    let f = fixture();
+    let (d20, d24, d25) = (utc(2026, 3, 20, 9), utc(2026, 3, 24, 9), utc(2026, 3, 25, 6));
+    full_v2_round(&f, &[&[item("d20", d20), item("d24", d24)]]);
+
+    // Control: the file stays, the delta is written.
+    let (url, _) = serve_routed(Vec::new(), vec![v2_page(&[item("d24", d24)], None)]);
+    let outcome = run_with(&f.db, &f.dir, &url, quick_limits(), &|| true);
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
+    assert_eq!(live_times(&f.dir), [d20, d24]);
+
+    // The file goes while the V2 request is being answered.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api/usage", listener.local_addr().unwrap());
+    let live = expected_file(&f.dir);
+    let doomed = live.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let request = read_request(&mut stream);
+            assert!(request.head.contains("query-billing-items"), "{}", request.head);
+            let _ = std::fs::remove_file(&doomed);
+            let Reply::Raw(bytes) = v2_page(&[item("d24", d24), item("d25", d25)], None) else {
+                unreachable!()
+            };
+            let _ = stream.write_all(&bytes);
+        }
+    });
+    let outcome = run_with(&f.db, &f.dir, &url, quick_limits(), &|| true);
+    assert_eq!(outcome.stop, Stop::new(State::Partial, Some("too_many_pages")), "{outcome:?}");
+    assert!(!live.exists(), "a file holding only the delta was written");
+}
+
 /// A server that reads both lower bounds as exclusive: it answers only the
 /// rows strictly after the old endpoint's `startDate` or Billing V2's
 /// `startTime` the request carried.

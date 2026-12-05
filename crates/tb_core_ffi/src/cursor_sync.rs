@@ -73,7 +73,8 @@
 //!   read, whole. Any other stem asks the old endpoint from `now − 3 d` and
 //!   `commit_file` keeps the stored rows before it, adding the delta's rows
 //!   from it; a delta page 1 that reads as Billing V2 re-runs the profile
-//!   as Full.
+//!   as Full. If the live file is gone by the commit, neither commit writes
+//!   (Partial, `too_many_pages`); the next round runs Full.
 //! - Quick Sync's ceiling: a row Cursor changes or removes more than 3 days
 //!   after its time (Billing V2: before the window's start) stays as stored
 //!   until the next Background round (old API: always; Billing V2: if its
@@ -1369,17 +1370,27 @@ fn quick_since_ms(cutover: Option<i64>, now_ms: i64) -> i64 {
 /// server that ignores `startTime` must not count them twice), only live
 /// rows at or after the clamp are replaced, and the month is not added to
 /// `fetched` (it was not read whole). Nothing at all to write (no old rows, no V2 rows): `billing_v2_no_items`,
-/// nothing written. Returns the commit and the live file's row count.
+/// nothing written. `quick`: the round is Quick, which `run` chose because
+/// this stem's live file existed; if that file is gone now, nothing is
+/// written and the round stops Partial / `too_many_pages`, as `commit_file`
+/// does. Returns the commit and the live file's row count.
 fn commit_v2(
     dir: &Path,
     stem: &str,
     fetched: Fetched,
     now_ms: i64,
+    quick: bool,
     still_wanted: &dyn Fn() -> bool,
 ) -> Result<(Committed, usize), Stop> {
     let failed = || Stop::error("write_failed");
     let _lock = lock_dir(dir, still_wanted)?;
     let live = read_live(dir, stem).map_err(|_| failed())?;
+    // The live file the Quick round was chosen for has vanished: freezing
+    // nothing and writing the delta would leave a file of a few days. The
+    // next round finds no live file and runs Full.
+    if quick && live.sha256.is_none() {
+        return Err(Stop::new(State::Partial, Some("too_many_pages")));
+    }
     let stored = read_history(dir, stem).map_err(|_| failed())?;
     let trusted = stored.as_ref().is_some_and(|history| history.trusts(&live));
     let (mut history, live_v2) = match stored {
@@ -2804,7 +2815,8 @@ async fn billing_v2(
         Err(stop) => return (Err(stop), 0),
     };
     let dropped = fetched.dropped_after(plan.cutover);
-    (commit_v2(dir, stem, fetched, now_ms, enabled), dropped)
+    let quick = limits.mode == SyncMode::Quick;
+    (commit_v2(dir, stem, fetched, now_ms, quick, enabled), dropped)
 }
 
 // ---------------------------------------------------------------------------
