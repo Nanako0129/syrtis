@@ -68,18 +68,22 @@
 //!   account whose own live file exists gets one; any other profile in the
 //!   round runs Full. A stem whose Billing V2 sidecar describes its live
 //!   file skips the old endpoint and reads V2 months overlapping
-//!   `[max(cutover, now − 3 d), now]` (that month's `startTime` clamped to
-//!   it, `commit_v2` replacing only rows at or after it) plus months never
-//!   read, whole. Any other stem asks the old endpoint from `now − 3 d` and
-//!   `commit_file` keeps the stored rows before it, adding the delta's rows
-//!   from it; a delta page 1 that reads as Billing V2 re-runs the profile
+//!   `[max(cutover, now − 3 d), now]` (that month's `startTime` one second
+//!   before it, not before the month start; `commit_v2` replacing only rows
+//!   at or after it) plus months never read, whole. Any other stem asks the
+//!   old endpoint from one second before `now − 3 d` (`INCLUSIVE_SLACK_MS`)
+//!   and `commit_file` keeps the stored rows before `now − 3 d`, adding the
+//!   delta's rows from it; a delta page 1 that reads as Billing V2 re-runs the profile
 //!   as Full. If the live file is gone by the commit, neither commit writes
 //!   (Partial, `too_many_pages`); the next round runs Full.
 //! - Quick Sync's ceiling: a row Cursor changes or removes more than 3 days
 //!   after its time (Billing V2: before the window's start) stays as stored
 //!   until the next Background round (old API: always; Billing V2: if its
-//!   month is among the last three) or Full Sync. Quick never drops a row
-//!   outside its window and never writes one twice.
+//!   month is among the last three) or Full Sync. A Billing V2 month is
+//!   replaced only when the round returned rows for it: a month that comes
+//!   back empty keeps its stored rows, in Full Sync too, so a month whose
+//!   rows Cursor all removed is not cleared. Quick never drops a row outside
+//!   its window and never writes one twice.
 //!
 //! Billing V2 (plan CURSOR-BV2-M r4): the old walk runs first (except the
 //! Quick case above) and keeps every result it has today. When page 1 is a
