@@ -1549,28 +1549,77 @@ pub(crate) fn open_foreign_file_sharing_delete(
     open_foreign_file_with(path, drive_type, ForeignOpen::SharingDelete)
 }
 
-/// Which of the two foreign opens: share mode and the cloud-tag allowance
-/// travel together, so no caller can ask for one without the other.
+/// [`open_foreign_file`] for an executable Syrtis is about to start (agy.exe,
+/// security review P2-1, 2026-12-06). Two differences, nothing else:
+/// - the owner may also be SYSTEM or TrustedInstaller (a binary installed by
+///   Windows or by a system-level installer), besides the current user and
+///   BUILTIN\Administrators; any other owner is `ForeignOwner`;
+/// - the handle shares delete: the caller only checks and drops it, so it
+///   must not make an agy self-update fail in the meantime.
+/// Every reparse point is refused (none is followed), as for
+/// `open_foreign_file`.
+pub(crate) fn open_foreign_executable(
+    path: &Path,
+    drive_type: &crate::cursor_desktop::DriveType<'_>,
+) -> Result<(File, FileIdentity), ForeignRefusal> {
+    open_foreign_file_with(path, drive_type, ForeignOpen::Executable)
+}
+
+/// Which of the foreign opens: share mode, the cloud-tag allowance and the
+/// owner rule travel together, so no caller can ask for one without the other.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ForeignOpen {
     /// `open_foreign_file`: no delete sharing, no reparse point of any kind.
     Pinned,
     /// `open_foreign_file_sharing_delete`.
     SharingDelete,
+    /// `open_foreign_executable`.
+    Executable,
 }
 
 impl ForeignOpen {
     fn share_mode(self) -> u32 {
         match self {
             Self::Pinned => FILE_SHARE_READ | FILE_SHARE_WRITE,
-            Self::SharingDelete => FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            Self::SharingDelete | Self::Executable => {
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+            }
         }
     }
 
     fn allows_cloud_files(self) -> bool {
         self == Self::SharingDelete
     }
+
+    fn allows_system_owners(self) -> bool {
+        self == Self::Executable
+    }
 }
+
+/// NT SERVICE\TrustedInstaller,
+/// S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464, in the
+/// binary form `GetSecurityInfo` returns: revision 1, six sub-authorities,
+/// authority 5 (NT, big-endian), then each sub-authority little-endian. It is
+/// a service SID, not a `WELL_KNOWN_SID_TYPE`, so it is spelled out here.
+const TRUSTED_INSTALLER_SID: [u8; 32] = {
+    let sub: [u32; 6] = [
+        80, 956_008_885, 3_418_522_649, 1_831_038_044, 1_853_292_631, 2_271_478_464,
+    ];
+    let mut sid = [0u8; 32];
+    sid[0] = 1;
+    sid[1] = 6;
+    sid[7] = 5;
+    let mut i = 0;
+    while i < 6 {
+        let bytes = sub[i].to_le_bytes();
+        sid[8 + 4 * i] = bytes[0];
+        sid[9 + 4 * i] = bytes[1];
+        sid[10 + 4 * i] = bytes[2];
+        sid[11 + 4 * i] = bytes[3];
+        i += 1;
+    }
+    sid
+};
 
 fn open_foreign_file_with(
     path: &Path,
@@ -1631,7 +1680,13 @@ fn open_foreign_file_with(
     let user = current_process_user_sid().map_err(|_| ForeignRefusal::Unreadable)?;
     let admins =
         well_known_sid(WinBuiltinAdministratorsSid).map_err(|_| ForeignRefusal::Unreadable)?;
-    if !owner_is_user_or_admins(&owner, user.as_bytes(), admins.as_bytes()) {
+    let accepted = owner_is_user_or_admins(&owner, user.as_bytes(), admins.as_bytes())
+        || (open.allows_system_owners() && {
+            let system =
+                well_known_sid(WinLocalSystemSid).map_err(|_| ForeignRefusal::Unreadable)?;
+            owner == system.as_bytes() || owner == TRUSTED_INSTALLER_SID
+        });
+    if !accepted {
         return Err(ForeignRefusal::ForeignOwner);
     }
     Ok((file, identity))
@@ -4537,5 +4592,52 @@ mod tests {
         for tag in [0xA000_000C_u32, 0xA000_0003, 0x8000_0017, 0x8000_001B, 0x9000_001B, 0x9000_0FFA] {
             assert!(!is_cloud_file_tag(tag), "{tag:#x}");
         }
+    }
+
+    /// P2-1: the executable open accepts what Windows itself installs. A
+    /// stock system DLL is owned by TrustedInstaller, which also pins the
+    /// spelled-out `TRUSTED_INSTALLER_SID` to the SID Windows returns.
+    /// Control: the plain foreign open refuses the same file as foreign-owned,
+    /// so the acceptance is the executable rule's. Read-only; no fixture.
+    #[test]
+    fn the_executable_open_accepts_a_trusted_installer_owned_file() {
+        let root = std::env::var_os("SystemRoot").expect("SystemRoot is set on Windows");
+        let dll = Path::new(&root).join("System32").join("kernel32.dll");
+        let (file, _) = open_foreign_executable(&dll, &drive_type).expect("a system file");
+        let owner = read_security_snapshot(file.as_raw_handle() as HANDLE)
+            .unwrap()
+            .owner;
+        assert_eq!(owner, TRUSTED_INSTALLER_SID);
+        assert_eq!(
+            open_foreign_file(&dll, &drive_type).err(),
+            Some(ForeignRefusal::ForeignOwner)
+        );
+    }
+
+    /// P2-1: SYSTEM is accepted by the executable open only; any reparse
+    /// point is refused without being followed, whatever the target's owner.
+    #[test]
+    fn the_executable_open_accepts_system_and_refuses_a_symlink() {
+        let dir = std::env::temp_dir().join(format!("tb-foreign-exe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("agy.exe");
+        fs::write(&exe, b"MZ").unwrap();
+        set_owner_for_test(&exe, TestOwner::LocalSystem).unwrap();
+        assert!(open_foreign_executable(&exe, &drive_type).is_ok());
+        assert_eq!(
+            open_foreign_file(&exe, &drive_type).err(),
+            Some(ForeignRefusal::ForeignOwner),
+            "control: SYSTEM is not an owner the plain foreign open accepts"
+        );
+        set_owner_for_test(&exe, TestOwner::CurrentUser).unwrap();
+        let link = dir.join("link.exe");
+        symlink_file(&exe, &link).expect("create file symlink");
+        assert_eq!(
+            open_foreign_executable(&link, &drive_type).err(),
+            Some(ForeignRefusal::Reparse)
+        );
+        assert!(open_foreign_executable(&exe, &drive_type).is_ok(), "control: the target itself");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
