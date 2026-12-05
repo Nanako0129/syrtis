@@ -2258,7 +2258,7 @@ enum AccountsCopy {
     static let remove = "Remove deletes only the copy on this Mac. Google still accepts it until you revoke access in Google Account → third-party access, which also signs Antigravity out of that account."
 
     static let localIdeToggle = "Read from running Antigravity IDE (internal local RPC)"
-    static let localIdeCaption = "Off by default. When on, Syrtis asks the running Antigravity IDE before agy, and the card shows the account, plan and pace again. It reads the running Antigravity language server's CSRF token from process arguments and calls its local internal RPC (not headless -p)."
+    static let localIdeCaption = "Off by default. When on, Syrtis asks the running Antigravity IDE before agy; when the IDE answers, the card shows the account, plan and pace. It reads the running Antigravity language server's CSRF token from process arguments and calls its local internal RPC (not headless -p). With Antigravity 2.38 the language server no longer receives that token as an argument, so there Syrtis falls back to agy."
     static let localIdeConfirmTitle = "Enable local IDE internal RPC?"
 
     static let remoteToggle = "Use OAuth direct internal API (Cloud Code)"
