@@ -399,9 +399,14 @@ async fn fetch_account(
         still_on()?;
         let period =
             dashboard_post(&client, &url(PERIOD_USAGE_PATH), &cookie, binding.clone()).await?;
-        still_on()?;
-        let status =
-            dashboard_get(&client, &url(USAGE_STATUS_PATH), &cookie, binding.clone()).await?;
+        // usage-status is only the fallback: not requested (so its failure
+        // cannot fail the account) when the period has the percent and dates.
+        let status = if period_is_complete(&period) {
+            String::new()
+        } else {
+            still_on()?;
+            dashboard_get(&client, &url(USAGE_STATUS_PATH), &cookie, binding.clone()).await?
+        };
         map_weekly(&plan, &period, &status, Utc::now()).map_err(ProviderFetchFailure::terminal)?
     } else {
         still_on()?;
@@ -706,6 +711,20 @@ fn map_cycle(
     })
 }
 
+/// The period response alone gives `map_weekly` everything it takes from
+/// usage-status: a finite percent, the reset and the start.
+fn period_is_complete(period_body: &str) -> bool {
+    let Ok(period) = serde_json::from_str::<Value>(period_body) else {
+        return false;
+    };
+    period
+        .pointer("/planUsage/totalPercentUsed")
+        .and_then(Value::as_f64)
+        .is_some_and(f64::is_finite)
+        && period_reset(&period).is_some()
+        && period_start(&period).is_some()
+}
+
 fn period_reset(period: &Value) -> Option<DateTime<Utc>> {
     timestamp_value(period.get("billingCycleEnd"))
 }
@@ -995,6 +1014,23 @@ mod tests {
     /// Loopback stand-in for cursor.com: answers a monthly plan for every
     /// account, 401 to any request whose cookie names `refuse`. Counts requests.
     fn serve(refuse: Option<&'static str>) -> (String, Arc<AtomicUsize>) {
+        serve_with(move |head, path| {
+            if refuse.is_some_and(|user| head.contains(user)) {
+                ("401 Unauthorized", "{}".to_string())
+            } else if path.starts_with(PLAN_INFO_PATH) {
+                ("200 OK", r#"{"planInfo":{"planName":"Pro","includedUsagePeriod":"INCLUDED_USAGE_PERIOD_MONTHLY"}}"#.to_string())
+            } else if path.starts_with(USAGE_SUMMARY_PATH) {
+                ("200 OK", r#"{"billingCycleStart":"2099-01-01T00:00:00Z","billingCycleEnd":"2099-02-01T00:00:00Z","individualUsage":{"plan":{"totalPercentUsed":12.5}}}"#.to_string())
+            } else {
+                ("404 Not Found", "{}".to_string())
+            }
+        })
+    }
+
+    /// The loopback server answering each request with `route(head, path)`.
+    fn serve_with(
+        route: impl Fn(&str, &str) -> (&'static str, String) + Send + 'static,
+    ) -> (String, Arc<AtomicUsize>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let hits = Arc::new(AtomicUsize::new(0));
@@ -1013,15 +1049,7 @@ mod tests {
                 }
                 let head = String::from_utf8_lossy(&buf).to_string();
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
-                let (status, body) = if refuse.is_some_and(|user| head.contains(user)) {
-                    ("401 Unauthorized", "{}".to_string())
-                } else if path.starts_with(PLAN_INFO_PATH) {
-                    ("200 OK", r#"{"planInfo":{"planName":"Pro","includedUsagePeriod":"INCLUDED_USAGE_PERIOD_MONTHLY"}}"#.to_string())
-                } else if path.starts_with(USAGE_SUMMARY_PATH) {
-                    ("200 OK", r#"{"billingCycleStart":"2099-01-01T00:00:00Z","billingCycleEnd":"2099-02-01T00:00:00Z","individualUsage":{"plan":{"totalPercentUsed":12.5}}}"#.to_string())
-                } else {
-                    ("404 Not Found", "{}".to_string())
-                };
+                let (status, body) = route(&head, &path);
                 let _ = stream.write_all(
                     format!(
                         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1218,6 +1246,43 @@ mod tests {
         let rows = run(flips);
         assert!(rows.is_empty(), "{:?}", keys(&rows));
         assert_eq!(hits.load(Ordering::SeqCst), 1, "requests sent after switch-off");
+    }
+
+    /// A weekly plan whose usage-status endpoint fails (500) still gets its
+    /// window when the period response has the percent and both dates.
+    /// Control: the same failure with no percent in the period fails the
+    /// account, so usage-status is still consulted as the fallback.
+    #[test]
+    fn usage_status_failure_does_not_hide_a_complete_period() {
+        let weekly_server = |period: &'static str| {
+            serve_with(move |_, path| {
+                if path.starts_with(PLAN_INFO_PATH) {
+                    ("200 OK", r#"{"planInfo":{"planName":"Pro","includedUsagePeriod":"INCLUDED_USAGE_PERIOD_WEEKLY"}}"#.to_string())
+                } else if path.starts_with(PERIOD_USAGE_PATH) {
+                    ("200 OK", period.to_string())
+                } else if path.starts_with("/api/dashboard/v2/usage-status") {
+                    ("500 Internal Server Error", "{}".to_string())
+                } else {
+                    ("404 Not Found", "{}".to_string())
+                }
+            })
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let a = login_db(&tmp.path().join("a"), &live(USER_A), USER_A);
+
+        let (base, _) = weekly_server(
+            r#"{"billingCycleStart":"4099000000000","billingCycleEnd":"4099600000000","planUsage":{"totalPercentUsed":30.0}}"#,
+        );
+        let rows = run(seam(true, &base, vec![a.clone()]).0);
+        let data = rows[0].1.as_ref().expect("complete period must not need usage-status");
+        assert_eq!(data.windows[0].pace_window_key_for_test(), Some(WEEKLY_WINDOW_KEY));
+        assert!((data.windows[0].remaining_for_test() - 70.0).abs() < 1e-9);
+
+        let (base, _) = weekly_server(
+            r#"{"billingCycleStart":"4099000000000","billingCycleEnd":"4099600000000","planUsage":{}}"#,
+        );
+        let rows = run(seam(true, &base, vec![a]).0);
+        assert!(rows[0].1.is_err(), "control: missing percent needs usage-status");
     }
 
     /// (c) A sealed account with no held key keeps its own row beside an
