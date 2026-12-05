@@ -209,11 +209,19 @@ char *tb_set_antigravity_accounts(const char *json);
 // a present login (non-zero decimal FILETIME; "absent" is refused). Success
 // data: {"bound":true|false}. Any other input clears the binding first, then
 // fails with a fixed code (invalid_binding_json, invalid_key, invalid_marker);
-// the input is never echoed. Read only while Tiers 2 and 3 are both on: then,
-// while the key is a registered captured account and agy's live marker equals
-// it before and after the fetch, a failed OAuth route of the primary
-// Antigravity card is replaced by that account's OAuth result (source "oauth",
-// with agyLoginMarker); agy has already been tried first. Holds no secret.
+// the input is never echoed. Read only while Tiers 2 and 3 are both on, and
+// only when the key is a registered captured account and agy's live login
+// marker, read before the fetch, equals marker. That account is then fetched
+// first, and the primary Antigravity card's OAuth route (reached only after
+// agy, and the local IDE route when on, have failed) is replaced by that
+// account's result only when all of these hold at the decision point:
+// (a) Tiers 2 and 3 are both still on (read again there); (b) the OAuth route
+// ended in a Terminal failure (a success, or a Transient failure, passes
+// through unchanged, and a Transient keeps its own last-good); (c) agy's
+// login marker read there equals the one read before the fetch (an absent or
+// unreadable marker never matches); (d) the captured account's own raw result
+// is a success with at least one quota window (not a last-good stand-in). The
+// replacement has source "oauth" with agyLoginMarker. Holds no secret.
 char *tb_set_antigravity_binding(const char *json);
 
 // Allow or forbid the primary Antigravity card's OAuth routes (Tier 2, macOS

@@ -4614,10 +4614,11 @@ mod tests {
         );
     }
 
-    /// P2-1: SYSTEM is accepted by the executable open only; any reparse
-    /// point is refused without being followed, whatever the target's owner.
+    /// P2-1: SYSTEM is accepted by the executable open only. Needs
+    /// SeRestorePrivilege (an elevated run) to set the SYSTEM owner; the
+    /// reparse refusal is the next test, which does not.
     #[test]
-    fn the_executable_open_accepts_system_and_refuses_a_symlink() {
+    fn the_executable_open_accepts_system() {
         let dir = std::env::temp_dir().join(format!("tb-foreign-exe-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -4630,6 +4631,19 @@ mod tests {
             Some(ForeignRefusal::ForeignOwner),
             "control: SYSTEM is not an owner the plain foreign open accepts"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// P2-1: any reparse point is refused by the executable open without
+    /// being followed, even when its target is accepted. The fixture only
+    /// sets the current user as owner (no SeRestorePrivilege).
+    #[test]
+    fn the_executable_open_refuses_a_symlink() {
+        let dir = std::env::temp_dir().join(format!("tb-foreign-exe-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("agy.exe");
+        fs::write(&exe, b"MZ").unwrap();
         set_owner_for_test(&exe, TestOwner::CurrentUser).unwrap();
         let link = dir.join("link.exe");
         symlink_file(&exe, &link).expect("create file symlink");
