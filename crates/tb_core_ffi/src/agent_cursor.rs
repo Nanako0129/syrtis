@@ -612,33 +612,36 @@ fn map_weekly(
     let used = used.ok_or_else(|| {
         "Cursor omitted weekly usage. Open Cursor's dashboard, then refresh.".to_string()
     })?;
-    // Over-budget (Plus probe: 1042/1040) clamps for display via from_used_percent.
+    // Over budget (Plus probe: 1042/1040) displays clamped to 100% used, and
+    // from_provider_used_percent marks the reading invalidEvidence for pace.
     if !used.is_finite() || used < 0.0 {
         return Err("Cursor returned an invalid weekly usage percentage.".to_string());
     }
 
+    // No reset anywhere keeps the card with pace `missingReset`; a reset
+    // that has already passed is still refused.
     let reset = period_reset(&period)
         .or(timestamp_value(
             weekly.and_then(|w| w.get("resetsAt")),
         ))
-        .or(plan.included_resets_at)
-        .ok_or_else(|| "Cursor omitted the weekly reset time.".to_string())?;
-    if reset <= now {
+        .or(plan.included_resets_at);
+    if reset.is_some_and(|reset| reset <= now) {
         return Err(
             "Cursor reported a quota reset that has already passed. Open Cursor, then refresh."
                 .to_string(),
         );
     }
 
-    let start = period_start(&period)
-        .or(timestamp_value(
-            weekly.and_then(|w| w.get("periodStart")),
-        ))
-        .filter(|start| *start < reset);
-    let duration = start
-        .map(|start| DurationEvidence::provider(reset.timestamp(), (reset - start).num_seconds()));
+    let duration = reset.and_then(|reset| {
+        period_start(&period)
+            .or(timestamp_value(
+                weekly.and_then(|w| w.get("periodStart")),
+            ))
+            .filter(|start| *start < reset)
+            .map(|start| DurationEvidence::provider(reset.timestamp(), (reset - start).num_seconds()))
+    });
 
-    let window = UsageWindow::from_used_percent("Weekly".to_string(), used, Some(reset), now, None)
+    let window = UsageWindow::from_provider_used_percent("Weekly".to_string(), used, reset, now)
         .with_identity(
             WEEKLY_WINDOW_KEY,
             Some(WEEKLY_WINDOW_KEY.to_string()),
@@ -672,22 +675,24 @@ fn map_cycle(
 
     let plan_name = plan.plan_name.clone();
 
-    let reset = timestamp_rfc3339(summary.get("billingCycleEnd"))
-        .or(plan.billing_cycle_end)
-        .ok_or_else(|| "Cursor omitted the billing cycle end.".to_string())?;
-    if reset <= now {
+    // No cycle end keeps the card with pace `missingReset`; an ended cycle
+    // is still refused.
+    let reset = timestamp_rfc3339(summary.get("billingCycleEnd")).or(plan.billing_cycle_end);
+    if reset.is_some_and(|reset| reset <= now) {
         return Err(
             "Cursor reported a billing cycle that has already ended. Open Cursor, then refresh."
                 .to_string(),
         );
     }
 
-    let start = timestamp_rfc3339(summary.get("billingCycleStart")).filter(|start| *start < reset);
-    let duration = start
-        .map(|start| DurationEvidence::provider(reset.timestamp(), (reset - start).num_seconds()));
+    let duration = reset.and_then(|reset| {
+        timestamp_rfc3339(summary.get("billingCycleStart"))
+            .filter(|start| *start < reset)
+            .map(|start| DurationEvidence::provider(reset.timestamp(), (reset - start).num_seconds()))
+    });
 
     let window =
-        UsageWindow::from_used_percent("Billing cycle".to_string(), used, Some(reset), now, None)
+        UsageWindow::from_provider_used_percent("Billing cycle".to_string(), used, reset, now)
             .with_identity(
                 CYCLE_WINDOW_KEY,
                 Some(CYCLE_WINDOW_KEY.to_string()),
@@ -856,6 +861,41 @@ mod tests {
         assert_eq!(w.pace_window_key_for_test(), Some(WEEKLY_WINDOW_KEY));
         // Over budget clamps to 100 used → 0 remaining.
         assert!((w.remaining_for_test() - 0.0).abs() < 1e-9);
+        // ...and the out-of-range reading is invalid for pace, not a 100% sample.
+        let wire = serde_json::to_value(w).unwrap();
+        assert_eq!(wire["paceStatus"]["state"], "unavailable");
+        assert_eq!(wire["paceStatus"]["reason"], "invalidEvidence");
+    }
+
+    /// No reset in any response keeps the card, with pace `missingReset`
+    /// (contract `recurringQuotaMissingReset`). The expired-reset tests are
+    /// the control: a reset that is present but past is still refused.
+    #[test]
+    fn missing_reset_keeps_the_card_as_missing_reset() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 29, 10, 0, 0).unwrap();
+        let weekly = plan_info_for_test("Premium", true, true, None, None);
+        let period = r#"{"planUsage":{"totalPercentUsed":40.0}}"#;
+        let cycle = plan_info_for_test("Free", false, false, None, None);
+        let summary = r#"{"individualUsage":{"plan":{"totalPercentUsed":40.0}}}"#;
+        for mapped in [
+            map_weekly(&weekly, period, "{}", now).unwrap(),
+            map_cycle(&cycle, summary, now).unwrap(),
+        ] {
+            let w = &mapped.windows[0];
+            assert!((w.remaining_for_test() - 60.0).abs() < 1e-9);
+            assert_eq!(w.resets_at_for_test(), None);
+            let wire = serde_json::to_value(w).unwrap();
+            assert_eq!(wire["paceStatus"]["state"], "unavailable");
+            assert_eq!(wire["paceStatus"]["reason"], "missingReset");
+        }
+    }
+
+    #[test]
+    fn cycle_rejects_ended_billing_cycle() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 10, 0, 0, 0).unwrap();
+        let plan = plan_info_for_test("Free", false, false, None, None);
+        let summary = r#"{"billingCycleEnd":"2026-12-01T00:00:00Z","individualUsage":{"plan":{"totalPercentUsed":10.0}}}"#;
+        assert!(map_cycle(&plan, summary, now).is_err());
     }
 
     #[test]
