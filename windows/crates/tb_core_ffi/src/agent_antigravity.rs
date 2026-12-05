@@ -23,7 +23,9 @@
 //!   captured accounts** — capture, automatic capture, per-account polling and
 //!   (with Tier 2 also on) the bound substitution of plan E.
 //!
-//! Routing is in `fetch_tiers`; each gate reads its flag itself. With every
+//! Routing is in `fetch_tiers`; each gate reads its flag itself. Tier 0 runs
+//! first unless Tier 1 is on, in which case the local IDE route runs first and
+//! agy only when it misses; Tier 2 follows a failed agy. With every
 //! flag off a missing or signed-out agy ends the primary fetch with a fixed
 //! Terminal message, or with `ANTIGRAVITY_UNCONFIGURED_ERROR` when existence
 //! checks find no trace of Antigravity on this PC (`antigravity_in_use`).
@@ -183,7 +185,10 @@ where
     }
 }
 
-/// The primary card: `fetch_tiers` with the real routes. With `bound` (plan E:
+/// The primary card: `fetch_tiers` with the real routes. With Tier 1 off (the
+/// default) `agy` runs first, then Tier 2 when on. With Tier 1 on the local
+/// IDE route runs first, and `agy` only when it misses; Tier 2 follows a
+/// failed agy as before. With `bound` (plan E:
 /// agy's current account is a captured account bound under agy's current
 /// login) and Tiers 2 and 3 on, a failed OAuth route is replaced by that
 /// account's OAuth result when the login is still the same at the decision
@@ -313,12 +318,18 @@ pub(crate) fn set_captured_accounts_enabled(raw: Option<&[u8]>) -> Result<Value,
 }
 
 /// Every primary route, tiered (macOS `fetch_tiers`, #605). Each gate reads
-/// its flag itself (never a parameter), right before its step starts, so a
-/// switch turned off mid-fetch starts no new step; a step already running may
-/// finish.
+/// its flag itself (never a parameter). Tier 1's flag is read once, at the
+/// top, and decides the order and the messages for this whole fetch (a switch
+/// flipped mid-fetch takes effect on the next poll); Tier 2's (and Tier 3's)
+/// are read right before their steps start, so turning one off mid-fetch
+/// starts no new step; a step already running may finish.
 ///
-/// 1. Tier 0, `agy`, always first. Its success is the card.
-/// 2. Tier 1, the local IDE route, only while `local_ide_rpc_allowed()`.
+/// 1. Tier 1 on (`local_ide_rpc_allowed()`): the local IDE route first. Its
+///    success is the card, and `agy` is not run at all on that poll (no
+///    Credential Manager read, no agy process). On a miss, step 2. The local
+///    route is asked at most once per fetch: never again after agy fails.
+///    Tier 1 off (the default): the local route is not run; step 2 first.
+/// 2. Tier 0, `agy`. Its success is the card; its failure goes on to step 3.
 /// 3. Tier 2, the OAuth routes (and, inside `fetch_oauth_with_bound`, the
 ///    bound substitution), only while `remote_fallback_allowed()`. When they
 ///    fail too, their failure is shown if agy was not found or not signed in,
@@ -368,17 +379,18 @@ where
     SecondaryFuture: std::future::Future<Output = Result<Fetched, ProviderFetchFailure>>,
     Marker: FnOnce() -> Option<String>,
 {
-    let agy_failure = match agy_attempt().await {
-        Ok(fetched) => return Ok(fetched),
-        Err(failure) => failure,
-    };
-
+    // Read once: it orders this fetch and picks its messages below.
     let local_on = local_ide_rpc_allowed();
     if local_on {
         if let LocalAttempt::Success(fetched) = local_attempt().await {
             return Ok(fetched);
         }
     }
+
+    let agy_failure = match agy_attempt().await {
+        Ok(fetched) => return Ok(fetched),
+        Err(failure) => failure,
+    };
 
     let agy_absent_or_signed_out =
         matches!(agy_failure, AgyFailure::NotFound | AgyFailure::NotSignedIn);
@@ -595,8 +607,9 @@ pub(crate) struct CredentialUnreadable;
 /// message names only restart and re-login. No timed re-arm, on purpose: with
 /// a dead credential each re-arm is another sign-in page.
 ///
-/// The agy route runs first on every poll (Tier 0, macOS #605); plan E's bound
-/// substitution now replaces only a failed OAuth route, after agy, so it
+/// The agy route runs on every poll the local IDE route does not answer
+/// (first with Tier 1 off, after a local miss with it on; macOS #605); plan
+/// E's bound substitution now replaces only a failed OAuth route, after agy, so it
 /// neither consults nor changes this latch. A timeout keeps this rule
 /// (Q15 (c)): the route stays latched until agy is signed in again or Syrtis
 /// restarts.
@@ -642,7 +655,8 @@ static AGY_LATCH: AgyLatch = AgyLatch::new();
 // through its OAuth copy. When the host has bound that account to agy's login
 // marker (`AntigravityAutoCapture.Current`, set only under a stable marker),
 // and Tiers 2 and 3 are both on, the primary takes that result where the OAuth
-// route failed Terminal (agy, Tier 0, has already run and failed by then),
+// route failed Terminal (agy, Tier 0, and the local IDE route when Tier 1 is
+// on, have already run and failed by then),
 // under conditions 1–5 of the plan: a binding naming one login write, its key
 // registered, the live marker equal to it before the fetch and again at the
 // decision point, and the captured fetch's RAW result Ok with windows. Any
@@ -5896,6 +5910,8 @@ mod tests {
         oauth: std::cell::Cell<u32>,
         secondary: std::cell::Cell<u32>,
         marker: std::cell::Cell<u32>,
+        /// `"agy"` and `"local"`, in the order their routes were called.
+        order: std::cell::RefCell<Vec<&'static str>>,
     }
 
     impl TierCalls {
@@ -5933,10 +5949,12 @@ mod tests {
         fetch_tiers(
             || async {
                 calls.agy.set(calls.agy.get() + 1);
+                calls.order.borrow_mut().push("agy");
                 agy
             },
             || async {
                 calls.local.set(calls.local.get() + 1);
+                calls.order.borrow_mut().push("local");
                 local
             },
             || {
@@ -5988,8 +6006,9 @@ mod tests {
     /// macOS #605 defaults: with Tiers 1-3 off, agy (Tier 0) answers on its
     /// own, and when it cannot, neither the local IDE route nor any OAuth
     /// step nor the agy marker read runs; the card says why (not found, not
-    /// signed in, unconfigured, or agy's own failure). Tier 2 no longer
-    /// gates agy: agy runs first whatever the switches say.
+    /// signed in, unconfigured, or agy's own failure). Tier 2 does not gate
+    /// agy: with Tier 1 off agy runs first whatever Tiers 2 and 3 say (Tier 1
+    /// on is `with_the_local_ide_tier_on_the_ide_is_asked_first`).
     // The std lock is held across awaits on purpose: it serialises the
     // process-wide flags.
     #[allow(clippy::await_holding_lock)]
@@ -6046,8 +6065,8 @@ mod tests {
             assert_eq!(calls.counts(), (1, 0, 1, 0, 0, 0));
         }
 
-        // Tier 0 still wins with every other tier on.
-        set_gates(true, true, true);
+        // Tier 0 still wins with Tiers 2 and 3 on.
+        set_gates(false, true, true);
         let calls = TierCalls::default();
         let fetched = tiered_fetch(&calls, Ok(orchestration_fetched("agy")), local_ok(), oauth_ok(), true, Some("m"), false)
             .await
@@ -6057,10 +6076,10 @@ mod tests {
         reset_gates();
     }
 
-    /// Tier 1 alone: the local route answers after agy misses, and when it
-    /// misses too the card names the missing agy (`LOCAL_ONLY`), or shows
-    /// agy's own "not signed in" (the switch it would name is already on).
-    /// No OAuth step runs.
+    /// Tier 1 alone: the local route answers before agy runs, and when it
+    /// misses and agy fails too the card names the missing agy (`LOCAL_ONLY`),
+    /// or shows agy's own "not signed in" (the switch it would name is already
+    /// on). No OAuth step runs.
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn the_local_ide_tier_runs_only_when_allowed() {
@@ -6083,7 +6102,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(fetched.source, "cli");
-        assert_eq!(calls.counts(), (1, 1, 0, 0, 0, 0));
+        assert_eq!(calls.counts(), (0, 1, 0, 0, 0, 0), "the local route answered: agy is not run");
 
         let calls = TierCalls::default();
         let shown = terminal_display(
@@ -6102,7 +6121,72 @@ mod tests {
         reset_gates();
     }
 
-    /// Tier 2: after agy (and the local route when on) the OAuth routes run;
+    /// Tier 1 on: the local IDE is asked first and agy only when it misses. A
+    /// local success runs no agy (no Credential Manager read, no process), no
+    /// OAuth step and no marker read, even with every tier on; after a local
+    /// miss and an agy failure the local route is not asked again. Tier 1
+    /// off: agy first and the local route never.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn with_the_local_ide_tier_on_the_ide_is_asked_first() {
+        let _guard = GATES_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let oauth_ok = || Ok(orchestration_fetched("oauth"));
+        let local_ok = || LocalAttempt::Success(orchestration_fetched("cli"));
+
+        // (a) Local success: the card, with a working agy never run.
+        set_gates(true, true, true);
+        let calls = TierCalls::default();
+        let fetched = tiered_fetch(&calls, Ok(orchestration_fetched("agy")), local_ok(), oauth_ok(), true, Some("m"), false)
+            .await
+            .unwrap();
+        assert_eq!(fetched.source, "cli");
+        assert_eq!(calls.counts(), (0, 1, 0, 0, 0, 0));
+        assert_eq!(*calls.order.borrow(), ["local"]);
+
+        // (b) Local miss: agy runs after it and answers.
+        set_gates(true, false, false);
+        let calls = TierCalls::default();
+        let fetched =
+            tiered_fetch(&calls, Ok(orchestration_fetched("agy")), LocalAttempt::RouteMiss, oauth_ok(), true, None, false)
+                .await
+                .unwrap();
+        assert_eq!(fetched.source, "agy");
+        assert_eq!(calls.counts(), (1, 1, 0, 0, 0, 0));
+        assert_eq!(*calls.order.borrow(), ["local", "agy"]);
+
+        // (c) Local miss, agy not found, Tier 2 off, Antigravity on this PC.
+        let calls = TierCalls::default();
+        let shown = terminal_display(
+            tiered_fetch(&calls, Err(AgyFailure::NotFound), LocalAttempt::RouteMiss, oauth_ok(), true, None, false)
+                .await,
+        );
+        assert_eq!(shown, ANTIGRAVITY_LOCAL_ONLY_ERROR);
+        assert_eq!(calls.counts(), (1, 1, 1, 0, 0, 0));
+        assert_eq!(*calls.order.borrow(), ["local", "agy"], "the local route is not asked again after agy");
+
+        // (d) Tier 1 off: agy first, the local route never, success or not.
+        set_gates(false, false, false);
+        let calls = TierCalls::default();
+        let fetched = tiered_fetch(&calls, Ok(orchestration_fetched("agy")), local_ok(), oauth_ok(), true, None, false)
+            .await
+            .unwrap();
+        assert_eq!(fetched.source, "agy");
+        assert_eq!(calls.counts(), (1, 0, 0, 0, 0, 0));
+        assert_eq!(*calls.order.borrow(), ["agy"]);
+        let calls = TierCalls::default();
+        let shown = terminal_display(
+            tiered_fetch(&calls, Err(AgyFailure::NotFound), local_ok(), oauth_ok(), true, None, false).await,
+        );
+        assert_eq!(shown, ANTIGRAVITY_CLI_REQUIRED_ERROR);
+        assert_eq!(calls.counts(), (1, 0, 1, 0, 0, 0));
+        assert_eq!(*calls.order.borrow(), ["agy"]);
+        reset_gates();
+    }
+
+    /// Tier 2: after agy fails (and, with Tier 1 on, after the local route
+    /// missed before it) the OAuth routes run;
     /// which failure is shown follows macOS: OAuth's when agy was not found or
     /// not signed in, or when it is Transient (its attempt binding kept for
     /// last-good); agy's otherwise. With Tier 3 off the agy marker is never
@@ -6279,6 +6363,7 @@ mod tests {
         );
         assert_eq!(shown, ANTIGRAVITY_LOCAL_ONLY_ERROR);
         assert_eq!(calls.counts(), (1, 1, 1, 1, 1, 0));
+        assert_eq!(*calls.order.borrow(), ["local", "agy"], "the local route ran once, before agy");
         reset_gates();
     }
 
