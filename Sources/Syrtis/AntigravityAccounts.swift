@@ -139,13 +139,47 @@ enum AntigravityAccounts {
         case "invalid_credential_format": return AccountsCopy.agyBadFormat
         case "keychain_write_failed": return AccountsCopy.agyWriteFailed
         case "keychain_delete_failed": return AccountsCopy.agyDeleteFailed
+        case "captured_accounts_disabled": return AccountsCopy.agyCapturedDisabled
         default: return AccountsCopy.agyGenericError
         }
     }
 }
 
-/// Whether the primary Antigravity card may use Google sign-in or agy while
-/// the IDE is not running (#596). Off unless the user confirms it in Settings.
+private enum AntigravityGate {
+    static func apply(
+        key: String,
+        defaults: UserDefaults,
+        wake: Bool,
+        push: (Bool) throws -> Bool
+    ) {
+        _ = try? push(defaults.bool(forKey: key))
+        guard wake else { return }
+        Task { @MainActor in
+            await AgentUsageThrottle.shared.invalidate()
+            ClaudeExtraRoots.RegistryChange.signal()
+        }
+    }
+}
+
+/// Tier 1: whether the primary Antigravity card may read `language_server`
+/// process arguments and call local IDE loopback RPC. Off unless confirmed in
+/// Settings.
+enum AntigravityLocalIdeRpc {
+    static let storageKey = "tokenbar.antigravity.localIdeRpc"
+
+    static func isOn(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: storageKey)
+    }
+
+    static func apply(defaults: UserDefaults = .standard, wake: Bool) {
+        AntigravityGate.apply(key: storageKey, defaults: defaults, wake: wake) {
+            try TBCore.setAntigravityLocalIdeRpc($0)
+        }
+    }
+}
+
+/// Tier 2: whether the primary Antigravity card may use OAuth + Google Cloud
+/// Code internal endpoints (`v1internal:*`). Off unless confirmed in Settings.
 /// The core flag starts off every launch, so the stored choice is pushed
 /// before the first quota poll and on every change.
 enum AntigravityRemoteFallback {
@@ -155,14 +189,25 @@ enum AntigravityRemoteFallback {
         defaults.bool(forKey: storageKey)
     }
 
-    /// Push the stored choice to the core (an atomic store, safe on the main
-    /// thread). `wake` refreshes the quota cards, as an account change does.
     static func apply(defaults: UserDefaults = .standard, wake: Bool) {
-        _ = try? TBCore.setAntigravityRemoteFallback(isOn(defaults: defaults))
-        guard wake else { return }
-        Task { @MainActor in
-            await AgentUsageThrottle.shared.invalidate()
-            ClaudeExtraRoots.RegistryChange.signal()
+        AntigravityGate.apply(key: storageKey, defaults: defaults, wake: wake) {
+            try TBCore.setAntigravityRemoteFallback($0)
+        }
+    }
+}
+
+/// Tier 3: whether multi-account capture, auto-capture, bound substitution,
+/// and captured-account polling are enabled. Off unless confirmed in Settings.
+enum AntigravityCapturedAccountsGate {
+    static let storageKey = "tokenbar.antigravity.capturedAccountsEnabled"
+
+    static func isOn(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: storageKey)
+    }
+
+    static func apply(defaults: UserDefaults = .standard, wake: Bool) {
+        AntigravityGate.apply(key: storageKey, defaults: defaults, wake: wake) {
+            try TBCore.setAntigravityCapturedAccountsEnabled($0)
         }
     }
 }
@@ -329,7 +374,13 @@ final class AntigravityAutoCapture: ObservableObject {
         }
     }
 
-    var isEnabled: Bool { defaults.bool(forKey: Self.enabledKey) }
+    /// The multi-account switch, read from this object's own defaults (the
+    /// quota coordinator asks here, so a test suite's switch is honoured).
+    var capturedAccountsOn: Bool { AntigravityCapturedAccountsGate.isOn(defaults: defaults) }
+
+    var isEnabled: Bool {
+        capturedAccountsOn && defaults.bool(forKey: Self.enabledKey)
+    }
 
     /// One check, from a quota poll or right after the toggle turns on. The
     /// caller gates on the toggle; this only refuses to overlap and to run
@@ -533,6 +584,10 @@ final class AntigravityAutoCapture: ObservableObject {
     /// off the removed list, ends a pause, and then tries automatic capture
     /// once more when it is on.
     func manualCapture() async {
+        guard AntigravityCapturedAccountsGate.isOn(defaults: defaults) else {
+            message = AccountsCopy.agyCapturedDisabled
+            return
+        }
         guard !busy else { return }
         busy = true
         message = nil
@@ -620,7 +675,11 @@ final class AntigravityAutoCapture: ObservableObject {
             // An invalid key has no keychain item and no card: the core
             // registry rejects it. Dropping the row is all that is left.
             if currentAgyKey == key { currentAgyKey = nil }
-            if isEnabled {
+            // The saved choice, not `isEnabled`: with the multi-account switch
+            // off automatic capture is only paused, and it resumes the moment
+            // the switch comes back on. An account removed meanwhile must
+            // still be on the list by then.
+            if defaults.bool(forKey: Self.enabledKey) {
                 let removed = AntigravityAccounts.removedKeys(defaults: defaults)
                 if !removed.contains(key) {
                     defaults.set(removed + [key], forKey: AntigravityAccounts.removedKeysKey)
@@ -706,8 +765,13 @@ final class AntigravityAutoCapture: ObservableObject {
 /// `.latestPayload`, which every quota consumer reads. Idempotent.
 enum AntigravityDedup {
     static func apply(
-        _ payload: AgentUsagePayload, currentAgyKey: String?, currentAgyMarker: String?
+        _ payload: AgentUsagePayload, currentAgyKey: String?, currentAgyMarker: String?,
+        capturedAccountsOn: Bool = true
     ) -> AgentUsagePayload {
+        // Multi-account switch off: the captured cards are paused, not
+        // failed. Merging one would label the primary's windows "this
+        // account's quota check failed" when nothing was checked.
+        guard capturedAccountsOn else { return payload }
         guard let key = currentAgyKey,
               let marker = currentAgyMarker, marker != "present",
               let primaryIndex = payload.agents.firstIndex(where: {

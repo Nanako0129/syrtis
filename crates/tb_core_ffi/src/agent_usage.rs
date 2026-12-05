@@ -2153,29 +2153,77 @@ fn primary_antigravity_outcome(
 /// first and its raw result is offered to the primary's agy leg.
 async fn fetch_antigravity_accounts(id: ProviderId) -> Vec<AgentUsageSnapshot> {
     let accounts = agent_antigravity::captured_accounts();
-    if accounts.is_empty() {
-        return vec![fetch_antigravity(id, None).await];
-    }
-    // With the remote routes off (#596) the primary never takes a bound
-    // result, so agy's login marker is not read for it either. The captured
-    // accounts below are fetched as before.
-    let binding = agent_antigravity::remote_fallback_allowed()
-        .then(agent_antigravity::antigravity_binding)
-        .flatten();
-    let bound = agent_antigravity::bound_account(
-        binding.as_ref(),
-        &accounts,
-        agent_antigravity::live_agy_marker,
-    )
-    .await;
-    antigravity_accounts_with(
-        move |offer| Box::pin(fetch_antigravity(id, offer)),
+    fetch_antigravity_accounts_with(
+        id,
         accounts,
+        agent_antigravity::captured_accounts_allowed(),
+        agent_antigravity::remote_fallback_allowed(),
+        agent_antigravity::antigravity_binding,
+        agent_antigravity::live_agy_marker,
+        move |offer| Box::pin(fetch_antigravity(id, offer)),
         move |account| Box::pin(fetch_antigravity_captured(id, account)),
-        bound,
         move |account, marker_pre| Box::pin(fetch_antigravity_bound(id, account, marker_pre)),
+        move |account| {
+            apply_provider_outcome(
+                id,
+                Some(&account.key),
+                "oauth",
+                ProviderFetchOutcome::Failure(ProviderFetchFailure::terminal(
+                    agent_antigravity::CAPTURED_ACCOUNTS_DISABLED_ERROR,
+                )),
+            )
+            .expect("a disabled captured Antigravity account still produces a card")
+        },
     )
     .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_antigravity_accounts_with<
+    Binding,
+    Marker,
+    MarkerFuture,
+    Primary,
+    Each,
+    Bound,
+    DisabledCard,
+>(
+    _id: ProviderId,
+    accounts: Vec<agent_antigravity::CapturedAccount>,
+    captured_allowed: bool,
+    remote_allowed: bool,
+    read_binding: Binding,
+    live_marker: Marker,
+    primary: Primary,
+    each: Each,
+    bound_each: Bound,
+    disabled_card: DisabledCard,
+) -> Vec<AgentUsageSnapshot>
+where
+    Binding: FnOnce() -> Option<agent_antigravity::AntigravityBinding>,
+    Marker: FnOnce() -> MarkerFuture,
+    MarkerFuture: Future<Output = Option<String>>,
+    Primary: FnOnce(Option<agent_antigravity::BoundOAuth>) -> SnapshotFuture,
+    Each: Fn(agent_antigravity::CapturedAccount) -> SnapshotFuture,
+    Bound: FnOnce(agent_antigravity::CapturedAccount, String) -> BoundSnapshotFuture,
+    DisabledCard: Fn(agent_antigravity::CapturedAccount) -> AgentUsageSnapshot,
+{
+    if accounts.is_empty() {
+        return vec![primary(None).await];
+    }
+    if !captured_allowed {
+        // Keep each registered captured account visible as a paused error card
+        // explaining why polling is off, without reading keychain/network or
+        // consulting agy's login marker.
+        let mut snapshots = vec![primary(None).await];
+        snapshots.extend(accounts.into_iter().map(disabled_card));
+        return snapshots;
+    }
+    // With OAuth remote routes off, the primary never takes a bound result,
+    // so agy's login marker is not read for it either.
+    let binding = remote_allowed.then(read_binding).flatten();
+    let bound = agent_antigravity::bound_account(binding.as_ref(), &accounts, live_marker).await;
+    antigravity_accounts_with(primary, accounts, each, bound, bound_each).await
 }
 
 type SnapshotFuture = Pin<Box<dyn Future<Output = AgentUsageSnapshot>>>;
@@ -15192,5 +15240,203 @@ mod plan_e_usage_tests {
             let keys: Vec<Option<&str>> = snapshots.iter().map(|s| s.account_key.as_deref()).collect();
             assert_eq!(keys, vec![None, Some(a.key.as_str()), Some(b.key.as_str()), Some(c.key.as_str())]);
         }
+    }
+
+    /// Gate tests for `fetch_antigravity_accounts_with`:
+    /// - captured gate OFF + registered accounts -> returns primary plus one
+    ///   paused error card per registered account (naming the Settings switch),
+    ///   without reading binding/marker or calling per-account fetch;
+    /// - captured gate ON + remote gate OFF -> fetches captured accounts without
+    ///   reading binding/marker for primary substitution;
+    /// - captured gate ON + remote gate ON -> binds matching account.
+    #[tokio::test]
+    async fn fetch_antigravity_accounts_gate_preserves_paused_cards_and_blocks_polling() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let (a, b) = (account("sub-a"), account("sub-b"));
+        let id = ProviderId::Antigravity;
+        let now = Utc::now();
+        let binding = agent_antigravity::AntigravityBinding {
+            key: a.key.clone(),
+            marker: MARKER.to_string(),
+        };
+        let card = move |key: Option<&str>, msg: &str| {
+            empty_error_snapshot(id, key, "oauth", now, msg.to_string(), None)
+        };
+
+        // Case 1: captured gate OFF with registered accounts -> cards stay visible with disabled message.
+        let binding_reads = Rc::new(Cell::new(0u32));
+        let marker_reads = Rc::new(Cell::new(0u32));
+        let each_calls = Rc::new(Cell::new(0u32));
+        let bound_calls = Rc::new(Cell::new(0u32));
+        let snapshots = fetch_antigravity_accounts_with(
+            id,
+            vec![a.clone(), b.clone()],
+            false,
+            true,
+            {
+                let binding_reads = Rc::clone(&binding_reads);
+                let binding = binding.clone();
+                move || {
+                    binding_reads.set(binding_reads.get() + 1);
+                    Some(binding)
+                }
+            },
+            {
+                let marker_reads = Rc::clone(&marker_reads);
+                move || {
+                    marker_reads.set(marker_reads.get() + 1);
+                    async { Some(MARKER.to_string()) }
+                }
+            },
+            move |offer| {
+                assert!(offer.is_none());
+                Box::pin(async move { card(None, "primary") })
+            },
+            {
+                let each_calls = Rc::clone(&each_calls);
+                move |account| {
+                    each_calls.set(each_calls.get() + 1);
+                    Box::pin(async move { card(Some(&account.key), "unexpected") })
+                }
+            },
+            {
+                let bound_calls = Rc::clone(&bound_calls);
+                move |account, _| {
+                    bound_calls.set(bound_calls.get() + 1);
+                    Box::pin(async move { (card(Some(&account.key), "unexpected"), None) })
+                }
+            },
+            move |account| {
+                card(
+                    Some(&account.key),
+                    agent_antigravity::CAPTURED_ACCOUNTS_DISABLED_ERROR,
+                )
+            },
+        )
+        .await;
+        assert_eq!(binding_reads.get(), 0);
+        assert_eq!(marker_reads.get(), 0);
+        assert_eq!(each_calls.get(), 0);
+        assert_eq!(bound_calls.get(), 0);
+        assert_eq!(snapshots.len(), 3);
+        assert_eq!(snapshots[0].account_key, None);
+        assert_eq!(snapshots[1].account_key.as_deref(), Some(a.key.as_str()));
+        assert_eq!(snapshots[2].account_key.as_deref(), Some(b.key.as_str()));
+        for paused in &snapshots[1..] {
+            assert_eq!(
+                paused.error.as_deref(),
+                Some(agent_antigravity::CAPTURED_ACCOUNTS_DISABLED_ERROR)
+            );
+            assert!(paused
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("Multi-account capture & polling"));
+        }
+
+        // Case 2: captured gate ON, remote gate OFF -> captured accounts poll, no binding/marker read.
+        let binding_reads = Rc::new(Cell::new(0u32));
+        let marker_reads = Rc::new(Cell::new(0u32));
+        let each_calls = Rc::new(Cell::new(0u32));
+        let bound_calls = Rc::new(Cell::new(0u32));
+        let snapshots = fetch_antigravity_accounts_with(
+            id,
+            vec![a.clone(), b.clone()],
+            true,
+            false,
+            {
+                let binding_reads = Rc::clone(&binding_reads);
+                let binding = binding.clone();
+                move || {
+                    binding_reads.set(binding_reads.get() + 1);
+                    Some(binding)
+                }
+            },
+            {
+                let marker_reads = Rc::clone(&marker_reads);
+                move || {
+                    marker_reads.set(marker_reads.get() + 1);
+                    async { Some(MARKER.to_string()) }
+                }
+            },
+            move |offer| {
+                assert!(offer.is_none());
+                Box::pin(async move { card(None, "primary") })
+            },
+            {
+                let each_calls = Rc::clone(&each_calls);
+                move |account| {
+                    each_calls.set(each_calls.get() + 1);
+                    Box::pin(async move { card(Some(&account.key), "polled") })
+                }
+            },
+            {
+                let bound_calls = Rc::clone(&bound_calls);
+                move |account, _| {
+                    bound_calls.set(bound_calls.get() + 1);
+                    Box::pin(async move { (card(Some(&account.key), "bound"), None) })
+                }
+            },
+            move |account| card(Some(&account.key), "disabled"),
+        )
+        .await;
+        assert_eq!(binding_reads.get(), 0);
+        assert_eq!(marker_reads.get(), 0);
+        assert_eq!(each_calls.get(), 2);
+        assert_eq!(bound_calls.get(), 0);
+        assert_eq!(snapshots.len(), 3);
+
+        // Case 3: both gates ON -> bound account uses bound_each and other uses each.
+        let binding_reads = Rc::new(Cell::new(0u32));
+        let marker_reads = Rc::new(Cell::new(0u32));
+        let each_calls = Rc::new(Cell::new(0u32));
+        let bound_calls = Rc::new(Cell::new(0u32));
+        let snapshots = fetch_antigravity_accounts_with(
+            id,
+            vec![a.clone(), b.clone()],
+            true,
+            true,
+            {
+                let binding_reads = Rc::clone(&binding_reads);
+                move || {
+                    binding_reads.set(binding_reads.get() + 1);
+                    Some(binding)
+                }
+            },
+            {
+                let marker_reads = Rc::clone(&marker_reads);
+                move || {
+                    marker_reads.set(marker_reads.get() + 1);
+                    async { Some(MARKER.to_string()) }
+                }
+            },
+            move |offer| {
+                assert!(offer.is_none());
+                Box::pin(async move { card(None, "primary") })
+            },
+            {
+                let each_calls = Rc::clone(&each_calls);
+                move |account| {
+                    each_calls.set(each_calls.get() + 1);
+                    Box::pin(async move { card(Some(&account.key), "polled") })
+                }
+            },
+            {
+                let bound_calls = Rc::clone(&bound_calls);
+                move |account, _| {
+                    bound_calls.set(bound_calls.get() + 1);
+                    Box::pin(async move { (card(Some(&account.key), "bound"), None) })
+                }
+            },
+            move |account| card(Some(&account.key), "disabled"),
+        )
+        .await;
+        assert_eq!(binding_reads.get(), 1);
+        assert_eq!(marker_reads.get(), 1);
+        assert_eq!(each_calls.get(), 1);
+        assert_eq!(bound_calls.get(), 1);
+        assert_eq!(snapshots.len(), 3);
     }
 }

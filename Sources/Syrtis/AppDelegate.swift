@@ -161,7 +161,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // opaque `user_…` ids after relaunch while the next poll is in flight.
         CursorAccountEmails.installLabelResolver()
         // Synchronous, before `animator.start()` below runs the first poll.
+        AntigravityLocalIdeRpc.apply(wake: false)
         AntigravityRemoteFallback.apply(wake: false)
+        AntigravityCapturedAccountsGate.apply(wake: false)
         CursorQuota.apply(wake: false)
 
         // After the Syrtis rename, repoint a Dock tile still pinned to the

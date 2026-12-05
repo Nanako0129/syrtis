@@ -1632,12 +1632,10 @@ pub unsafe extern "C" fn tb_set_antigravity_binding(json: *const c_char) -> *mut
     })
 }
 
-/// Allow or forbid the primary Antigravity card's remote routes (#596).
-/// `json` is `{"allowed":true|false}`; NULL turns them off. Off is the default
-/// of every process: when the local IDE route misses, the primary card then
-/// makes no Google request, reads no agy login marker, runs no `agy`, and
-/// shows a fixed Terminal message (or the unconfigured marker when nothing on
-/// this Mac suggests Antigravity is used). Captured accounts are unaffected.
+/// Allow or forbid the primary Antigravity card's OAuth internal API routes
+/// (Tier 2). `json` is `{"allowed":true|false}`; NULL turns them off. Off is
+/// the default of every process: the primary card uses only the compliant
+/// `agy` CLI `-p`/ACP route (and Local IDE RPC when separately enabled).
 /// Success data is `{"allowed":true|false}`. Any other input turns the routes
 /// off first, then fails with `invalid_remote_fallback_json`; the input is
 /// never echoed.
@@ -1649,6 +1647,39 @@ pub unsafe extern "C" fn tb_set_antigravity_remote_fallback(json: *const c_char)
     guarded("tb_set_antigravity_remote_fallback", || {
         let raw = (!json.is_null()).then(|| unsafe { CStr::from_ptr(json) }.to_bytes());
         envelope(agent_antigravity::set_remote_fallback(raw))
+    })
+}
+
+/// Allow or forbid the primary Antigravity card's Local IDE loopback RPC route
+/// (Tier 1). `json` is `{"allowed":true|false}`; NULL turns it off (process
+/// default). Success data is `{"allowed":true|false}`; malformed input turns it
+/// off first and returns `invalid_local_ide_rpc_json`.
+///
+/// # Safety
+/// `json` must be NULL or a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn tb_set_antigravity_local_ide_rpc(json: *const c_char) -> *mut c_char {
+    guarded("tb_set_antigravity_local_ide_rpc", || {
+        let raw = (!json.is_null()).then(|| unsafe { CStr::from_ptr(json) }.to_bytes());
+        envelope(agent_antigravity::set_local_ide_rpc(raw))
+    })
+}
+
+/// Allow or forbid Antigravity multi-account capture, auto-capture, bound
+/// substitution, and captured-account polling (Tier 3). `json` is
+/// `{"allowed":true|false}`; NULL turns it off (process default). Success data
+/// is `{"allowed":true|false}`; malformed input turns it off first and returns
+/// `invalid_captured_accounts_enabled_json`.
+///
+/// # Safety
+/// `json` must be NULL or a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn tb_set_antigravity_captured_accounts_enabled(
+    json: *const c_char,
+) -> *mut c_char {
+    guarded("tb_set_antigravity_captured_accounts_enabled", || {
+        let raw = (!json.is_null()).then(|| unsafe { CStr::from_ptr(json) }.to_bytes());
+        envelope(agent_antigravity::set_captured_accounts_enabled(raw))
     })
 }
 
@@ -4214,6 +4245,23 @@ mod tests {
         let s = unsafe { take(tb_set_antigravity_remote_fallback(std::ptr::null())) };
         assert_eq!(s, r#"{"data":{"allowed":false},"ok":true}"#);
         assert!(!agent_antigravity::remote_fallback_allowed());
+
+        let s = unsafe { take(tb_set_antigravity_local_ide_rpc(on.as_ptr())) };
+        assert_eq!(s, r#"{"data":{"allowed":true},"ok":true}"#);
+        assert!(agent_antigravity::local_ide_rpc_allowed());
+        let s = unsafe { take(tb_set_antigravity_local_ide_rpc(bad.as_ptr())) };
+        assert_eq!(s, r#"{"err":"invalid_local_ide_rpc_json","ok":false}"#);
+        assert!(!agent_antigravity::local_ide_rpc_allowed());
+
+        let s = unsafe { take(tb_set_antigravity_captured_accounts_enabled(on.as_ptr())) };
+        assert_eq!(s, r#"{"data":{"allowed":true},"ok":true}"#);
+        assert!(agent_antigravity::captured_accounts_allowed());
+        let s = unsafe { take(tb_set_antigravity_captured_accounts_enabled(bad.as_ptr())) };
+        assert_eq!(
+            s,
+            r#"{"err":"invalid_captured_accounts_enabled_json","ok":false}"#
+        );
+        assert!(!agent_antigravity::captured_accounts_allowed());
     }
 
     #[test]

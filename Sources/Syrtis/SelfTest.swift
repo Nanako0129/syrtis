@@ -18197,18 +18197,33 @@ enum SelfTest {
         expect(
             accountsCopyMissing.isEmpty,
             "ACCOUNTS-PAGE every Accounts copy key exists in zh-Hant and zh-Hans: \(accountsCopyMissing)")
-        // #596: the remote-route switch's copy is in the translated list (so
-        // the loop above checks zh-Hant and zh-Hans), and the switch is off
-        // when nothing was ever stored.
+        // #596: the tier-gate copy is in the translated list (so the loop above
+        // checks zh-Hant and zh-Hans), each gate reads back what is stored,
+        // and the three Rust FFI setters round-trip true/false cleanly (ending off).
         let remoteSuite = "com.tokenbar.selftest.antigravity-remote-fallback"
         if let defaults = UserDefaults(suiteName: remoteSuite) {
             defaults.removePersistentDomain(forName: remoteSuite)
             defer { defaults.removePersistentDomain(forName: remoteSuite) }
+            let initiallyOff = !AntigravityLocalIdeRpc.isOn(defaults: defaults)
+                && !AntigravityRemoteFallback.isOn(defaults: defaults)
+                && !AntigravityCapturedAccountsGate.isOn(defaults: defaults)
+            defaults.set(true, forKey: AntigravityLocalIdeRpc.storageKey)
+            defaults.set(true, forKey: AntigravityRemoteFallback.storageKey)
+            defaults.set(true, forKey: AntigravityCapturedAccountsGate.storageKey)
+            let turnedOn = AntigravityLocalIdeRpc.isOn(defaults: defaults)
+                && AntigravityRemoteFallback.isOn(defaults: defaults)
+                && AntigravityCapturedAccountsGate.isOn(defaults: defaults)
+            let ffiRoundTrip = (try? TBCore.setAntigravityLocalIdeRpc(true)) == true
+                && (try? TBCore.setAntigravityLocalIdeRpc(false)) == false
+                && (try? TBCore.setAntigravityRemoteFallback(true)) == true
+                && (try? TBCore.setAntigravityRemoteFallback(false)) == false
+                && (try? TBCore.setAntigravityCapturedAccountsEnabled(true)) == true
+                && (try? TBCore.setAntigravityCapturedAccountsEnabled(false)) == false
             expect(
                 AccountsCopy.antigravityRemote.allSatisfy(AccountsCopy.translated.contains)
-                    && AccountsCopy.antigravityRemote.count == 4
-                    && !AntigravityRemoteFallback.isOn(defaults: defaults),
-                "AGY-REMOTE the switch copy is translated and the switch defaults to off")
+                    && AccountsCopy.antigravityRemote.count == 12
+                    && initiallyOff && turnedOn && ffiRoundTrip,
+                "AGY-REMOTE every tier gate copy is translated, storage keys toggle cleanly, and FFI setters round-trip")
         } else {
             expect(false, "AGY-REMOTE could not open its UserDefaults suite")
         }
@@ -21122,6 +21137,7 @@ enum SelfTest {
                 let name = "Syrtis.SelfTest.AG5.\(UUID().uuidString)"
                 suites.append(name)
                 let defaults = UserDefaults(suiteName: name)!
+                defaults.set(true, forKey: AntigravityCapturedAccountsGate.storageKey)
                 return (AntigravityAutoCapture(io: fake.io(), defaults: defaults), defaults)
             }
             @MainActor func until(_ condition: () -> Bool) async {
@@ -21132,6 +21148,30 @@ enum SelfTest {
                 }
             }
             let otherKey = String(repeating: "ef", count: 32)
+
+            // Multi-account master gate off: auto-capture, prepareForFetch, and
+            // manualCapture stay inert and clear any core binding.
+            do {
+                let fake = AGAutoFake(key: agKey, label: agEmail)
+                let gatedSuite = "Syrtis.SelfTest.AG5.GateOff.\(UUID().uuidString)"
+                suites.append(gatedSuite)
+                let gatedDefaults = UserDefaults(suiteName: gatedSuite)!
+                gatedDefaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
+                let gatedAc = AntigravityAutoCapture(io: fake.io(), defaults: gatedDefaults)
+                var bindings: [(String?, String?)] = []
+                let task = await TrayAnimator.prepareAntigravityAutoCapture(
+                    defaults: gatedDefaults,
+                    autoCapture: gatedAc,
+                    setBinding: { bindings.append(($0, $1)) })
+                await gatedAc.manualCapture()
+                check("AG-5 captured-accounts gate off: inert poll, cleared binding, manualCapture blocked",
+                      task == nil
+                          && TrayAnimator.pollAntigravityAutoCapture(defaults: gatedDefaults, autoCapture: gatedAc) == nil
+                          && !gatedAc.isEnabled
+                          && fake.read { $0.markerCalls == 0 && $0.attempts == 0 }
+                          && bindings.count == 1 && bindings[0].0 == nil && bindings[0].1 == nil
+                          && gatedAc.message == AccountsCopy.agyCapturedDisabled)
+            }
 
             // Toggle gate at the call site: off, the hook starts nothing and
             // the core sees no marker query at all.
@@ -21520,6 +21560,20 @@ enum SelfTest {
                 check("AG-5 manual Capture takes the key off the removed list",
                       AntigravityAccounts.removedKeys(defaults: defaults) == [otherKey]
                           && AntigravityAccounts.load(defaults: defaults).map(\.key) == [agKey])
+            }
+
+            // Removed while the multi-account switch is off and automatic
+            // capture is saved on: still listed, so the resume cannot bring it
+            // back. (Control: the case above lists a key removed while on.)
+            do {
+                let fake = AGAutoFake(key: agKey, label: agEmail)
+                let (ac, defaults) = fresh(fake)
+                AntigravityAccounts.save([.init(key: otherKey, label: "b@example.com")], defaults: defaults)
+                await ac.setEnabled(true)
+                defaults.set(false, forKey: AntigravityCapturedAccountsGate.storageKey)
+                await ac.remove(.init(key: otherKey, label: "b@example.com"))
+                check("AG-5 a key removed while the multi-account switch is off is still listed",
+                      !ac.isEnabled && AntigravityAccounts.removedKeys(defaults: defaults) == [otherKey])
             }
 
             // AG-8 (security review S12). Turning automatic capture on asks
@@ -23011,7 +23065,18 @@ enum SelfTest {
                        && wcpMerge(raw).agents.count == 1,
                    "WCP2-merge \(name): one card, no history account, the primary's usage, pace reason \(reason.rawValue)")
         }
-        // A K-errored merge relabels only accountScope windows.
+        // Multi-account switch off: the captured card is a paused card with an
+        // error, and must not turn the primary into "quota check failed".
+        // (The loop above is the control: the same payload merges when on.)
+        let wcpPausedRaw = wcpAgyPayload(
+            primary: [wcpAgyUnscoped], captured: [wcpAgyKAvailable], capturedError: "paused")
+        let wcpPaused = AntigravityDedup.apply(
+            wcpPausedRaw, currentAgyKey: wcpAgyKey, currentAgyMarker: "m1", capturedAccountsOn: false)
+        expect(wcpPaused.agents.count == 2
+                   && wcpPrimary(wcpPaused)?.windows.first?.paceStatus.reason
+                       == wcpPrimary(wcpPausedRaw)?.windows.first?.paceStatus.reason
+                   && wcpPrimary(wcpPaused)?.windows.first?.paceStatus.reason != .accountFetchFailed,
+               "WCP2-merge switch off: the paused captured card is kept and the primary is untouched")
         let wcpKErrored = wcpMerge(wcpAgyPayload(
             primary: [wcpAgyUnscoped, wcpAgyPaceJSON(card: "agy.b2.v1", state: "unavailable",
                                                      duration: nil, reason: "history")],
