@@ -585,7 +585,10 @@ $publishZipBudgetByModeRid = @{
     # the old budget after the SA-4 slices; this PR measured 48814758 (+43 KB).
     # Previous: 48780726 (measured 46457834 + ~5%).
     "Lite|win-x64"   = [int64]51255496   # measured 48814758 + ~5%
-    "Lite|win-arm64" = [int64]46397643   # measured 44188231 + ~5%
+    # Lite|win-arm64 re-baselined 2026-12-06 (PR #307, Antigravity quota tiers):
+    # this PR's CI run 47550073397 measured 46411742, 14099 bytes over the old
+    # budget. Previous: 46397643 (measured 44188231 + ~5%).
+    "Lite|win-arm64" = [int64]48732329   # measured 46411742 + ~5%
 }
 $budgetKey = "{0}|{1}" -f $DeploymentMode, $Rid
 if (-not $publishZipBudgetByModeRid.ContainsKey($budgetKey)) {
