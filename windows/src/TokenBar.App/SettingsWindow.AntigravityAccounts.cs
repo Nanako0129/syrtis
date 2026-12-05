@@ -33,11 +33,14 @@ public sealed partial class SettingsWindow
         public bool SyncingToggle { get; set; }
         public bool Toggling { get; set; }
 
-        /// <summary>The remote-route switch (macOS #596).</summary>
-        public ToggleSwitch? Remote { get; set; }
+        /// <summary>The three route switches (macOS #605), by gate.</summary>
+        public Dictionary<AntigravityGate, ToggleSwitch> Gates { get; } = [];
+
+        /// <summary>"Multi-account polling is paused…", under the rows.</summary>
+        public TextBlock? PollingPaused { get; set; }
 
         /// <summary>Where the account rows start in <see cref="Body"/>: after
-        /// the remote-route switch and its caption.</summary>
+        /// the default-route note and the three switches with their captions.</summary>
         public int RowsStart { get; set; }
     }
 
@@ -84,6 +87,8 @@ public sealed partial class SettingsWindow
         var body = section.Body;
         var rows = section.Rows;
         var busy = capture.Busy;
+        // Tier 3 off: Capture stays disabled through every redraw (P3-8).
+        var captureAllowed = !busy && capture.CapturedAccountsOn;
         var accounts = AntigravityAccounts.Load(store);
         var keys = SectionRows.Keys(accounts.Select(a => a.Key));
 
@@ -102,7 +107,11 @@ public sealed partial class SettingsWindow
             {
                 MoveFocusBeforeHiding(r.Remove, false, toggle);
             }
+        }
 
+        // A disabled Capture (busy, or Tier 3 off) cannot keep focus either.
+        if (!captureAllowed)
+        {
             MoveFocusBeforeHiding(section.Capture!, false, toggle);
         }
 
@@ -127,24 +136,28 @@ public sealed partial class SettingsWindow
             }
         }
 
+        section.PollingPaused!.Visibility =
+            accounts.Count > 0 && !capture.CapturedAccountsOn ? Visibility.Visible : Visibility.Collapsed;
         section.Capture!.Content = (busy ? AntigravityAccountsCopy.Capturing : AntigravityAccountsCopy.Capture).Localized();
-        section.Capture.IsEnabled = !busy;
+        section.Capture.IsEnabled = captureAllowed;
 
         var code = capture.LastErrorCode;
         section.Error!.Text = code is null ? "" : AntigravityAccountsCopy.Message(code).Localized();
         section.Error.Visibility = code is null ? Visibility.Collapsed : Visibility.Visible;
 
-        var enabled = capture.IsEnabled;
+        // With Tier 3 off the switch shows the stored choice (P2-4): it can be
+        // turned off there, and turning it on is refused by TurnOn.
+        var shown = capture.ToggleShowsOn;
         // Not while the switch's own change is in flight (the confirmation
         // flyout is open with the switch already on): its handler redraws after.
-        if (!section.Toggling && toggle.IsOn != enabled)
+        if (!section.Toggling && toggle.IsOn != shown)
         {
             section.SyncingToggle = true;
-            toggle.IsOn = enabled;
+            toggle.IsOn = shown;
             section.SyncingToggle = false;
         }
 
-        section.Paused!.Visibility = enabled && capture.Paused ? Visibility.Visible : Visibility.Collapsed;
+        section.Paused!.Visibility = capture.IsEnabled && capture.Paused ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private static AntigravityAccountRow NewAntigravityRow(
@@ -176,8 +189,27 @@ public sealed partial class SettingsWindow
     private void BuildAntigravityControls(SettingsStore store, AgySection section, AntigravityAutoCapture capture)
     {
         var body = section.Body;
-        BuildAntigravityRemoteSwitch(store, section);
+        body.Children.Add(Hint(AntigravityAccountsCopy.CompliantNote.Localized()));
+        BuildAntigravityGateSwitch(
+            store, section, AntigravityGate.LocalIdeRpc, AntigravityAccountsCopy.LocalIdeToggle,
+            AntigravityAccountsCopy.LocalIdeCaption, AntigravityAccountsCopy.LocalIdeConfirmTitle, risky: false,
+            on => SetAntigravityGate(store, AntigravityGate.LocalIdeRpc, on, TbCore.SetAntigravityLocalIdeRpc));
+        BuildAntigravityGateSwitch(
+            store, section, AntigravityGate.RemoteFallback, AntigravityAccountsCopy.RemoteToggle,
+            AntigravityAccountsCopy.RemoteCaption, AntigravityAccountsCopy.RemoteConfirmTitle, risky: true,
+            on => SetAntigravityGate(store, AntigravityGate.RemoteFallback, on, TbCore.SetAntigravityRemoteFallback));
+        BuildAntigravityGateSwitch(
+            store, section, AntigravityGate.CapturedAccounts, AntigravityAccountsCopy.CapturedGateToggle,
+            AntigravityAccountsCopy.CapturedGateCaption, AntigravityAccountsCopy.CapturedGateConfirmTitle, risky: true,
+            on => capture.SetCapturedAccounts(on, TbCore.SetAntigravityCapturedAccountsEnabled),
+            // Read when the question opens: automatic capture resumes at once
+            // exactly when its choice is stored on (SetCapturedAccounts).
+            () => capture.StoredChoice ? AntigravityAccountsCopy.CapturedGateAutoCaptureResume : null);
         section.RowsStart = body.Children.Count;
+
+        section.PollingPaused = Hint(AntigravityAccountsCopy.CapturedAccountsPaused.Localized());
+        section.PollingPaused.Visibility = Visibility.Collapsed;
+        body.Children.Add(section.PollingPaused);
 
         section.Capture = new Button
         {
@@ -186,13 +218,12 @@ public sealed partial class SettingsWindow
         };
         section.Capture.Click += async (_, _) => await capture.ManualCapture();
         body.Children.Add(section.Capture);
-        body.Children.Add(Hint(AntigravityAccountsCopy.AddedAccountsRisk.Localized()));
 
         section.Error = WarningLine("");
         section.Error.Visibility = Visibility.Collapsed;
         body.Children.Add(section.Error);
 
-        var toggle = new ToggleSwitch { IsOn = capture.IsEnabled, OnContent = null, OffContent = null };
+        var toggle = new ToggleSwitch { IsOn = capture.ToggleShowsOn, OnContent = null, OffContent = null };
         section.Toggle = toggle;
         var reverting = false;
         toggle.Toggled += async (_, _) =>
@@ -235,60 +266,73 @@ public sealed partial class SettingsWindow
         body.Children.Add(section.Paused);
     }
 
-    /// <summary>macOS #596: whether the primary card may use Google sign-in or
-    /// agy while Antigravity is closed. On asks first (the caption is the
-    /// question's body) and nothing is stored or pushed before the user
-    /// confirms; Cancel and light dismiss leave it off. Off needs no
-    /// question.</summary>
-    private void BuildAntigravityRemoteSwitch(SettingsStore store, AgySection section)
+    /// <summary>One route switch (macOS #605 <c>confirmedAntigravityToggle</c>):
+    /// on asks first (the caption is the question's body, plus
+    /// <paramref name="note"/> when it returns one) and nothing is stored or
+    /// pushed before the user confirms; Cancel and light dismiss leave it off.
+    /// Off needs no question. <paramref name="risky"/> draws the caption as a
+    /// warning (macOS <c>riskHint</c>).</summary>
+    private void BuildAntigravityGateSwitch(
+        SettingsStore store, AgySection section, AntigravityGate gate, string label, string caption,
+        string confirmTitle, bool risky, Func<bool, Task> set, Func<string?>? note = null)
     {
-        var remote = new ToggleSwitch
-        {
-            IsOn = AntigravityRemoteFallback.IsOn(store),
-            OnContent = null,
-            OffContent = null,
-        };
-        section.Remote = remote;
-        remote.Toggled += async (_, _) =>
+        var sw = new ToggleSwitch { IsOn = gate.IsOn(store), OnContent = null, OffContent = null };
+        section.Gates[gate] = sw;
+        sw.Toggled += async (_, _) =>
         {
             if (section.SyncingToggle)
             {
                 return;
             }
 
-            if (!remote.IsOn)
+            if (!sw.IsOn)
             {
-                AntigravityRemoteFallback.Set(store, false, TbCore.SetAntigravityRemoteFallback, DevLog.Write);
+                await set(false);
             }
-            else if (await ConfirmFlyout(remote, AntigravityAccountsCopy.RemoteConfirmTitle,
-                         AntigravityAccountsCopy.RemoteCaption, AntigravityAccountsCopy.ConfirmOk,
-                         AntigravityAccountsCopy.ConfirmCancel))
+            else if (await ConfirmFlyout(sw, confirmTitle, caption, AntigravityAccountsCopy.ConfirmOk,
+                         AntigravityAccountsCopy.ConfirmCancel, note?.Invoke()))
             {
-                AntigravityRemoteFallback.Set(store, true, TbCore.SetAntigravityRemoteFallback, DevLog.Write);
+                await set(true);
             }
 
-            // From the store, on this build's switch (a Cancel reverts it) and
-            // on the current one: a page rebuilt while the question was open
-            // built its switch from the store as it was then.
-            SyncAntigravityRemote(store, section);
-            if (_agy is { } current && current != section)
+            // From the store, on this build's switches (a Cancel reverts it)
+            // and on the current ones: a page rebuilt while the question was
+            // open built its switches from the store as it was then. Tier 3
+            // also changes Capture, the automatic-capture switch and the
+            // paused line, so the current section is redrawn.
+            SyncAntigravityGates(store, section);
+            if (_agy is { } current)
             {
-                SyncAntigravityRemote(store, current);
+                if (current != section)
+                {
+                    SyncAntigravityGates(store, current);
+                }
+
+                FillAntigravityAccounts(store, current);
             }
         };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remote, AntigravityAccountsCopy.RemoteToggle.Localized());
-        section.Body.Children.Add(ToggleRow(AntigravityAccountsCopy.RemoteToggle.Localized(), remote));
-        section.Body.Children.Add(Hint(AntigravityAccountsCopy.RemoteCaption.Localized()));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(sw, label.Localized());
+        section.Body.Children.Add(ToggleRow(label.Localized(), sw));
+        section.Body.Children.Add(risky ? WarningLine(caption.Localized()) : Hint(caption.Localized()));
     }
 
-    private static void SyncAntigravityRemote(SettingsStore store, AgySection section)
+    private static Task SetAntigravityGate(SettingsStore store, AntigravityGate gate, bool on, Action<bool> push)
     {
-        var on = AntigravityRemoteFallback.IsOn(store);
-        if (section.Remote is { } remote && remote.IsOn != on)
+        gate.Set(store, on, push, DevLog.Write);
+        return Task.CompletedTask;
+    }
+
+    private static void SyncAntigravityGates(SettingsStore store, AgySection section)
+    {
+        foreach (var (gate, sw) in section.Gates)
         {
-            section.SyncingToggle = true;
-            remote.IsOn = on;
-            section.SyncingToggle = false;
+            var on = gate.IsOn(store);
+            if (sw.IsOn != on)
+            {
+                section.SyncingToggle = true;
+                sw.IsOn = on;
+                section.SyncingToggle = false;
+            }
         }
     }
 

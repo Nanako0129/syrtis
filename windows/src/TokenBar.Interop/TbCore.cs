@@ -209,13 +209,27 @@ public static class TbCore
     public static void SetAntigravityBinding(string json) =>
         Unwrap<JsonElement>(NativeMethods.tb_set_antigravity_binding(json));
 
-    /// <summary>Allow or forbid the primary Antigravity card's remote routes
-    /// (Google sign-in, the bound account, agy) when the IDE is not running
-    /// (macOS #596, ctb.h). Off in every new process. An atomic store in the
-    /// core; no I/O.</summary>
+    /// <summary>Allow or forbid the primary Antigravity card's OAuth routes
+    /// (Tier 2, macOS #596/#605, ctb.h); it does not gate the agy CLI. Off in
+    /// every new process. An atomic store in the core; no I/O.</summary>
     public static void SetAntigravityRemoteFallback(bool allowed) =>
-        Unwrap<JsonElement>(NativeMethods.tb_set_antigravity_remote_fallback(
-            allowed ? """{"allowed":true}""" : """{"allowed":false}"""));
+        Unwrap<JsonElement>(NativeMethods.tb_set_antigravity_remote_fallback(GateJson(allowed)));
+
+    /// <summary>Allow or forbid the primary Antigravity card's local IDE route
+    /// (Tier 1, ctb.h <c>tb_set_antigravity_local_ide_rpc</c>). Off in every
+    /// new process. An atomic store in the core; no I/O.</summary>
+    public static void SetAntigravityLocalIdeRpc(bool allowed) =>
+        Unwrap<JsonElement>(NativeMethods.tb_set_antigravity_local_ide_rpc(GateJson(allowed)));
+
+    /// <summary>Allow or forbid Antigravity captured accounts (Tier 3, ctb.h
+    /// <c>tb_set_antigravity_captured_accounts_enabled</c>): capture,
+    /// automatic capture, per-account polling and the bound substitution. Off
+    /// in every new process. An atomic store in the core; no I/O.</summary>
+    public static void SetAntigravityCapturedAccountsEnabled(bool allowed) =>
+        Unwrap<JsonElement>(NativeMethods.tb_set_antigravity_captured_accounts_enabled(GateJson(allowed)));
+
+    private static string GateJson(bool allowed) =>
+        allowed ? """{"allowed":true}""" : """{"allowed":false}""";
 
     /// <summary>Copy agy's current Google login into Syrtis's own Credential
     /// Manager entry, after a refresh at Google: with a stored id_token, the
