@@ -1292,7 +1292,7 @@ pub unsafe extern "C" fn tb_set_antigravity_binding(json: *const c_char) -> *mut
 /// macOS #596/#605): `oauth_creds.json`, token refresh, OAuth client scan and
 /// Google's Code Assist endpoints, and, with Tier 3 also on, the bound
 /// captured-account substitution and its agy login-marker read. It does not
-/// gate the `agy` CLI (Tier 0, always tried first). `json` is
+/// gate the `agy` CLI (Tier 0), which Tier 2 follows. `json` is
 /// `{"allowed":true|false}`; NULL turns them off. Off is the default of every
 /// process. Success data is `{"allowed":true|false}`. Any other input turns
 /// the routes off first, then fails with `invalid_remote_fallback_json`; the
@@ -1309,8 +1309,9 @@ pub unsafe extern "C" fn tb_set_antigravity_remote_fallback(json: *const c_char)
 }
 
 /// Allow or forbid the primary Antigravity card's local IDE route (Tier 1):
-/// finding the IDE's `language_server` process and calling its loopback RPC,
-/// tried after `agy`. `json` is `{"allowed":true|false}`; NULL turns it off,
+/// finding the IDE's `language_server` process and calling its loopback RPC.
+/// When on, it is tried first, and `agy` only when it misses (when off, `agy`
+/// is first). `json` is `{"allowed":true|false}`; NULL turns it off,
 /// which is every process's default. Success data is `{"allowed":true|false}`.
 /// Any other input turns it off first, then fails with
 /// `invalid_local_ide_rpc_json`; the input is never echoed.
