@@ -1263,10 +1263,11 @@ unsafe fn set_antigravity_accounts_from_c(
 /// FILETIME in decimal); `"absent"` is refused. Success data is
 /// `{"bound":true|false}`. Any other input clears the binding first, then
 /// fails with one fixed code (`invalid_binding_json`, `invalid_key`,
-/// `invalid_marker`); the input is never echoed. While the binding names a
-/// registered captured account and agy's live marker equals it before and
-/// after the fetch, the primary Antigravity card takes that account's OAuth
-/// result instead of running agy. Holds no secret.
+/// `invalid_marker`); the input is never echoed. Read only while Tiers 2 and
+/// 3 are both on: then, while the binding names a registered captured account
+/// and agy's live marker equals it before and after the fetch, a failed OAuth
+/// route of the primary Antigravity card is replaced by that account's OAuth
+/// result (agy has already been tried first). Holds no secret.
 ///
 /// # Safety
 /// `json` must be NULL or a valid NUL-terminated string.
@@ -1278,15 +1279,15 @@ pub unsafe extern "C" fn tb_set_antigravity_binding(json: *const c_char) -> *mut
     })
 }
 
-/// Allow or forbid the primary Antigravity card's remote routes (macOS #596).
-/// `json` is `{"allowed":true|false}`; NULL turns them off. Off is the default
-/// of every process: when the local IDE route misses, the primary card then
-/// makes no Google request, reads no agy login marker, runs no `agy`, and
-/// shows a fixed Terminal message (or the unconfigured marker when nothing on
-/// this PC suggests Antigravity is used). Captured accounts are unaffected.
-/// Success data is `{"allowed":true|false}`. Any other input turns the routes
-/// off first, then fails with `invalid_remote_fallback_json`; the input is
-/// never echoed.
+/// Allow or forbid the primary Antigravity card's OAuth routes (Tier 2,
+/// macOS #596/#605): `oauth_creds.json`, token refresh, OAuth client scan and
+/// Google's Code Assist endpoints, and, with Tier 3 also on, the bound
+/// captured-account substitution and its agy login-marker read. It does not
+/// gate the `agy` CLI (Tier 0, always tried first). `json` is
+/// `{"allowed":true|false}`; NULL turns them off. Off is the default of every
+/// process. Success data is `{"allowed":true|false}`. Any other input turns
+/// the routes off first, then fails with `invalid_remote_fallback_json`; the
+/// input is never echoed.
 ///
 /// # Safety
 /// `json` must be NULL or a valid NUL-terminated string.
@@ -1295,6 +1296,46 @@ pub unsafe extern "C" fn tb_set_antigravity_remote_fallback(json: *const c_char)
     guarded("tb_set_antigravity_remote_fallback", || {
         let raw = (!json.is_null()).then(|| unsafe { CStr::from_ptr(json) }.to_bytes());
         envelope(agent_antigravity::set_remote_fallback(raw))
+    })
+}
+
+/// Allow or forbid the primary Antigravity card's local IDE route (Tier 1):
+/// finding the IDE's `language_server` process and calling its loopback RPC,
+/// tried after `agy`. `json` is `{"allowed":true|false}`; NULL turns it off,
+/// which is every process's default. Success data is `{"allowed":true|false}`.
+/// Any other input turns it off first, then fails with
+/// `invalid_local_ide_rpc_json`; the input is never echoed.
+///
+/// # Safety
+/// `json` must be NULL or a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn tb_set_antigravity_local_ide_rpc(json: *const c_char) -> *mut c_char {
+    guarded("tb_set_antigravity_local_ide_rpc", || {
+        let raw = (!json.is_null()).then(|| unsafe { CStr::from_ptr(json) }.to_bytes());
+        envelope(agent_antigravity::set_local_ide_rpc(raw))
+    })
+}
+
+/// Allow or forbid Antigravity captured accounts (Tier 3): capture, automatic
+/// capture, per-account polling and (with Tier 2 also on) the bound
+/// substitution. Off, `tb_antigravity_capture` and
+/// `tb_antigravity_auto_capture` fail with `captured_accounts_disabled` and
+/// each registered account is a paused card; `tb_antigravity_remove` and
+/// `tb_antigravity_account_presence` are not gated. `json` is
+/// `{"allowed":true|false}`; NULL turns it off, which is every process's
+/// default. Success data is `{"allowed":true|false}`. Any other input turns it
+/// off first, then fails with `invalid_captured_accounts_enabled_json`; the
+/// input is never echoed.
+///
+/// # Safety
+/// `json` must be NULL or a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn tb_set_antigravity_captured_accounts_enabled(
+    json: *const c_char,
+) -> *mut c_char {
+    guarded("tb_set_antigravity_captured_accounts_enabled", || {
+        let raw = (!json.is_null()).then(|| unsafe { CStr::from_ptr(json) }.to_bytes());
+        envelope(agent_antigravity::set_captured_accounts_enabled(raw))
     })
 }
 
@@ -1327,8 +1368,10 @@ pub unsafe extern "C" fn tb_set_antigravity_remote_fallback(json: *const c_char)
 /// `agy_login_missing_identity`, `oauth_client_not_found`,
 /// `oauth_client_rejected`, `refresh_rejected`, `refresh_unreachable`,
 /// `account_mismatch`, `invalid_credential_format`, `keychain_write_failed`
-/// (the macOS vocabulary, kept for both platforms). Blocking (network): call
-/// off the UI thread. Does not register the account; the caller adds
+/// (the macOS vocabulary, kept for both platforms), or
+/// `captured_accounts_disabled` while Tier 3 is off
+/// (`tb_set_antigravity_captured_accounts_enabled`), before anything is read.
+/// Blocking (network): call off the UI thread. Does not register the account; the caller adds
 /// `{key,label}` to its list and calls `tb_set_antigravity_accounts`.
 #[no_mangle]
 pub extern "C" fn tb_antigravity_capture() -> *mut c_char {
@@ -1375,7 +1418,9 @@ pub extern "C" fn tb_antigravity_login_marker() -> *mut c_char {
 /// usable `id_token`). The error is one fixed code: the
 /// `tb_antigravity_capture` codes (except `agy_not_signed_in`), plus
 /// `not_signed_in` (agy has no credential), `paused` (agy's credential read
-/// failed any other way) and `invalid_removed_keys`. Blocking (network): call
+/// failed any other way), `invalid_removed_keys`, and
+/// `captured_accounts_disabled` while Tier 3 is off, before agy's credential
+/// is read. Blocking (network): call
 /// off the UI thread. Does not register the account.
 ///
 /// # Safety
@@ -1417,7 +1462,8 @@ pub unsafe extern "C" fn tb_antigravity_auto_capture(
 /// `com.nyanako.tokenbar.antigravity-account:` can be deleted. A credential
 /// that is already gone counts as removed. Never revokes the token at Google.
 /// Success data is `{"removed":true}`; errors are `invalid_key` or
-/// `keychain_delete_failed`. Does not change the registry.
+/// `keychain_delete_failed`. Does not change the registry. Not gated by
+/// Tier 3: removal stays available with captured accounts off.
 ///
 /// # Safety
 /// `key` must be NULL or a valid NUL-terminated string.
@@ -2207,7 +2253,7 @@ mod tests {
     /// input or NULL leaves it off, and the input is never echoed.
     #[test]
     fn antigravity_remote_fallback_round_trips_and_fails_closed() {
-        let _guard = agent_antigravity::REMOTE_FALLBACK_TEST_LOCK
+        let _guard = agent_antigravity::GATES_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let on = CString::new(r#"{"allowed":true}"#).unwrap();
@@ -2227,6 +2273,53 @@ mod tests {
         let s = unsafe { take(tb_set_antigravity_remote_fallback(std::ptr::null())) };
         assert_eq!(s, r#"{"data":{"allowed":false},"ok":true}"#);
         assert!(!agent_antigravity::remote_fallback_allowed());
+    }
+
+    /// The Tier 1 and Tier 3 switches round-trip with the exact envelopes; a
+    /// bad input or NULL leaves each off, and the input is never echoed.
+    #[test]
+    fn antigravity_tier_switches_round_trip_and_fail_closed() {
+        let _guard = agent_antigravity::GATES_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let on = CString::new(r#"{"allowed":true}"#).unwrap();
+        let off = CString::new(r#"{"allowed":false}"#).unwrap();
+        let bad = CString::new(r#"{"allowed":"CANARY"}"#).unwrap();
+
+        let s = unsafe { take(tb_set_antigravity_local_ide_rpc(on.as_ptr())) };
+        assert_eq!(s, r#"{"data":{"allowed":true},"ok":true}"#);
+        assert!(agent_antigravity::local_ide_rpc_allowed());
+        let s = unsafe { take(tb_set_antigravity_local_ide_rpc(bad.as_ptr())) };
+        assert_eq!(s, r#"{"err":"invalid_local_ide_rpc_json","ok":false}"#);
+        assert!(!agent_antigravity::local_ide_rpc_allowed());
+        unsafe { take(tb_set_antigravity_local_ide_rpc(on.as_ptr())) };
+        let s = unsafe { take(tb_set_antigravity_local_ide_rpc(off.as_ptr())) };
+        assert_eq!(s, r#"{"data":{"allowed":false},"ok":true}"#);
+        unsafe { take(tb_set_antigravity_local_ide_rpc(on.as_ptr())) };
+        let s = unsafe { take(tb_set_antigravity_local_ide_rpc(std::ptr::null())) };
+        assert_eq!(s, r#"{"data":{"allowed":false},"ok":true}"#);
+        assert!(!agent_antigravity::local_ide_rpc_allowed());
+
+        let s = unsafe { take(tb_set_antigravity_captured_accounts_enabled(on.as_ptr())) };
+        assert_eq!(s, r#"{"data":{"allowed":true},"ok":true}"#);
+        assert!(agent_antigravity::captured_accounts_allowed());
+        let s = unsafe { take(tb_set_antigravity_captured_accounts_enabled(bad.as_ptr())) };
+        assert_eq!(
+            s,
+            r#"{"err":"invalid_captured_accounts_enabled_json","ok":false}"#
+        );
+        assert!(!agent_antigravity::captured_accounts_allowed());
+        unsafe { take(tb_set_antigravity_captured_accounts_enabled(on.as_ptr())) };
+        let s = unsafe { take(tb_set_antigravity_captured_accounts_enabled(off.as_ptr())) };
+        assert_eq!(s, r#"{"data":{"allowed":false},"ok":true}"#);
+        unsafe { take(tb_set_antigravity_captured_accounts_enabled(on.as_ptr())) };
+        let s = unsafe { take(tb_set_antigravity_captured_accounts_enabled(std::ptr::null())) };
+        assert_eq!(s, r#"{"data":{"allowed":false},"ok":true}"#);
+        assert!(!agent_antigravity::captured_accounts_allowed());
+        // `tb_antigravity_capture` / `_auto_capture` are not called here: a
+        // mutated gate would make them read the real agy login. The refusal
+        // is pinned on a fake in
+        // `agent_antigravity::tests::the_captured_gate_blocks_every_entry_point_before_any_io`.
     }
 
     /// The Antigravity account exports validate their input before any
