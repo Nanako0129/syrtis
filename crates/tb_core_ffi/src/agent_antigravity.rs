@@ -16,6 +16,9 @@
 //!   by `tb_set_antigravity_local_ide_rpc`. When enabled and Antigravity is
 //!   running, reads `--csrf_token` from `language_server`'s process args and
 //!   calls its local Connect-RPC `RetrieveUserQuotaSummary` / `GetUserStatus`.
+//!   When enabled it is asked BEFORE Tier 0: its answer carries the
+//!   authenticated identity (history, pace, plan), which the `agy` answer
+//!   lacks. Tier 0 then runs only if the IDE gave no answer.
 //! - **Tier 2 (default OFF, opt-in, high TOS risk): OAuth remote (`oauth`)** —
 //!   gated by `tb_set_antigravity_remote_fallback`. Reads `<GEMINI_CLI_HOME or
 //!   ~/.gemini>/oauth_creds.json`, scans `Antigravity.app` / `agy` binaries for
@@ -345,8 +348,13 @@ pub(crate) fn set_captured_accounts_enabled(raw: Option<&[u8]>) -> Result<Value,
 }
 
 /// Tiered primary fetch:
-/// 1. Tier 0 (`agy` CLI `-p`) always runs first with no opt-in needed.
-/// 2. On Tier 0 failure, Tier 1 (Local IDE RPC) runs only if `local_ide_rpc_allowed()`.
+/// 1. Tier 1 (Local IDE RPC) runs first, but only if `local_ide_rpc_allowed()`.
+///    Its answer carries the authenticated identity, so the card keeps its
+///    history, pace and plan; the `agy` answer has none. A user who turned
+///    the switch on asked for that, so the IDE is asked before `agy`
+///    (maintainer decision 2026-12-06). It is asked once per fetch.
+/// 2. Tier 0 (`agy` CLI `-p`) runs next, with no opt-in needed; with the
+///    switch off (the default) it is the first and only route tried.
 /// 3. On miss/disabled, Tier 2 (OAuth remote internal APIs) runs only if `remote_fallback_allowed()`.
 /// 4. If nothing answered, returns `ANTIGRAVITY_UNCONFIGURED_ERROR` when `in_use()` is false,
 ///    `ANTIGRAVITY_LOCAL_ONLY_ERROR` / `ANTIGRAVITY_CLI_REQUIRED_ERROR` when `agy` wasn't found,
@@ -365,17 +373,17 @@ where
     OAuth: FnOnce() -> OAuthFuture,
     OAuthFuture: std::future::Future<Output = Result<Fetched, ProviderFetchFailure>>,
 {
-    let agy_failure = match agy_attempt().await {
-        Ok(fetched) => return Ok(fetched),
-        Err(failure) => failure,
-    };
-
     let local_on = local_ide_rpc_allowed();
     if local_on {
         if let LocalAttempt::Success(fetched) = local_attempt().await {
             return Ok(fetched);
         }
     }
+
+    let agy_failure = match agy_attempt().await {
+        Ok(fetched) => return Ok(fetched),
+        Err(failure) => failure,
+    };
 
     let agy_not_found =
         matches!(&agy_failure, ProviderFetchFailure::Terminal { display } if display == AGY_NOT_FOUND);
@@ -5891,11 +5899,13 @@ mod tests {
         assert!(ANTIGRAVITY_CLI_REQUIRED_ERROR.contains("Read from running Antigravity IDE"));
         assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (1, 0, 0));
 
-        // Tier 0 still wins even when Tier 1 & Tier 2 are enabled.
+        // Tier 1 on: the IDE is asked first and its answer wins over a
+        // working agy, which is then not run at all. (Control: the first
+        // case above, same inputs with the switch off, answers from agy.)
         set_local_ide_rpc(Some(br#"{"allowed":true}"#)).unwrap();
         set_remote_fallback(Some(br#"{"allowed":true}"#)).unwrap();
         let calls = TierCalls::default();
-        let ok_agy = tiered_fetch(
+        let ok_local = tiered_fetch(
             &calls,
             Ok(orchestration_fetched("agy")),
             LocalAttempt::Success(orchestration_fetched("cli")),
@@ -5904,21 +5914,22 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(ok_agy.source, "agy");
-        assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (1, 0, 0));
+        assert_eq!(ok_local.source, "cli");
+        assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (0, 1, 0));
 
-        // When Tier 0 misses and Tier 1 is enabled, Tier 1 answers without reaching Tier 2.
+        // Tier 1 on but the IDE is not running: agy answers, the IDE was
+        // asked exactly once, Tier 2 is not reached.
         let calls = TierCalls::default();
-        let ok_local = tiered_fetch(
+        let ok_agy = tiered_fetch(
             &calls,
-            Err(ProviderFetchFailure::terminal(AGY_NOT_FOUND)),
-            LocalAttempt::Success(orchestration_fetched("cli")),
+            Ok(orchestration_fetched("agy")),
+            LocalAttempt::RouteMiss,
             Ok(orchestration_fetched("oauth")),
             true,
         )
         .await
         .unwrap();
-        assert_eq!(ok_local.source, "cli");
+        assert_eq!(ok_agy.source, "agy");
         assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (1, 1, 0));
 
         // When Tier 0 and Tier 1 miss and Tier 2 is enabled, Tier 2 runs.
