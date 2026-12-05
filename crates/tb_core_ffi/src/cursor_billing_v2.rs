@@ -282,14 +282,14 @@ fn month_start(index: i32) -> Option<chrono::DateTime<Utc>> {
 ///
 /// `since_ms`: a Quick Sync window's clamp; `startTime` is then one second
 /// before it (`INCLUSIVE_SLACK_MS`, not before the month's start) when it
-/// falls inside the month (`v2_windows` sends one only for the month `since`
+/// falls inside the month, its first instant included (`v2_windows` sends one only for the month `since`
 /// falls in). `Fetched::clamps` keeps `since` itself for the merge.
 fn bounds(index: i32, now_ms: i64, since_ms: Option<i64>) -> Option<(String, String)> {
     let month_begin = month_start(index)?;
     let last = month_start(index + 1)? - chrono::Duration::seconds(1);
     let end = last.min(Utc.timestamp_millis_opt(now_ms).single()?);
     let start = match since_ms.and_then(|ms| Utc.timestamp_millis_opt(ms).single()) {
-        Some(since) if since > month_begin => (since
+        Some(since) if since >= month_begin => (since
             - chrono::Duration::milliseconds(crate::cursor_sync::INCLUSIVE_SLACK_MS))
         .max(month_begin)
         .min(end),
@@ -568,5 +568,22 @@ mod tests {
         ] {
             assert_eq!(super::charged_cents(text), expected, "{text}");
         }
+    }
+
+    /// A Quick clamp exactly at the month's first instant asks from that
+    /// instant, never from the previous month's last second; one later asks
+    /// one second before it. Mutation: drop `.max(month_begin)` (the first
+    /// case then asks from 2026-03-31T23:59:59Z).
+    #[test]
+    fn a_clamp_at_the_month_start_stays_in_the_month() {
+        use chrono::{TimeZone, Utc};
+        let april = 2026 * 12 + 3;
+        let month_begin = Utc.with_ymd_and_hms(2026, 4, 1, 0, 0, 0).unwrap().timestamp_millis();
+        let now = Utc.with_ymd_and_hms(2026, 4, 20, 12, 0, 0).unwrap().timestamp_millis();
+        let start = |since| super::bounds(april, now, Some(since)).unwrap().0;
+        assert_eq!(start(month_begin), "2026-04-01T00:00:00Z");
+        assert_eq!(start(month_begin + 500), "2026-04-01T00:00:00Z");
+        assert_eq!(start(month_begin + 86_400_000), "2026-04-01T23:59:59Z");
+        assert_eq!(super::bounds(april, now, None).unwrap().0, "2026-04-01T00:00:00Z");
     }
 }
