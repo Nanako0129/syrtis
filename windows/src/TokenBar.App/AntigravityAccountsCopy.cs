@@ -19,16 +19,17 @@ internal static class AntigravityAccountsCopy
 
     /// <summary>The one line kept under the header; everything else is behind
     /// the info button (<see cref="Info"/>). macOS #605 wording without the
-    /// ACP part (agy acp is not ported yet).</summary>
-    // TODO(acp): restore the macOS wording when agy acp is ported
+    /// ACP part.</summary>
+    // The macOS #605 wording mentioned ACP; this app does not use agy acp (every ACP session leaves a conversation database in agy's data folder).
     internal const string Summary = "Uses agy CLI (-p) by default; risky routes are off by default.";
 
     /// <summary>The first line of the section body: what the default route
     /// (Tier 0, always on) does. macOS #605 wording with Windows' Credential
-    /// Manager, without the ACP part.</summary>
-    // TODO(acp): restore the macOS wording when agy acp is ported
+    /// Manager, without the ACP part, and with no interval: with the flyout closed
+    /// only <c>TrayFeed</c>'s 300 s tick polls.</summary>
+    // The macOS #605 wording mentioned ACP; this app does not use agy acp (every ACP session leaves a conversation database in agy's data folder).
     internal const string CompliantNote =
-        "Default: About once a minute, Syrtis checks agy's Credential Manager entry and queries quota via agy -p /usage without opening the Antigravity IDE.";
+        "Default: Syrtis checks agy's Credential Manager entry and queries quota via agy -p /usage, without opening the Antigravity IDE.";
 
     internal const string Capture = "Capture current agy login";
 
@@ -83,7 +84,7 @@ internal static class AntigravityAccountsCopy
     internal const string CapturedGateToggle = "Multi-account capture & polling (Account Pooling)";
 
     internal const string CapturedGateCaption =
-        "Off by default. Turning this on enables Capture, automatic capture, and polling of saved accounts via Google OAuth and Cloud Code internal APIs (using OAuth client secrets scanned from local binaries); agy's login in Credential Manager is only read when you press Capture or while automatic capture is on. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension.";
+        "Off by default. Turning this on enables Capture, automatic capture, and polling of saved accounts via Google OAuth and Cloud Code internal APIs (using OAuth client secrets scanned from local binaries); agy's login in Credential Manager is only copied when you press Capture or while automatic capture is on (the default agy route also reads that entry on every check, to see that agy is signed in). Google's Antigravity terms say that using third-party software to access the service can lead to account suspension.";
 
     internal const string CapturedGateConfirmTitle = "Enable multi-account capture and polling?";
 

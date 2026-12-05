@@ -323,10 +323,16 @@ pub(crate) fn set_captured_accounts_enabled(raw: Option<&[u8]>) -> Result<Value,
 ///    bound substitution), only while `remote_fallback_allowed()`. When they
 ///    fail too, their failure is shown if agy was not found or not signed in,
 ///    or if it is Transient (so its own last-good still serves); otherwise
-///    agy's failure.
+///    agy's failure. One exception: agy not found or not signed in and the
+///    OAuth failure is the Terminal `ANTIGRAVITY_UNCONFIGURED_ERROR`, while
+///    `in_use` finds Antigravity on this PC: step 4's CLI message for agy's
+///    failure (`agy_cli_failure`) is shown instead, so the card stays visible
+///    with a way out. With `in_use` false the sentinel stays (card hidden).
+///    `in_use` is asked only in that case.
 /// 4. Nothing answered with Tier 2 off: `ANTIGRAVITY_UNCONFIGURED_ERROR` when
-///    `in_use` finds no trace of Antigravity (the card stays hidden); agy not
-///    found: `ANTIGRAVITY_LOCAL_ONLY_ERROR` with Tier 1 on, else
+///    `in_use` finds no trace of Antigravity (the card stays hidden);
+///    otherwise `agy_cli_failure`: agy not found:
+///    `ANTIGRAVITY_LOCAL_ONLY_ERROR` with Tier 1 on, else
 ///    `ANTIGRAVITY_CLI_REQUIRED_ERROR`; agy not signed in with Tier 1 off:
 ///    `ANTIGRAVITY_CLI_NOT_SIGNED_IN_ERROR`; otherwise agy's own failure.
 async fn fetch_tiers<
@@ -397,22 +403,38 @@ where
             post_marker,
         )
         .await;
-        return match oauth {
-            Ok(fetched) => Ok(fetched),
-            Err(oauth_failure)
-                if agy_absent_or_signed_out
-                    || matches!(oauth_failure, ProviderFetchFailure::Transient { .. }) =>
-            {
-                Err(oauth_failure)
-            }
-            Err(_) => Err(agy_failure.into_failure()),
+        let oauth_failure = match oauth {
+            Ok(fetched) => return Ok(fetched),
+            Err(failure) => failure,
         };
+        let oauth_unconfigured = matches!(
+            &oauth_failure,
+            ProviderFetchFailure::Terminal { display } if display == ANTIGRAVITY_UNCONFIGURED_ERROR
+        );
+        // `in_use` is asked only here on this path, and only for the sentinel.
+        if agy_absent_or_signed_out && oauth_unconfigured && in_use() {
+            return Err(agy_cli_failure(agy_failure, local_on));
+        }
+        if agy_absent_or_signed_out
+            || matches!(oauth_failure, ProviderFetchFailure::Transient { .. })
+        {
+            return Err(oauth_failure);
+        }
+        return Err(agy_failure.into_failure());
     }
 
     if !in_use() {
         return Err(ProviderFetchFailure::terminal(ANTIGRAVITY_UNCONFIGURED_ERROR));
     }
-    Err(match agy_failure {
+    Err(agy_cli_failure(agy_failure, local_on))
+}
+
+/// The card's message for an agy failure once Antigravity is known to be on
+/// this PC (`fetch_tiers` steps 3 and 4): agy not found names the switch or
+/// the install, agy not signed in with Tier 1 off names the sign-in; anything
+/// else is agy's own failure.
+fn agy_cli_failure(agy_failure: AgyFailure, local_on: bool) -> ProviderFetchFailure {
+    match agy_failure {
         AgyFailure::NotFound => ProviderFetchFailure::terminal(if local_on {
             ANTIGRAVITY_LOCAL_ONLY_ERROR
         } else {
@@ -422,7 +444,7 @@ where
             ProviderFetchFailure::terminal(ANTIGRAVITY_CLI_NOT_SIGNED_IN_ERROR)
         }
         other => other.into_failure(),
-    })
+    }
 }
 
 /// Tier 2's OAuth result, or, while it failed Terminal and Tiers 2 and 3 are
@@ -6141,10 +6163,13 @@ mod tests {
                 .await,
         );
         assert_eq!(shown, AGY_PAUSED_MESSAGE, "agy ran and failed: its failure is the answer");
+        assert_eq!(calls.in_use.get(), 0, "agy's own failure: in_use is not asked");
+        // No trace of Antigravity: the sentinel stays (the case with a trace
+        // is `an_unconfigured_oauth_failure_yields_to_the_cli_message_when_in_use`).
         for quiet in [AgyFailure::NotFound, AgyFailure::NotSignedIn] {
             let calls = TierCalls::default();
             let shown = terminal_display(
-                tiered_fetch(&calls, Err(quiet), LocalAttempt::RouteMiss, oauth_terminal(), true, None, false).await,
+                tiered_fetch(&calls, Err(quiet), LocalAttempt::RouteMiss, oauth_terminal(), false, None, false).await,
             );
             assert_eq!(shown, ANTIGRAVITY_UNCONFIGURED_ERROR, "the OAuth failure says what to do");
             assert_eq!(calls.marker.get(), 0, "Tier 3 off: no marker read");
@@ -6166,6 +6191,94 @@ mod tests {
         );
         assert_eq!(shown, ANTIGRAVITY_LOCAL_ONLY_ERROR);
         assert_eq!(calls.counts(), (1, 0, 0, 1, 0, 0));
+        reset_gates();
+    }
+
+    /// Tier 2 on, agy not found or not signed in, and the OAuth route ends in
+    /// the unconfigured sentinel: with Antigravity on this PC (`in_use` true)
+    /// the card shows the same CLI message the Tier-2-off path gives, rather
+    /// than hiding behind the sentinel; with no trace the sentinel stays. Any
+    /// other Terminal OAuth failure, and a Transient one even with the
+    /// sentinel's text, is shown unchanged without asking `in_use`.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_unconfigured_oauth_failure_yields_to_the_cli_message_when_in_use() {
+        let _guard = GATES_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let unconfigured = || Err(ProviderFetchFailure::terminal(ANTIGRAVITY_UNCONFIGURED_ERROR));
+        set_gates(false, true, false);
+
+        let calls = TierCalls::default();
+        let shown = terminal_display(
+            tiered_fetch(&calls, Err(AgyFailure::NotFound), LocalAttempt::RouteMiss, unconfigured(), true, None, false)
+                .await,
+        );
+        assert_eq!(shown, ANTIGRAVITY_CLI_REQUIRED_ERROR);
+        assert_eq!(calls.counts(), (1, 0, 1, 1, 1, 0), "in_use asked once, after OAuth");
+
+        let calls = TierCalls::default();
+        let shown = terminal_display(
+            tiered_fetch(&calls, Err(AgyFailure::NotSignedIn), LocalAttempt::RouteMiss, unconfigured(), true, None, false)
+                .await,
+        );
+        assert_eq!(shown, ANTIGRAVITY_CLI_NOT_SIGNED_IN_ERROR);
+        assert_eq!(calls.in_use.get(), 1);
+
+        let calls = TierCalls::default();
+        let shown = terminal_display(
+            tiered_fetch(&calls, Err(AgyFailure::NotFound), LocalAttempt::RouteMiss, unconfigured(), false, None, false)
+                .await,
+        );
+        assert_eq!(shown, ANTIGRAVITY_UNCONFIGURED_ERROR, "no trace: the card stays hidden");
+        assert_eq!(calls.counts(), (1, 0, 1, 1, 1, 0));
+
+        // Control: any other Terminal OAuth failure is shown as is.
+        let calls = TierCalls::default();
+        let shown = terminal_display(
+            tiered_fetch(
+                &calls,
+                Err(AgyFailure::NotFound),
+                LocalAttempt::RouteMiss,
+                Err(ProviderFetchFailure::terminal(ANTIGRAVITY_UNREADABLE_ERROR)),
+                true,
+                None,
+                false,
+            )
+            .await,
+        );
+        assert_eq!(shown, ANTIGRAVITY_UNREADABLE_ERROR);
+        assert_eq!(calls.in_use.get(), 0, "not the sentinel: in_use is not asked");
+
+        // A Transient failure is never the sentinel, whatever its text.
+        let calls = TierCalls::default();
+        match tiered_fetch(
+            &calls,
+            Err(AgyFailure::NotFound),
+            LocalAttempt::RouteMiss,
+            Err(orchestration_transient(ANTIGRAVITY_UNCONFIGURED_ERROR)),
+            true,
+            None,
+            false,
+        )
+        .await
+        {
+            Err(ProviderFetchFailure::Transient { display, .. }) => {
+                assert_eq!(display, ANTIGRAVITY_UNCONFIGURED_ERROR);
+            }
+            other => panic!("expected the OAuth Transient failure, got {other:?}"),
+        }
+        assert_eq!(calls.in_use.get(), 0);
+
+        // Tier 1 on and the local route missed too: the local-only message.
+        set_gates(true, true, false);
+        let calls = TierCalls::default();
+        let shown = terminal_display(
+            tiered_fetch(&calls, Err(AgyFailure::NotFound), LocalAttempt::RouteMiss, unconfigured(), true, None, false)
+                .await,
+        );
+        assert_eq!(shown, ANTIGRAVITY_LOCAL_ONLY_ERROR);
+        assert_eq!(calls.counts(), (1, 1, 1, 1, 1, 0));
         reset_gates();
     }
 

@@ -139,7 +139,7 @@ public class AccountsPageCopyTests
     }
 
     // Windows wording of the macOS #605 copy: no Mac, no keychain; and no ACP
-    // in the summary or the default-route note until agy acp is ported.
+    // in the summary or the default-route note (this app does not use agy acp).
     [Fact]
     public void TheAntigravityCopyIsWrittenForWindows()
     {
@@ -151,6 +151,11 @@ public class AccountsPageCopyTests
 
         Assert.Contains("agy's login in Credential Manager", AntigravityAccountsCopy.CapturedGateCaption);
         Assert.Contains("agy's Credential Manager entry", AntigravityAccountsCopy.CompliantNote);
+        // No interval: with the flyout closed the tray polls every 300 s. And
+        // the default route reads agy's login too, so Capture is what copies it.
+        Assert.DoesNotContain("once a minute", AntigravityAccountsCopy.CompliantNote, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("is only copied when you press Capture", AntigravityAccountsCopy.CapturedGateCaption);
+        Assert.Contains("the default agy route also reads that entry on every check", AntigravityAccountsCopy.CapturedGateCaption);
         foreach (var text in new[] { AntigravityAccountsCopy.Summary, AntigravityAccountsCopy.CompliantNote })
         {
             Assert.DoesNotContain("ACP", text, StringComparison.OrdinalIgnoreCase);

@@ -1264,10 +1264,19 @@ unsafe fn set_antigravity_accounts_from_c(
 /// `{"bound":true|false}`. Any other input clears the binding first, then
 /// fails with one fixed code (`invalid_binding_json`, `invalid_key`,
 /// `invalid_marker`); the input is never echoed. Read only while Tiers 2 and
-/// 3 are both on: then, while the binding names a registered captured account
-/// and agy's live marker equals it before and after the fetch, a failed OAuth
-/// route of the primary Antigravity card is replaced by that account's OAuth
-/// result (agy has already been tried first). Holds no secret.
+/// 3 are both on, and only when it names a registered captured account and
+/// agy's live login marker, read before the fetch, equals it. That account
+/// is then fetched first, and the primary Antigravity card's OAuth route
+/// (reached only after agy, and the local IDE route when on, have failed) is
+/// replaced by that account's result only when all of these hold at the
+/// decision point: (a) Tiers 2 and 3 are both still on (read again there);
+/// (b) the OAuth route ended in a Terminal failure (a success, or a Transient
+/// failure, passes through unchanged, and a Transient keeps its own
+/// last-good); (c) agy's login marker read there equals the one read before
+/// the fetch (an absent or unreadable marker never matches); (d) the captured
+/// account's own raw result is a success with at least one quota window (not
+/// a last-good stand-in). The replacement has source `"oauth"`, carries the
+/// marker, and has no cache binding. Holds no secret.
 ///
 /// # Safety
 /// `json` must be NULL or a valid NUL-terminated string.
