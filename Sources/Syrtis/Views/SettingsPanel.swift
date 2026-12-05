@@ -2243,8 +2243,8 @@ enum AccountsCopy {
     static let cursor = "Cursor"
     static let cursorSummary = "Sync usage from the Cursor app."
     static let antigravity = "Antigravity"
-    static let antigravitySummary = "Uses agy CLI (-p / ACP) by default; risky routes are off by default."
-    static let compliantNote = "Default: About once a minute, Syrtis checks the agy keychain item, queries quota via agy -p /usage, and opens an ACP session via agy acp for subscription tier without opening the Antigravity IDE."
+    static let antigravitySummary = "Uses agy CLI (-p) by default; risky routes are off by default."
+    static let compliantNote = "Default: Syrtis checks the agy keychain item and queries quota via agy -p /usage, without opening the Antigravity IDE."
     static let autoToggle = "Capture accounts agy signs into automatically"
     static let recipe = "To add another Google account:\n1. Sign agy in to that account.\n2. Press Capture current agy login.\n3. Sign agy back in to your main account."
     static let captureReads = "Capture reads agy's saved Google sign-in once when you press the button and, while automatic capture is on, again each time agy rewrites its saved sign-in (including its routine refresh). macOS may ask you to allow this. The copy is kept in this Mac's login keychain. Syrtis sends its refresh token to Google's token service and the access token it gets back to Google's Cloud Code quota service, where its requests identify as Antigravity."
@@ -2258,7 +2258,7 @@ enum AccountsCopy {
     static let remove = "Remove deletes only the copy on this Mac. Google still accepts it until you revoke access in Google Account → third-party access, which also signs Antigravity out of that account."
 
     static let localIdeToggle = "Read from running Antigravity IDE (internal local RPC)"
-    static let localIdeCaption = "Off by default. Reads the running Antigravity language server's CSRF token from process arguments and calls its local internal RPC (not ACP or headless -p)."
+    static let localIdeCaption = "Off by default. When on, Syrtis asks the running Antigravity IDE before agy, and the card shows the account, plan and pace again. It reads the running Antigravity language server's CSRF token from process arguments and calls its local internal RPC (not headless -p)."
     static let localIdeConfirmTitle = "Enable local IDE internal RPC?"
 
     static let remoteToggle = "Use OAuth direct internal API (Cloud Code)"
