@@ -2160,15 +2160,17 @@ public sealed partial class SettingsWindow : Window
     /// disclosure seen first (Antigravity automatic capture, Cursor usage sync),
     /// with that switch's own button labels. No ContentDialog: see
     /// UpdateDialog's note on a second open throwing. Light dismiss counts as
-    /// Cancel.</summary>
+    /// Cancel. <paramref name="note"/>, when given, is one more sentence after
+    /// the body (the Antigravity Tier 3 resume note).</summary>
     private static Task<bool> ConfirmFlyout(
-        FrameworkElement anchor, string title, string body, string ok, string cancel)
+        FrameworkElement anchor, string title, string body, string ok, string cancel, string? note = null)
     {
         var answer = new TaskCompletionSource<bool>();
         var heading = Ui.Text(title.Localized(), 13, bold: true);
         var text = Ui.Text(body.Localized(), 12);
         var panel = new StackPanel { Spacing = 10, MaxWidth = 320 };
-        foreach (var line in new[] { heading, text })
+        TextBlock[] lines = note is null ? [heading, text] : [heading, text, Ui.Text(note.Localized(), 12)];
+        foreach (var line in lines)
         {
             line.TextWrapping = TextWrapping.Wrap;
             line.TextTrimming = TextTrimming.None;
