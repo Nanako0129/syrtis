@@ -194,6 +194,51 @@ public sealed partial class SettingsWindow
             body.Children.Add(element);
         }
 
+        // Cursor plan quota cards (macOS #602 SettingsPanel): their own switch,
+        // default off, last in the section, with its caption; no confirmation
+        // (macOS asks none). Pushed to the core on every change
+        // (CursorQuotaGate.Set) and at launch (App.StartCursorQuota).
+        var quota = new ToggleSwitch
+        {
+            IsOn = CursorQuotaGate.IsOn(CursorQuotaGate.Store),
+            OnContent = null,
+            OffContent = null,
+        };
+        var quotaUpdating = false;
+        quota.Toggled += (_, _) =>
+        {
+            if (quotaUpdating)
+            {
+                return; // the correction below, not the user
+            }
+
+            try
+            {
+                var stored = CursorQuotaGate.Set(
+                    CursorQuotaGate.Store, quota.IsOn, Environment.GetCommandLineArgs(),
+                    Interop.TbCore.SetCursorQuota, DevLog.Write);
+                // A refused on push stored off: the switch says so.
+                if (quota.IsOn != stored)
+                {
+                    quotaUpdating = true;
+                    try
+                    {
+                        quota.IsOn = stored;
+                    }
+                    finally
+                    {
+                        quotaUpdating = false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DevLog.Write($"cursor-quota: settings toggle failed: {ex.GetType().Name}");
+            }
+        };
+        body.Children.Add(ToggleRow(CursorQuotaGate.Copy.Toggle.Localized(), quota));
+        body.Children.Add(Hint(CursorQuotaGate.Copy.Caption.Localized()));
+
         if (!_cursorSyncSubscribed)
         {
             // The window is hidden, never closed, so one subscription lives as
