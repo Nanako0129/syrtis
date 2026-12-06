@@ -74,7 +74,8 @@ public sealed class TrayFeed : IDisposable
             action => _dispatcher.TryEnqueue(() => action()),
             ApplyQuota,
             SettleQuota,
-            ex => DevLog.Write($"tray quota refresh failed: {ex.Message}"));
+            ex => DevLog.Write($"tray quota refresh failed: {ex.Message}"),
+            RefilterQuota);
         _graphCoordinator.Started += OnGraphStarted;
         _graphCoordinator.Published += OnGraphPublished;
         _graphCoordinator.Completed += OnGraphCompleted;
@@ -327,7 +328,8 @@ public sealed class TrayFeed : IDisposable
     private void RefreshQuota() => _quotaPoller.Request();
 
     // Dispatcher side of the quota poll. Applied only for a payload fetched
-    // at the current epoch (QuotaPoller); a null is a failed fetch. A payload
+    // at the current epoch (QuotaPoller), or the held one re-filtered
+    // (RefilterQuota); a null is a failed fetch. A payload
     // already applied (Fetched delivers it before the poller's own await
     // resumes, or the other way round) is applied once, whichever path wins.
     private void ApplyQuota(AgentUsagePayload? quota)
@@ -347,6 +349,25 @@ public sealed class TrayFeed : IDisposable
         }
 
         RecomputeVisibleUsage();
+    }
+
+    // Dispatcher side of a QuotaEpoch change (QuotaPoller epochChanged): the
+    // Cursor quota switch turned off drops the Cursor cards this feed already
+    // holds at once, since a failed refetch would keep Quota as it is. Other
+    // providers' cached cards stay; with the switch on nothing changes.
+    private void RefilterQuota()
+    {
+        if (_disposed || Quota is not { } held)
+        {
+            return;
+        }
+
+        var shown = CursorQuotaGate.DropCursorWhileOff(held, CursorQuotaGate.Store);
+        if (!ReferenceEquals(shown, held))
+        {
+            ApplyQuota(shown);
+            SettleQuota();
+        }
     }
 
     // Runs after every posted quota action, applied or discarded. Re-resolve

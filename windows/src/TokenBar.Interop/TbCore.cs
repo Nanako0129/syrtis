@@ -288,6 +288,15 @@ public static class TbCore
     public static CursorSyncConfig SetCursorSync(string json) =>
         Unwrap<CursorSyncConfig>(NativeMethods.tb_set_cursor_sync(json));
 
+    /// <summary>Turn the Cursor quota provider on or off
+    /// (<c>tb_set_cursor_quota</c>, <c>{"enabled":bool}</c>). Off in every
+    /// new process; an atomic store in the core (off also drops the cached
+    /// Cursor cards), no I/O. A refused payload leaves it off and throws
+    /// <see cref="TbCoreException"/> <c>cursor_quota_invalid</c>.</summary>
+    public static void SetCursorQuota(bool enabled) =>
+        Unwrap<JsonElement>(NativeMethods.tb_set_cursor_quota(
+            enabled ? """{"enabled":true}""" : """{"enabled":false}"""));
+
     /// <summary>Add-time check for a Cursor profile folder: validate-only,
     /// metadata only (no database is opened), never echoes a path. Call off
     /// the UI thread.</summary>

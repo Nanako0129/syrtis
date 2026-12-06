@@ -291,7 +291,11 @@ pub(crate) fn normalized_stored_string(value: &str) -> Option<String> {
 // This function only CLASSIFIES, after `normalized_stored_string` has unquoted
 // the row (`query_login`), so every consumer sees the same form. It never
 // decrypts and never reads `Local State` or the DPAPI key (C1): only
-// `cursor_sync`, after its consent check, does that.
+// `cursor_sync::open_sealed`, after its consent check, does that, for the
+// sync's walk and for the Cursor quota provider (`agent_cursor`, through
+// `cursor_sync::open_sealed_for_quota`, whose check is sync on + profile
+// still configured with the id and root its login was read from + consent).
+// Grok Bot never opens a sealed Cursor token.
 
 const SEALED_PREFIX: &str = "cursor-safe-storage:";
 const SEALED_V1_PREFIX: &str = "cursor-safe-storage:v1:";

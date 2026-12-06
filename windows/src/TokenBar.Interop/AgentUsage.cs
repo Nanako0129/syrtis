@@ -881,7 +881,10 @@ public sealed record AgentUsageSnapshot(
     /// a credential; an error-only snapshot (transient failure) is not a
     /// placeholder and keeps its tab.</summary>
     [JsonIgnore]
-    public bool IsSetupPlaceholder => Source is "unconfigured" or "keychain-consent" or "keychain-denied";
+    // cursor-needs-key (a sealed Cursor sign-in the quota path may not open)
+    // is one too, as macOS #602 (setupBadgeKey "Set up").
+    public bool IsSetupPlaceholder =>
+        Source is "unconfigured" or "keychain-consent" or "keychain-denied" or "cursor-needs-key";
 }
 
 public sealed record AgentUsagePayload(

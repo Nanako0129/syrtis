@@ -75,6 +75,7 @@ public partial class App : Application
         // sealed sign-in (C3/C4 launch order).
         AppSettings.KeychainConsent.InstallComposedIfAnyGranted();
         StartCursorSync();
+        StartCursorQuota();
 
         // The remote-usage agent, so sharing resumes after every restart. After
         // StartClaudeExtraRoots: its start waits (off this thread) for that
@@ -768,6 +769,21 @@ public partial class App : Application
             Interop.TbCore.SetAntigravityRemoteFallback,
             Interop.TbCore.SetAntigravityCapturedAccountsEnabled,
             DevLog.Write);
+    }
+
+    /// <summary>The Cursor quota switch (macOS #602). After
+    /// StartAntigravityAccounts, whose machine-bound store holds it (R4), and
+    /// synchronously here, before the graph coordinator and the tray exist,
+    /// so before the first quota poll: the e-mail label resolver, then the
+    /// push (on only in a user run with the stored choice on, R3). An atomic
+    /// store in the core; no I/O.</summary>
+    private static void StartCursorQuota()
+    {
+        var store = AppSettings.Antigravity;
+        Core.CursorQuotaGate.Store = store;
+        Core.AccountLabel.CursorEmail = key => Core.CursorAccountEmails.Email(store, key);
+        Core.CursorQuotaGate.ApplyAtLaunch(
+            store, Environment.GetCommandLineArgs(), Interop.TbCore.SetCursorQuota, DevLog.Write);
     }
 
     /// <summary>Cursor desktop sync. The core switch is in-memory and starts
