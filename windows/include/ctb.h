@@ -334,6 +334,26 @@ char *tb_antigravity_account_presence(const char *key);
 // Rechecks the takeover.
 char *tb_set_cursor_sync(const char *json);
 
+// Turn the Cursor quota provider on or off: {"enabled":bool}. Success data is
+// {"enabled":bool}. In-memory and off at every launch: re-apply the user's
+// choice before the first tb_agent_usage. Fail-closed: NULL, invalid UTF-8,
+// bad JSON or a missing / non-bool enabled turns it off and returns the error
+// cursor_quota_invalid; the input is never echoed. Every call, on or
+// off, also drops the cached last-good Cursor cards. While off, the cursor
+// provider reads no Cursor login database, opens no Local State and sends no
+// request; turned off during a poll, that poll sends nothing more and returns
+// no Cursor rows. While on it reads the default profile's login and, only
+// while Cursor sync is on, each added sync profile's, and sends requests only
+// to https://cursor.com. There is no Keychain and no OS prompt on Windows: a
+// plaintext sign-in needs only this switch; a sealed (encrypted) one is
+// opened only while Cursor sync is on (tb_set_cursor_sync), its profile is
+// still configured and the "cursor" consent is given (tb_set_keychain_consent),
+// read again before each request; otherwise its card has
+// source "cursor-needs-key". No key is kept between polls. Each card's
+// accountKey (with more than one account) is an opaque per-installation
+// digest, never the Cursor user id.
+char *tb_set_cursor_quota(const char *json);
+
 // Sync Cursor usage now, every profile in turn (default first). Blocking
 // (SQLite reads + network, up to 10 min for the round): never on the UI
 // thread. `user_initiated` non-zero = the user's "Sync now". Single-flight.

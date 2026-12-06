@@ -17,6 +17,7 @@
 mod agent_account_scope;
 mod agent_antigravity;
 mod agent_copilot;
+mod agent_cursor;
 mod agent_grok;
 mod agent_grokbot;
 mod agent_kiro;
@@ -1598,6 +1599,36 @@ pub unsafe extern "C" fn tb_test_set_cursor_sync(
     })
 }
 
+/// Turn the Cursor quota provider on or off: `{"enabled":bool}`. Success
+/// data is `{"enabled":bool}`. In-memory and off at every launch, so the
+/// caller re-applies the user's choice before the first `tb_agent_usage`.
+/// Fail-closed: NULL, invalid UTF-8, bad JSON or a missing / non-bool
+/// `enabled` turns it off and returns the error `cursor_quota_invalid` (one
+/// code for every bad input, as macOS; the input is never echoed). Every
+/// call, on or off, also drops the Cursor cards' last-good cache.
+/// While off, the `cursor` provider reads no Cursor login database, opens no
+/// `Local State` and sends no request (`agent_cursor::fetch_all_with`).
+/// Turned off during a poll, that poll sends nothing more and returns no
+/// Cursor rows. While on, a plaintext sign-in is used as stored (the default
+/// profile, and added sync profiles while Cursor sync is on); a sealed one is
+/// opened only while Cursor sync is on, its profile is configured and the
+/// `cursor` consent (`tb_set_keychain_consent`) is given, else its card has
+/// `source: "cursor-needs-key"`. Requests go only to https://cursor.com.
+///
+/// # Safety
+/// `json` must be NULL or a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn tb_set_cursor_quota(json: *const c_char) -> *mut c_char {
+    guarded("tb_set_cursor_quota", || {
+        let raw = if json.is_null() {
+            None
+        } else {
+            unsafe { CStr::from_ptr(json) }.to_str().ok()
+        };
+        envelope(agent_cursor::set_quota_from_json(raw))
+    })
+}
+
 /// Add-time check for a Cursor profile folder (CMP-W item 2), validate-only:
 /// nothing is committed. `json` is `{"root":"X:\\...","existing":["..."]}`;
 /// data is `{"accepted":bool,"reason":code|null}`, never a path. Reasons:
@@ -2196,6 +2227,36 @@ mod tests {
         let s = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
         unsafe { tb_free(p) };
         s
+    }
+
+    /// The Cursor quota C entry, off and invalid payloads only (no test turns
+    /// the process switch on): NULL, bad UTF-8 and a non-bool `enabled` are the
+    /// one fixed code with the switch off; `{"enabled":false}` succeeds.
+    #[test]
+    fn set_cursor_quota_entry_is_fail_closed() {
+        let call = |payload: Option<&[u8]>| {
+            let raw = payload.map(|bytes| {
+                let mut bytes = bytes.to_vec();
+                bytes.push(0);
+                bytes
+            });
+            let ptr = raw
+                .as_ref()
+                .map_or(std::ptr::null(), |bytes| bytes.as_ptr().cast::<c_char>());
+            let json = unsafe { take(tb_set_cursor_quota(ptr)) };
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()
+        };
+        let off = call(Some(br#"{"enabled":false}"#));
+        assert_eq!(off["ok"], true);
+        assert_eq!(off["data"]["enabled"], false);
+        let bad_payloads: [Option<&[u8]>; 3] =
+            [None, Some(&b"\xff"[..]), Some(&br#"{"enabled":"yes"}"#[..])];
+        for bad in bad_payloads {
+            let result = call(bad);
+            assert_eq!(result["ok"], false, "{bad:?}");
+            assert_eq!(result["err"], "cursor_quota_invalid", "{bad:?}");
+        }
+        assert!(!agent_cursor::quota_enabled());
     }
 
     /// The C entry the app's consent store calls: the exact payloads it sends

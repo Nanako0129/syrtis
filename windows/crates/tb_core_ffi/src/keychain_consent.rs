@@ -35,7 +35,10 @@ use std::sync::{LazyLock, RwLock};
 
 /// Public client ids wired to this registry. Any other id is refused rather
 /// than stored, so a typo cannot register a grant that nothing reads.
-/// `cursor` gates `cursor_sync` reading Cursor's encrypted sign-in (U3).
+/// `cursor` gates `cursor_sync` reading Cursor's encrypted sign-in (U3), for
+/// the sync's walk and for the Cursor quota provider (`agent_cursor`, which
+/// opens it only through `cursor_sync::open_sealed_for_quota` and also needs
+/// sync on and the profile configured).
 const CONSENTABLE_CLIENTS: &[&str] = &["grok-bot", "cursor"];
 
 static KEYCHAIN_CONSENT: LazyLock<RwLock<BTreeSet<String>>> =
