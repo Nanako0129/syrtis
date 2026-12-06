@@ -1654,10 +1654,15 @@ pub unsafe extern "C" fn tb_validate_cursor_profile(json: *const c_char) -> *mut
 
 /// Run one Cursor desktop sync round now, every profile in turn. Blocking
 /// (SQLite reads + network, up to 10 min for the whole round): never call on
-/// the UI thread. `user_initiated` non-zero = the user's "Sync now" (10 min
-/// budget); zero = background (10 min while a profile that could write a file
-/// has none, then 60 s; a profile whose last round was a duplicate, not
-/// signed in or refused does not count). Single-flight: a call made while one
+/// the UI thread. `user_initiated` is the round's mode (`SyncMode::from_i32`):
+/// `0` = background (the timer; 10 min while a profile that could write a
+/// file has none, then 60 s; a profile whose last round was a duplicate, not
+/// signed in or refused does not count); `1` = Full Sync (10 min budget, the
+/// whole history; what any non-zero value meant before); `2` = Quick Sync
+/// (10 min budget cap; per account, the last 3 days merged into its own
+/// stored file; a profile with no file of its own, or whose 3-day first page
+/// reads as Billing V2, runs Full); any other value = Full. The sealed
+/// sign-in rule does not depend on the mode. Single-flight: a call made while one
 /// runs waits for it and returns its status. Success data is
 /// `{"state":"ok|partial|expired|notSignedIn|offline|error|disabled|cliPresent",
 /// "events":N,"lastSuccessMs":ms|null,"changed":bool,"reason"?:"<fixed code>",
@@ -1680,7 +1685,7 @@ pub unsafe extern "C" fn tb_validate_cursor_profile(json: *const c_char) -> *mut
 pub extern "C" fn tb_cursor_sync(user_initiated: i32) -> *mut c_char {
     guarded("tb_cursor_sync", || {
         envelope(Ok(cursor_sync_then_recheck(|| {
-            cursor_sync::sync_now(user_initiated != 0)
+            cursor_sync::sync_now(cursor_sync::SyncMode::from_i32(user_initiated))
         })))
     })
 }
