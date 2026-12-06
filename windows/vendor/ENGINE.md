@@ -32,8 +32,12 @@ numbers the app shows.
   first usage field is a model enum, not tokens; it is no longer added to
   input. Output and reasoning were exchanged and are read the right way
   round, and cache-write is read. A row with nothing but the enum is no
-  longer a message. The Antigravity family is parsed on every scan and is
-  not in the message cache, so the new figures appear on the next scan.
+  longer a message. In the IDE-cache files (`antigravity-cache/sessions`,
+  written only by upstream's CLI) a legacy row's output no longer includes
+  reasoning, and a row without a usable timestamp is counted with the
+  session's or the file's time instead of being dropped, so those totals can
+  also rise. The Antigravity family is parsed on every scan and is not in
+  the message cache, so the new figures appear on the next scan.
 - **Copilot CLI session-state event files (#96, hardening in #99).**
   `~/.copilot/session-state/<id>/events.jsonl` and the flat `<id>.jsonl` are
   a usage source of the existing `copilot` client, counted only for a
@@ -42,9 +46,16 @@ numbers the app shows.
   session directories and files are skipped.
 - **`RESOLVER_CONTRACT_VERSION` 5 → 6 (#99).** The engine now reads that
   directory whenever Copilot is enabled, so an existing descriptor scans
-  more. Every local `sc1:` identity changes, and a remote scan scope
-  approved before the upgrade no longer matches its fingerprint and has to
-  be approved again. No message-cache entry depends on the constant.
+  more. Every local `sc1:` identity changes; the app stores one only in its
+  graph snapshot, which is then rebuilt from a cold scan once. The engine's
+  remote-source fingerprint changes too, but a scan scope approved for
+  sharing stays approved: Syrtis-Agent binds consent to its own
+  `ownerInputsSha256`, which does not include the engine's contract version,
+  and recomputes the engine fingerprint on every scan (agent
+  `spec/source-v1.md` at v0.1.1, D1). So a PC that already shares its usage
+  starts sharing Copilot session-state usage with its linked devices from
+  the next scan, with no new prompt. No message-cache entry depends on the
+  constant.
 - **Model ids (#97).** At report time a `<provider>/` prefix that names the
   model's own vendor is dropped (`openai/gpt-…` and `gpt-…` are one row).
   Groupings that include the provider keep two providers apart; parsers,
@@ -86,8 +97,9 @@ visible in the result (no `copilot` client row before or after), so the new
 source and the cache rebuild were not observed on real data; clients whose
 data lives under the tokscale config directory (`antigravity-cache`,
 `trae-cache`, Warp) and the app's extra scan paths are absent from both
-sides, because the scratch config directories do not hold them; and the
-re-approval of a remote scan scope was not exercised by this comparison.
+sides, because the scratch config directories do not hold them; and sharing
+with a linked device across the upgrade was not exercised by this
+comparison.
 
 ## Previous pin: `d7a14751`, engine PR #92 (bounded shard load, context-less parse)
 
