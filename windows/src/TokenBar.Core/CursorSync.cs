@@ -47,7 +47,7 @@ public static class CursorSync
     public const string CleanupFailedCode = "cleanupFailed";
 
     /// <summary>App-side state: the core refused the newest on push, so
-    /// nothing syncs (neither the schedule nor Sync Now) until a push is
+    /// nothing syncs (neither the schedule nor a press) until a push is
     /// accepted. A profile the user removed is therefore never walked by the
     /// configuration the core kept.</summary>
     public const string ConfigRejectedState = "configRejected";
@@ -129,7 +129,8 @@ public static class CursorSync
         /// <c>%@</c> is {0} here).</summary>
         public const string ErrorWithReason = "Cursor usage couldn't be synced ({0}). Syrtis will try again later.";
         public const string CliPresent = "Showing Cursor usage from tokscale CLI.";
-        public const string SyncNow = "Sync Now";
+        public const string QuickSync = "Quick Sync";
+        public const string FullSync = "Full Sync";
         public const string Syncing = "Syncing…";
         public const string CliQuestion =
             "You also have Cursor usage from tokscale CLI on this PC. Use Syrtis's own sync instead? Choose this only if it's the same Cursor account, or that account's usage will no longer be shown.";
@@ -219,7 +220,7 @@ public static class CursorSync
         public static readonly string[] All =
         [
             Title, Toggle, Privacy, Continue, Cancel, TurnOff, LastSynced, Partial, PartialWithReason, Expired, NotSignedIn,
-            Offline, Error, ErrorWithReason, CliPresent, SyncNow, Syncing, CliQuestion, UseSyrtis, KeepCli, CleanupFailed,
+            Offline, Error, ErrorWithReason, CliPresent, QuickSync, FullSync, Syncing, CliQuestion, UseSyrtis, KeepCli, CleanupFailed,
             ConfigRejected, ProfilesPrivacy,
             KeychainConsentLine, KeychainAllowAccess, KeychainDisclosure, KeychainWithdraw, KeychainAllow,
             BillingV2TeamRequired, BillingV2Unavailable, BillingV2NoItems, BillingV2PrincipalMismatch,
@@ -307,7 +308,7 @@ public sealed class CursorSyncController
     /// <see cref="TbCoreException"/> (a fixed code) on an error envelope.</summary>
     public sealed record Io(
         Func<string, CursorSyncConfig> SetConfig,
-        Func<bool, CursorSyncStatus> Sync,
+        Func<CursorSyncMode, CursorSyncStatus> Sync,
         Func<bool> CursorPresent);
 
     /// <summary>The production calls.</summary>
@@ -332,10 +333,12 @@ public sealed class CursorSyncController
     private bool _consentGranted;
     private bool _rerunPending;
     private bool _syncing;
-    // The running pass is a user press, not the schedule.
-    private bool _runningUser;
-    // A press arrived during a scheduled pass; one user sync follows it.
-    private bool _userPending;
+    // The mode of the running pass (Background = the schedule).
+    private CursorSyncMode _runningMode;
+    // The press remembered while a pass runs; one user sync of this mode
+    // follows it. Background = nothing remembered (a schedule tick never
+    // queues). Full replaces a remembered Quick and is never downgraded.
+    private CursorSyncMode _pending;
     private string? _state;
     // The core's fixed reason code for the last round, written with every
     // "error" state (null when the round threw); StatusLine checks its shape.
@@ -471,7 +474,7 @@ public sealed class CursorSyncController
                 // is turned back on before the pass ends. A press already
                 // promoted can rerun under the new config if sync is turned
                 // off and back on during that pass.
-                _userPending = false;
+                _pending = CursorSyncMode.Background;
                 _offPushesPending++;
                 _state = null;
                 _lastSuccessMs = null;
@@ -585,7 +588,7 @@ public sealed class CursorSyncController
 
         while (!token.IsCancellationRequested)
         {
-            await RunSync(userInitiated: false).ConfigureAwait(false);
+            await RunSync(CursorSyncMode.Background).ConfigureAwait(false);
             try
             {
                 await Task.Delay(_interval, token).ConfigureAwait(false);
@@ -618,8 +621,8 @@ public sealed class CursorSyncController
     /// so <see cref="DataChanged"/> still fires on <c>changed</c>); when it
     /// throws there is no result: the state is "error" with a null reason, no
     /// refresh happens and <see cref="DataChanged"/> does not fire. Either way
-    /// it then runs one user round, which also serves a remembered Sync Now.</summary>
-    public async Task RunSync(bool userInitiated)
+    /// it then runs one Full round, which also serves a remembered press.</summary>
+    public async Task RunSync(CursorSyncMode mode)
     {
         if (_io is not { } io || !CursorSync.ShouldSync(_store))
         {
@@ -630,17 +633,27 @@ public sealed class CursorSyncController
         {
             if (_syncing)
             {
-                _userPending |= userInitiated && !_runningUser;
+                // Dropped when the running round already covers it: Full covers
+                // everything, Quick covers Quick. Background never queues.
+                var covered = _runningMode == CursorSyncMode.Full
+                    || (_runningMode == CursorSyncMode.Quick && mode == CursorSyncMode.Quick);
+                if (mode != CursorSyncMode.Background && !covered)
+                {
+                    _pending = _pending == CursorSyncMode.Full || mode == CursorSyncMode.Full
+                        ? CursorSyncMode.Full
+                        : CursorSyncMode.Quick;
+                }
+
                 return;
             }
 
             _syncing = true;
-            _runningUser = userInitiated;
+            _runningMode = mode;
         }
 
-        // Whether the current pass is a user press; set again when a remembered
-        // press starts its own pass.
-        var user = userInitiated;
+        // The mode of the current pass; set again when a remembered press
+        // starts its own pass.
+        var passMode = mode;
 
         // Set once _syncing has been cleared under the lock that decided this
         // pass was the last, so a sync started right after (the new loop of a
@@ -672,15 +685,15 @@ public sealed class CursorSyncController
                 lock (_gate)
                 {
                     // Re-checked after the wait, before anything is sent: the
-                    // switch may have been turned off while this waited (a Sync
-                    // Now pressed during a pending "on" push), and that answer
+                    // switch may have been turned off while this waited (a press
+                    // during a pending "on" push), and that answer
                     // wins. Still on but reconfigured: wait for the newer push.
                     // The core refused the newest settings: nothing is
                     // sent, a press included (configRejected).
                     if (!CursorSync.ShouldSync(_store) || _state == CursorSync.ConfigRejectedState)
                     {
                         _syncing = false;
-                        _userPending = false;
+                        _pending = CursorSyncMode.Background;
                         released = true;
                         return;
                     }
@@ -696,7 +709,7 @@ public sealed class CursorSyncController
                 CursorSyncStatus? result;
                 try
                 {
-                    result = await Task.Run(() => io.Sync(user)).ConfigureAwait(false);
+                    result = await Task.Run(() => io.Sync(passMode)).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -755,11 +768,11 @@ public sealed class CursorSyncController
                     again = _rerunPending && CursorSync.ShouldSync(_store);
                     if (again && consentRerun)
                     {
-                        // The Allow press is served as a user round, and that
-                        // round also serves a Sync Now remembered meanwhile.
-                        user = true;
-                        _runningUser = true;
-                        _userPending = false;
+                        // The Allow press is served as a Full round, which
+                        // also covers a Quick or Full press remembered meanwhile.
+                        passMode = CursorSyncMode.Full;
+                        _runningMode = CursorSyncMode.Full;
+                        _pending = CursorSyncMode.Background;
                     }
 
                     if (!again)
@@ -774,14 +787,14 @@ public sealed class CursorSyncController
                         // promoted after the store says off, in which case
                         // the post-push re-check returns without calling the
                         // core (Syncing stays set through that wait).
-                        if (_userPending)
+                        if (_pending != CursorSyncMode.Background)
                         {
-                            user = true;
-                            _runningUser = true;
+                            passMode = _pending;
+                            _runningMode = _pending;
                             again = true;
                         }
 
-                        _userPending = false;
+                        _pending = CursorSyncMode.Background;
                     }
 
                     if (!again)
@@ -809,7 +822,7 @@ public sealed class CursorSyncController
                 lock (_gate)
                 {
                     _syncing = false;
-                    _userPending = false;
+                    _pending = CursorSyncMode.Background;
                 }
             }
 
@@ -824,11 +837,11 @@ public sealed class CursorSyncController
     /// already installed it through <see cref="KeychainConsentComposer"/>).
     /// With no round running, one user round starts now. While a round runs:
     /// an Allow whose round ends refused for want of consent
-    /// (<c>keychain_consent</c>) or throws is served by one user round right
-    /// after it (an exception to single-flight; a plain Sync Now during a user
-    /// round is dropped). Otherwise the press adds no round, and the running
-    /// round ends as it would have without it: a Sync Now remembered during a
-    /// scheduled round still runs one user round after it, and a reconfigure
+    /// (<c>keychain_consent</c>) or throws is served by one Full round right
+    /// after it (an exception to single-flight; a press the running round covers
+    /// is dropped). Otherwise the press adds no round, and the running
+    /// round ends as it would have without it: a press remembered during a
+    /// scheduled round still runs one round after it, and a reconfigure
     /// during it still reruns it (see <see cref="RunSync"/>).</summary>
     public Task ConsentChanged(bool granted)
     {
@@ -842,7 +855,7 @@ public sealed class CursorSyncController
             }
         }
 
-        return RunSync(userInitiated: true);
+        return RunSync(CursorSyncMode.Full); // Allow reads the sealed sign-in: a Full round, as macOS
     }
 
     /// <summary>The round, headline or any profile, was refused because the

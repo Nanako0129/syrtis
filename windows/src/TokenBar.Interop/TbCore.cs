@@ -6,6 +6,16 @@ namespace TokenBar.Interop;
 
 public sealed class TbCoreException(string message) : Exception(message);
 
+/// <summary>What a Cursor sync round is for; the int the core reads
+/// (include/ctb.h, docs/cursor-sync.md): 0 Background (the 30-minute timer),
+/// 1 Full Sync, 2 Quick Sync. The core treats any other value as Full.</summary>
+public enum CursorSyncMode
+{
+    Background = 0,
+    Full = 1,
+    Quick = 2,
+}
+
 /// <summary>
 /// Typed facade over the tb_core_ffi C ABI. Mirrors TBCore.swift in the macOS
 /// repo: every entry point returns heap JSON that must be freed with tb_free
@@ -306,8 +316,17 @@ public static class TbCore
 
     /// <summary>One Cursor sync now. Blocking (SQLite read + network, up to
     /// 10 minutes): never on the UI thread. Single-flight.</summary>
-    public static CursorSyncStatus CursorSync(bool userInitiated) =>
-        Unwrap<CursorSyncStatus>(NativeMethods.tb_cursor_sync(userInitiated ? 1 : 0));
+    public static CursorSyncStatus CursorSync(CursorSyncMode mode) =>
+        Unwrap<CursorSyncStatus>(NativeMethods.tb_cursor_sync(NativeMode(mode)));
+
+    /// <summary>The int <c>tb_cursor_sync</c> receives for <paramref name="mode"/>
+    /// (explicit, so reordering the enum cannot change what the core is told).</summary>
+    public static int NativeMode(CursorSyncMode mode) => mode switch
+    {
+        CursorSyncMode.Background => 0,
+        CursorSyncMode.Quick => 2,
+        _ => 1,
+    };
 
     /// <summary>Whether Cursor desktop's state.vscdb exists (metadata only).</summary>
     public static bool CursorPresent() =>

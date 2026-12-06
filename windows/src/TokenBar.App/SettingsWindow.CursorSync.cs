@@ -23,7 +23,8 @@ public sealed partial class SettingsWindow
     private TextBlock? _csStatusWarning;
     private TextBlock? _csCliQuestion;
     private Button? _csAnswer;
-    private Button? _csSyncNow;
+    private Button? _csQuickSync;
+    private Button? _csFullSync;
     // S3b: the Cursor encrypted-sign-in consent. Allow opens the disclosure
     // confirmation; Withdraw appears once the grant is stored.
     private Button? _csKeychainAllow;
@@ -113,12 +114,20 @@ public sealed partial class SettingsWindow
         };
         _csAnswer.Click += (_, _) => cursor.SetTakeoverConfirmed(_csAnswerConfirms);
 
-        _csSyncNow = new Button
+        // Quick first, then Full (macOS order). Both stay enabled while syncing
+        // (see UpdateCursorSync); what a press during a round does: RunSync.
+        _csQuickSync = new Button
         {
             FontSize = 12,
             Padding = new Thickness(8, 3, 8, 4),
         };
-        _csSyncNow.Click += (_, _) => _ = cursor.RunSync(userInitiated: true);
+        _csQuickSync.Click += (_, _) => _ = cursor.RunSync(Interop.CursorSyncMode.Quick);
+        _csFullSync = new Button
+        {
+            FontSize = 12,
+            Padding = new Thickness(8, 3, 8, 4),
+        };
+        _csFullSync.Click += (_, _) => _ = cursor.RunSync(Interop.CursorSyncMode.Full);
 
         // Allow: the disclosure confirmation (C4), then store the "cursor"
         // grant and run the one explicit round that reads the sealed sign-in.
@@ -180,14 +189,15 @@ public sealed partial class SettingsWindow
             }
         };
 
-        SwallowKeyRepeat(_csSyncNow);
+        SwallowKeyRepeat(_csQuickSync);
+        SwallowKeyRepeat(_csFullSync);
         SwallowKeyRepeat(_csAnswer);
         SwallowKeyRepeat(_csKeychainWithdraw);
 
         foreach (var element in new UIElement[]
         {
             _csCleanupWarning, _csStatusHint, _csStatusWarning, _csCliQuestion,
-            _csAnswer, _csSyncNow, _csKeychainAllow, _csKeychainWithdraw,
+            _csAnswer, _csQuickSync, _csFullSync, _csKeychainAllow, _csKeychainWithdraw,
         })
         {
             element.Visibility = Visibility.Collapsed;
@@ -253,7 +263,8 @@ public sealed partial class SettingsWindow
 
     private void UpdateCursorSync(SettingsStore store)
     {
-        if (_csToggle is not { } toggle || _csSyncNow is not { } syncNow
+        if (_csToggle is not { } toggle || _csQuickSync is not { } quickSync
+            || _csFullSync is not { } fullSync
             || _csAnswer is not { } answer || _csKeychainAllow is not { } allow
             || _csKeychainWithdraw is not { } withdraw || CursorSyncController.Shared is not { } cursor)
         {
@@ -289,7 +300,7 @@ public sealed partial class SettingsWindow
         // user can take it back). Both only while sync is on.
         var needAllow = on && CursorSync.NeedsKeychainAllow(state, cursor.Reason);
         var cursorGranted = store.GetNullableBool(KeychainConsentComposer.CursorStorageKey) == true;
-        var fallback = on ? (Control)syncNow : toggle;
+        var fallback = on ? (Control)quickSync : toggle;
         MoveFocusBeforeHiding(allow, needAllow, fallback);
         MoveFocusBeforeHiding(withdraw, on && cursorGranted, fallback);
         Show(allow, needAllow);
@@ -305,24 +316,34 @@ public sealed partial class SettingsWindow
 
         if (on)
         {
-            Show(syncNow, true); // before focus can be handed to it
+            Show(quickSync, true); // before focus can be handed to it
+            Show(fullSync, true);
         }
 
-        MoveFocusBeforeHiding(answer, showAnswer, on ? syncNow : toggle);
-        MoveFocusBeforeHiding(syncNow, on, toggle);
+        MoveFocusBeforeHiding(answer, showAnswer, on ? quickSync : toggle);
+        MoveFocusBeforeHiding(quickSync, on, toggle);
+        MoveFocusBeforeHiding(fullSync, on, toggle);
         Show(answer, showAnswer);
-        Show(syncNow, on);
+        Show(quickSync, on);
+        Show(fullSync, on);
         var syncing = cursor.Syncing;
-        var label = (syncing ? CursorSync.Copy.Syncing : CursorSync.Copy.SyncNow).Localized();
-        syncNow.Content = label;
-        // Stays enabled while syncing: a disabled button cannot keep keyboard
+        var quickLabel = (syncing ? CursorSync.Copy.Syncing : CursorSync.Copy.QuickSync).Localized();
+        var fullLabel = (syncing ? CursorSync.Copy.Syncing : CursorSync.Copy.FullSync).Localized();
+        quickSync.Content = quickLabel;
+        fullSync.Content = fullLabel;
+        // Stay enabled while syncing: a disabled button cannot keep keyboard
         // focus, and moving focus away would strand the user when the sync ends.
         // What a press during a sync does: see the RunSync summary.
-        AutomationProperties.SetName(syncNow, label);
+        // The visible labels are the same while syncing, but the buttons are
+        // not: a press on Full during a Quick round queues a round, a press
+        // on Quick does not. The automation names keep the mode.
+        string Named(string mode) => syncing ? $"{mode.Localized()} \u2014 {quickLabel}" : mode.Localized();
+        AutomationProperties.SetName(quickSync, Named(CursorSync.Copy.QuickSync));
+        AutomationProperties.SetName(fullSync, Named(CursorSync.Copy.FullSync));
     }
 
     // A held Enter repeats Click (the answer button would flip back and forth,
-    // Sync Now would restart). Swallow the key-repeat KeyDowns; the first press
+    // a Sync button would restart). Swallow the key-repeat KeyDowns; the first press
     // and a Space release (Click fires on KeyUp) still go through.
     private static void SwallowKeyRepeat(Button button) =>
         button.PreviewKeyDown += (_, e) =>

@@ -45,13 +45,17 @@ Cursor's refresh token is never used.
 
 Cursor moved some accounts to a new billing system ("Billing V2", syrtis#520).
 For those, the old endpoint's page 1 is a 2xx JSON object without
-`usageEventsDisplay`. All of Billing V2 lives in Rust; C# only shows the four
-fixed reasons below.
+`usageEventsDisplay`, or one whose list holds only stub rows with no token
+meter above zero (number or numeric string; port of syrtis #602). All of
+Billing V2 lives in Rust; C# only shows the four fixed reasons below.
 
-- **Switch (D1a).** The old walk runs first every round and keeps every result
-  it had. Only that page-1 shape switches the profile's round to the V2
-  walker; any other answer (`[]`, a malformed `usageEventsDisplay`, a status)
-  is what it was. An unmigrated account never sends a V2 request.
+- **Switch (D1a).** The old walk runs first every round (except a Quick Sync
+  of a stem with a trusted sidecar, below) and keeps every result it had.
+  Only those page-1 shapes switch the profile's round to the V2 walker; any
+  other answer (`[]`, an empty `usageEventsDisplay` list, a malformed one, a
+  status) is what it was. A `usageEventsDisplay` row that is not a JSON
+  object is `unexpected_response`. An unmigrated account never sends a V2
+  request.
 - **V2 walk.** `GET query-billing-items?scope=user&startTime&endTime&pageSize=100[&cursor]`
   with the same client (no redirects, https only) and the same sensitive
   cookie; the URL is a constant base plus `query_pairs_mut`. Windows are UTC
@@ -61,8 +65,11 @@ fixed reasons below.
   (`MAX_V2_PAGES` = 1280, unmeasured) and body bytes (64 MiB) are capped over
   the whole walk, inside the round's remaining budget. A background round
   reads the last three months plus any month V2 has never read (and, with no
-  old rows, stops after three empty calendar months in a row); Sync Now reads
-  the whole range. 3xx/401/403/429/5xx map as on the old walk;
+  old rows, stops after three empty calendar months in a row); Full Sync
+  reads the whole range; Quick Sync (below) reads the months its 3-day
+  window touches plus any month never read. A month is replaced only when
+  the round returned rows for it: a month answering empty keeps its stored
+  rows, in every mode. 3xx/401/403/429/5xx map as on the old walk;
   `availability: missing_team_id` is `billing_v2_team_required`, any other
   `availability` `billing_v2_unavailable`. Any refusal or partial walk
   writes nothing.
@@ -173,9 +180,32 @@ no added profile (WB11); the Accounts page adds them in a later slice (W2).
 - **The default profile** reads what every release read, now with `DEFENSIVE`
   and `trusted_schema=OFF`; it has no owner or reparse checks. Grok Bot reads
   only the default profile's database.
+- **Modes (`tb_cursor_sync`, port of syrtis #602).** `0` background (the
+  timer), `1` Full Sync, `2` Quick Sync, any other value Full. Background
+  and Full are what `0` and non-zero were before: the old walk reads the
+  whole history (`startDate "0"`) and replaces the file; Billing V2 as
+  above. Quick Sync is a per-account delta: only an account whose own live
+  file is in the dir its commit will use, readable through the storage
+  contract, gets one; any other profile runs Full. A stem whose Billing V2
+  sidecar describes its live file skips the old endpoint and reads the V2
+  months overlapping `[max(cutover, now - 3 d), now]` (that month from one
+  second before the bound, never before the month's start) plus months
+  never read, replacing only rows at or after the bound. Any other stem asks
+  the old endpoint from `now - 3 d - 1 s` and keeps its stored rows before
+  `now - 3 d` and those with no time, adding the delta's rows at or after
+  it (an empty delta list is merged as one). A delta page 1 that reads as
+  Billing V2 (no list, or only stubs) re-runs the profile as Full. If the live file is gone by the commit, nothing is
+  written (`partial`, `too_many_pages`) and the next round runs Full. The
+  merge reads the live file through the storage contract under the dir
+  lock, after the still-wanted check, so it cannot bring back a file that
+  turning sync off just deleted. A merge that would pass the stored-file
+  size cap is not written (`error`, `write_failed`). Ceiling: a row Cursor
+  changes or removes more than 3 days after its time stays as stored until
+  Full Sync, or until a Background round that reads it: always for the old
+  API, and for Billing V2 only if its month is among the last three. The sealed sign-in rule is the same in every mode.
 - **Rounds.** Profiles are walked one at a time under one time budget: 10 min
-  for "Sync now" and while some profile that could write a file has none;
-  60 s otherwise. A profile whose last round, with the same id and root
+  for Full Sync and Quick Sync and while some profile that could write a
+  file has none; 60 s otherwise. A profile whose last round, with the same id and root
   (folded like `duplicate_key`, so a respelling is the same root), was
   `duplicate`, `notSignedIn`, `expired` or a refusal of its login or database
   does not hold the background budget at 10 min (it may get 10 min again once
@@ -186,8 +216,8 @@ no added profile (WB11); the Accounts page adds them in a later slice (W2).
   walks it under the 60 s budget first, so a long history can end that round
   `partial` and is completed under the full budget the round after. The same
   holds for a profile coming back from `storage_unavailable` with the same
-  root: the budget remembers it by id and folded root, not by dir. "Sync
-  now", or a round in which another profile still needs the full budget,
+  root: the budget remembers it by id and folded root, not by dir. Full or
+  Quick Sync, or a round in which another profile still needs the full budget,
   gives those walks 10 min instead. An
   account already covered this round by an earlier profile is not walked
   again; that profile reports `duplicate` with `duplicateOf` (a profile id,
