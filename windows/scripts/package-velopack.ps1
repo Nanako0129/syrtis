@@ -452,14 +452,18 @@ foreach ($file in $releaseFiles) {
 # (1,152 PNG, 1.6 MB): measured on that PR's CI run 37094900729 + ~5%.
 # Previous: Lite x64 nupkg 47811988 / setup 52496634, Lite arm64 nupkg
 # 45559013 / setup 50243660. Full stayed within its budgets.
+# Lite nupkg re-baselined 2026-12-06 for the Cursor quota provider in
+# tb_core_ffi: measured on CI run 47591130892 (x64 51018294, arm64 48620474)
+# + ~5%. Previous: 50998441 / 48615397. Setup.exe was not measured in that
+# run (the nupkg check stops the job first) and keeps its budget.
 $nupkgSetupBudgetByModeRid = @{
     "Full|win-x64|nupkg" = [int64]86355526
     "Full|win-x64|setup" = [int64]91040173
     "Full|win-arm64|nupkg" = [int64]82419463
     "Full|win-arm64|setup" = [int64]87104109
-    "Lite|win-x64|nupkg" = [int64]50998441
+    "Lite|win-x64|nupkg" = [int64]53569208
     "Lite|win-x64|setup" = [int64]55683088
-    "Lite|win-arm64|nupkg" = [int64]48615397
+    "Lite|win-arm64|nupkg" = [int64]51051497
     "Lite|win-arm64|setup" = [int64]53300043
 }
 function Assert-SizeBudget {

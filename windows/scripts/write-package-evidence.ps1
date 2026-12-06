@@ -124,8 +124,8 @@ $maxSetupBytesByModeRid = @{
 $maxNupkgBytesByModeRid = @{
     "Full|win-x64" = [int64]86355526
     "Full|win-arm64" = [int64]82419463
-    "Lite|win-x64" = [int64]50998441
-    "Lite|win-arm64" = [int64]48615397
+    "Lite|win-x64" = [int64]53569208
+    "Lite|win-arm64" = [int64]51051497
 }
 $modeRidKey = "{0}|{1}" -f $DeploymentMode, $Rid
 if (-not $maxSetupBytesByModeRid.ContainsKey($modeRidKey)) { throw "No Setup budget for $modeRidKey" }
