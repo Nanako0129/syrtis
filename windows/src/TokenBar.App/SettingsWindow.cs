@@ -2194,7 +2194,7 @@ public sealed partial class SettingsWindow : Window
             Style = (Style)Application.Current.Resources["AccentButtonStyle"],
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.GetDescribedBy(okButton).Add(text);
-        // #264's key-repeat guard, as on Sync Now: the repeats of a held
+        // #264's key-repeat guard, as on the Cursor Sync buttons: the repeats of a held
         // Enter or Space are swallowed at these buttons.
         SwallowKeyRepeat(cancelButton);
         SwallowKeyRepeat(okButton);
