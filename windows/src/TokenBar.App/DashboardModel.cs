@@ -1286,8 +1286,8 @@ public sealed class DashboardModel
     // Dispatcher side of a QuotaEpoch change (QuotaPoller epochChanged): the
     // Cursor quota switch turned off drops the Cursor cards already held at
     // once, since a failed refetch keeps the previous Quota. The held payload
-    // goes through ApplyQuota like a fetched one; a snapshot restored from an
-    // earlier model (no payload held yet) is re-filtered where it is shown.
+    // goes through ApplyQuota like a fetched one; the published snapshot (also
+    // one restored from an earlier model) is re-filtered where it is shown.
     // Other providers' cards stay; with the switch on nothing changes.
     private void RefilterQuota()
     {
@@ -1302,7 +1302,11 @@ public sealed class DashboardModel
                 ApplyQuota(shown);
             }
         }
-        else if (Current?.Quota is { } published && !ReferenceEquals(Shown(published), published))
+
+        // Always, not only when no payload is held: ApplyQuota's publication
+        // is dropped when a second epoch change lands before it runs, and
+        // the held payload is by then already filtered.
+        if (Current?.Quota is { } published && !ReferenceEquals(Shown(published), published))
         {
             Publish(s => s.Quota is { } quota ? s with { Quota = Shown(quota) } : s, graph: null);
         }
