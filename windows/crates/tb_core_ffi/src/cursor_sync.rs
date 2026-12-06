@@ -6,7 +6,8 @@
 //! Data flow, per profile (the default one first, then each added root, one
 //! at a time): its `state.vscdb` (read-only, `cursor_desktop`) → access
 //! token + its own JWT `sub` → POST `get-filtered-usage-events` on
-//! cursor.com, full history, paginated → a trimmed JSON file
+//! cursor.com, paginated (full history, or a Quick Sync window: Rounds,
+//! below) → a trimmed JSON file
 //! `usage.<hmac>.json` in that profile's Syrtis-owned dir → the engine scans
 //! the newest copy of each account's file as an extra Cursor root (files
 //! only, never a directory). Aggregation happens in the engine; this module
@@ -64,7 +65,9 @@
 //!   under the commit lock (S-3), together with "this profile is still
 //!   configured as when the round started" (`Slot::still_in`, WB4).
 //! - Only the engine parser's fields are deserialised and written (S-6).
-//! - Only a complete walk replaces the file; partial or failed walks leave it.
+//! - Only a complete walk writes the file; partial or failed walks leave it.
+//!   A complete Full or Background walk replaces it; a complete Quick walk
+//!   replaces only its window (Rounds, below).
 //! - W1: the caller passes no Syrtis path. The default profile's dir is
 //!   `<secure root>\cursor-cache` under `dirs::data_dir()\com.nyanako.tokenbar`
 //!   (roaming, as every release); added profiles live in
@@ -84,11 +87,48 @@
 //!   crosses the FFI: a profile whose account an earlier profile already
 //!   covered this round reports that profile's id (`duplicateOf`).
 //!
+//! Rounds (`tb_cursor_sync` mode, `SyncMode`; port of macOS Syrtis #602):
+//! - Background (`0`, the 30-minute timer) and Full Sync (`1`; any value but
+//!   `0` and `2`) behave as the earlier `user_initiated` zero and non-zero:
+//!   the old walk reads the whole history (`startDate "0"`) and replaces the
+//!   file; Billing V2 reads, newest first, every month in range (Full) or
+//!   the last three months plus months never read (Background). Budget:
+//!   `FULL_BUDGET` for Full and Quick; Background `BACKGROUND_BUDGET`, or
+//!   `FULL_BUDGET` while a profile that could write a file has none.
+//! - Quick Sync (`2`, the user's button) is a delta per account. Only an
+//!   account whose own live file exists in the dir its commit will use
+//!   (`planned_dir`), readable through the storage contract, gets one; any
+//!   other profile in the round runs Full. A stem whose Billing V2 sidecar
+//!   describes its live file skips the old endpoint and reads V2 months
+//!   overlapping `[max(cutover, now − 3 d), now]` (that month's `startTime`
+//!   one second before it, not before the month start; `commit_v2`
+//!   replacing only rows at or after it) plus months never read, whole. Any
+//!   other stem asks the old endpoint from one second before `now − 3 d`
+//!   (`INCLUSIVE_SLACK_MS`) and `commit_file` keeps the stored rows before
+//!   `now − 3 d` and those with no readable time, adding the delta's rows
+//!   from it (an empty delta list is merged as one: the window's stored rows
+//!   go). A delta page 1 that reads as Billing V2 (no list, or only stubs)
+//!   re-runs the profile as Full. If the live file is gone by
+//!   the commit, neither commit writes (Partial, `too_many_pages`); the next
+//!   round runs Full. Both commits read the live file under the dir lock,
+//!   after `still_wanted` (`lock_dir`), so a sync-off that deleted it is not
+//!   undone.
+//! - Quick Sync's ceiling: a row Cursor changes or removes more than 3 days
+//!   after its time (Billing V2: before the window's start) stays as stored
+//!   until the next Background round (old API: always; Billing V2: if its
+//!   month is among the last three) or Full Sync. A Billing V2 month is
+//!   replaced only when the round returned rows for it: a month that comes
+//!   back empty keeps its stored rows, in Full Sync too. Quick never drops a
+//!   row outside its window and never writes one twice.
+//!
 //! Billing V2 (plan CURSOR-BV2 r4, slice CURSOR-BV2-W; port of macOS Syrtis
-//! #554 and #559): the old walk runs first every round and keeps every
-//! result it has today. Only when its page 1 is a 2xx JSON object without
-//! `usageEventsDisplay` does that profile's round read `query-billing-items`
-//! (`cursor_billing_v2`) with the same client and cookie. The live
+//! #554, #559 and #602): the old walk runs first (except the Quick case
+//! above) and keeps every result it has today. Only when its page 1 is a
+//! 2xx JSON object without `usageEventsDisplay`, or listing only rows with
+//! no token meter above zero (number or numeric string), does that
+//! profile's round read `query-billing-items` (`cursor_billing_v2`) with the
+//! same client and cookie. A `usageEventsDisplay` row that is not a JSON
+//! object fails the page (`unexpected_response`). The live
 //! `usage.<stem>.json` stays the one file the engine reads; beside it, the
 //! dot-prefixed sidecar `.cursor-sync.history.<stem>.json` (never scanned;
 //! one of our names for every cleanup) keeps the old rows frozen at the
@@ -175,10 +215,47 @@ fn stored_cap() -> u64 {
     }
     MAX_STORED_FILE_BYTES
 }
-/// The first sync (no complete file yet) and every explicit "Sync now".
+/// The first sync (no complete file yet) and every round the user starts
+/// (Full Sync, Quick Sync). A cap: a Quick round that reads three days ends
+/// long before it, but one whose profile falls back to Full needs the room.
 const FULL_BUDGET: Duration = Duration::from_secs(10 * 60);
 /// Later background syncs (macOS D4: ≥ 2× the measured full walk, ≤ 10 min).
 const BACKGROUND_BUDGET: Duration = Duration::from_secs(60);
+/// Quick Sync's window: the old API reads `[now − this, now]`; Billing V2
+/// reads from `max(cutover, now − this)`.
+const QUICK_LOOKBACK_MS: i64 = 3 * 24 * 60 * 60 * 1000;
+/// Quick Sync asks both endpoints from one second before its `since`, so a
+/// row stamped exactly at `since` is answered even if Cursor reads the lower
+/// bound as exclusive. The merge rules keep using `since` itself.
+pub(crate) const INCLUSIVE_SLACK_MS: i64 = 1000;
+
+/// `tb_cursor_sync` mode: `0` background (the 30-minute timer; plans and
+/// commits as the earlier `user_initiated == 0`), `1` Full Sync (the earlier
+/// non-zero), `2` Quick Sync (the delta, module doc "Rounds"). Any other
+/// value is Full, as any non-zero was before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyncMode {
+    Background,
+    Full,
+    Quick,
+}
+
+impl SyncMode {
+    pub(crate) fn from_i32(value: i32) -> Self {
+        match value {
+            0 => Self::Background,
+            2 => Self::Quick,
+            _ => Self::Full,
+        }
+    }
+
+    /// The user started it (Full or Quick): the full budget, as the earlier
+    /// `user_initiated != 0` had. Sealed-token handling does not depend on
+    /// the mode on Windows (consent is read in `open_sealed` every round).
+    fn user_started(self) -> bool {
+        !matches!(self, Self::Background)
+    }
+}
 /// A token this close to `exp` could expire mid-walk; treat it as expired.
 const EXP_SKEW_SECS: f64 = 60.0;
 
@@ -1345,16 +1422,58 @@ struct UsageFile<'a> {
 /// sidecar goes with the superseded files, after the live file was written
 /// (see below), and a directory, junction or symbolic link at a sidecar name
 /// is spared (`remove_usage_files`).
+///
+/// `since`: a Quick round's old-API delta; its request asked from one second
+/// earlier (`walk`), so a row stamped exactly at `since` comes back even from
+/// a server that reads `startDate` as exclusive. The live file is read under
+/// the lock (R11: `read_live`, the storage contract, after `lock_dir`
+/// re-checked `still_wanted`, so a file sync-off just deleted is never
+/// brought back): with none there, nothing is written (Partial,
+/// `too_many_pages`: three days are not the history; the next round finds no
+/// live file and runs Full); one Syrtis cannot read is `write_failed`. The
+/// file keeps its rows before `since` and its rows with no readable time;
+/// `events` adds only its rows at or after `since` (a delta row with no
+/// readable time is dropped: the stored file owns those, and a Full or
+/// Background round refreshes them). So a row revised or removed upstream
+/// inside the window is corrected, and a server that ignores `startDate`
+/// counts nothing twice. None: `events` replace the file. Returns the commit
+/// and the row count written.
+// ponytail: a row Cursor changes or removes more than 3 days after its time
+// stays as stored until the next Background or Full round, which replace the
+// whole file; widen QUICK_LOOKBACK_MS if late revisions show up.
 fn commit_file(
     dir: &Path,
     resolve: bool,
     stem: &str,
     events: &[Event],
     still_wanted: &dyn Fn() -> bool,
-) -> Result<Commit, Stop> {
+    since: Option<i64>,
+) -> Result<(Commit, usize), Stop> {
     let failed = || Stop::error("write_failed");
     let locked = lock_dir(dir, resolve, still_wanted)?;
     let dir = locked.dir.as_path();
+    let merged: Vec<Event>;
+    let events = match since {
+        None => events,
+        Some(since) => {
+            let live = read_live(dir, stem).map_err(|_| failed())?;
+            if live.sha256.is_none() {
+                return Err(Stop::new(State::Partial, Some("too_many_pages")));
+            }
+            merged = live
+                .rows
+                .into_iter()
+                .filter(|event| event_ms(event).is_none_or(|ms| ms < since))
+                .chain(
+                    events
+                        .iter()
+                        .filter(|event| event_ms(event).is_some_and(|ms| ms >= since))
+                        .cloned(),
+                )
+                .collect();
+            &merged
+        }
+    };
     let payload = serde_json::to_vec(&UsageFile {
         total_usage_events_count: events.len(),
         usage_events_display: events,
@@ -1370,7 +1489,9 @@ fn commit_file(
     // contract, say; reported as a cleanup failure) no longer matches the
     // live file's SHA-256: it is stale, and the next V2 commit freezes this
     // file afresh (`commit_v2`). A same-stem sidecar Syrtis cannot read in
-    // this dir never gets here (`run` refuses the round first).
+    // this dir never gets here (`run` refuses the round first). A Quick merge
+    // is an old-walk commit as well: `run` sends a stem whose sidecar matches
+    // its live file to the V2 delta instead, so any sidecar here is stale.
     // Superseded files and orphan temps go. A Syrtis-named file that cannot
     // be deleted (one failing the storage contract is never deleted), or a
     // dir that cannot be listed, is a cleanup failure, so the round reports
@@ -1380,11 +1501,14 @@ fn commit_file(
         Ok(removal) => (removal.usage, removal.left > 0),
         Err(_) => (0, true),
     };
-    Ok(Commit {
-        changed: changed || removed > 0,
-        cleanup_failed,
-        dir: dir.to_path_buf(),
-    })
+    Ok((
+        Commit {
+            changed: changed || removed > 0,
+            cleanup_failed,
+            dir: dir.to_path_buf(),
+        },
+        events.len(),
+    ))
 }
 
 /// A commit's dir under its secure lock: the dir (an added profile's
@@ -1663,18 +1787,23 @@ fn cutover_of(frozen: &[Event], now_ms: i64) -> Option<i64> {
     )
 }
 
-/// The months a V2 round reads, newest first; whether it stops after 3
-/// empty calendar months in a row; and the cutover it plans with.
+/// The months a V2 round reads, newest first, each with the clamp its
+/// `startTime` is read from (None: the whole month); whether it stops after
+/// 3 empty calendar months in a row; and the cutover it plans with.
 struct Plan {
-    windows: Vec<i32>,
+    windows: Vec<(i32, Option<i64>)>,
     stop_after_empty: bool,
     cutover: Option<i64>,
 }
 
 /// Design 5/6. Range: the cutover's month (or 11 months back, whichever is
-/// later) to now. An explicit round reads all of it with no early stop; a
-/// background one the last three months (not before the range) plus any
-/// month V2 never read, and with no cutover stops after 3 empty months.
+/// later) to now. A Full round reads all of it with no early stop; a
+/// Background one the last three months (not before the range) plus any
+/// month V2 never read, and with no cutover stops after 3 empty months. A
+/// Quick round with a trusted sidecar reads the months overlapping
+/// `[since, now]` (`since = quick_since_ms`) plus any month V2 never read;
+/// only the month `since` falls in is clamped to it, every other window is
+/// read whole. A Quick round without one plans as Background does.
 /// `history` is the trusted sidecar (None: none, or `stale`); a stale one
 /// plans as a first commit would (cutover from the live file, nothing read
 /// yet), with no early stop, so no month V2 had read drops out. Read
@@ -1683,13 +1812,14 @@ fn v2_windows(
     history: Option<&History>,
     live: &[Event],
     stale: bool,
-    explicit: bool,
+    mode: SyncMode,
     now_ms: i64,
 ) -> Plan {
     let (cutover, fetched) = match history {
         Some(history) => (history.cutover_ms, Some(&history.fetched)),
         None => (cutover_of(live, now_ms), None),
     };
+    let explicit = mode == SyncMode::Full;
     let stop_after_empty = cutover.is_none() && !explicit && !stale;
     let Some(current) = cursor_billing_v2::month_index(now_ms) else {
         return Plan {
@@ -1703,10 +1833,18 @@ fn v2_windows(
         .and_then(cursor_billing_v2::month_index)
         .map_or(floor, |month| month.max(floor));
     let recent = first.max(current - 2);
+    let since = (mode == SyncMode::Quick && history.is_some())
+        .then(|| quick_since_ms(cutover, now_ms))
+        .and_then(|since| Some((since, cursor_billing_v2::month_index(since)?)));
     let windows = (first..=current)
         .rev()
-        .filter(|month| {
-            explicit || *month >= recent || !fetched.is_some_and(|read| read.contains(month))
+        .filter_map(|month| {
+            let unread = !fetched.is_some_and(|read| read.contains(&month));
+            match since {
+                Some((since, since_month)) => (month >= since_month || unread)
+                    .then_some((month, (month == since_month).then_some(since))),
+                None => (explicit || month >= recent || unread).then_some((month, None)),
+            }
         })
         .collect();
     Plan {
@@ -1714,6 +1852,12 @@ fn v2_windows(
         stop_after_empty,
         cutover,
     }
+}
+
+/// Quick Sync's Billing V2 lower bound: `max(cutover, now − 3 days)`.
+fn quick_since_ms(cutover: Option<i64>, now_ms: i64) -> i64 {
+    let floor = now_ms.saturating_sub(QUICK_LOOKBACK_MS);
+    cutover.map_or(floor, |cut| cut.max(floor))
 }
 
 /// Design 4/5b, D6: under the dir's secure lock, the live file becomes
@@ -1726,8 +1870,18 @@ fn v2_windows(
 /// `billing_v2_no_items`, nothing written. Both files go through the
 /// storage contract (secure temp + secure replace). The rows build on
 /// `v2_source` in the dir the commit resolves (`candidates`: the profile's
-/// dirs, for the carry-over). Returns the commit and the live file's row
-/// count.
+/// dirs, for the carry-over). A month read from a Quick clamp
+/// (`Fetched::clamp`) only speaks for rows at or after the clamp: its fresh
+/// rows before the clamp are dropped (a server that ignores `startTime` must
+/// not count them twice), only live rows at or after the clamp are
+/// replaced, and the month is not added to `fetched` (it was not read
+/// whole). `quick`: the round is Quick, which `run` chose because this
+/// stem's live file was in the commit's dir; the commit then reads that
+/// dir's own files only (no carry-over, R11: `read_live` under the lock),
+/// and if its live file is gone nothing is written and the round stops
+/// Partial / `too_many_pages`, as `commit_file` does. Returns the commit and
+/// the live file's row count.
+#[allow(clippy::too_many_arguments)]
 fn commit_v2(
     dir: &Path,
     resolve: bool,
@@ -1735,12 +1889,23 @@ fn commit_v2(
     stem: &str,
     fetched: Fetched,
     now_ms: i64,
+    quick: bool,
     still_wanted: &dyn Fn() -> bool,
 ) -> Result<(Commit, usize), Stop> {
     let failed = || Stop::error("write_failed");
     let locked = lock_dir(dir, resolve, still_wanted)?;
     let dir = locked.dir.as_path();
-    let (stored, live) = v2_source(dir, candidates, stem).map_err(|_| failed())?;
+    let (stored, live) = if quick {
+        let live = read_live(dir, stem).map_err(|_| failed())?;
+        // Freezing nothing and writing the delta would leave a file of a few
+        // days. The next round finds no live file and runs Full.
+        if live.sha256.is_none() {
+            return Err(Stop::new(State::Partial, Some("too_many_pages")));
+        }
+        (read_history(dir, stem).map_err(|_| failed())?, live)
+    } else {
+        v2_source(dir, candidates, stem).map_err(|_| failed())?
+    };
     let trusted = stored.as_ref().is_some_and(|history| history.trusts(&live));
     let (mut history, live_v2) = match stored {
         Some(history) if trusted => {
@@ -1760,23 +1925,36 @@ fn commit_v2(
         ),
     };
     let cutover = history.cutover_ms;
+    // At or after this month's clamp, or the month was read whole.
+    let in_window = |month: i32, ms: i64| fetched.clamp(month).is_none_or(|since| ms >= since);
     let fresh: Vec<_> = fetched
         .rows
-        .into_iter()
+        .iter()
         .filter(|row| cutover.is_none_or(|cutover| row.ms > cutover))
+        .filter(|row| in_window(row.month, row.ms))
+        .map(|row| (row.month, &row.event))
         .collect();
-    let with_rows: std::collections::BTreeSet<i32> = fresh.iter().map(|row| row.month).collect();
-    let months = fetched.months;
-    history.fetched.extend(months.iter().copied());
+    let with_rows: std::collections::BTreeSet<i32> =
+        fresh.iter().map(|(month, _)| *month).collect();
+    history.fetched.extend(
+        fetched
+            .months
+            .iter()
+            .copied()
+            .filter(|month| fetched.clamp(*month).is_none()),
+    );
+    // A month is replaced only when this walk returned rows for it (design
+    // 6, every mode): a month answering empty keeps its stored rows.
     let replaced = |event: &Event| {
-        event_ms(event)
-            .and_then(cursor_billing_v2::month_index)
-            .is_some_and(|month| with_rows.contains(&month))
+        event_ms(event).is_some_and(|ms| {
+            cursor_billing_v2::month_index(ms)
+                .is_some_and(|month| with_rows.contains(&month) && in_window(month, ms))
+        })
     };
     let frozen_len = history.frozen.len();
     let mut events = history.frozen;
     events.extend(live_v2.into_iter().filter(|event| !replaced(event)));
-    events.extend(fresh.into_iter().map(|row| row.event));
+    events.extend(fresh.into_iter().map(|(_, event)| event.clone()));
     if events.is_empty() {
         return Err(Stop::error("billing_v2_no_items"));
     }
@@ -1837,7 +2015,7 @@ struct Page {
 
 /// The event timestamp: Unix ms as a string (observed) or a number; the
 /// engine accepts both.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Timestamp {
     Text(String),
@@ -1848,7 +2026,7 @@ pub(crate) enum Timestamp {
 /// so both are accepted here; anything else (an object, a non-numeric
 /// string) fails the page rather than carrying free text into the file.
 /// Written back as a JSON number.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(transparent)]
 pub(crate) struct Num(pub(crate) serde_json::Number);
 
@@ -1869,7 +2047,7 @@ impl<'de> Deserialize<'de> for Num {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TokenUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1885,7 +2063,7 @@ pub(crate) struct TokenUsage {
     pub(crate) total_cents: Option<Num>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Event {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2006,13 +2184,13 @@ pub(crate) struct Limits {
     /// (S4). The byte cap is per walk too, old or V2.
     pub(crate) max_v2_pages: u32,
     pub(crate) max_body_bytes: usize,
-    /// The round was started by the user: a V2 walk re-reads every month in
-    /// its range (design 6), not only the recent and never-read ones.
-    explicit: bool,
+    /// Round mode (`SyncMode`); `run` turns a Quick round into Full for an
+    /// account without its own live file.
+    mode: SyncMode,
 }
 
 impl Limits {
-    fn production(budget: Duration) -> Self {
+    fn production(budget: Duration, mode: SyncMode) -> Self {
         Self {
             budget,
             page_timeout: PAGE_TIMEOUT,
@@ -2020,7 +2198,7 @@ impl Limits {
             max_pages: MAX_PAGES,
             max_v2_pages: MAX_V2_PAGES,
             max_body_bytes: MAX_BODY_BYTES,
-            explicit: false,
+            mode,
         }
     }
 }
@@ -2374,6 +2552,25 @@ pub(crate) fn open_sealed_for_quota_for_test(
     open_sealed_for_quota_with(login, blob, db_path, config, consent, load_seal_key)
 }
 
+/// Unix ms now; a test on this thread may pin it (`NOW_MS`) so a plan's
+/// months and a Quick window do not depend on the wall-clock date.
+fn now_ms() -> i64 {
+    #[cfg(test)]
+    if let Some(ms) = NOW_MS.with(std::cell::Cell::get) {
+        return ms;
+    }
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `now_ms` for rounds run on this thread (`RUNTIME.block_on` polls the
+    /// round on the calling thread).
+    static NOW_MS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
 fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2494,11 +2691,60 @@ pub(crate) async fn refusal(response: &mut reqwest::Response) -> Option<Stop> {
     None
 }
 
-/// D1a: a JSON object with no `usageEventsDisplay` key (only the key names
-/// are kept, in memory). Anything else, a malformed array included, is not.
-fn lacks_usage_events(body: &[u8]) -> bool {
-    serde_json::from_slice::<std::collections::BTreeMap<String, serde::de::IgnoredAny>>(body)
-        .is_ok_and(|keys| !keys.contains_key("usageEventsDisplay"))
+/// D1a: page 1 is a Billing V2 account shim. True for a JSON object with no
+/// `usageEventsDisplay` key, or one whose list is non-empty and every row an
+/// object without a token meter above zero (new billing often leaves a
+/// single stub event with model/chargedCents only while included history is
+/// on `query-billing-items`). An empty list is still the old endpoint's "no
+/// events" answer; a list with a non-object row is malformed, not a V2
+/// signal (`walk` fails it as `unexpected_response`). Anything else, a
+/// malformed body included, is not.
+fn lacks_usage_events(body: &serde_json::Value) -> bool {
+    let Some(obj) = body.as_object() else {
+        return false;
+    };
+    match obj.get("usageEventsDisplay") {
+        None => true,
+        Some(display) => match display.as_array() {
+            Some(rows) if !rows.is_empty() && rows.iter().all(serde_json::Value::is_object) => {
+                !rows.iter().any(old_event_has_token_meters)
+            }
+            _ => false,
+        },
+    }
+}
+
+/// A token meter above zero, read leniently as `Num` reads one: a JSON
+/// number or a numeric string.
+fn old_event_has_token_meters(row: &serde_json::Value) -> bool {
+    let Some(usage) = row.get("tokenUsage").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    [
+        "inputTokens",
+        "outputTokens",
+        "cacheReadTokens",
+        "cacheWriteTokens",
+    ]
+    .iter()
+    .any(|key| {
+        usage
+            .get(*key)
+            .and_then(|v| {
+                v.as_f64()
+                    .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
+            })
+            .is_some_and(|n| n > 0.0)
+    })
+}
+
+/// A `usageEventsDisplay` row that is not a JSON object. serde would read
+/// an `Event` (all fields optional) from an array, so this is checked on the
+/// JSON value before decoding.
+fn has_non_object_row(body: &serde_json::Value) -> bool {
+    body.get("usageEventsDisplay")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|rows| rows.iter().any(|row| !row.is_object()))
 }
 
 /// The client both walks use: no redirects, https only in production.
@@ -2510,20 +2756,30 @@ fn client(target: &Target<'_>) -> Result<reqwest::Client, Stop> {
         .map_err(|_| Stop::error("client_unavailable"))
 }
 
-/// The old endpoint's complete history, or None when its page 1 is a 2xx
-/// JSON object without `usageEventsDisplay` (a Billing V2 account, D1a).
+/// The old endpoint's complete history (or a Quick delta), or None when its
+/// page 1 is a Billing V2 shim (D1a: no `usageEventsDisplay`, or only
+/// token-less stubs; for a Quick delta `run` then re-runs the profile as
+/// Full). An empty list is an empty answer, a delta's included. `start_ms`: a Quick round's delta start (`startDate`,
+/// Unix ms); None asks for the whole history (`"0"`).
 async fn walk(
     client: &reqwest::Client,
     target: &Target<'_>,
     cookie: &reqwest::header::HeaderValue,
     limits: Limits,
     enabled: &dyn Fn() -> bool,
+    start_ms: Option<i64>,
 ) -> Result<Option<Vec<Event>>, Stop> {
     use reqwest::header;
     let end_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
+    // Asked from one second before `start_ms` in case Cursor reads
+    // `startDate` as exclusive; `commit_file` still merges at `start_ms`, so
+    // the extra second's rows are dropped there.
+    let start_date = start_ms
+        .map(|ms| ms.saturating_sub(INCLUSIVE_SLACK_MS).to_string())
+        .unwrap_or_else(|| "0".to_string());
     let deadline = Instant::now() + limits.budget;
     let mut events: Vec<Event> = Vec::new();
     let mut bytes_read = 0usize;
@@ -2537,7 +2793,7 @@ async fn walk(
             return Err(Stop::new(State::Disabled, None));
         }
         let body = serde_json::json!({
-            "startDate": "0",
+            "startDate": start_date,
             "endDate": end_ms.to_string(),
             "page": page,
             "pageSize": limits.page_size,
@@ -2561,11 +2817,16 @@ async fn walk(
         let cap = limits.max_body_bytes.saturating_sub(bytes_read);
         let body = read_capped(&mut response, cap).await.map_err(body_stop)?;
         bytes_read += body.len();
-        if page == 1 && lacks_usage_events(&body) {
+        let unexpected = || Stop::error("unexpected_response");
+        let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| unexpected())?;
+        drop(body);
+        if page == 1 && lacks_usage_events(&value) {
             return Ok(None);
         }
-        let page: Page =
-            serde_json::from_slice(&body).map_err(|_| Stop::error("unexpected_response"))?;
+        if has_non_object_row(&value) {
+            return Err(unexpected());
+        }
+        let page: Page = serde_json::from_value(value).map_err(|_| unexpected())?;
         let received = page.usage_events_display.len();
         events.extend(page.usage_events_display);
         let reached_total = page
@@ -2721,13 +2982,61 @@ async fn run(
         Ok(client) => client,
         Err(stop) => return stopped(stop),
     };
+    // S3: Quick reads a delta only for an account whose own live file is in
+    // the dir its commit will use and readable through the storage contract
+    // (another account's file, or none, would leave this one with three days
+    // of history); otherwise the profile runs Full. A peek error (`planned`
+    // None) runs Full too.
+    let mut limits = limits;
+    let quick_live = if limits.mode == SyncMode::Quick {
+        planned
+            .as_deref()
+            .and_then(|planned| read_live(planned, &stem).ok())
+            .filter(|live| live.sha256.is_some())
+    } else {
+        None
+    };
+    if limits.mode == SyncMode::Quick && quick_live.is_none() {
+        limits.mode = SyncMode::Full;
+    }
+    // B4': a Quick stem whose Billing V2 sidecar describes its live file
+    // goes straight to the V2 delta; the old endpoint is not asked, so its
+    // answer cannot fail the round or merge over the V2 rows.
+    let trusted_v2 = match (quick_live.as_ref(), planned.as_deref()) {
+        (Some(live), Some(planned)) => {
+            matches!(read_history(planned, &stem), Ok(Some(history)) if history.trusts(live))
+        }
+        _ => false,
+    };
+    drop(quick_live);
+    // B3: computed once, for the request and the merge.
+    let mut since =
+        (limits.mode == SyncMode::Quick).then(|| now_ms().saturating_sub(QUICK_LOOKBACK_MS));
     let walk_started = Instant::now();
-    let walked = walk(&client, target, &cookie, limits, enabled).await;
+    let walked = if trusted_v2 {
+        Ok(None)
+    } else {
+        loop {
+            let attempt = Limits {
+                budget: limits.budget.saturating_sub(walk_started.elapsed()),
+                ..limits
+            };
+            match walk(&client, target, &cookie, attempt, enabled, since).await {
+                // B4: a delta page 1 that reads as Billing V2 (no list, or
+                // only stubs), with no trusted sidecar: the profile runs Full, so the
+                // switch is decided on the whole history.
+                Ok(None) if since.is_some() => {
+                    since = None;
+                    limits.mode = SyncMode::Full;
+                }
+                other => break other,
+            }
+        }
+    };
     let (committed, dropped) = match walked {
         Ok(Some(events)) => {
             drop(cookie);
-            let committed = commit_file(dir, slot.root.is_some(), &stem, &events, enabled)
-                .map(|commit| (commit, events.len()));
+            let committed = commit_file(dir, slot.root.is_some(), &stem, &events, enabled, since);
             (committed, 0)
         }
         Ok(None) => {
@@ -2819,9 +3128,7 @@ async fn billing_v2(
     limits: Limits,
     enabled: &dyn Fn() -> bool,
 ) -> (Result<(Commit, usize), Stop>, usize) {
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
+    let now_ms = now_ms();
     // A live file (or a sidecar, since `run` checked it) the commit could
     // not read fails here, before any V2 request.
     let candidates = slot.candidates();
@@ -2832,7 +3139,7 @@ async fn billing_v2(
         .as_ref()
         .is_some_and(|history| !history.trusts(&live));
     let history = stored.filter(|_| !stale);
-    let plan = v2_windows(history.as_ref(), &live.rows, stale, limits.explicit, now_ms);
+    let plan = v2_windows(history.as_ref(), &live.rows, stale, limits.mode, now_ms);
     drop((history, live));
     let fetched = match cursor_billing_v2::walk(
         client,
@@ -2851,8 +3158,18 @@ async fn billing_v2(
         Err(stop) => return (Err(stop), 0),
     };
     let dropped = fetched.dropped_after(plan.cutover);
+    let quick = limits.mode == SyncMode::Quick;
     (
-        commit_v2(dir, slot.root.is_some(), &candidates, stem, fetched, now_ms, enabled),
+        commit_v2(
+            dir,
+            slot.root.is_some(),
+            &candidates,
+            stem,
+            fetched,
+            now_ms,
+            quick,
+            enabled,
+        ),
         dropped,
     )
 }
@@ -2871,7 +3188,7 @@ struct LastRound {
     /// dir is not compared: a slot coming back from `storage_unavailable` with
     /// the same root is still in it, so in a background round its first walk
     /// gets the 60 s budget (and may end `partial`, completed under the full
-    /// budget the round after). "Sync now", or another profile that still
+    /// budget the round after). Full or Quick Sync, or another profile that still
     /// needs the full budget, gives that round 10 min.
     no_file: Vec<Slot>,
 }
@@ -2887,12 +3204,13 @@ thread_local! {
     static ROUND_BUDGET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
-/// The round's budget: full for "Sync now", and while some profile has no
-/// complete file but could write one; background otherwise. A profile whose
-/// last round could not write a file however long it ran (duplicate, not
-/// signed in, refused) does not hold every later round at the full budget.
+/// The round's budget: full for a round the user started (Full or Quick
+/// Sync), and while some profile has no complete file but could write one;
+/// background otherwise. A profile whose last round could not write a file
+/// however long it ran (duplicate, not signed in, refused) does not hold
+/// every later round at the full budget.
 fn round_budget(
-    explicit: bool,
+    mode: SyncMode,
     slots: &[Slot],
     files: &[Option<SystemTime>],
     no_file: &[Slot],
@@ -2901,7 +3219,7 @@ fn round_budget(
         .iter()
         .zip(files)
         .any(|(slot, file)| file.is_none() && !no_file.iter().any(|s| s.same_slot(slot)));
-    if explicit || wants_full {
+    if mode.user_started() || wants_full {
         FULL_BUDGET
     } else {
         BACKGROUND_BUDGET
@@ -2913,7 +3231,7 @@ fn round_budget(
 /// `cliPresent` mapping are the caller's (`lib.rs`), after this returns,
 /// because they take `ROOTS_SETTER`, which is never taken while `IN_FLIGHT`
 /// is held (V-2b).
-pub(crate) fn sync_now(explicit: bool) -> (serde_json::Value, bool) {
+pub(crate) fn sync_now(mode: SyncMode) -> (serde_json::Value, bool) {
     let stem = |user: &str| {
         crate::agent_account_scope::installation_digest_hex(FILE_NAME_DOMAIN, user.as_bytes()).ok()
     };
@@ -2921,7 +3239,7 @@ pub(crate) fn sync_now(explicit: bool) -> (serde_json::Value, bool) {
     // reports `notSignedIn` without reading anything.
     let db_path = cursor_desktop::state_db_path().unwrap_or_default();
     sync_with(
-        explicit,
+        mode,
         &Target {
             db_path: &db_path,
             url: USAGE_EVENTS_URL,
@@ -2952,7 +3270,7 @@ fn headline(outcomes: &[Outcome]) -> Stop {
 }
 
 fn sync_with(
-    explicit: bool,
+    mode: SyncMode,
     target: &Target<'_>,
     config: &(dyn Fn() -> Config + Sync),
     test_limits: Option<Limits>,
@@ -2975,10 +3293,10 @@ fn sync_with(
         .iter()
         .map(|p| p.complete_file().map(|(_, modified)| modified))
         .collect();
-    let budget = round_budget(explicit, &profiles, &files, &last.no_file);
+    let budget = round_budget(mode, &profiles, &files, &last.no_file);
     #[cfg(test)]
     ROUND_BUDGET.with(|cell| cell.set(Some(budget)));
-    let limits = test_limits.unwrap_or(Limits::production(budget));
+    let limits = test_limits.unwrap_or(Limits::production(budget, mode));
     // One budget for the whole round, so several profiles cannot hold
     // IN_FLIGHT longer than one would. (A database read that blocks in the
     // kernel is not bounded by it; added profiles are on fixed drives only.)
@@ -3011,7 +3329,7 @@ fn sync_with(
                     dir,
                     Limits {
                         budget: remaining,
-                        explicit,
+                        mode,
                         ..limits
                     },
                     &still_wanted,
