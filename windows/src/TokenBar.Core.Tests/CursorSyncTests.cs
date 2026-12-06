@@ -46,7 +46,7 @@ public class CursorSyncTests
         public Func<bool, bool, Exception?> PushError = (_, _) => null;
         public Func<bool, ManualResetEventSlim?> PushGate = _ => null;
         public ManualResetEventSlim? SyncGate;
-        public Action<bool>? OnSync;
+        public Action<CursorSyncMode>? OnSync;
         public readonly SemaphoreSlim SyncStarted = new(0);
         public Func<CursorSyncStatus> Result = () => Status("ok", 1);
         public bool Present = true;
@@ -76,10 +76,16 @@ public class CursorSyncTests
                 return new CursorSyncConfig(
                     enabled, null, takeover, 0, [], [], enabled && PushCleanupFailed, []);
             },
-            Sync: userInitiated =>
+            Sync: mode =>
             {
-                Log.Enqueue(userInitiated ? "sync:user" : "sync:auto");
-                OnSync?.Invoke(userInitiated);
+                // Full keeps the old "sync:user" name so the existing tests read the same.
+                Log.Enqueue(mode switch
+                {
+                    CursorSyncMode.Background => "sync:auto",
+                    CursorSyncMode.Quick => "sync:quick",
+                    _ => "sync:user",
+                });
+                OnSync?.Invoke(mode);
                 SyncStarted.Release();
                 SyncGate?.Wait(Wait);
                 return Result();
@@ -222,8 +228,18 @@ public class CursorSyncTests
             {
                 var parameters = call.GetParameters();
                 // A new public call with other parameters must be classified here.
-                Assert.True(parameters.All(p => p.ParameterType == typeof(bool)), call.Name);
-                foreach (var flag in new[] { false, true })
+                Assert.True(
+                    parameters.All(p => p.ParameterType == typeof(bool) || p.ParameterType == typeof(CursorSyncMode)),
+                    call.Name);
+                // Every bool value, and for a sync mode every mode (a Quick or
+                // Full press must not turn sync on any more than the timer).
+                var inputs =
+                    from flag in new[] { false, true }
+                    from mode in parameters.Any(p => p.ParameterType == typeof(CursorSyncMode))
+                        ? Enum.GetValues<CursorSyncMode>()
+                        : [CursorSyncMode.Background]
+                    select (flag, mode);
+                foreach (var (flag, mode) in inputs)
                 {
                     var store = TempStore();
                     if (answered)
@@ -234,7 +250,9 @@ public class CursorSyncTests
 
                     var core = new FakeCore();
                     var controller = new CursorSyncController(core.Io, store, User, interval: Never);
-                    var args = parameters.Select(_ => (object)flag).ToArray();
+                    var args = parameters
+                        .Select(p => p.ParameterType == typeof(bool) ? (object)flag : mode)
+                        .ToArray();
                     if (call.Invoke(call.IsStatic ? null : controller, args) is Task task)
                     {
                         await task;
@@ -242,7 +260,7 @@ public class CursorSyncTests
 
                     // Pushes and syncs run on the thread pool; let them land.
                     await Task.Delay(50);
-                    var what = $"{call.Name}({flag}) answered={answered}";
+                    var what = $"{call.Name}({flag}, {mode}) answered={answered}";
                     Assert.False(CursorSync.ShouldSync(store), what);
                     Assert.Equal(answered, CursorSync.NoticeAcknowledged(store));
                     Assert.False(core.Pushes.LastOrDefault().Enabled, what);
@@ -290,7 +308,7 @@ public class CursorSyncTests
         var store = TempStore();
         var core = new FakeCore();
         var controller = new CursorSyncController(core.Io, store, User, interval: Never);
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         controller.Reconfigure(refresh: false);
         await Until(() => core.Pushes.Count == 1);
         await Task.Delay(100);
@@ -298,7 +316,7 @@ public class CursorSyncTests
 
         // Control: answered, the same calls sync.
         store.SetBool(CursorSync.NoticeKey, true);
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         Assert.Equal(1, core.UserSyncs);
     }
 
@@ -360,7 +378,7 @@ public class CursorSyncTests
             Assert.True(await controller.TurnOn(NeverAsked));
             controller.SetTakeoverConfirmed(true);
             controller.AnswerNotice(continuing: true);
-            await controller.RunSync(userInitiated: true);
+            await controller.RunSync(CursorSyncMode.Full);
             await controller.ProbeCursorPresent();
             controller.TurnOff(); // off would delete files
             await Task.Delay(100);
@@ -373,7 +391,7 @@ public class CursorSyncTests
         var userCore = new FakeCore();
         var user = new CursorSyncController(userCore.Io, userStore, User, interval: Never);
         user.Reconfigure(refresh: false);
-        await user.RunSync(userInitiated: true);
+        await user.RunSync(CursorSyncMode.Full);
         await user.ProbeCursorPresent();
         // push + a sync (the loop's or this one, single-flight) + the probe.
         await Until(() => userCore.Calls >= 3);
@@ -417,7 +435,7 @@ public class CursorSyncTests
         core.PushGate = _ => slowPush;
         var controller = new CursorSyncController(core.Io, store, User, interval: Never);
         controller.Reconfigure(refresh: false);
-        var syncNow = controller.RunSync(userInitiated: true);
+        var syncNow = controller.RunSync(CursorSyncMode.Full);
         await Task.Delay(150);
         slowPush.Set();
         await syncNow;
@@ -436,7 +454,7 @@ public class CursorSyncTests
         var controller = new CursorSyncController(core.Io, store, User, interval: Never);
         var data = 0;
         controller.DataChanged += () => Interlocked.Increment(ref data);
-        var running = controller.RunSync(userInitiated: true);
+        var running = controller.RunSync(CursorSyncMode.Full);
         Assert.True(await core.SyncStarted.WaitAsync(Wait));
         store.SetBool(CursorSync.EnabledKey, false);
         controller.Reconfigure(refresh: false);
@@ -458,7 +476,7 @@ public class CursorSyncTests
         core.SyncGate = gate;
         core.Result = () => Status("ok", 2);
         var controller = new CursorSyncController(core.Io, store, User, interval: Never);
-        var running = controller.RunSync(userInitiated: true);
+        var running = controller.RunSync(CursorSyncMode.Full);
         Assert.True(await core.SyncStarted.WaitAsync(Wait));
         controller.SetTakeoverConfirmed(true);
         await Until(() => core.Pushes.Count == 1);
@@ -485,9 +503,9 @@ public class CursorSyncTests
         bool? syncingAtUserPass = null;
         var userStarted = false;
         var seen = new ConcurrentQueue<bool>();
-        core.OnSync = user =>
+        core.OnSync = mode =>
         {
-            if (user)
+            if (mode != CursorSyncMode.Background)
             {
                 userStarted = true;
                 syncingAtUserPass = controller.Syncing;
@@ -502,10 +520,10 @@ public class CursorSyncTests
                 seen.Enqueue(controller.Syncing);
             }
         };
-        var running = controller.RunSync(userInitiated: false);
+        var running = controller.RunSync(CursorSyncMode.Background);
         Assert.True(await core.SyncStarted.WaitAsync(Wait));
-        await controller.RunSync(userInitiated: true);
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
+        await controller.RunSync(CursorSyncMode.Full);
         gate.Set();
         await running;
         Assert.Equal(new[] { "sync:auto", "sync:user" }, core.Log.ToArray());
@@ -525,11 +543,11 @@ public class CursorSyncTests
         using var gate = new ManualResetEventSlim(false);
         core.SyncGate = gate;
         var controller = new CursorSyncController(core.Io, store, User, interval: Never);
-        var running = controller.RunSync(userInitiated: true);
+        var running = controller.RunSync(CursorSyncMode.Full);
         Assert.True(await core.SyncStarted.WaitAsync(Wait));
-        await controller.RunSync(userInitiated: true);
-        await controller.RunSync(userInitiated: true);
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
+        await controller.RunSync(CursorSyncMode.Full);
+        await controller.RunSync(CursorSyncMode.Full);
         gate.Set();
         await running;
         Assert.Equal(new[] { "sync:user" }, core.Log.ToArray());
@@ -544,9 +562,9 @@ public class CursorSyncTests
         using var gate = new ManualResetEventSlim(false);
         core.SyncGate = gate;
         var controller = new CursorSyncController(core.Io, store, User, interval: Never);
-        var running = controller.RunSync(userInitiated: false);
+        var running = controller.RunSync(CursorSyncMode.Background);
         Assert.True(await core.SyncStarted.WaitAsync(Wait));
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         controller.TurnOff();
         gate.Set();
         await running;
@@ -565,9 +583,9 @@ public class CursorSyncTests
         using var gate = new ManualResetEventSlim(false);
         core.SyncGate = gate;
         var controller = new CursorSyncController(core.Io, store, User, interval: Never);
-        var running = controller.RunSync(userInitiated: false);
+        var running = controller.RunSync(CursorSyncMode.Background);
         Assert.True(await core.SyncStarted.WaitAsync(Wait));
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         controller.TurnOff();
         Assert.True(await controller.TurnOn(NeverAsked));
         gate.Set();
@@ -593,7 +611,7 @@ public class CursorSyncTests
         core.Result = () => Status("ok", 1, core.CoreTakeover ? 2 : 1);
         var controller = new CursorSyncController(core.Io, store, User, interval: Never);
         controller.Reconfigure(refresh: false);
-        var running = controller.RunSync(userInitiated: true);
+        var running = controller.RunSync(CursorSyncMode.Full);
         await Task.Delay(100);
         controller.SetTakeoverConfirmed(true);
         await Task.Delay(50);
@@ -619,7 +637,7 @@ public class CursorSyncTests
         core.PushGate = enabled => enabled ? slowOn : null;
         var controller = new CursorSyncController(core.Io, store, User, interval: Never);
         controller.Reconfigure(refresh: false);                // on push, held
-        var syncNow = controller.RunSync(userInitiated: true); // waits on that push
+        var syncNow = controller.RunSync(CursorSyncMode.Full); // waits on that push
         controller.TurnOff();                          // the user turns it off
         slowOn.Set();
         await syncNow;
@@ -652,7 +670,7 @@ public class CursorSyncTests
             controller.Reconfigure(refresh: false);
             SpinWait.SpinUntil(() => core.Log.Contains("sync:auto"), TimeSpan.FromMilliseconds(500));
         };
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         await Until(() => core.Log.Contains("sync:auto"));
     }
 
@@ -672,22 +690,22 @@ public class CursorSyncTests
         var data = 0;
         controller.DataChanged += () => Interlocked.Increment(ref data);
 
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         Assert.Equal(1, data);
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         Assert.Equal(2, data); // the same count, new content: refreshes
 
         next = Status("error", 7, changed: true); // one profile failed, another wrote
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         Assert.Equal(3, data);
 
         // e.g. every profile a duplicate, or a walk whose bytes equal the
         // file's (core: cursor_sync an_identical_walk_changes_nothing)
         next = Status("ok", 7, changed: false);
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         Assert.Equal(3, data);
         next = Status("partial", 0, changed: false);
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         Assert.Equal(3, data);
     }
 
@@ -705,10 +723,10 @@ public class CursorSyncTests
         var core = new FakeCore { Result = () => next };
         var controller = new CursorSyncController(core.Io, store, User, interval: Never);
 
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         Assert.True(controller.ProfileCleanupFailed, "the round's cleanupFailedProfiles was dropped");
         next = Status("ok", 1) with { CleanupFailedProfiles = [] };
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         Assert.False(controller.ProfileCleanupFailed);
 
         core.PushCleanupFailed = true;
@@ -745,8 +763,8 @@ public class CursorSyncTests
 
         controller.Reconfigure(refresh: false); // the schedule's push, refused
         await Until(() => controller.State == CursorSync.ConfigRejectedState);
-        await controller.RunSync(userInitiated: true); // Sync Now
-        await controller.RunSync(userInitiated: false);
+        await controller.RunSync(CursorSyncMode.Full); // Full Sync
+        await controller.RunSync(CursorSyncMode.Background);
         await Task.Delay(200); // several intervals of the schedule
         Assert.Equal(0, Syncs());
         Assert.Equal(CursorSync.Copy.ConfigRejected, CursorSync.StatusLine(controller.State, null));
@@ -790,7 +808,7 @@ public class CursorSyncTests
         Assert.True(CursorSync.NoticeAcknowledged(store));
         Assert.True(CursorSync.ShouldSync(store));
         await Until(() => controller.State == CursorSync.ConfigRejectedState);
-        await controller.RunSync(userInitiated: true); // Sync Now
+        await controller.RunSync(CursorSyncMode.Full); // Full Sync
         await Task.Delay(150); // several intervals of the schedule
         Assert.Equal(0, Syncs());
 
@@ -875,7 +893,7 @@ public class CursorSyncTests
         core.PushError = (_, _) => null;
         controller.Reconfigure(refresh: false);
         await Until(() => core.Pushes.Count == 2);
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         controller.TurnOff();
         await Until(() => core.Pushes.Count == 3);
         Assert.NotEmpty(lines);
@@ -1105,7 +1123,7 @@ public class CursorSyncTests
         store.SetBool(CursorSync.NoticeKey, true);
         var core = new FakeCore { Result = () => throw new TbCoreException("tb_cursor_sync panicked") };
         var controller = new CursorSyncController(core.Io, store, User, interval: Never);
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         Assert.Equal("error", controller.State);
     }
 
@@ -1223,7 +1241,7 @@ public class CursorSyncTests
     {
         var (core, controller, gate) = Gated(NeedsConsent(), Status("ok", 1));
         using var gateLease = gate;
-        var running = controller.RunSync(userInitiated: true);
+        var running = controller.RunSync(CursorSyncMode.Full);
         Assert.True(await core.SyncStarted.WaitAsync(Wait));
         Assert.True(controller.ConsentChanged(granted: true).IsCompleted, "queued behind the running round");
         gate.Set();
@@ -1250,7 +1268,7 @@ public class CursorSyncTests
         using var gateLease = gate;
         var data = 0;
         controller.DataChanged += () => Interlocked.Increment(ref data);
-        var running = controller.RunSync(userInitiated: true);
+        var running = controller.RunSync(CursorSyncMode.Full);
         Assert.True(await core.SyncStarted.WaitAsync(Wait));
         _ = controller.ConsentChanged(granted: true);
         gate.Set();
@@ -1262,14 +1280,14 @@ public class CursorSyncTests
     /// <summary>Round-3 item 2: a SCHEDULED round interrupted by an Allow is
     /// rerun as a user round (<c>io.Sync(true)</c>).
     /// Mutation: CursorSync.cs <c>RunSync</c> delete the block
-    /// <c>if (again &amp;&amp; consentRerun) { user = true; _runningUser = true; _userPending = false; }</c>
+    /// <c>if (again &amp;&amp; consentRerun) { passMode = Full; _runningMode = Full; _pending = Background; }</c>
     /// -> the rerun is <c>sync:auto</c>.</summary>
     [Fact]
     public async Task AnAllowDuringAScheduledRoundRerunsAsAUserRound()
     {
         var (core, controller, gate) = Gated(NeedsConsent(), Status("ok", 1));
         using var gateLease = gate;
-        var running = controller.RunSync(userInitiated: false);
+        var running = controller.RunSync(CursorSyncMode.Background);
         Assert.True(await core.SyncStarted.WaitAsync(Wait));
         _ = controller.ConsentChanged(granted: true);
         gate.Set();
@@ -1281,15 +1299,15 @@ public class CursorSyncTests
     /// one extra round, a user one: the promoted round serves the remembered
     /// press.
     /// Mutation: CursorSync.cs <c>RunSync</c>, in the promotion block,
-    /// <c>                        _userPending = false;</c> -> (delete) -> two user rounds.</summary>
+    /// <c>                        _pending = CursorSyncMode.Background;</c> -> (delete) -> two user rounds.</summary>
     [Fact]
     public async Task APromotedConsentRoundServesARememberedSyncNow()
     {
         var (core, controller, gate) = Gated(NeedsConsent(), Status("ok", 1));
         using var gateLease = gate;
-        var running = controller.RunSync(userInitiated: false);
+        var running = controller.RunSync(CursorSyncMode.Background);
         Assert.True(await core.SyncStarted.WaitAsync(Wait));
-        await controller.RunSync(userInitiated: true); // remembered, returns at once
+        await controller.RunSync(CursorSyncMode.Full); // remembered, returns at once
         _ = controller.ConsentChanged(granted: true);
         gate.Set();
         await running;
@@ -1321,7 +1339,7 @@ public class CursorSyncTests
         core.Result = ThrowsFirst();
         using (gate)
         {
-            var running = controller.RunSync(userInitiated: false);
+            var running = controller.RunSync(CursorSyncMode.Background);
             Assert.True(await core.SyncStarted.WaitAsync(Wait));
             _ = controller.ConsentChanged(granted: true);
             gate.Set();
@@ -1334,7 +1352,7 @@ public class CursorSyncTests
         withdrawn.Result = ThrowsFirst();
         using (withdrawnGate)
         {
-            var running = withdrawnController.RunSync(userInitiated: false);
+            var running = withdrawnController.RunSync(CursorSyncMode.Background);
             Assert.True(await withdrawn.SyncStarted.WaitAsync(Wait));
             _ = withdrawnController.ConsentChanged(granted: false);
             withdrawnGate.Set();
@@ -1360,7 +1378,7 @@ public class CursorSyncTests
         var (core, controller, gate) = Gated(Status("ok", 1));
         using (gate)
         {
-            var running = controller.RunSync(userInitiated: true);
+            var running = controller.RunSync(CursorSyncMode.Full);
             Assert.True(await core.SyncStarted.WaitAsync(Wait));
             _ = controller.ConsentChanged(granted: true);
             gate.Set();
@@ -1371,7 +1389,7 @@ public class CursorSyncTests
         var (refused, refusedController, refusedGate) = Gated(NeedsConsent());
         using (refusedGate)
         {
-            var running = refusedController.RunSync(userInitiated: true);
+            var running = refusedController.RunSync(CursorSyncMode.Full);
             Assert.True(await refused.SyncStarted.WaitAsync(Wait));
             _ = refusedController.ConsentChanged(granted: false);
             refusedGate.Set();
@@ -1388,9 +1406,9 @@ public class CursorSyncTests
     {
         var (core, controller, gate) = Gated(Status("ok", 1));
         using var gateLease = gate;
-        var running = controller.RunSync(userInitiated: true);
+        var running = controller.RunSync(CursorSyncMode.Full);
         Assert.True(await core.SyncStarted.WaitAsync(Wait));
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         gate.Set();
         await running;
         Assert.Equal(1, core.UserSyncs);
@@ -1406,14 +1424,140 @@ public class CursorSyncTests
         Func<CursorSyncStatus> next = () => Status("error") with { Reason = "token_unreadable" };
         var core = new FakeCore { Result = () => next() };
         var controller = new CursorSyncController(core.Io, store, User, interval: Never);
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         Assert.Equal("error", controller.State);
         Assert.Equal("token_unreadable", controller.Reason);
 
         next = () => throw new TbCoreException("tb_cursor_sync panicked");
-        await controller.RunSync(userInitiated: true);
+        await controller.RunSync(CursorSyncMode.Full);
         Assert.Equal("error", controller.State);
         Assert.Null(controller.Reason);
+    }
+
+    // ---- sync modes (B2) --------------------------------------------------------
+
+    /// <summary>Starts a round in <paramref name="first"/>, holds it, presses
+    /// each of <paramref name="presses"/> (each returns at once), releases the
+    /// round and returns the modes the core saw, in order.</summary>
+    private static async Task<string[]> Presses(CursorSyncMode first, params CursorSyncMode[] presses)
+    {
+        var (core, controller, gate) = Gated(Status("ok", 1));
+        using var gateLease = gate;
+        var running = controller.RunSync(first);
+        Assert.True(await core.SyncStarted.WaitAsync(Wait));
+        foreach (var press in presses)
+        {
+            await controller.RunSync(press);
+        }
+
+        gate.Set();
+        await running;
+        return core.Log.ToArray();
+    }
+
+    /// <summary>Mutation: CursorSync.cs <c>RunSync</c> queue
+    /// <c>? CursorSyncMode.Full : CursorSyncMode.Quick</c> -> <c>: CursorSyncMode.Full</c>
+    /// -> the queued round is <c>sync:user</c>, not <c>sync:quick</c>.</summary>
+    [Fact]
+    public async Task QuickDuringBackgroundRunsQuickNext() =>
+        Assert.Equal(["sync:auto", "sync:quick"], await Presses(CursorSyncMode.Background, CursorSyncMode.Quick));
+
+    /// <summary>Mutation: <c>_pending == Full || mode == Full</c> -> <c>_pending == Full</c>
+    /// (Full no longer replaces a queued Quick) -> <c>sync:quick</c> runs next.</summary>
+    [Fact]
+    public async Task QuickThenFullDuringBackgroundRunsFullNext() =>
+        Assert.Equal(["sync:auto", "sync:user"],
+            await Presses(CursorSyncMode.Background, CursorSyncMode.Quick, CursorSyncMode.Full));
+
+    /// <summary>Mutation: the queue assigns <c>mode</c> instead of keeping a queued Full
+    /// (a Quick downgrades it) -> <c>sync:quick</c> runs next.</summary>
+    [Fact]
+    public async Task FullThenQuickDuringBackgroundStillRunsFull() =>
+        Assert.Equal(["sync:auto", "sync:user"],
+            await Presses(CursorSyncMode.Background, CursorSyncMode.Full, CursorSyncMode.Quick));
+
+    /// <summary>A timer tick during a running round queues nothing, whatever is
+    /// running. Mutation: the queue drops <c>mode != CursorSyncMode.Background</c>
+    /// -> a <c>sync:quick</c> round follows each of these.</summary>
+    [Theory]
+    [InlineData(CursorSyncMode.Background, "sync:auto")]
+    [InlineData(CursorSyncMode.Quick, "sync:quick")]
+    public async Task BackgroundDuringARoundQueuesNothing(CursorSyncMode running, string only) =>
+        Assert.Equal([only], await Presses(running, CursorSyncMode.Background, CursorSyncMode.Background));
+
+    /// <summary>Mutation: <c>covered</c> loses its Quick-during-Quick clause -> a second
+    /// Quick round follows.</summary>
+    [Fact]
+    public async Task QuickDuringQuickIsDropped() =>
+        Assert.Equal(["sync:quick"], await Presses(CursorSyncMode.Quick, CursorSyncMode.Quick, CursorSyncMode.Quick));
+
+    /// <summary>Mutation: <c>covered</c> loses <c>_runningMode == Full</c> -> a Quick
+    /// round follows the Full one.</summary>
+    [Fact]
+    public async Task QuickDuringFullIsDropped() =>
+        Assert.Equal(["sync:user"], await Presses(CursorSyncMode.Full, CursorSyncMode.Quick, CursorSyncMode.Quick));
+
+    /// <summary>Three Full presses during a Quick round: exactly one Full round.
+    /// Mutation: the promotion runs <c>_pending</c> per press (a counter) -> more
+    /// rounds; or Full during Quick is dropped -> none.</summary>
+    [Fact]
+    public async Task FullDuringQuickQueuesOneFull() =>
+        Assert.Equal(["sync:quick", "sync:user"],
+            await Presses(CursorSyncMode.Quick, CursorSyncMode.Full, CursorSyncMode.Full, CursorSyncMode.Full));
+
+    /// <summary>An Allow during a Quick round that ends refused for want of consent
+    /// reruns as Full. Mutation: <c>passMode = CursorSyncMode.Full</c> in the
+    /// consent rerun -> <c>passMode</c> unchanged: the rerun is <c>sync:quick</c>.</summary>
+    [Fact]
+    public async Task AllowDuringARoundRunsFull()
+    {
+        var (core, controller, gate) = Gated(NeedsConsent(), Status("ok", 1));
+        using var gateLease = gate;
+        var running = controller.RunSync(CursorSyncMode.Quick);
+        Assert.True(await core.SyncStarted.WaitAsync(Wait));
+        _ = controller.ConsentChanged(granted: true);
+        gate.Set();
+        await running;
+        Assert.Equal(["sync:quick", "sync:user"], core.Log.ToArray());
+    }
+
+    /// <summary>Mutation: <c>io.Sync(passMode)</c> -> <c>io.Sync(CursorSyncMode.Full)</c>
+    /// -> <c>sync:user</c>.</summary>
+    [Fact]
+    public async Task QuickAloneRunsQuick()
+    {
+        var core = new FakeCore();
+        var store = TempStore();
+        store.SetBool(CursorSync.NoticeKey, true);
+        var controller = new CursorSyncController(core.Io, store, User, interval: Never);
+        await controller.RunSync(CursorSyncMode.Quick);
+        Assert.Equal(["sync:quick"], core.Log.ToArray());
+    }
+
+    /// <summary>The 30-minute loop's call is Background. Mutation: <c>Loop</c>
+    /// <c>RunSync(CursorSyncMode.Background)</c> -> <c>RunSync(CursorSyncMode.Full)</c>
+    /// -> <c>sync:user</c>.</summary>
+    [Fact]
+    public async Task TimerPassesBackground()
+    {
+        var core = new FakeCore();
+        var store = TempStore();
+        store.SetBool(CursorSync.NoticeKey, true);
+        var controller = new CursorSyncController(core.Io, store, User, interval: Never);
+        controller.Reconfigure(refresh: false);
+        await Until(() => core.Log.Contains("sync:auto") || core.Log.Contains("sync:user"));
+        Assert.Equal("sync:auto", core.Log.First(e => e.StartsWith("sync")));
+    }
+
+    /// <summary>The int the native call gets (<c>tb_cursor_sync</c> cannot run in a
+    /// unit test, so this pins the pure mapping <see cref="TbCore.NativeMode"/> that
+    /// feeds it): 0 Background, 1 Full, 2 Quick. Mutation: swap two arms -> fails.</summary>
+    [Fact]
+    public void TbCorePassesModeInt()
+    {
+        Assert.Equal(0, TbCore.NativeMode(CursorSyncMode.Background));
+        Assert.Equal(1, TbCore.NativeMode(CursorSyncMode.Full));
+        Assert.Equal(2, TbCore.NativeMode(CursorSyncMode.Quick));
     }
 
     // ---- copy in the catalogs -----------------------------------------------------
@@ -1441,7 +1585,8 @@ public class CursorSyncTests
         // #547, verbatim from macOS zh-Hant (%@ -> {0}).
         ["Cursor usage couldn't be synced ({0}). Syrtis will try again later."] = "無法同步 Cursor 用量（{0}），Syrtis 稍後會再試。",
         ["Showing Cursor usage from tokscale CLI."] = "目前顯示的是 tokscale CLI 的 Cursor 用量。",
-        ["Sync Now"] = "立即同步",
+        ["Quick Sync"] = "快速同步",
+        ["Full Sync"] = "完整同步",
         ["Syncing…"] = "同步中…",
         ["You also have Cursor usage from tokscale CLI on this PC. Use Syrtis's own sync instead? Choose this only if it's the same Cursor account, or that account's usage will no longer be shown."] =
             "這台電腦上也有 tokscale CLI 的 Cursor 用量。要改用 Syrtis 自己的同步嗎？只有在是同一個 Cursor 帳號時才選，否則那個帳號的用量就不會再顯示。",
