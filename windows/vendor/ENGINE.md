@@ -10,18 +10,98 @@ app consumer advances its reviewed pin.
 |---|---|
 | Path | `vendor/tokscale-core` |
 | Repository | `https://github.com/Nanako0129/tokscale-core.git` |
-| Reviewed pin | `d7a147512c3e404fa45f7e6783932fe42759e01c` |
-| TokenBar alignment | macOS pins the same commit `d7a14751` (Nanako0129/syrtis #590) |
-| Engine alignment | `2378f31a258b4875349a2d857338e3ed63fa60d8` → `d7a147512c3e404fa45f7e6783932fe42759e01c` (engine `main`; previous advance `51047602` → `2378f31a`) |
+| Reviewed pin | `ed38cd9922bbeb2cf2adf4277623e308ef55929b` |
+| TokenBar alignment | macOS moves to the same commit `ed38cd99` for Syrtis 2.13.0 (its pin PR was not merged when this was written; macOS `main` 914c8848 still pinned `d7a14751`) |
+| Engine alignment | `d7a147512c3e404fa45f7e6783932fe42759e01c` → `ed38cd9922bbeb2cf2adf4277623e308ef55929b` (engine `main` at PR #99; previous advance `2378f31a` → `d7a14751`) |
 | Native consumer baseline | `704426e8df9acfb8e82fe4bf3b7ed3e5adbc2fea` |
 | Windows pre-migration baseline | `68e2541c5e9adb14a47433f8b25e26b0be84d1fc` |
-| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/d7a147512c3e404fa45f7e6783932fe42759e01c/UPSTREAM.md) |
+| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/ed38cd9922bbeb2cf2adf4277623e308ef55929b/UPSTREAM.md) |
 
 > **Warning:** Do not edit shared source on a consumer branch. Engine changes
 > must pass review in `tokscale-core`; this repository then advances only the
 > reviewed gitlink and runs the Windows consumer gates.
 
-## Current pin: `d7a14751`, engine PR #92 (bounded shard load, context-less parse)
+## Current pin: `ed38cd99`, engine PRs #94 to #99 (2026-12 upstream sync)
+
+`d7a14751` → `ed38cd99` is six first-parent merges, PRs #94 to #99, 13 files
+under `src/`, `tests/` and `UPSTREAM.md`. No engine `Cargo.toml` or
+`Cargo.lock` change. Unlike the two advances before it, this one changes
+numbers the app shows.
+
+- **Antigravity usage fields (#95, clamp in #99).** In the agy database the
+  first usage field is a model enum, not tokens; it is no longer added to
+  input. Output and reasoning were exchanged and are read the right way
+  round, and cache-write is read. A row with nothing but the enum is no
+  longer a message. In the IDE-cache files (`antigravity-cache/sessions`,
+  written only by upstream's CLI) a legacy row's output no longer includes
+  reasoning, and a row without a usable timestamp is counted with the
+  session's or the file's time instead of being dropped, so those totals can
+  also rise. The Antigravity family is parsed on every scan and is not in
+  the message cache, so the new figures appear on the next scan.
+- **Copilot CLI session-state event files (#96, hardening in #99).**
+  `~/.copilot/session-state/<id>/events.jsonl` and the flat `<id>.jsonl` are
+  a usage source of the existing `copilot` client, counted only for a
+  session that neither OTEL nor Desktop reports. Copilot `parser_version`
+  5 → 6: Copilot cache shards are rebuilt once after the upgrade. Symlinked
+  session directories and files are skipped.
+- **`RESOLVER_CONTRACT_VERSION` 5 → 6 (#99).** The engine now reads that
+  directory whenever Copilot is enabled, so an existing descriptor scans
+  more. Every local `sc1:` identity changes; the app stores one only in its
+  graph snapshot, which is then rebuilt from a cold scan once. The engine's
+  remote-source fingerprint changes too, but a scan scope approved for
+  sharing stays approved: Syrtis-Agent binds consent to its own
+  `ownerInputsSha256`, which does not include the engine's contract version,
+  and recomputes the engine fingerprint on every scan (agent
+  `spec/source-v1.md` at v0.1.1, D1). So a PC that already shares its usage
+  starts sharing Copilot session-state usage with its linked devices from
+  the next scan, with no new prompt. No message-cache entry depends on the
+  constant.
+- **Model ids (#97).** At report time a `<provider>/` prefix that names the
+  model's own vendor is dropped (`openai/gpt-…` and `gpt-…` are one row).
+  Groupings that include the provider keep two providers apart; parsers,
+  the cache and pricing keep the raw id.
+- **Pricing (#94).** `gpt-6.1-sol`, `gpt-6.1-sol-2026-09-29`, `gpt-6.2-astra`
+  and `gpt-6.2-sol` price a request above 272,000 input plus cache-read
+  tokens at the long-context rates for the whole request; `k3.1-pro` and
+  `k3.1-pro-highspeed` resolve to the Kimi rows.
+
+This is the revision Syrtis-Agent v0.1.1 (`16125d63`) pins, the revision
+`tb_core_ffi` now embeds. Between `36ce3828` and v0.1.1 the agent also gained
+its `ctl` command line and install changes, which this app does not call.
+
+Measured on the x64 test machine (2026-12-06): release DLLs built from
+Syrtis-Windows `413b7c50` (engine `d7a14751`) and from this change (engine
+`ed38cd99`), each run with a fresh `TOKSCALE_CONFIG_DIR` holding a copy of
+the live pricing files and `TOKSCALE_PRICING_CACHE_ONLY=1`, in the order old
+cold, new warm on the old build's cache, new cold, old warm on the new
+build's cache. The harness calls `tb_graph` for all time and writes one row
+per date, client, provider and model for dates before the run day. This is
+narrower than the twelve-output comparison of the earlier advances: the
+model, hourly and agents reports were not compared.
+
+| Client | Tokens before | Tokens after | Cost before | Cost after | Rows |
+|---|---|---|---|---|---|
+| `antigravity-cli` | 72,464,530 | 71,189,214 (−1,275,316, −1.76%) | $34.94 | $33.56 | 26, all changed |
+| `opencode` | 1,290,378,670 | same | $426.14 | same | 118 → 117 (7 rows became 6) |
+| `claude`, `codex`, `grok`, `dsh` | 29,734,165,514 | same | $21,290.74 | same | 386, identical |
+
+Both new runs gave the same file, and so did both old runs, so the old build
+still reads a cache directory the new build has written. Totals: 31.097
+billion tokens and $21,751.82 before, $21,750.44 after. The `opencode` change
+keeps every total and removes one row, which is what the prefix fold does;
+which model ids merged was not inspected. The live tokscale and app
+directories had the same 636 entries, sizes and write times before and after.
+
+Not covered by this run: the test machine has no Copilot session-state data
+visible in the result (no `copilot` client row before or after), so the new
+source and the cache rebuild were not observed on real data; clients whose
+data lives under the tokscale config directory (`antigravity-cache`,
+`trae-cache`, Warp) and the app's extra scan paths are absent from both
+sides, because the scratch config directories do not hold them; and sharing
+with a linked device across the upgrade was not exercised by this
+comparison.
+
+## Previous pin: `d7a14751`, engine PR #92 (bounded shard load, context-less parse)
 
 `2378f31a` → `d7a14751` is one first-parent merge, PR #92. The diff touches
 `src/lib.rs`, `src/message_cache.rs` and `UPSTREAM.md`. Inside
@@ -60,7 +140,7 @@ directories were unchanged. The bounded loader itself is not reached from
 this app, so no test here exercises it; the engine's own bounded-load tests
 cover it.
 
-## Previous pin: `2378f31a`, engine PR #91 (remote scan roots on Windows)
+## Historical: `2378f31a`, engine PR #91 (remote scan roots on Windows)
 
 `51047602` → `2378f31a` is one first-parent merge, PR #91. The diff touches 3
 files: `src/source_context.rs`, `tests/remote_source_report.rs` and
