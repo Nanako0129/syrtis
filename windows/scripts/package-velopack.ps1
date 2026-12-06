@@ -456,13 +456,16 @@ foreach ($file in $releaseFiles) {
 # tb_core_ffi: measured on CI run 47591130892 (x64 51018294, arm64 48620474)
 # + ~5%. Previous: 50998441 / 48615397. Setup.exe was not measured in that
 # run (the nupkg check stops the job first) and keeps its budget.
+# Lite win-x64 Setup.exe re-baselined 2026-12-06: measured 55684096 on the
+# Quick/Full sync PR's first CI run + ~5%. Previous: 55683088. The arm64
+# Setup.exe passed that run and keeps its budget.
 $nupkgSetupBudgetByModeRid = @{
     "Full|win-x64|nupkg" = [int64]86355526
     "Full|win-x64|setup" = [int64]91040173
     "Full|win-arm64|nupkg" = [int64]82419463
     "Full|win-arm64|setup" = [int64]87104109
     "Lite|win-x64|nupkg" = [int64]53569208
-    "Lite|win-x64|setup" = [int64]55683088
+    "Lite|win-x64|setup" = [int64]58468300
     "Lite|win-arm64|nupkg" = [int64]51051497
     "Lite|win-arm64|setup" = [int64]53300043
 }
