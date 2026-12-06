@@ -21235,6 +21235,33 @@ enum SelfTest {
                           && fake.read { $0.markerCalls == 0 && $0.attempts == 0 }
                           && bindings.count == 1 && bindings[0].0 == nil && bindings[0].1 == nil
                           && gatedAc.message == AccountsCopy.agyCapturedDisabled)
+
+                // Same gate-off state, the Settings toggle: ON is refused
+                // before the confirmation and writes nothing; OFF clears the
+                // saved choice, so an upgrader can stop automatic capture
+                // before turning the multi-account switch on. Mutation: drop
+                // the `capturedAccountsOn` guard in `turnOn`.
+                let fresh2 = AGAutoFake(key: agKey, label: agEmail)
+                let offSuite = "Syrtis.SelfTest.AG5.GateOffToggle.\(UUID().uuidString)"
+                suites.append(offSuite)
+                let offDefaults = UserDefaults(suiteName: offSuite)!
+                let offAc = AntigravityAutoCapture(io: fresh2.io(), defaults: offDefaults)
+                var asked = 0
+                let refused = await offAc.turnOn { asked += 1; return true }
+                check("AG-5 gate off: turning automatic capture on is refused before asking and writes nothing",
+                      !refused && asked == 0
+                          && offDefaults.object(forKey: AntigravityAutoCapture.enabledKey) == nil
+                          && offAc.message == AccountsCopy.agyCapturedDisabled
+                          && fresh2.read { $0.markerCalls == 0 && $0.attempts == 0 })
+                await gatedAc.setEnabled(false)
+                check("AG-5 gate off: turning automatic capture off clears the saved choice and reads nothing",
+                      gatedDefaults.object(forKey: AntigravityAutoCapture.enabledKey) as? Bool == false
+                          && fake.read { $0.markerCalls == 0 && $0.attempts == 0 })
+                // Control: with the switch on, the same call asks.
+                offDefaults.set(true, forKey: AntigravityCapturedAccountsGate.storageKey)
+                let accepted = await offAc.turnOn { asked += 1; return true }
+                check("AG-5 control: with the multi-account switch on, turning automatic capture on asks and turns on",
+                      accepted && asked == 1 && offAc.isEnabled)
             }
 
             // Toggle gate at the call site: off, the hook starts nothing and

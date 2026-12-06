@@ -1678,13 +1678,15 @@ struct SettingsPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             // On asks first (`requestTurnOn`); nothing is written until the
-            // user confirms, and the switch stays off meanwhile.
+            // user confirms, and the switch stays off meanwhile. It shows the
+            // saved choice even while the multi-account switch is off, so
+            // someone who upgraded with it on can turn it off before turning
+            // that switch on; turning it on there is refused by `turnOn`.
             toggleRow(
                 AccountsCopy.autoToggle,
                 isOn: Binding(
-                    get: { antigravityCapturedAccountsOn && antigravityAutoCaptureOn },
+                    get: { antigravityAutoCaptureOn },
                     set: { on in
-                        guard antigravityCapturedAccountsOn else { return }
                         Task {
                             if on {
                                 await antigravityAutoCapture.requestTurnOn()
@@ -1693,7 +1695,6 @@ struct SettingsPanel: View {
                             }
                         }
                     }))
-                .disabled(!antigravityCapturedAccountsOn)
                 .popover(
                     isPresented: Binding(
                         get: { antigravityAutoCapture.confirmPending },
