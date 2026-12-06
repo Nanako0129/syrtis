@@ -214,6 +214,85 @@ public class CursorQuotaTests
         Assert.Null(CursorAccountEmails.Email(on, KeyA));
     }
 
+    // A launch with the switch stored on whose push fails stores off again,
+    // and an off switch keeps no e-mail: the ones remembered in an earlier
+    // session are removed. The control above (a push that succeeds) keeps
+    // them. Mutation: drop the CursorAccountEmails.Clear in PushOrTurnOff.
+    [Fact]
+    public void ARefusedLaunchPushTurnsOffAndRemovesRememberedEmails()
+    {
+        var store = StoredOn();
+        CursorQuotaGate.Publish(Payload(Cursor(KeyA)), store);
+        Assert.Equal(EmailA, CursorAccountEmails.Email(store, KeyA));
+
+        CursorQuotaGate.ApplyAtLaunch(
+            store, UserRun, _ => throw new TbCoreException("cursor_quota_invalid"), NoLog);
+
+        Assert.False(CursorQuotaGate.IsOn(store));
+        Assert.Null(store.GetString(CursorAccountEmails.Key));
+    }
+
+    // The filter each quota consumer runs its cached payload through on
+    // an epoch change: off, the Cursor cards go and the other providers'
+    // cards stay (the same instances); on, or with no Cursor card, the cached
+    // payload is returned as is. Nothing is written either way.
+    // Mutation: return the payload unchanged while off.
+    [Fact]
+    public void DropCursorWhileOffRemovesOnlyCursorCardsAndWritesNothing()
+    {
+        var claude = Claude();
+        var cached = Payload(claude, Cursor(KeyA), Cursor(KeyB, "b@example.com"));
+
+        var off = TempStore();
+        var shown = CursorQuotaGate.DropCursorWhileOff(cached, off);
+        Assert.Equal(["claude"], shown.Agents.Select(a => a.ClientId));
+        Assert.Same(claude, shown.Agents[0]);
+        Assert.Null(off.GetString(CursorAccountEmails.Key));
+
+        var on = StoredOn();
+        Assert.Same(cached, CursorQuotaGate.DropCursorWhileOff(cached, on));
+        Assert.Null(on.GetString(CursorAccountEmails.Key));
+        var noCursor = Payload(claude);
+        Assert.Same(noCursor, CursorQuotaGate.DropCursorWhileOff(noCursor, off));
+    }
+
+    // Through QuotaPoller, as TrayFeed and DashboardModel wire it: turning
+    // the switch off posts the consumer's re-filter at once, so a held
+    // payload loses its Cursor cards although the refetch fails (a failed
+    // fetch, null, keeps what is held). Control: before the change the held
+    // payload still has them. Mutation: QuotaPoller not posting epochChanged.
+    [Fact]
+    public void TurningOffHidesHeldCursorCardsEvenWhenTheRefetchFails()
+    {
+        var store = StoredOn();
+        var held = CursorQuotaGate.Publish(Payload(Claude(), Cursor(KeyA)), store);
+        var posted = new List<Action>();
+        using var poller = new QuotaPoller(
+            () => Task.FromResult<AgentUsagePayload?>(null),
+            action => { lock (posted) { posted.Add(action); } },
+            payload => { if (payload is not null) { held = payload; } },
+            epochChanged: () => held = CursorQuotaGate.DropCursorWhileOff(held, store));
+        Assert.Equal(["claude", "cursor"], held.Agents.Select(a => a.ClientId));
+
+        CursorQuotaGate.Set(store, false, UserRun, _ => { }, NoLog);
+
+        // The re-filter is posted synchronously by the signal; the failed
+        // refetch's apply may land too (it keeps the held payload).
+        Action[] batch;
+        lock (posted)
+        {
+            Assert.NotEmpty(posted);
+            batch = [.. posted];
+        }
+
+        foreach (var action in batch)
+        {
+            action();
+        }
+
+        Assert.Equal(["claude"], held.Agents.Select(a => a.ClientId));
+    }
+
     // ---- Account labels (item 6) -------------------------------------------
 
     private static T WithCursorEmails<T>(SettingsStore store, Func<T> body)

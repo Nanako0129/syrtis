@@ -341,13 +341,15 @@ char *tb_set_cursor_sync(const char *json);
 // cursor_quota_invalid; the input is never echoed. Every call, on or
 // off, also drops the cached last-good Cursor cards. While off, the cursor
 // provider reads no Cursor login database, opens no Local State and sends no
-// request; turned off during a poll, that poll sends nothing more and returns
-// no Cursor rows. While on it reads the default profile's login and, only
+// request; turned off during a poll (even while other providers are still
+// being fetched), that poll sends nothing more and returns no Cursor rows.
+// While on it reads the default profile's login and, only
 // while Cursor sync is on, each added sync profile's, and sends requests only
 // to https://cursor.com. There is no Keychain and no OS prompt on Windows: a
 // plaintext sign-in needs only this switch; a sealed (encrypted) one is
 // opened only while Cursor sync is on (tb_set_cursor_sync), its profile is
-// still configured and the "cursor" consent is given (tb_set_keychain_consent),
+// still configured with the same id and folder its login was read from and
+// the "cursor" consent is given (tb_set_keychain_consent),
 // read again before each request; otherwise its card has
 // source "cursor-needs-key". No key is kept between polls. Each card's
 // accountKey (with more than one account) is an opaque per-installation

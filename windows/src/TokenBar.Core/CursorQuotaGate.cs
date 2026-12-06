@@ -24,7 +24,9 @@ namespace TokenBar.Core;
 /// R5: every agent-usage payload passes <see cref="Publish"/> in the one
 /// shared fetch (<see cref="AgentUsageFetchCoordinator.Shared"/>) before any
 /// consumer sees it: while the switch is off it carries no Cursor card and no
-/// e-mail is remembered.
+/// e-mail is remembered. A payload a consumer already holds goes through
+/// <see cref="DropCursorWhileOff"/> on the switch's epoch change, so turning
+/// it off hides the Cursor cards at once even if the refetch fails.
 /// </para>
 /// </summary>
 public static class CursorQuotaGate
@@ -75,9 +77,10 @@ public static class CursorQuotaGate
     /// <summary>A change from Settings (no confirmation, as macOS). Off
     /// reaches the core before the store and clears the e-mails; on is stored
     /// first and then pushed, and a refused push stores off again, so the
-    /// switch never reads on while the core is off. Then both quota pollers
-    /// refetch (<see cref="QuotaEpoch.Signal"/>; a payload fetched before the
-    /// change is discarded). Returns the stored choice after the change.</summary>
+    /// switch never reads on while the core is off (and keeps no e-mail).
+    /// Then both quota consumers drop the Cursor cards they hold if it is off
+    /// and refetch (<see cref="QuotaEpoch.Signal"/>; a payload fetched before
+    /// the change is discarded). Returns the stored choice after the change.</summary>
     public static bool Set(
         SettingsStore store, bool on, IEnumerable<string> arguments, Action<bool> push, Action<string> log)
     {
@@ -113,15 +116,29 @@ public static class CursorQuotaGate
         {
             if (!IsOn(store))
             {
-                return payload.Agents.Any(static a => a.ClientId == ClientId)
-                    ? payload with { Agents = [.. payload.Agents.Where(static a => a.ClientId != ClientId)] }
-                    : payload;
+                return WithoutCursor(payload);
             }
 
             CursorAccountEmails.Remember(payload, store);
             return payload;
         }
     }
+
+    /// <summary>A payload a consumer already holds, as it may still be shown
+    /// after the switch changed: switch off, every <c>cursor</c> card dropped
+    /// and every other provider's card kept; otherwise (or with no Cursor
+    /// card) the same instance. Writes nothing. The quota consumers run their
+    /// cached payload through it on every <see cref="QuotaEpoch"/> change
+    /// (<see cref="QuotaPoller"/>'s <c>epochChanged</c>), so turning the switch
+    /// off removes the Cursor cards at once, not at the next successful fetch
+    /// (a failed fetch keeps the cached payload).</summary>
+    public static AgentUsagePayload DropCursorWhileOff(AgentUsagePayload payload, SettingsStore store) =>
+        IsOn(store) ? payload : WithoutCursor(payload);
+
+    private static AgentUsagePayload WithoutCursor(AgentUsagePayload payload) =>
+        payload.Agents.Any(static a => a.ClientId == ClientId)
+            ? payload with { Agents = [.. payload.Agents.Where(static a => a.ClientId != ClientId)] }
+            : payload;
 
     /// <summary>The needs-key card's line: the key is read only while Cursor
     /// sync is on (D2), so the line depends on what the sync switch shows.
@@ -132,11 +149,15 @@ public static class CursorQuotaGate
             ? Copy.NeedsKeySyncOn
             : Copy.NeedsKeySyncOff;
 
+    /// <summary>A refused "on" push stores off again and, as every turn to
+    /// off does, removes the remembered e-mails (they may be from an earlier
+    /// session); a push that succeeds keeps them.</summary>
     private static void PushOrTurnOff(SettingsStore store, bool on, Action<bool> push, Action<string> log)
     {
         if (!Push(push, on, log) && on)
         {
             store.SetBool(Key, false);
+            CursorAccountEmails.Clear(store);
         }
     }
 

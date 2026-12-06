@@ -1565,6 +1565,10 @@ struct Fetchers {
     antigravity: fn() -> BoxedFetch<Vec<AgentUsageSnapshot>>,
     copilot: fn() -> BoxedFetch<Option<AgentUsageSnapshot>>,
     cursor: fn() -> BoxedFetch<Vec<AgentUsageSnapshot>>,
+    /// The Cursor quota switch, read again where the Cursor rows are
+    /// appended. Production: `agent_cursor::quota_enabled`; tests pass a
+    /// constant (they never read or flip the process switch).
+    cursor_enabled: fn() -> bool,
     grok: fn() -> BoxedFetch<Option<AgentUsageSnapshot>>,
     kiro: fn() -> BoxedFetch<Option<AgentUsageSnapshot>>,
     opencode_go: fn() -> BoxedFetch<Option<AgentUsageSnapshot>>,
@@ -1578,6 +1582,7 @@ const PRODUCTION_FETCHERS: Fetchers = Fetchers {
     antigravity: || Box::pin(fetch_antigravity_accounts()),
     copilot: || Box::pin(fetch_copilot()),
     cursor: || Box::pin(fetch_cursor_accounts()),
+    cursor_enabled: agent_cursor::quota_enabled,
     grok: || Box::pin(fetch_grok()),
     kiro: || Box::pin(fetch_kiro()),
     opencode_go: || Box::pin(fetch_opencode_go()),
@@ -1613,7 +1618,11 @@ async fn run_with(fetchers: &Fetchers, publication_generation: u64) -> AgentUsag
     // the Cursor quota switch is on (`tb_set_cursor_quota`, default off) and a
     // Cursor login exists (default profile, plus added sync profiles while sync
     // is on); one card per account. Separate from usage sync and Grok Bot.
-    agents.extend(cursor);
+    // The switch is read again here: rows fetched while it was on are not
+    // published if it went off while other providers were still running.
+    if (fetchers.cursor_enabled)() {
+        agents.extend(cursor);
+    }
     // Grok only appears when ~/.grok/auth.json has credentials.
     if let Some(grok) = grok {
         agents.push(grok);
@@ -17521,6 +17530,7 @@ mod kiro_tests {
             antigravity: || Box::pin(async { vec![stub("antigravity"), stub("antigravity")] }),
             copilot: || Box::pin(async { Some(stub("copilot")) }),
             cursor: || Box::pin(async { vec![stub("cursor"), stub("cursor")] }),
+            cursor_enabled: || true,
             grok: || Box::pin(async { Some(stub("grok")) }),
             kiro: || Box::pin(async { Some(stub("kiro")) }),
             opencode_go: || Box::pin(async { Some(stub("opencode")) }),
@@ -17552,6 +17562,38 @@ mod kiro_tests {
         );
         assert_eq!(payload.opencode_subscriptions, ["StubSubscription"]);
         assert_eq!(payload.publication_generation, 7);
+    }
+
+    /// The Cursor switch is read again where the Cursor rows are appended: a
+    /// row the cursor fetcher returns while the switch reads off at
+    /// publication is dropped, and every other provider's row stays.
+    /// Control: `run_joins_every_quota_provider` (switch on, both rows kept).
+    /// Mutation: append `cursor` without the `cursor_enabled` check.
+    #[tokio::test]
+    async fn run_drops_cursor_rows_when_the_switch_is_off_at_publication() {
+        let stubs = Fetchers {
+            codex: || Box::pin(async { stub("codex") }),
+            claude_accounts: || Box::pin(async { vec![stub("claude")] }),
+            antigravity: || Box::pin(async { vec![stub("antigravity")] }),
+            copilot: || Box::pin(async { Some(stub("copilot")) }),
+            cursor: || Box::pin(async { vec![stub("cursor")] }),
+            cursor_enabled: || false,
+            grok: || Box::pin(async { Some(stub("grok")) }),
+            kiro: || Box::pin(async { Some(stub("kiro")) }),
+            opencode_go: || Box::pin(async { Some(stub("opencode")) }),
+            grok_bot: || Box::pin(async { Some(stub("grok-bot")) }),
+            subscriptions: Vec::new,
+        };
+        let payload = run_with(&stubs, 1).await;
+        let ids: Vec<&str> = payload
+            .agents
+            .iter()
+            .map(|agent| agent.client_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["codex", "claude", "antigravity", "copilot", "grok", "grok-bot", "kiro", "opencode"]
+        );
     }
 }
 
