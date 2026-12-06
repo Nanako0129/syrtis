@@ -609,7 +609,10 @@ public sealed class CursorSyncController
     /// runs. Turning sync off drops a press that is still remembered, even if
     /// sync is turned back on before the pass ends; a press already promoted
     /// to the running user pass can rerun under the new config if sync is
-    /// turned off and back on during that pass.
+    /// turned off and back on during that pass. Settings disables its Quick
+    /// Sync and Full Sync buttons while a round runs, so from there a press
+    /// reaches this only if it lands before the buttons update; the rule
+    /// still holds for it and for every other caller.
     /// Before calling the core it waits for the newest config push; a
     /// reconfigure during that wait makes it wait again, and if sync was
     /// turned off meanwhile it returns without calling the core. A

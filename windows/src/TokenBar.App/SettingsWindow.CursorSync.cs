@@ -114,18 +114,22 @@ public sealed partial class SettingsWindow
         };
         _csAnswer.Click += (_, _) => cursor.SetTakeoverConfirmed(_csAnswerConfirms);
 
-        // Quick first, then Full (macOS order). Both stay enabled while syncing
-        // (see UpdateCursorSync); what a press during a round does: RunSync.
+        // Quick first, then Full (macOS order). Both are disabled while a round
+        // runs (see UpdateCursorSync), as on macOS. AllowFocusWhenDisabled lets
+        // the pressed button keep keyboard focus through the round and lets the
+        // focus handoffs in UpdateCursorSync still land on Quick Sync.
         _csQuickSync = new Button
         {
             FontSize = 12,
             Padding = new Thickness(8, 3, 8, 4),
+            AllowFocusWhenDisabled = true,
         };
         _csQuickSync.Click += (_, _) => _ = cursor.RunSync(Interop.CursorSyncMode.Quick);
         _csFullSync = new Button
         {
             FontSize = 12,
             Padding = new Thickness(8, 3, 8, 4),
+            AllowFocusWhenDisabled = true,
         };
         _csFullSync.Click += (_, _) => _ = cursor.RunSync(Interop.CursorSyncMode.Full);
 
@@ -331,12 +335,13 @@ public sealed partial class SettingsWindow
         var fullLabel = (syncing ? CursorSync.Copy.Syncing : CursorSync.Copy.FullSync).Localized();
         quickSync.Content = quickLabel;
         fullSync.Content = fullLabel;
-        // Stay enabled while syncing: a disabled button cannot keep keyboard
-        // focus, and moving focus away would strand the user when the sync ends.
-        // What a press during a sync does: see the RunSync summary.
-        // The visible labels are the same while syncing, but the buttons are
-        // not: a press on Full during a Quick round queues a round, a press
-        // on Quick does not. The automation names keep the mode.
+        // Disabled while any round runs, the launch-time and timer rounds
+        // included (macOS: .disabled(cursorSync.syncing)). The buttons keep
+        // focus while disabled (AllowFocusWhenDisabled, set where they are
+        // built). Both read "Syncing…" meanwhile; the automation names
+        // keep the mode so a screen reader can tell them apart.
+        quickSync.IsEnabled = !syncing;
+        fullSync.IsEnabled = !syncing;
         string Named(string mode) => syncing ? $"{mode.Localized()} \u2014 {quickLabel}" : mode.Localized();
         AutomationProperties.SetName(quickSync, Named(CursorSync.Copy.QuickSync));
         AutomationProperties.SetName(fullSync, Named(CursorSync.Copy.FullSync));
