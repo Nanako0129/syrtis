@@ -21258,7 +21258,12 @@ enum SelfTest {
                       gatedDefaults.object(forKey: AntigravityAutoCapture.enabledKey) as? Bool == false
                           && fake.read { $0.markerCalls == 0 && $0.attempts == 0 })
                 // Control: with the switch on, the same call asks.
+                offAc.clearGateRefusal()
+                let keptWhileOff = offAc.message == AccountsCopy.agyCapturedDisabled
                 offDefaults.set(true, forKey: AntigravityCapturedAccountsGate.storageKey)
+                offAc.clearGateRefusal()
+                check("AG-5 the refusal sentence stays while the switch is off and goes once it is on",
+                      keptWhileOff && offAc.message == nil)
                 let accepted = await offAc.turnOn { asked += 1; return true }
                 check("AG-5 control: with the multi-account switch on, turning automatic capture on asks and turns on",
                       accepted && asked == 1 && offAc.isEnabled)

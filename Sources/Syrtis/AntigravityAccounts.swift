@@ -538,9 +538,16 @@ final class AntigravityAutoCapture: ObservableObject {
             message = AccountsCopy.agyCapturedDisabled
             return false
         }
+        clearGateRefusal()
         guard await confirm() else { return false }
         await setEnabled(true)
         return true
+    }
+
+    /// Drops the "turn on multi-account first" sentence once that switch is
+    /// on (Settings calls this when it turns on); any other message stays.
+    func clearGateRefusal() {
+        if capturedAccountsOn, message == AccountsCopy.agyCapturedDisabled { message = nil }
     }
 
     /// The Settings confirmation is showing (`requestTurnOn`).

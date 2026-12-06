@@ -1636,6 +1636,7 @@ struct SettingsPanel: View {
                 confirmPresented: $antigravityCapturedGateConfirm,
                 apply: {
                     AntigravityCapturedAccountsGate.apply(wake: true)
+                    antigravityAutoCapture.clearGateRefusal()
                     if !antigravityCapturedAccountsOn, antigravityAutoCaptureOn {
                         Task { await antigravityAutoCapture.setEnabled(false) }
                     }
