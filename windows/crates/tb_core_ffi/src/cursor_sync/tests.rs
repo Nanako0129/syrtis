@@ -7665,6 +7665,36 @@ fn a_quick_commit_whose_live_file_vanished_writes_nothing() {
     );
 }
 
+/// A Quick merge larger than the stored-file cap is not written (review of
+/// PR 309): the stored rows plus the delta would be a file `secure::read`
+/// refuses, so every later round would fail on it. The live file keeps its
+/// bytes. Control: under the cap a merge is written. Mutation: delete
+/// the `since.is_some() && payload.len() ... > stored_cap()` check in
+/// `commit_file`: the oversized file is written.
+#[test]
+fn a_quick_merge_over_the_stored_cap_writes_nothing() {
+    let tmp = TempDir::new();
+    let dir = tmp.path().join("sync");
+    let user_stem = stem(USER).unwrap();
+    let since = utc(2026, 3, 22, 12);
+    let rows = |ids: &[(&str, i64)]| -> Vec<Event> {
+        let rows: Vec<_> = ids.iter().map(|(id, at)| old_row(id, *at)).collect();
+        serde_json::from_value(serde_json::Value::Array(rows)).unwrap()
+    };
+    write_secure(&expected_file(&dir), page(1, &["old"]).as_bytes());
+    // Control: under the cap the merge is written. Its size is the cap below.
+    let one = rows(&[("r", since + HOUR)]);
+    assert!(commit_file(&dir, false, &user_stem, &one, &|| true, Some(since)).is_ok());
+    let stored = std::fs::read(expected_file(&dir)).unwrap();
+    // The stored file fits exactly; the same rows plus one more do not.
+    let two = rows(&[("r", since + HOUR), ("s", since + 2 * HOUR)]);
+    let outcome = with_stored_cap(stored.len() as u64, || {
+        commit_file(&dir, false, &user_stem, &two, &|| true, Some(since))
+    });
+    assert_eq!(outcome.err(), Some(Stop::error("write_failed")));
+    assert_eq!(std::fs::read(expected_file(&dir)).unwrap(), stored);
+}
+
 /// B1 item 4, the Billing V2 counterpart: a Quick V2 round whose live file
 /// vanishes while the V2 request is in flight (after the plan, before the
 /// commit) writes nothing and stops Partial with `too_many_pages`. Control:

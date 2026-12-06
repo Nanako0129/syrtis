@@ -102,7 +102,8 @@
 //!   describes its live file skips the old endpoint and reads V2 months
 //!   overlapping `[max(cutover, now − 3 d), now]` (that month's `startTime`
 //!   one second before it, not before the month start; `commit_v2`
-//!   replacing only rows at or after it) plus months never read, whole. Any
+//!   replacing only rows at or after it) plus months never read, whole
+//!   except the cutoff's own month, which is read from the cutoff. Any
 //!   other stem asks the old endpoint from one second before `now − 3 d`
 //!   (`INCLUSIVE_SLACK_MS`) and `commit_file` keeps the stored rows before
 //!   `now − 3 d` and those with no readable time, adding the delta's rows
@@ -1479,6 +1480,12 @@ fn commit_file(
         usage_events_display: events,
     })
     .map_err(|_| failed())?;
+    // A Quick merge is the stored rows plus a delta, so it can pass the cap a
+    // single walk cannot: never write a file every later round would refuse
+    // to read back (as `commit_v2`). The live file stays as it is.
+    if since.is_some() && payload.len() as u64 > stored_cap() {
+        return Err(failed());
+    }
     let final_name = live_name(stem);
     let changed = write_payload(&locked, &final_name, &payload)?;
     // The same-stem sidecar is one of ours and not kept, so the pass below

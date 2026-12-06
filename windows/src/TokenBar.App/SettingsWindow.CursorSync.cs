@@ -334,8 +334,12 @@ public sealed partial class SettingsWindow
         // Stay enabled while syncing: a disabled button cannot keep keyboard
         // focus, and moving focus away would strand the user when the sync ends.
         // What a press during a sync does: see the RunSync summary.
-        AutomationProperties.SetName(quickSync, quickLabel);
-        AutomationProperties.SetName(fullSync, fullLabel);
+        // The visible labels are the same while syncing, but the buttons are
+        // not: a press on Full during a Quick round queues a round, a press
+        // on Quick does not. The automation names keep the mode.
+        string Named(string mode) => syncing ? $"{mode.Localized()} \u2014 {quickLabel}" : mode.Localized();
+        AutomationProperties.SetName(quickSync, Named(CursorSync.Copy.QuickSync));
+        AutomationProperties.SetName(fullSync, Named(CursorSync.Copy.FullSync));
     }
 
     // A held Enter repeats Click (the answer button would flip back and forth,

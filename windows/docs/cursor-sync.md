@@ -198,9 +198,11 @@ no added profile (WB11); the Accounts page adds them in a later slice (W2).
   written (`partial`, `too_many_pages`) and the next round runs Full. The
   merge reads the live file through the storage contract under the dir
   lock, after the still-wanted check, so it cannot bring back a file that
-  turning sync off just deleted. Ceiling: a row Cursor changes or removes
-  more than 3 days after its time stays as stored until the next Background
-  round or Full Sync. The sealed sign-in rule is the same in every mode.
+  turning sync off just deleted. A merge that would pass the stored-file
+  size cap is not written (`error`, `write_failed`). Ceiling: a row Cursor
+  changes or removes more than 3 days after its time stays as stored until
+  Full Sync, or until a Background round that reads it: always for the old
+  API, and for Billing V2 only if its month is among the last three. The sealed sign-in rule is the same in every mode.
 - **Rounds.** Profiles are walked one at a time under one time budget: 10 min
   for Full Sync and Quick Sync and while some profile that could write a
   file has none; 60 s otherwise. A profile whose last round, with the same id and root
