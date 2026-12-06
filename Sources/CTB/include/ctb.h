@@ -185,91 +185,11 @@ char *tb_set_claude_config_dirs(const char *json);
 // than 8). Earlier entries win. Malformed input is the error
 // invalid_config_dirs_json.
 char *tb_claude_config_dir_refusals(const char *json);
-// Replace the process-wide registry of captured Antigravity accounts. `json`
-// is `[{"key":"<64 lowercase hex>","label":"<display label>"}]`, full-replace
-// semantics ([] clears it). Each entry becomes its own Antigravity quota card
-// after the primary, with `accountKey` = `key`. Success data is
-// `{"registeredCount":N,"rejected":[{"index":i,"reason":"..."}]}`; an entry is
-// rejected when it is not `{key,label}` strings, its key is not
-// ^[0-9a-f]{64}$, or it repeats a key. Malformed JSON is the error
-// `invalid_accounts_json` and leaves the registry unchanged. No secret.
-char *tb_set_antigravity_accounts(const char *json);
-// Bind agy's current account for the next tb_agent_usage calls:
-// {"key":"<64 lowercase hex>","marker":"<agy login marker>"} sets, NULL or
-// {"key":null} clears. marker is the mdat value tb_antigravity_login_marker
-// returns for a present login (0x<hex>  "<YYYYMMDDhhmmss>Z\000"); "present",
-// "absent" and anything else are refused. Success data: {"bound":true|false}.
-// Any other input clears the binding first, then fails with a fixed code
-// (invalid_binding_json, invalid_key, invalid_marker); the input is never
-// echoed. While the key is a registered captured account and agy's live
-// marker equals the bound one before and after the fetch, the primary
-// Antigravity card takes that account's OAuth result (source "oauth", with
-// agyLoginMarker and boundAccountKey) instead of running agy. No secret.
-char *tb_set_antigravity_binding(const char *json);
-// Allow or forbid the primary Antigravity card's OAuth internal API routes
-// (Tier 2): {"allowed":true|false}; NULL turns them off (process default).
-// Success data: {"allowed":true|false}. Malformed input turns them off first,
-// then fails with invalid_remote_fallback_json; the input is never echoed.
-char *tb_set_antigravity_remote_fallback(const char *json);
-// Allow or forbid the primary Antigravity card's Local IDE loopback RPC route
-// (Tier 1): {"allowed":true|false}; NULL turns it off (process default).
-// Success data: {"allowed":true|false}. Malformed input turns it off first,
-// then fails with invalid_local_ide_rpc_json.
-char *tb_set_antigravity_local_ide_rpc(const char *json);
-// Allow or forbid Antigravity multi-account capture, auto-capture, bound
-// substitution, and captured-account polling (Tier 3): {"allowed":true|false};
-// NULL turns it off (process default). Success data: {"allowed":true|false}.
-// Malformed input turns it off first, then fails with
-// invalid_captured_accounts_enabled_json.
-char *tb_set_antigravity_captured_accounts_enabled(const char *json);
-// Copy agy's current Google login into a Syrtis-owned login-keychain item
-// (service com.nyanako.tokenbar.antigravity-account, account = key). agy's
-// own item is read once and never written. Blocking (keychain + network):
-// call off the main thread. Success data is `{"key":"<64 hex>","label":"..."}`
-// where `key` = hex(SHA-256("antigravity-account\0" + Google sub)) and
-// `label` is Google's email, else agy's local one (or "Antigravity account").
-// Nothing is written unless Google's refresh response carries an id_token
-// whose aud is the client used and that names agy's account: the sub in
-// agy's stored id_token, or, for agy 1.4.x's item (no id_token), an email
-// equal to its id_token_email ignoring ASCII case (account_mismatch
-// otherwise, invalid_credential_format when there is no usable id_token).
-// Without a stored id_token, each client found in agy's files is tried.
-// `err` is exactly one
-// fixed code: agy_not_signed_in, agy_login_unreadable,
-// agy_login_missing_identity, oauth_client_not_found, oauth_client_rejected,
-// refresh_rejected, refresh_unreachable, account_mismatch,
-// invalid_credential_format, keychain_write_failed. Does not register the
-// account; the caller adds it and calls tb_set_antigravity_accounts.
-char *tb_antigravity_capture(void);
-// Delete one captured account's keychain item and in-memory access token.
-// `key` must match ^[0-9a-f]{64}$, otherwise `invalid_key` and no process is
-// started. An already-missing item counts as removed. Never revokes at Google.
-// Success data is `{"removed":true}`; `err` is invalid_key or
-// keychain_delete_failed. Does not change the registry.
+// Delete one legacy captured Antigravity account's keychain item. `key` must
+// match ^[0-9a-f]{64}$, otherwise `invalid_key` and no process is started. An
+// already-missing item counts as removed. Never revokes at Google. Success data
+// is `{"removed":true}`; `err` is invalid_key or keychain_delete_failed.
 char *tb_antigravity_remove(const char *key);
-// agy's login marker for automatic capture, from the attributes-only query
-// `security find-generic-password -s gemini -a antigravity` (no -w/-g: no
-// secret, no Keychain dialog). Success data is `{"marker":"<mdat>"}`,
-// `{"marker":"present"}` when the date cannot be parsed, or
-// `{"marker":"absent"}` without a login; any other outcome is the error
-// `marker_unavailable`. Blocking: call off the main thread.
-char *tb_antigravity_login_marker(void);
-// One automatic capture of agy's current login, run once per marker change
-// while automatic capture is on. `removed_keys_json` is `["<64 hex>", ...]`,
-// the keys the user removed; a listed account is never written (with agy's
-// stored id_token it is skipped before any request; agy 1.4.x's item names
-// its account only in Google's answer, so after the refresh, before the
-// write). Success data is
-// `{"status":"captured"|"unchanged","key":"...","label":"..."}` or
-// `{"status":"skipped_removed"}`; `unchanged` = a Syrtis item (its own key's,
-// or for agy 1.4.x any registered account's not in removed_keys) already
-// holds this refresh
-// token (nothing scanned, requested or written). `captured` requires Google's
-// response id_token to pass tb_antigravity_capture's checks. `err` is one
-// fixed code: the tb_antigravity_capture codes, plus not_signed_in, paused
-// (agy's item read ended other than exit 0/44, e.g. a cancelled dialog) and
-// invalid_removed_keys. Blocking (keychain + network). Does not register.
-char *tb_antigravity_auto_capture(const char *removed_keys_json);
 // Replace the process-wide registry of macOS Keychain consent — which clients
 // the user has agreed to let this process read a Keychain item for. `json` is
 // `{"<public-client-id>": true|false}`, e.g. `{"grok-bot":true}`, full-replace

@@ -74,8 +74,7 @@ struct DefaultsSnapshot {
     @MainActor static let accountsKeys = [
         ClaudeExtraRoots.storageKey, ClaudeExtraRoots.generationKey, ClaudeExtraRoots.appliedKey,
         ClaudeExtraRoots.appliedConfigDirsKey, ExtraScanRoots.Pi.storageKey, ExtraScanRoots.Dsh.storageKey,
-        AntigravityAccounts.storageKey, AntigravityAccounts.removedKeysKey, AntigravityAutoCapture.enabledKey,
-        AntigravityAutoCapture.currentKey, CursorSync.enabledKey, CursorSync.noticeKey, CursorSync.takeoverKey,
+        AntigravityAccounts.storageKey, CursorSync.enabledKey, CursorSync.noticeKey, CursorSync.takeoverKey,
         CursorSync.profilesKey,
     ]
 }
@@ -4496,7 +4495,6 @@ enum SelfTest {
             (.storeCapacity, "Pace unavailable · history storage full"),
             (.history, "Pace unavailable · history unavailable"),
             (.nonRecurring, "Pace unavailable · non-recurring quota"),
-            (.accountFetchFailed, "Pace unavailable · this account's quota check failed"),
         ]
         for (reason, copy) in unavailableCopies {
             expect(
@@ -13529,7 +13527,6 @@ enum SelfTest {
             DashboardModel.invalidateScanDerivedCaches()
             defer {
                 ClaudeExtraRoots.appliedConfigDirsProvider = oldDirs
-                // Also puts the Antigravity registry seam back.
                 AgentUsagePublicationCoordinator.resetForTesting()
                 DashboardModel.invalidateScanDerivedCaches()
             }
@@ -13542,7 +13539,6 @@ enum SelfTest {
                 AgentUsagePublicationCoordinator.resetForTesting()
                 DashboardModel.invalidateScanDerivedCaches()
                 ClaudeExtraRoots.appliedConfigDirsProvider = { "iq-dirs-A" }
-                AgentUsagePublicationCoordinator.antigravityRegistryProvider = { "iq-agy-A,iq-agy-B" }
                 _ = AgentUsagePublicationCoordinator.resolve(DemoData.publishedAgentUsage)
                 mutate()
                 DashboardModel.invalidateScanDerivedCaches()
@@ -13570,15 +13566,6 @@ enum SelfTest {
             if case .ready = b1.phase { b1Ready = true }
             out["(b1) control: still opens ready"] = b1Ready
             out["(b1) a changed config-dir set refuses the seed"] = b1.agentUsage == nil
-
-            // (b2) Mutation: drop the Antigravity comparison from the fingerprint.
-            let b2 = reopen {
-                AgentUsagePublicationCoordinator.antigravityRegistryProvider = { "iq-agy-A" }
-            }
-            var b2Ready = false
-            if case .ready = b2.phase { b2Ready = true }
-            out["(b2) control: still opens ready"] = b2Ready
-            out["(b2) a removed Antigravity account refuses the seed"] = b2.agentUsage == nil
 
             // (c) An in-memory snapshot whose quota has NO generation passes
             // `resolve` through; the coordinator then holds a different,
@@ -18197,56 +18184,22 @@ enum SelfTest {
         expect(
             accountsCopyMissing.isEmpty,
             "ACCOUNTS-PAGE every Accounts copy key exists in zh-Hant and zh-Hans: \(accountsCopyMissing)")
-        // #596: the tier-gate copy is in the translated list (so the loop above
-        // checks zh-Hant and zh-Hans), each gate reads back what is stored,
-        // and the three Rust FFI setters round-trip true/false cleanly (ending off).
-        let remoteSuite = "com.tokenbar.selftest.antigravity-remote-fallback"
-        if let defaults = UserDefaults(suiteName: remoteSuite) {
-            defaults.removePersistentDomain(forName: remoteSuite)
-            defer { defaults.removePersistentDomain(forName: remoteSuite) }
-            let initiallyOff = !AntigravityLocalIdeRpc.isOn(defaults: defaults)
-                && !AntigravityRemoteFallback.isOn(defaults: defaults)
-                && !AntigravityCapturedAccountsGate.isOn(defaults: defaults)
-            defaults.set(true, forKey: AntigravityLocalIdeRpc.storageKey)
-            defaults.set(true, forKey: AntigravityRemoteFallback.storageKey)
-            defaults.set(true, forKey: AntigravityCapturedAccountsGate.storageKey)
-            let turnedOn = AntigravityLocalIdeRpc.isOn(defaults: defaults)
-                && AntigravityRemoteFallback.isOn(defaults: defaults)
-                && AntigravityCapturedAccountsGate.isOn(defaults: defaults)
-            let ffiRoundTrip = (try? TBCore.setAntigravityLocalIdeRpc(true)) == true
-                && (try? TBCore.setAntigravityLocalIdeRpc(false)) == false
-                && (try? TBCore.setAntigravityRemoteFallback(true)) == true
-                && (try? TBCore.setAntigravityRemoteFallback(false)) == false
-                && (try? TBCore.setAntigravityCapturedAccountsEnabled(true)) == true
-                && (try? TBCore.setAntigravityCapturedAccountsEnabled(false)) == false
-            expect(
-                AccountsCopy.antigravityRemote.allSatisfy(AccountsCopy.translated.contains)
-                    && AccountsCopy.antigravityRemote.count == 12
-                    && initiallyOff && turnedOn && ffiRoundTrip,
-                "AGY-REMOTE every tier gate copy is translated, storage keys toggle cleanly, and FFI setters round-trip")
-        } else {
-            expect(false, "AGY-REMOTE could not open its UserDefaults suite")
-        }
         let agyDetails = AccountsCopy.antigravityDetails.joined(separator: "\n")
         expect(
-            ["login keychain", "refresh token to Google's token service", "Cloud Code quota service",
-             "macOS may ask", "revoke access in Google Account"]
+            ["agy", "Antigravity Terms of Service", "revoke access in Google Account"]
                 .allSatisfy(agyDetails.contains)
-                && ["refresh token to Google's token service", "macOS may ask"]
-                    .allSatisfy(AccountsCopy.confirmBody.contains)
+                && AccountsCopy.translated.contains(AccountsCopy.compliantNote)
+                && AccountsCopy.translated.contains(AccountsCopy.legacyAccountsHint)
                 && AccountsCopy.claudeDetails.joined(separator: "\n").contains("CLAUDE_CONFIG_DIR")
                 && AccountsCopy.dsh == "DeepSeek Harness"
                 && AccountsCopy.dshDetails.contains("<DSH_HOME>/sessions")
                 && AccountsCopy.translated.contains(AccountsCopy.dshSummary)
-                && AccountsCopy.antigravityDetails.count == 5
+                && AccountsCopy.antigravityDetails.count == 2
                 && ["reads the login of the Cursor app", "sends it only to Cursor's usage service (cursor.com)",
                     "date, model, token counts, cost and conversation ID", "the login itself is never saved or logged",
                     "Turning this off deletes the downloaded usage"].allSatisfy(CursorSync.Copy.privacy.contains)
-                && AccountsCopy.antigravityGeneral.last == AccountsCopy.remove
-                && AccountsCopy.autoToggleGroup(autoCaptureOn: true) == [AccountsCopy.autoOn]
-                && AccountsCopy.autoToggleGroup(autoCaptureOn: false) == [AccountsCopy.autoOn, AccountsCopy.autoOff]
                 && AccountsCopy.page == SettingsPanel.Page.accounts.rawValue,
-            "ACCOUNTS-PAGE Antigravity details keep the keychain / token-service / revoke facts and Claude details keep the CLAUDE_CONFIG_DIR instructions")
+            "ACCOUNTS-PAGE Antigravity details state compliant agy CLI usage / revoke instructions and Claude details keep the CLAUDE_CONFIG_DIR instructions")
 
         // Factory ⓘ: where the key is stored, that it is not logged, where it
         // is sent and how much it can do. The Keychain service and account are
@@ -18285,16 +18238,12 @@ enum SelfTest {
 
         // MA-45: every string the Accounts page draws is in `translated`, found
         // through the behavior that produces it where there is one.
-        let agyCodes = ["agy_not_signed_in", "agy_login_unreadable", "agy_login_missing_identity",
-                        "oauth_client_not_found", "oauth_client_rejected", "refresh_rejected",
-                        "refresh_unreachable", "account_mismatch", "invalid_credential_format",
-                        "keychain_write_failed", "keychain_delete_failed", "anything_else"]
+        let agyCodes = ["keychain_delete_failed", "anything_else"]
         let agyMessages = agyCodes.map { AntigravityAccounts.message(for: TBCoreError.bridge($0)) }
             + [AntigravityAccounts.message(for: CocoaError(.fileNoSuchFile))]
         let viewStrings = [AccountsCopy.folderMissing, AccountsCopy.addConfigDir, AccountsCopy.addFolder,
                            AccountsCopy.addPrompt, AccountsCopy.removeHelp, AccountsCopy.unreadableFolders,
-                           AccountsCopy.rejectedPaths, AccountsCopy.capturing, AccountsCopy.captureCurrent,
-                           AccountsCopy.autoPaused, AccountsCopy.autoUnavailable, AccountsCopy.removeNamed,
+                           AccountsCopy.rejectedPaths, AccountsCopy.removeNamed,
                            CursorSync.Copy.staleCleanupFailed, CursorSync.Copy.cleanupFailed]
         let outsideTranslated = (agyMessages + viewStrings + AccountsCopy.refusalCodes.map(AccountsCopy.refusalSentence))
             .filter { !AccountsCopy.translated.contains($0) }
@@ -20821,92 +20770,37 @@ enum SelfTest {
             (m3qAccounts ?? []).count == 2,
             "M3-q the two accounts are scanned once each, not once per window")
 
-        // AG. Captured Antigravity accounts (S3).
-        //
-        // AG-1. The key is a hash of the Google account id and must never be
-        // shown: every label surface resolves it through the registry to the
-        // email. The registry lives in a throwaway suite, never the app's own
-        // defaults. Make `AntigravityAccounts.label(for:)` return the key to
-        // watch the label assertions go red.
+        // AG-CLEANUP. Legacy captured Antigravity accounts: remove rejects
+        // malformed keys before invoking `security`, obsolete UserDefaults keys
+        // are cleared while preserving legacy rows until removed, and primary
+        // Antigravity identity stays unqualified.
         let agKey = String(repeating: "ab", count: 32)
-        let agEmail = "second@example.com"
+        for bad in ["not-a-key", String(repeating: "AB", count: 32), agKey + "0"] {
+            var code: String?
+            do { try TBCore.antigravityRemove(key: bad) } catch let TBCoreError.bridge(c) {
+                code = c
+            } catch {}
+            expect(code == "invalid_key", "AG-CLEANUP remove refuses a malformed key as invalid_key")
+        }
         let agSuiteName = "Syrtis.SelfTest.AG.\(UUID().uuidString)"
-        let agDefaults = UserDefaults(suiteName: agSuiteName)!
-        AntigravityAccounts.save(
-            [.init(key: agKey, label: agEmail)], defaults: agDefaults)
-        AntigravityAccounts.installLabelResolver(defaults: agDefaults)
-        func agShowsEmail(_ text: String?, _ label: String) {
+        if let agDefaults = UserDefaults(suiteName: agSuiteName) {
+            agDefaults.removePersistentDomain(forName: agSuiteName)
+            AntigravityAccounts.save([.init(key: agKey, label: "legacy@example.com")], defaults: agDefaults)
+            for key in AntigravityAccounts.obsoleteStorageKeys {
+                agDefaults.set("legacy", forKey: key)
+            }
+            AntigravityAccounts.clearObsoleteDefaults(defaults: agDefaults)
             expect(
-                text?.contains(agEmail) == true && text?.contains(agKey) == false,
-                "AG-1 \(label) shows the captured account's email and never its key")
+                AntigravityAccounts.obsoleteStorageKeys.allSatisfy { agDefaults.object(forKey: $0) == nil }
+                    && AntigravityAccounts.load(defaults: agDefaults).map(\.key) == [agKey],
+                "AG-CLEANUP clearObsoleteDefaults drops obsolete keys while keeping legacy accounts removable")
+            agDefaults.removePersistentDomain(forName: agSuiteName)
+        } else {
+            expect(false, "AG-CLEANUP could not open its UserDefaults suite")
         }
-        func agWindowJSON(
-            clientId: String, accountKey: String?, used: Double, resetIso iso: String
-        ) -> String {
-            let account = accountKey.map { "\"accountKey\":\"\($0)\"," } ?? ""
-            return """
-            {"clientId":"\(clientId)",\(account)"source":"oauth","updatedAt":"t",
-             "identity":{"email":"\(agEmail)"},"windows":[
-             {"cardId":"agy.test.v1","label":"Gemini","usedPercent":\(used),
-              "remainingPercent":\(100 - used),"resetsAt":"\(iso)",
-              "durationSeconds":\(m3nDuration),"windowMinutes":\(m3nDuration / 60),
-              "paceStatus":{"state":"learningHistory","windowKey":"agy.test.v1",
-                            "durationSeconds":\(m3nDuration),"durationSource":"provider",
-                            "completeCycles":1}}]}
-            """
-        }
-        func agPayload(resetIso: String) -> AgentUsagePayload {
-            try! JSONDecoder().decode(AgentUsagePayload.self, from: Data("""
-                {"generatedAt":"t","publicationGeneration":1,"agents":[
-                  \(agWindowJSON(clientId: "antigravity", accountKey: agKey, used: 90, resetIso: resetIso)),
-                  \(agWindowJSON(clientId: "antigravity", accountKey: nil, used: 55, resetIso: resetIso))
-                ]}
-                """.utf8))
-        }
-        let agBurnPayload = agPayload(resetIso: m3nResetIso)
-        let agSnapshot = agBurnPayload.agents.first { $0.accountKey == agKey }
-        agShowsEmail(agSnapshot?.accountIdentity.accountLabel, "the limits card's row label")
-        agShowsEmail(agSnapshot?.accountIdentity.accountTooltip, "the limits card's row tooltip")
-        let agSummary = QuotaSummaryFold.build(payload: agBurnPayload)
         expect(
-            agSummary?.tightestAccountKey == agKey,
-            "AG-1 control: the captured account is the tightest window, so the "
-                + "tightest-line assertion below reads its label")
-        agShowsEmail(agSummary.map { QuotaSummaryLine.tightestName($0) }, "the tightest line")
-        let agBurn = QuotaSummaryFold.build(
-            payload: agBurnPayload, paceMode: .linear, now: burnNow)
-        expect(
-            agBurn?.burning?.accountKey == agKey,
-            "AG-1 control: the captured account is burning fastest")
-        agShowsEmail(agBurn?.burning.map { QuotaSummaryLine.burnName($0) }, "the burn line")
-        agShowsEmail(
-            QuotaHeatmapCard.label(QuotaHeatmapWindow(
-                clientId: "antigravity", accountKey: agKey, cardId: "agy.test.v1",
-                windowLabel: "Gemini", total: 30)),
-            "the heatmap picker")
-        agShowsEmail(
-            QuotaHistoryStripCard.rowLabel(QuotaOverviewFold.summaries(windows: [
-                (clientId: "antigravity", accountKey: agKey, cardId: "agy.test.v1",
-                 label: "Gemini", cycles: [
-                    QuotaCycle(
-                        resetAtMs: 500_000, startMs: 400_000, usedPercent: 30,
-                        sampleCount: 40, observedFraction: 0.9)]),
-            ])[0]),
-            "the history strip row")
-        // A key the registry no longer holds still shows no key.
-        let agUnknown = String(repeating: "cd", count: 32)
-        let agUnknownLabel = AccountIdentity(
-            clientId: "antigravity", accountKey: agUnknown).accountLabel
-        expect(
-            agUnknownLabel != nil && agUnknownLabel?.contains(agUnknown) == false,
-            "AG-1 an unregistered captured key falls back to a generic label, not the key")
-        // Claude is untouched: basename label, full path tooltip, primary nil.
-        let agClaude = AccountIdentity(clientId: "claude", accountKey: m3ExtraKey)
-        expect(
-            agClaude.accountLabel == ".claude-extra" && agClaude.accountTooltip == m3ExtraKey
-                && AccountIdentity(clientId: "antigravity", accountKey: nil).accountLabel == nil,
-            "AG-1 Claude accounts keep the basename label and full-path tooltip, "
-                + "and the Antigravity primary stays unqualified")
+            AccountIdentity(clientId: "antigravity", accountKey: nil).accountLabel == nil,
+            "AG-CLEANUP the Antigravity primary stays unqualified")
 
         // CUR-email. Cursor multi-account rows keep opaque `user_…` accountKeys;
         // every label surface must resolve them through CursorAccountEmails to
@@ -21060,974 +20954,7 @@ enum SelfTest {
                    "CUR-quota NeedsKey line follows the Cursor sync switch")
         }
 
-        // AG-2. The window-usage scan never receives a captured Antigravity
-        // key: it is not a Claude config directory and Antigravity has no
-        // local logs. The primary is scanned as the control, so an empty
-        // qualifying set cannot pass this. Delete the `hasLocalUsage` guard in
-        // `DashboardModel`'s qualifying-window fold to watch it go red.
-        let agScanned: [String?]? = awaitMainActorValue {
-            // The payload's generation is lower than earlier cases'; without
-            // the reset the coordinator keeps their payload as the newer one.
-            AgentUsagePublicationCoordinator.resetForTesting()
-            defer { AgentUsagePublicationCoordinator.resetForTesting() }
-            let src = WindowScanCountingSource(payload: agPayload(resetIso: m3fResetIso))
-            src.curveByAccount = [
-                nil: m3qCurve(accountUsed: [40, 45, 50]),
-                agKey: m3qCurve(accountUsed: [40, 45, 50]),
-            ]
-            let m = DashboardModel(source: src, initialYear: nil)
-            m.windowCardClients = ["antigravity"]
-            let poll = Task { await m.pollAgentUsage() }
-            var spins = 0
-            while !m.agentUsageAttempted, spins < 2_000 {
-                try? await Task.sleep(nanoseconds: 1_000_000)
-                spins += 1
-            }
-            poll.cancel()
-            _ = await poll.value
-            m.windowUsageClient = nil
-            m.quotaLensAllAgents = true
-            DashboardModel.invalidateScanDerivedCaches()
-            src.scans = 0
-            src.scannedAccounts = []
-            await m.refreshWindowUsage()
-            return src.scannedAccounts
-        }
-        expect(
-            agScanned?.contains(where: { $0 == nil }) == true,
-            "AG-2 control: the Antigravity primary's window is scanned")
-        expect(
-            agScanned?.contains(where: { $0 == agKey }) == false,
-            "AG-2 a captured Antigravity key reached the window-usage scan, which "
-                + "looks it up as a Claude config directory")
-
-        // AG-3. The three envelopes decode, and every failure code maps to a
-        // sentence that is not the code.
-        let agAccountsOk: AntigravityAccountsResult? = try? TBCore.decodeEnvelope(Data(
-            #"{"ok":true,"data":{"registeredCount":1,"rejected":[{"index":1,"reason":"invalid key"}]}}"#.utf8))
-        expect(
-            agAccountsOk?.registeredCount == 1
-                && agAccountsOk?.rejected.map(\.index) == [1]
-                && agAccountsOk?.rejected.map(\.reason) == ["invalid key"],
-            "AG-3 the accounts setter's success envelope decodes")
-        let agCaptureOk: AntigravityCapturedAccount? = try? TBCore.decodeEnvelope(Data(
-            #"{"ok":true,"data":{"key":"\#(agKey)","label":"\#(agEmail)"}}"#.utf8))
-        expect(
-            agCaptureOk?.key == agKey && agCaptureOk?.label == agEmail,
-            "AG-3 the capture success envelope decodes")
-        let agRemoveOk: AntigravityRemoved? = try? TBCore.decodeEnvelope(Data(
-            #"{"ok":true,"data":{"removed":true}}"#.utf8))
-        expect(agRemoveOk?.removed == true, "AG-3 the remove success envelope decodes")
-        let agCodes = [
-            "agy_not_signed_in", "agy_login_unreadable", "agy_login_missing_identity",
-            "oauth_client_not_found", "oauth_client_rejected", "refresh_rejected",
-            "refresh_unreachable", "account_mismatch", "invalid_credential_format",
-            "keychain_write_failed", "keychain_delete_failed", "invalid_key",
-        ]
-        for code in agCodes {
-            var thrown: Error?
-            do {
-                let _: AntigravityCapturedAccount = try TBCore.decodeEnvelope(
-                    Data(#"{"ok":false,"err":"\#(code)"}"#.utf8))
-            } catch { thrown = error }
-            let message = thrown.map(AntigravityAccounts.message(for:))
-            expect(
-                message != nil && message?.contains(code) == false
-                    && message?.contains("_") == false,
-                "AG-3 \(code) is decoded as a failure and shown as a sentence, not the code")
-        }
-        expect(
-            Set(agCodes.prefix(11).map {
-                AntigravityAccounts.message(for: TBCoreError.bridge($0))
-            }).count == 10,
-            "AG-3 failure codes map to distinct sentences (the two rejection codes "
-                + "share one), not one catch-all")
-
-        // AG-4. The real FFI, invalid inputs only: a bad key is rejected by
-        // index, malformed JSON is an error, and remove refuses a key that is
-        // not 64 lowercase hex before starting any process. Each call goes
-        // through `takeBytes`, which frees the returned pointer. The real
-        // capture is never called here: it reads agy's login.
-        let agBadKey = try? TBCore.setAntigravityAccounts(
-            json: #"[{"key":"not-hex","label":"x"}]"#)
-        expect(
-            agBadKey?.registeredCount == 0 && agBadKey?.rejected.map(\.index) == [0],
-            "AG-4 the setter rejects a malformed key by index and registers nothing")
-        var agMalformed: String?
-        do { _ = try TBCore.setAntigravityAccounts(json: "{nope") } catch let TBCoreError.bridge(code) {
-            agMalformed = code
-        } catch {}
-        expect(agMalformed == "invalid_accounts_json", "AG-4 malformed setter JSON is invalid_accounts_json")
-        expect(
-            (try? TBCore.setAntigravityAccounts(json: "[]"))?.registeredCount == 0,
-            "AG-4 an empty list clears the registry")
-        // E2: the binding setter. Clearing is `bound: false`; a non-mdat marker
-        // (a test fake, "present") is refused and clears (fail closed).
-        expect((try? TBCore.setAntigravityBinding(key: nil, marker: nil)) == false,
-               "AG-E2 the binding setter clears with NULL")
-        var agBindCode: String?
-        do { try TBCore.setAntigravityBinding(key: agKey, marker: "m1") } catch let TBCoreError.bridge(c) {
-            agBindCode = c
-        } catch {}
-        expect(agBindCode == "invalid_marker", "AG-E2 the binding setter refuses a non-mdat marker")
-        let agBoundJSON = #"{"clientId":"antigravity","source":"oauth","updatedAt":"t","windows":[]"#
-        let agBoundDecoded = try? JSONDecoder().decode(AgentUsageSnapshot.self, from: Data(
-            (agBoundJSON + #","boundAccountKey":"\#(agKey)"}"#).utf8))
-        let agBoundAbsent = try? JSONDecoder().decode(AgentUsageSnapshot.self, from: Data(
-            (agBoundJSON + "}").utf8))
-        expect(agBoundDecoded?.boundAccountKey == agKey && agBoundAbsent != nil
-                   && agBoundAbsent?.boundAccountKey == nil,
-               "AG-E2 boundAccountKey decodes when present and is nil when absent")
-        for bad in ["not-a-key", String(repeating: "AB", count: 32), agKey + "0"] {
-            var code: String?
-            do { try TBCore.antigravityRemove(key: bad) } catch let TBCoreError.bridge(c) {
-                code = c
-            } catch {}
-            expect(code == "invalid_key", "AG-4 remove refuses a malformed key as invalid_key")
-        }
-        // AG-5. Automatic capture (S4). Every case runs the real
-        // `AntigravityAutoCapture` and the real tray hook against a counting
-        // fake of the core (`AGAutoFake`) and a throwaway defaults suite; the
-        // real marker query and capture are never called here.
-        let agAutoCurve = runsCurve(cycles: [[0, 40], [0, 45], [0, 50]])
-        let agAutoChecks: [(String, Bool)]? = awaitMainActorValue {
-            var checks: [(String, Bool)] = []
-            func check(_ label: String, _ ok: Bool) { checks.append((label, ok)) }
-            let savedShared = AntigravityAutoCapture.shared
-            defer { AntigravityAutoCapture.shared = savedShared }
-            var suites: [String] = []
-            defer { for name in suites { UserDefaults().removePersistentDomain(forName: name) } }
-            @MainActor func fresh(_ fake: AGAutoFake) -> (AntigravityAutoCapture, UserDefaults) {
-                let name = "Syrtis.SelfTest.AG5.\(UUID().uuidString)"
-                suites.append(name)
-                let defaults = UserDefaults(suiteName: name)!
-                defaults.set(true, forKey: AntigravityCapturedAccountsGate.storageKey)
-                return (AntigravityAutoCapture(io: fake.io(), defaults: defaults), defaults)
-            }
-            @MainActor func until(_ condition: () -> Bool) async {
-                var spins = 0
-                while !condition(), spins < 2_000 {
-                    try? await Task.sleep(nanoseconds: 1_000_000)
-                    spins += 1
-                }
-            }
-            let otherKey = String(repeating: "ef", count: 32)
-
-            // Multi-account master gate off: auto-capture, prepareForFetch, and
-            // manualCapture stay inert and clear any core binding.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let gatedSuite = "Syrtis.SelfTest.AG5.GateOff.\(UUID().uuidString)"
-                suites.append(gatedSuite)
-                let gatedDefaults = UserDefaults(suiteName: gatedSuite)!
-                gatedDefaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                let gatedAc = AntigravityAutoCapture(io: fake.io(), defaults: gatedDefaults)
-                var bindings: [(String?, String?)] = []
-                let task = await TrayAnimator.prepareAntigravityAutoCapture(
-                    defaults: gatedDefaults,
-                    autoCapture: gatedAc,
-                    setBinding: { bindings.append(($0, $1)) })
-                await gatedAc.manualCapture()
-                check("AG-5 captured-accounts gate off: inert poll, cleared binding, manualCapture blocked",
-                      task == nil
-                          && TrayAnimator.pollAntigravityAutoCapture(defaults: gatedDefaults, autoCapture: gatedAc) == nil
-                          && !gatedAc.isEnabled
-                          && fake.read { $0.markerCalls == 0 && $0.attempts == 0 }
-                          && bindings.count == 1 && bindings[0].0 == nil && bindings[0].1 == nil
-                          && gatedAc.message == AccountsCopy.agyCapturedDisabled)
-            }
-
-            // Toggle gate at the call site: off, the hook starts nothing and
-            // the core sees no marker query at all.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                var started = 0
-                for _ in 0..<5 {
-                    if let task = TrayAnimator.pollAntigravityAutoCapture(
-                        defaults: defaults, autoCapture: ac)
-                    {
-                        started += 1
-                        await task.value
-                    }
-                }
-                check("AG-5 toggle off: 5 polls start nothing and make 0 marker calls",
-                      started == 0 && fake.read { $0.markerCalls } == 0)
-                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                for _ in 0..<3 {
-                    await TrayAnimator.pollAntigravityAutoCapture(
-                        defaults: defaults, autoCapture: ac)?.value
-                }
-                // One marker call per poll, plus the one re-read after the
-                // single attempt that binds the key only if the marker held.
-                check("AG-5 control, toggle on: one marker call per poll (+1 after the attempt), one attempt for one marker",
-                      fake.read { $0.markerCalls } == 4 && fake.read { $0.attempts } == 1
-                          && ac.currentAgyKey == agKey)
-                fake.write { $0.marker = "m2" }
-                await ac.poll()
-                await ac.poll()
-                check("AG-5 a new marker makes exactly one more attempt",
-                      fake.read { $0.attempts } == 2)
-            }
-
-            // E2: the binding reaches the core before every fetch. Off: the
-            // stored binding is still handed over (the core's live marker
-            // check decides). On, after a login change: the binding handed
-            // over is already cleared. (The real setter is not called here.)
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                await ac.manualCapture()
-                var sent: [(String?, String?)] = []
-                await TrayAnimator.prepareAntigravityAutoCapture(
-                    defaults: defaults, autoCapture: ac, setBinding: { sent.append(($0, $1)) })
-                check("AG-E2 toggle off: the stored binding is handed to the core",
-                      ac.currentAgyKey == agKey && sent.count == 1
-                          && sent[0].0 == agKey && sent[0].1 == "m1")
-                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                fake.write { $0.marker = "m-switched" }
-                sent = []
-                let attempt = await TrayAnimator.prepareAntigravityAutoCapture(
-                    defaults: defaults, autoCapture: ac, setBinding: { sent.append(($0, $1)) })
-                check("AG-E2 toggle on: a login change clears the binding before it is handed over",
-                      sent.count == 1 && sent[0].0 == nil)
-                await attempt?.value
-            }
-
-            // Single flight: a poll while an attempt is in flight neither
-            // queries the marker nor attempts again.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                let hold = DispatchSemaphore(value: 0)
-                fake.write { $0.hold = hold }
-                let first = Task { await ac.poll() }
-                await until { fake.read { $0.attempts } == 1 }
-                fake.write { $0.marker = "m2" }
-                await ac.poll()
-                let duringFlight = (fake.read { $0.markerCalls }, fake.read { $0.attempts })
-                fake.write { $0.hold = nil }
-                hold.signal()
-                await first.value
-                check("AG-5 no marker call and no attempt while one is in flight",
-                      duringFlight == (1, 1))
-            }
-
-            // A failed attempt (here a token Google rejected; an unreachable
-            // Google is the transient case, see AG-9) is not retried for the
-            // same marker.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                fake.write { $0.outcome = .failure(.bridge("refresh_rejected")) }
-                for _ in 0..<3 { await ac.poll() }
-                check("AG-5 a failed attempt is not retried while the marker is unchanged",
-                      fake.read { $0.attempts } == 1 && ac.currentAgyKey == nil)
-            }
-
-            // Turning automatic capture on when agy's current account is already
-            // in the shared keychain (another install captured it): the core
-            // answers `unchanged` with no Google request, and this install's
-            // empty registry gets the account with its label, bound to agy's
-            // marker, with no message. Mutation: ignore an `unchanged` outcome.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                fake.write { $0.outcome = .success(.init(status: "unchanged", key: agKey, label: agEmail)) }
-                await ac.turnOn { true }
-                check("AG-9 an unchanged outcome on an empty registry adds the account with its label and binds it",
-                      AntigravityAccounts.load(defaults: defaults) == [.init(key: agKey, label: agEmail)]
-                          && ac.currentAgyKey == agKey && ac.message == nil
-                          && fake.read { $0.attempts } == 1 && defaults.bool(forKey: AntigravityAutoCapture.enabledKey))
-            }
-
-            // A failed automatic attempt is shown with the same fixed sentence a
-            // manual Capture shows, kept steady by repeated failures and cleared
-            // by a success or by agy being signed out (not a failure); a failed
-            // marker query is transient and leaves `unavailable` as it was;
-            // turning capture off clears an automatic sentence but not a manual
-            // one; an unreachable Google is retried for the same marker, a
-            // rejected token is not. Mutations: swallow the failure; a failed
-            // query marks or clears `unavailable`; capture off keeps or always
-            // clears the sentence; the marker kept on unreachable.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                fake.write { $0.outcome = .failure(.bridge("refresh_rejected")) }
-                await ac.turnOn { true }
-                let shown = ac.message == AccountsCopy.agyRejected
-                    && AntigravityAccounts.load(defaults: defaults).isEmpty
-                fake.write { $0.outcome = .failure(.bridge("not_signed_in")); $0.marker = "m-signed-out" }
-                await ac.poll()
-                let quiet = ac.message == nil
-                fake.write { $0.outcome = .failure(.bridge("keychain_write_failed")); $0.marker = "m-write" }
-                await ac.poll()
-                let second = ac.message == AccountsCopy.agyWriteFailed
-                fake.write {
-                    $0.outcome = .success(.init(status: "captured", key: agKey, label: agEmail))
-                    $0.marker = "m-ok"
-                }
-                await ac.poll()
-                let cleared = ac.message == nil && ac.currentAgyKey == agKey
-                check("AG-9 a failed automatic attempt shows its fixed sentence, agy signed out shows none, and a later success clears it",
-                      shown && quiet && second && cleared)
-                let probe = AGAutoFake(key: agKey, label: agEmail)
-                let (pc, _) = fresh(probe)
-                await pc.setEnabled(true)
-                probe.write { $0.markerUnreadableAfterAttempt = true; $0.marker = "m-next" }
-                await pc.poll()
-                await pc.poll()
-                check("AG-9 a failing marker query is transient: it leaves unavailable unchanged", !pc.unavailable)
-                // Control: once a "present" marker made it true, a failing query
-                // leaves it true.
-                let held = AGAutoFake(key: agKey, label: agEmail)
-                let (hc, _) = fresh(held)
-                held.write { $0.marker = "present"; $0.markerUnreadableAfterAttempt = true }
-                await hc.setEnabled(true)
-                let wasUnavailable = hc.unavailable
-                await hc.poll()
-                check("AG-9 a failing marker query leaves unavailable true when it was true",
-                      wasUnavailable && hc.unavailable)
-                // Switching capture off clears the failure sentence.
-                fake.write { $0.outcome = .failure(.bridge("refresh_rejected")); $0.marker = "m-off" }
-                await ac.poll()
-                let shownBeforeOff = ac.message == AccountsCopy.agyRejected
-                // A rejected token is not retried for the same marker, and a
-                // repeated failure leaves the sentence as it was.
-                let attemptsBefore = fake.read { $0.attempts }
-                await ac.poll()
-                let notRetried = fake.read { $0.attempts } == attemptsBefore
-                    && ac.message == AccountsCopy.agyRejected
-                await ac.setEnabled(false)
-                check("AG-9 turning capture off clears the failure sentence; a rejected token is not retried",
-                      shownBeforeOff && notRetried && ac.message == nil)
-                // A manual failure's sentence survives turning capture off.
-                let manual = AGAutoFake(key: agKey, label: agEmail)
-                let (mc, _) = fresh(manual)
-                manual.write { $0.captureOutcome = .failure(.bridge("agy_not_signed_in")) }
-                await mc.manualCapture()
-                let manualShown = mc.message == AccountsCopy.agyNotSignedIn
-                await mc.setEnabled(false)
-                check("AG-9 a manual failure's sentence survives turning capture off",
-                      manualShown && mc.message == AccountsCopy.agyNotSignedIn)
-                // Google unreachable is retried on the next check and a success
-                // clears the sentence; a rejection is not retried for the same
-                // marker. Mutation: keep the marker on unreachable.
-                let net = AGAutoFake(key: agKey, label: agEmail)
-                let (nc, _) = fresh(net)
-                net.write { $0.outcome = .failure(.bridge("refresh_unreachable")) }
-                await nc.setEnabled(true)
-                let unreachableShown = nc.message == AccountsCopy.agyUnreachable
-                await nc.poll()
-                let retried = net.read { $0.attempts } == 2
-                net.write { $0.outcome = .success(.init(status: "captured", key: agKey, label: agEmail)) }
-                await nc.poll()
-                check("AG-9 an unreachable Google is retried for the same marker and a success clears the sentence",
-                      unreachableShown && retried && nc.message == nil && nc.currentAgyKey == agKey)
-                // A repeated failure keeps the sentence steady: it is still
-                // there while the next attempt is in flight, not cleared at its
-                // start. Mutation: clear `message` when an attempt starts.
-                let steady = AGAutoFake(key: agKey, label: agEmail)
-                let (sc, _) = fresh(steady)
-                steady.write { $0.outcome = .failure(.bridge("refresh_unreachable")) }
-                await sc.setEnabled(true)
-                let hold = DispatchSemaphore(value: 0)
-                steady.write { $0.hold = hold }
-                let again = Task { await sc.poll() }
-                await until { steady.read { $0.attempts } == 2 }
-                let duringAttempt = sc.message
-                steady.write { $0.hold = nil }
-                hold.signal()
-                await again.value
-                check("AG-9 a repeated automatic failure keeps its sentence while the next attempt runs",
-                      duringAttempt == AccountsCopy.agyUnreachable && sc.message == AccountsCopy.agyUnreachable)
-                // A successful automatic outcome without an account (the user
-                // removed it: skipped_removed) clears the sentence too.
-                // Mutation: clear only for captured and unchanged.
-                steady.write {
-                    $0.outcome = .success(.init(status: "skipped_removed"))
-                    $0.marker = "m-skipped"
-                }
-                await sc.poll()
-                check("AG-9 a skipped_removed success clears an earlier automatic failure's sentence",
-                      sc.message == nil)
-                // An attempt still in flight when capture is turned off and then
-                // failing publishes no sentence. Mutation: publish regardless.
-                let late = AGAutoFake(key: agKey, label: agEmail)
-                let (lc, _) = fresh(late)
-                late.write { $0.outcome = .failure(.bridge("refresh_rejected")) }
-                let lateHold = DispatchSemaphore(value: 0)
-                late.write { $0.hold = lateHold }
-                let inFlight = Task { await lc.setEnabled(true) }
-                await until { late.read { $0.attempts } == 1 }
-                // Recorded before turning capture off: if `until` timed out, the
-                // attempt never started and the check below would pass vacuously.
-                let lateStarted = late.read { $0.attempts } == 1
-                await lc.setEnabled(false)
-                late.write { $0.hold = nil }
-                lateHold.signal()
-                await inFlight.value
-                check("AG-9 a failure that lands after capture was turned off publishes no sentence",
-                      lateStarted && lc.message == nil && !lc.isEnabled)
-            }
-
-            // A login change is seen BEFORE the fetch that follows it: the
-            // current account is forgotten while the capture is still running,
-            // so that fetch is never drawn as the previous account (observed
-            // on the test bundle before this check existed).
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                await TrayAnimator.pollAntigravityAutoCapture(defaults: defaults, autoCapture: ac)?.value
-                let wasCurrent = ac.currentAgyKey == agKey
-                let hold = DispatchSemaphore(value: 0)
-                fake.write { $0.hold = hold; $0.marker = "m-switched" }
-                let attempt = await TrayAnimator.prepareAntigravityAutoCapture(
-                    defaults: defaults, autoCapture: ac)
-                let clearedBeforeFetch = ac.currentAgyKey == nil
-                fake.write { $0.hold = nil }
-                hold.signal()
-                await attempt?.value
-                // Two checks, each followed by its attempt's re-read: 4.
-                check("AG-5 a login change forgets the current account before the next fetch",
-                      wasCurrent && attempt != nil && clearedBeforeFetch
-                          && fake.read { $0.markerCalls } == 4)
-            }
-
-            // The marker is recorded BEFORE the attempt: toggling off and on
-            // while it is in flight still owes one new attempt afterwards, and
-            // it runs when the held attempt ends, with no further poll.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                let hold = DispatchSemaphore(value: 0)
-                fake.write { $0.hold = hold }
-                let first = Task { await ac.poll() }
-                await until { fake.read { $0.attempts } == 1 }
-                await ac.setEnabled(false)
-                await ac.setEnabled(true)
-                fake.write { $0.hold = nil }
-                hold.signal()
-                await first.value
-                check("AG-5 a toggle off/on during an attempt still gets its new attempt",
-                      fake.read { $0.attempts } == 2 && ac.currentAgyKey == agKey)
-            }
-
-            // Toggle on → attempt → off → on with the same marker: exactly one
-            // new attempt, and the current key is set again.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, _) = fresh(fake)
-                await ac.setEnabled(true)
-                let afterOn = (fake.read { $0.attempts }, ac.currentAgyKey)
-                await ac.setEnabled(false)
-                let afterOff = ac.currentAgyKey
-                await ac.setEnabled(true)
-                await ac.poll()
-                check("AG-5 toggle on attempts at once, off keeps the key (marker-bound), on again makes one new attempt",
-                      afterOn == (1, agKey) && afterOff == agKey
-                          && fake.read { $0.attempts } == 2 && ac.currentAgyKey == agKey)
-            }
-
-            // Maintainer decision 2026-10-03: with automatic capture OFF, a
-            // manual Capture still binds agy's current account to its marker
-            // (dedup without auto), it survives a relaunch, and Remove clears
-            // it. Mutations: manual capture sets the key only when on; the
-            // binding is not persisted.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                let before = ac.currentAgyKey
-                await ac.manualCapture()
-                let marker = ac.currentAgyMarker
-                let relaunched = AntigravityAutoCapture(io: fake.io(), defaults: defaults)
-                check("AG-5 toggle off: manual Capture binds agy's current account to its marker",
-                      before == nil && !ac.isEnabled && ac.currentAgyKey == agKey && marker == "m1")
-                check("AG-5 the manual binding survives a relaunch, with its marker",
-                      relaunched.currentAgyKey == agKey && relaunched.currentAgyMarker == "m1"
-                          && fake.read { $0.attempts } == 0)
-                await relaunched.remove(.init(key: agKey, label: agEmail))
-                check("AG-5 Remove of agy's current account clears the binding, also on disk",
-                      relaunched.currentAgyKey == nil
-                          && AntigravityAutoCapture(io: fake.io(), defaults: defaults).currentAgyKey == nil)
-            }
-
-            // A sign-in lands while the manual capture runs: the captured key
-            // must not be bound to the next login's marker. Mutation: bind the
-            // marker read after the capture without comparing it.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                fake.write { $0.markerAfterCapture = "m2" }
-                let (ac, _) = fresh(fake)
-                await ac.manualCapture()
-                check("AG-5 a marker change during manual Capture binds nothing",
-                      ac.currentAgyKey == nil && fake.read { $0.captures } == 1)
-                let fake2 = AGAutoFake(key: agKey, label: agEmail)
-                let (ac2, _) = fresh(fake2)
-                await ac2.manualCapture()
-                check("AG-5 control: an unchanged marker during manual Capture binds the key",
-                      ac2.currentAgyKey == agKey && ac2.currentAgyMarker == "m1")
-            }
-
-            // Pause → manual Capture with the same marker → pause cleared and
-            // one new attempt.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, _) = fresh(fake)
-                fake.write { $0.outcome = .failure(.bridge("paused")) }
-                await ac.setEnabled(true)
-                await ac.poll()
-                let pausedAttempts = fake.read { $0.attempts }
-                let pausedMarkers = fake.read { $0.markerCalls }
-                let wasPaused = ac.paused
-                fake.write {
-                    $0.outcome = .success(.init(status: "unchanged", key: agKey, label: agEmail))
-                }
-                await ac.manualCapture()
-                check("AG-5 paused: no further marker call or attempt until the user acts",
-                      wasPaused && pausedAttempts == 1 && pausedMarkers == 1)
-                check("AG-5 manual Capture ends the pause and makes one new attempt",
-                      !ac.paused && fake.read { $0.attempts } == 2
-                          && fake.read { $0.captures } == 1 && ac.currentAgyKey == agKey)
-            }
-
-            // Registry: interleaved add and remove keep both effects, and a
-            // Settings copy taken before either is not written back.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                AntigravityAccounts.save([.init(key: otherKey, label: "b@example.com")], defaults: defaults)
-                let staleCopy = AntigravityAccounts.load(defaults: defaults)
-                await ac.setEnabled(true)
-                await ac.remove(staleCopy[0])
-                check("AG-5 an automatic add and a remove from a stale list keep both effects",
-                      AntigravityAccounts.load(defaults: defaults).map(\.key) == [agKey]
-                          && fake.read { $0.removedKeys } == [otherKey])
-                // Removed while on: survives a relaunch (a new instance on the
-                // same suite) and is passed to the core, which skips it.
-                await ac.remove(.init(key: agKey, label: agEmail))
-                let relaunched = AntigravityAutoCapture(io: fake.io(), defaults: defaults)
-                fake.write { $0.outcome = .success(.init(status: "skipped_removed")) }
-                await relaunched.poll()
-                check("AG-5 a key removed while on survives relaunch and reaches the core's skip list",
-                      AntigravityAccounts.removedKeys(defaults: defaults) == [otherKey, agKey]
-                          && fake.read { $0.lastRemoved } == [otherKey, agKey]
-                          && AntigravityAccounts.load(defaults: defaults).isEmpty
-                          && relaunched.currentAgyKey == nil)
-                // Only a manual Capture takes it off the list.
-                fake.write { $0.captureOutcome = .success(.init(key: agKey, label: agEmail)) }
-                await relaunched.manualCapture()
-                check("AG-5 manual Capture takes the key off the removed list",
-                      AntigravityAccounts.removedKeys(defaults: defaults) == [otherKey]
-                          && AntigravityAccounts.load(defaults: defaults).map(\.key) == [agKey])
-            }
-
-            // Removed while the multi-account switch is off and automatic
-            // capture is saved on: still listed, so the resume cannot bring it
-            // back. (Control: the case above lists a key removed while on.)
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                AntigravityAccounts.save([.init(key: otherKey, label: "b@example.com")], defaults: defaults)
-                await ac.setEnabled(true)
-                defaults.set(false, forKey: AntigravityCapturedAccountsGate.storageKey)
-                await ac.remove(.init(key: otherKey, label: "b@example.com"))
-                check("AG-5 a key removed while the multi-account switch is off is still listed",
-                      !ac.isEnabled && AntigravityAccounts.removedKeys(defaults: defaults) == [otherKey])
-            }
-
-            // AG-8 (security review S12). Turning automatic capture on asks
-            // first, and nothing is written until the answer: while the
-            // confirmation is showing, both poll hooks still see the switch
-            // off and make no marker query and no capture call, and Cancel
-            // leaves the setting unwritten. Mutation: write the setting before
-            // confirming.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                var writtenWhilePending: Any?
-                var startedWhilePending = 0
-                let turnedOn = await ac.turnOn {
-                    writtenWhilePending = defaults.object(forKey: AntigravityAutoCapture.enabledKey)
-                    if let task = TrayAnimator.pollAntigravityAutoCapture(defaults: defaults, autoCapture: ac) {
-                        startedWhilePending += 1
-                        await task.value
-                    }
-                    await TrayAnimator.prepareAntigravityAutoCapture(
-                        defaults: defaults, autoCapture: ac, setBinding: { _, _ in })?.value
-                    return false
-                }
-                check("AG-8 a pending confirmation writes nothing and makes no marker or capture call",
-                      writtenWhilePending == nil && startedWhilePending == 0
-                          && fake.read { $0.markerCalls } == 0 && fake.read { $0.attempts } == 0)
-                check("AG-8 Cancel writes nothing and calls nothing",
-                      !turnedOn && defaults.object(forKey: AntigravityAutoCapture.enabledKey) == nil
-                          && fake.read { $0.markerCalls } == 0 && fake.read { $0.attempts } == 0
-                          && fake.read { $0.captures } == 0)
-                // The Settings route: the popover is pending until answered.
-                let request = Task { await ac.requestTurnOn() }
-                await until { ac.confirmPending }
-                let pendingThroughSettings = ac.confirmPending && !ac.isEnabled
-                    && fake.read { $0.markerCalls } == 0
-                ac.answerTurnOn(false)
-                await request.value
-                check("AG-8 the Settings confirmation is pending until answered, and No writes nothing",
-                      pendingThroughSettings && !ac.confirmPending
-                          && defaults.object(forKey: AntigravityAutoCapture.enabledKey) == nil)
-                // Control: confirming turns it on and makes the first attempt.
-                let confirmed = await ac.turnOn { true }
-                check("AG-8 control: confirming turns automatic capture on and attempts once",
-                      confirmed && ac.isEnabled && fake.read { $0.attempts } == 1)
-            }
-
-            // AG-8 upgrade (maintainer decision 2026-11-03): a switch already
-            // on stays on, with no confirmation, and polls as before.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (_, defaults) = fresh(fake)
-                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                let upgraded = AntigravityAutoCapture(io: fake.io(), defaults: defaults)
-                await TrayAnimator.pollAntigravityAutoCapture(defaults: defaults, autoCapture: upgraded)?.value
-                check("AG-8 a switch already on at upgrade stays on with no prompt and keeps capturing",
-                      upgraded.isEnabled && !upgraded.confirmPending && fake.read { $0.attempts } == 1)
-            }
-
-            // AG-8 MA-24: outside a user session the shared instance's core
-            // calls all fail before reaching the core.
-            do {
-                var inert = true
-                for flag in ["--demo", "--smoke", "--selftest", "--icon-gallery"] {
-                    let io = AntigravityAutoCapture.IO.forRuntime(["Syrtis", flag])
-                    let calls: [() throws -> Void] = [
-                        { _ = try io.marker() }, { _ = try io.capture() },
-                        { _ = try io.autoCapture([]) }, { try io.remove(agKey) },
-                    ]
-                    for call in calls {
-                        do { try call(); inert = false } catch TBCoreError.bridge("not_user_runtime") {
-                        } catch { inert = false }
-                    }
-                }
-                check("AG-8 --demo (and every non-user run) never reaches the core's capture calls", inert)
-            }
-
-            // AG-S10: Remove installs the registry without the key BEFORE the
-            // keychain delete, so a token write-back racing it sees the key
-            // gone. A failed delete puts the row back where it was.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                AntigravityAccounts.save(
-                    [.init(key: agKey, label: agEmail), .init(key: otherKey, label: "b@example.com")],
-                    defaults: defaults)
-                await ac.remove(.init(key: agKey, label: agEmail))
-                check("AG-S10 Remove installs the list without the key before deleting its item",
-                      fake.read { $0.events } == ["install:\(otherKey)", "check-dropped", "remove:\(agKey)"])
-                AntigravityAccounts.save(
-                    [.init(key: agKey, label: agEmail), .init(key: otherKey, label: "b@example.com")],
-                    defaults: defaults)
-                fake.write { $0.removeError = .bridge("keychain_delete_failed") }
-                await ac.remove(.init(key: agKey, label: agEmail))
-                check("AG-S10 a failed delete restores the row in place and says so",
-                      AntigravityAccounts.load(defaults: defaults).map(\.key) == [agKey, otherKey]
-                          && ac.message != nil)
-            }
-
-            // A failed install must not be followed by a delete: the core still
-            // lists the key, so its write-back would see a registered key whose
-            // item is gone. The row stays and the delete-failed sentence shows.
-            // Mutation: delete without asking whether the install landed.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                AntigravityAccounts.save(
-                    [.init(key: agKey, label: agEmail), .init(key: otherKey, label: "b@example.com")],
-                    defaults: defaults)
-                fake.write { $0.installFailed = true }
-                await ac.remove(.init(key: agKey, label: agEmail))
-                check("AG-S10 a failed registry install deletes nothing, keeps the row and shows the delete-failed sentence",
-                      fake.read { $0.removedKeys }.isEmpty
-                          && AntigravityAccounts.load(defaults: defaults).map(\.key) == [agKey, otherKey]
-                          && ac.message == AccountsCopy.agyDeleteFailed)
-                // Control: the same Remove with the install landing deletes once.
-                fake.write { $0.installFailed = false }
-                await ac.remove(.init(key: agKey, label: agEmail))
-                check("AG-S10 control: once the install lands the item is deleted",
-                      fake.read { $0.removedKeys } == [agKey]
-                          && AntigravityAccounts.load(defaults: defaults).map(\.key) == [otherKey])
-            }
-
-            // A delete that reports failure but leaves no item (the core's
-            // write-back re-check already deleted it) is a removal: asking the
-            // core again finds the item gone, and the row is not restored.
-            // Mutation: trust the first failure.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                AntigravityAccounts.save(
-                    [.init(key: agKey, label: agEmail), .init(key: otherKey, label: "b@example.com")],
-                    defaults: defaults)
-                fake.write { $0.removeErrorOnce = .bridge("keychain_delete_failed") }
-                await ac.remove(.init(key: agKey, label: agEmail))
-                check("AG-S10 a delete failure whose item is already gone counts as removed: no restored row, no message",
-                      AntigravityAccounts.load(defaults: defaults).map(\.key) == [otherKey]
-                          && ac.message == nil && fake.read { $0.removedKeys } == [agKey, agKey])
-            }
-
-            // Dedup through BOTH accessors, gated on the primary's source.
-            // The fake's marker is "m1"; an agy card fetched under it is the
-            // current login's card. `primaryMarker` lets a case model a card
-            // fetched before agy's sign-in changed.
-            func payload(primarySource: String, primaryError: String? = nil, generation: Int = 7,
-                         primaryMarker: String? = "m1")
-                -> AgentUsagePayload
-            {
-                func agent(_ accountKey: String?, _ source: String, _ email: String, _ error: String?,
-                           _ marker: String? = nil) -> String {
-                    let account = accountKey.map { "\"accountKey\":\"\($0)\"," } ?? ""
-                    let error = error.map { ",\"error\":\"\($0)\"" } ?? ""
-                    let marker = marker.map { "\"agyLoginMarker\":\"\($0)\"," } ?? ""
-                    return """
-                    {"clientId":"antigravity",\(account)\(marker)"source":"\(source)","updatedAt":"t",
-                     "identity":{"email":"\(email)","plan":"Pro"}\(error),"windows":[
-                     {"cardId":"agy.test.v1","label":"Gemini","usedPercent":40,
-                      "remainingPercent":60,"resetsAt":"\(m3fResetIso)",
-                      "durationSeconds":\(m3nDuration),"windowMinutes":\(m3nDuration / 60),
-                      "paceStatus":{"state":"learningHistory","windowKey":"agy.test.v1",
-                                    "durationSeconds":\(m3nDuration),"durationSource":"provider",
-                                    "completeCycles":1}}]}
-                    """
-                }
-                return try! JSONDecoder().decode(AgentUsagePayload.self, from: Data("""
-                    {"generatedAt":"t","publicationGeneration":\(generation),"agents":[
-                      \(agent(nil, primarySource, "primary@example.com", primaryError, primaryMarker)),
-                      \(agent(agKey, "oauth", agEmail, nil))
-                    ]}
-                    """.utf8))
-            }
-            func antigravity(_ p: AgentUsagePayload?) -> [AgentUsageSnapshot] {
-                (p?.agents ?? []).filter { $0.clientId == "antigravity" }
-            }
-            func deduped(_ p: AgentUsagePayload?) -> Bool {
-                let cards = antigravity(p)
-                return cards.count == 1 && cards[0].accountKey == nil
-                    && cards[0].identity?.email == agEmail && cards[0].identity?.plan == "Pro"
-            }
-            func both(_ p: AgentUsagePayload?) -> Bool {
-                let cards = antigravity(p)
-                return cards.count == 2
-                    && cards.first { $0.accountKey == nil }?.identity?.email == "primary@example.com"
-            }
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, _) = fresh(fake)
-                AntigravityAutoCapture.shared = ac
-                AgentUsagePublicationCoordinator.resetForTesting()
-                defer { AgentUsagePublicationCoordinator.resetForTesting() }
-                check("AG-5 control: without a current key both cards are drawn",
-                      both(AgentUsagePublicationCoordinator.resolve(payload(primarySource: "agy"))))
-                await ac.setEnabled(true)
-                AgentUsagePublicationCoordinator.resetForTesting()
-                let resolved = AgentUsagePublicationCoordinator.resolve(payload(primarySource: "agy"))
-                check("AG-5 dedup through resolve: one card, primary labelled with the email",
-                      deduped(resolved))
-                check("AG-5 dedup through latestPayload and TrayAnimator.publishedQuota(nil)",
-                      deduped(AgentUsagePublicationCoordinator.latestPayload)
-                          && deduped(TrayAnimator.publishedQuota(nil)))
-                // The failure seen on the test bundle: the current account is
-                // confirmed under "m1", but the card on screen was fetched
-                // under an earlier login. It must not take that account's
-                // email, and that account's own card must stay.
-                AgentUsagePublicationCoordinator.resetForTesting()
-                check("AG-5 an agy card fetched under another login marker is not merged",
-                      both(AgentUsagePublicationCoordinator.resolve(
-                          payload(primarySource: "agy", primaryMarker: "m0"))))
-                AgentUsagePublicationCoordinator.resetForTesting()
-                check("AG-5 an agy card with no login marker is not merged",
-                      both(AgentUsagePublicationCoordinator.resolve(
-                          payload(primarySource: "agy", primaryMarker: nil))))
-                AgentUsagePublicationCoordinator.resetForTesting()
-                for source in ["cli", "oauth"] {
-                    AgentUsagePublicationCoordinator.resetForTesting()
-                    check("AG-5 primary from \(source): both cards, primary keeps its own email",
-                          both(AgentUsagePublicationCoordinator.resolve(payload(primarySource: source)))
-                              && both(AgentUsagePublicationCoordinator.latestPayload))
-                }
-                AgentUsagePublicationCoordinator.resetForTesting()
-                // A failed primary publishes source "oauth" whatever route failed
-                // (agent_usage.rs `required_card_source`), agy timeouts included.
-                check("AG-5 an error on the primary: both cards",
-                      both(AgentUsagePublicationCoordinator.resolve(payload(
-                          primarySource: "oauth", primaryError: "Antigravity CLI usage timed out."))))
-
-                // Key A current, then a new marker: while that attempt is in
-                // flight, and after it returns skipped_removed, the primary is
-                // not labelled A and A's card is drawn.
-                let hold = DispatchSemaphore(value: 0)
-                fake.write {
-                    $0.marker = "m-next"
-                    $0.hold = hold
-                    $0.outcome = .success(.init(status: "skipped_removed"))
-                }
-                let next = Task { await ac.poll() }
-                await until { fake.read { $0.attempts } == 2 }
-                AgentUsagePublicationCoordinator.resetForTesting()
-                let inFlight = AgentUsagePublicationCoordinator.resolve(payload(primarySource: "agy"))
-                fake.write { $0.hold = nil }
-                hold.signal()
-                await next.value
-                AgentUsagePublicationCoordinator.resetForTesting()
-                let afterSkip = AgentUsagePublicationCoordinator.resolve(payload(primarySource: "agy"))
-                check("AG-5 a new marker clears the current key while its attempt is in flight",
-                      both(inFlight))
-                check("AG-5 skipped_removed leaves the current key cleared: both cards",
-                      both(afterSkip) && ac.currentAgyKey == nil)
-            }
-
-            // An automatic attempt binds the captured key only when agy's
-            // marker is the same after the attempt as before it (Windows W7b).
-            // Without that, an agy sign-in landing mid-attempt labels the next
-            // login's card with this account's email.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                await ac.poll()
-                check("AG-5 race control: a steady marker binds the key to it",
-                      ac.currentAgyKey == agKey && ac.currentAgyMarker == "m1")
-            }
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                fake.write { $0.markerAfterAttempt = "m2" }
-                let (ac, defaults) = fresh(fake)
-                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                await ac.poll()
-                let listed = AntigravityAccounts.load(defaults: defaults).map(\.key)
-                check("AG-5 race: a sign-in during the attempt leaves the key unbound but listed",
-                      ac.currentAgyKey == nil && listed == [agKey])
-                await ac.poll()
-                check("AG-5 race: the next check attempts the new marker",
-                      fake.read { $0.attempts } == 2 && ac.currentAgyMarker == "m2")
-            }
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                fake.write { $0.markerUnreadableAfterAttempt = true }
-                let (ac, defaults) = fresh(fake)
-                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                await ac.poll()
-                check("AG-5 race: an unreadable marker after the attempt leaves the key unbound",
-                      ac.currentAgyKey == nil)
-                fake.write { $0.markerUnreadableAfterAttempt = false }
-                fake.markerReadable()
-                await ac.poll()
-                check("AG-5 race: an unreadable marker is retried, not waited out",
-                      fake.read { $0.attempts } == 2 && ac.currentAgyKey == agKey)
-            }
-
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                // The toggle goes off while the post-attempt marker read runs.
-                // UserDefaults is thread-safe, so the hook flips it directly.
-                nonisolated(unsafe) let suite = defaults
-                let enabledKey = AntigravityAutoCapture.enabledKey
-                fake.write { $0.onReadAfterAttempt = { suite.set(false, forKey: enabledKey) } }
-                await ac.poll()
-                check("AG-5 race: turning automatic capture off during the re-read leaves the key unbound",
-                      ac.currentAgyKey == nil)
-            }
-
-            // A poll owed during an attempt must not run once the toggle is
-            // off, even when the post-attempt marker read failed (which
-            // forgets the attempted marker) and the marker is readable again.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let hold = DispatchSemaphore(value: 0)
-                fake.write {
-                    $0.hold = hold
-                    $0.markerUnreadableAfterAttempt = true
-                }
-                let (ac, defaults) = fresh(fake)
-                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                nonisolated(unsafe) let suite = defaults
-                let enabledKey = AntigravityAutoCapture.enabledKey
-                fake.write {
-                    $0.onReadAfterAttempt = {
-                        suite.set(false, forKey: enabledKey)
-                        fake.markerReadable()
-                    }
-                }
-                let first = Task { await ac.poll() }
-                await until { fake.read { $0.attempts } == 1 }
-                await ac.poll() // refused while busy: owed
-                fake.write { $0.hold = nil }
-                hold.signal()
-                await first.value
-                check("AG-5 race: a poll owed during the attempt does not run after the toggle went off",
-                      fake.read { $0.attempts } == 1 && ac.currentAgyKey == nil)
-            }
-
-            // Turning automatic capture off during the marker read that
-            // precedes an attempt starts no attempt (CodeRabbit on #474): the
-            // callers' toggle check ran before that read.
-            do {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, defaults) = fresh(fake)
-                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                nonisolated(unsafe) let suite = defaults
-                let enabledKey = AntigravityAutoCapture.enabledKey
-                fake.write { $0.onNextRead = { suite.set(false, forKey: enabledKey) } }
-                await ac.poll()
-                let viaPrepare = AGAutoFake(key: agKey, label: agEmail)
-                let (ac2, defaults2) = fresh(viaPrepare)
-                defaults2.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                nonisolated(unsafe) let suite2 = defaults2
-                viaPrepare.write { $0.onNextRead = { suite2.set(false, forKey: enabledKey) } }
-                await TrayAnimator.prepareAntigravityAutoCapture(defaults: defaults2, autoCapture: ac2)?.value
-                check("AG-5 race: turning capture off during the pre-attempt marker read starts no attempt",
-                      fake.read { $0.attempts } == 0 && viaPrepare.read { $0.attempts } == 0)
-            }
-
-            // One strip row and one heatmap row, through the model.
-            @MainActor func lens(currentKey: Bool) async -> (summaries: Int, heatmaps: Int) {
-                let fake = AGAutoFake(key: agKey, label: agEmail)
-                let (ac, _) = fresh(fake)
-                AntigravityAutoCapture.shared = ac
-                if currentKey { await ac.setEnabled(true) }
-                AgentUsagePublicationCoordinator.resetForTesting()
-                defer { AgentUsagePublicationCoordinator.resetForTesting() }
-                let src = WindowScanCountingSource(payload: payload(primarySource: "agy"))
-                src.curve = agAutoCurve
-                let m = DashboardModel(source: src, initialYear: nil)
-                m.configureQuotaVisibility(tabHidden: [], limitsHidden: [], orderRaw: "")
-                let poll = Task { await m.pollAgentUsage() }
-                await until { m.agentUsage?.publicationGeneration != nil }
-                poll.cancel()
-                ClaudeExtraRoots.RegistryChange.signal()
-                await poll.value
-                m.refreshWindowQuotaHalves()
-                let rows = m.quotaWindowSummaries.filter { $0.clientId == "antigravity" }.count
-                let heat = m.quotaHeatmapWindows.filter { $0.clientId == "antigravity" }.count
-                return (rows, heat)
-            }
-            let lensBoth = await lens(currentKey: false)
-            let lensOne = await lens(currentKey: true)
-            check("AG-5 control: without a current key the strip and heatmap have two Antigravity rows",
-                  lensBoth == (2, 2))
-            check("AG-5 dedup: one strip row and one heatmap row", lensOne == (1, 1))
-            return checks
-        }
-        expect(agAutoChecks != nil && agAutoChecks?.isEmpty == false, "AG-5 the automatic-capture cases ran")
-        for (label, ok) in agAutoChecks ?? [] { expect(ok, label) }
-
-        // Not a `defer`: `run()` ends in `exit`, which skips it.
-        AccountIdentity.antigravityLabel = { _ in nil }
         AccountIdentity.cursorLabel = { _ in nil }
-        agDefaults.removePersistentDomain(forName: agSuiteName)
 
         // SC-INV-EQUIV. The lens half of the inverted-range guard, on the one
         // fixture already proven above to produce equivalence rows — an empty
@@ -22135,7 +21062,7 @@ enum SelfTest {
         // MARK: - WCP (window-card account pills)
 
         let wcpB = "/Users/x/.claude-work"
-        let wcpAgyKey = String(repeating: "cd", count: 32)
+        let wcpAgyKey = String(repeating: "a", count: 64)
         func wcpWindowJSON(_ card: String, scope: String?) -> String {
             let scopeField = scope.map { #","modelScope":"\#($0)""# } ?? ""
             return """
@@ -22238,34 +21165,11 @@ enum SelfTest {
                "WCP-resolve no live account at all is the primary's (today's) behaviour")
         expect(WindowCardAccount.accounts(payload: wcpTwo, clientId: "claude") == [nil, wcpB],
                "WCP-resolve live accounts come back in payload order")
-        func wcpAgyJSON(_ agents: String) -> AgentUsagePayload {
-            try! JSONDecoder().decode(AgentUsagePayload.self, from: Data("""
-                {"generatedAt":"t","publicationGeneration":3,"agents":[\(agents)]}
-                """.utf8))
-        }
-        let wcpAgyRaw = wcpAgyJSON("""
-            {"clientId":"antigravity","source":"agy","agyLoginMarker":"m1","updatedAt":"t",
-             "windows":[\(wcpWindowJSON("session.v1", scope: nil))]},
-            {"clientId":"antigravity","accountKey":"\(wcpAgyKey)","source":"oauth","updatedAt":"t",
-             "identity":{"email":"x@example.com"},
-             "windows":[\(wcpWindowJSON("session.v1", scope: nil))]}
-            """)
-        let wcpAgyDeduped = AntigravityDedup.apply(
-            wcpAgyRaw, currentAgyKey: wcpAgyKey, currentAgyMarker: "m1")
-        func wcpPills(_ payload: AgentUsagePayload, _ client: String) -> Int {
-            AccountPills.options(
-                clientId: client,
-                accounts: WindowCardAccount.accounts(payload: payload, clientId: client)).count
-        }
-        expect(wcpPills(wcpAgyRaw, "antigravity") == 2,
-               "WCP-resolve control: before the dedup agy's account is two pills")
         expect(AccountPills.options(clientId: "antigravity", accounts: [nil, wcpAgyKey],
                                     primaryEmail: "a@example.com").first?.label == "a@example.com"
                    && AccountPills.options(clientId: "antigravity", accounts: [nil, wcpAgyKey]).first?.label
                        == ClientRegistry.tabDisplayName("antigravity"),
                "WCP-label the primary's pill names its email when the payload has one, else the client")
-        expect(wcpPills(wcpAgyDeduped, "antigravity") == 0,
-               "WCP-resolve after AntigravityDedup the same account is one, so there is no pill row")
 
         // WCP-golden. Recorded by running the loader on origin/main 62cfc667
         // (before this change) against this one-account payload; the literals are
@@ -22995,53 +21899,16 @@ enum SelfTest {
              "paceStatus":{"state":"\(state)","windowKey":"\(card)","completeCycles":2\(dur)\(why)}}
             """
         }
-        func wcpAgyPayload(
-            primary: [String], captured: [String]?, capturedError: String? = nil,
-            marker: String = "m1", generation: UInt64 = 9, primaryError: String? = nil
-        ) -> AgentUsagePayload {
-            let primaryErr = primaryError.map { #","error":"\#($0)""# } ?? ""
-            var agents = ["""
-            {"clientId":"antigravity","source":"agy","updatedAt":"t","agyLoginMarker":"\(marker)",
-             "windows":[\(primary.joined(separator: ","))]\(primaryErr)}
-            """]
-            if let captured {
-                let err = capturedError.map { #","error":"\#($0)""# } ?? ""
-                agents.append("""
-                {"clientId":"antigravity","accountKey":"\(wcpAgyKey)","source":"oauth","updatedAt":"t",
-                 "identity":{"email":"k@example.com","plan":"Google AI Pro"},
-                 "windows":[\(captured.joined(separator: ","))]\(err)}
-                """)
-            }
-            return try! JSONDecoder().decode(AgentUsagePayload.self, from: Data("""
-                {"generatedAt":"t","publicationGeneration":\(generation),"agents":[\(agents.joined(separator: ","))]}
+        func wcpAgyPrimaryPayload(primary: [String], generation: UInt64 = 9) -> AgentUsagePayload {
+            try! JSONDecoder().decode(AgentUsagePayload.self, from: Data("""
+                {"generatedAt":"t","publicationGeneration":\(generation),"agents":[
+                  {"clientId":"antigravity","source":"agy","updatedAt":"t","windows":[\(primary.joined(separator: ","))]}
+                ]}
                 """.utf8))
-        }
-        func wcpMerge(_ payload: AgentUsagePayload) -> AgentUsagePayload {
-            AntigravityDedup.apply(payload, currentAgyKey: wcpAgyKey, currentAgyMarker: "m1")
-        }
-        func wcpPrimary(_ payload: AgentUsagePayload) -> AgentUsageSnapshot? {
-            payload.agents.first { $0.clientId == "antigravity" && $0.accountKey == nil }
         }
         let wcpAgyUnscoped = wcpAgyPaceJSON(
             card: "agy.b1.v1", state: "unavailable", duration: nil, reason: "accountScope")
-        let wcpAgyUnscoped2 = wcpAgyPaceJSON(
-            card: "agy.b2.v1", state: "unavailable", duration: nil, reason: "accountScope")
-        let wcpAgyKAvailable = wcpAgyPaceJSON(
-            card: "agy.b1.v1", state: "available", duration: 18_000, historical: true)
-        let wcpAgyKLearning = wcpAgyPaceJSON(card: "agy.b1.v1", state: "learningHistory", duration: 18_000)
-        // Mutation: the merge keeps only the agy primary's (nil) plan.
-        let wcpPlanMerged = wcpPrimary(wcpMerge(wcpAgyPayload(primary: [wcpAgyUnscoped], captured: [wcpAgyKAvailable])))
-        expect(wcpPlanMerged?.identity?.email == "k@example.com"
-                   && wcpPlanMerged?.identity?.plan == "Google AI Pro",
-               "WCP2-dedup the merged agy primary shows the captured account's email and plan")
-        // Mutation: an errored primary is replaced by (or merged with) the captured account.
-        let wcpTimedOut = wcpMerge(wcpAgyPayload(
-            primary: [], captured: [wcpAgyKAvailable], primaryError: "timed out"))
-        expect(wcpTimedOut.agents.filter { $0.clientId == "antigravity" }.count == 2
-                   && wcpPrimary(wcpTimedOut)?.error == "timed out",
-               "WCP2-dedup an errored primary keeps its error card beside the captured account")
-
-        let wcpUnmerged = wcpAgyPayload(primary: [wcpAgyUnscoped], captured: nil)
+        let wcpUnmerged = wcpAgyPrimaryPayload(primary: [wcpAgyUnscoped])
         let wcpNoHistory: [String: Bool]? = wcpRun(wcpUnmerged, client: "antigravity", scan: false) { m, src in
             var o: [String: Bool] = [:]
             var cases: [String] = []
@@ -23064,175 +21931,10 @@ enum SelfTest {
             expect(passed, "WCP2-agy \(label)")
         }
 
-        // Item 6: the dedup's merged primary.
-        let wcpMergedRaw = wcpAgyPayload(
-            primary: [wcpAgyUnscoped, wcpAgyUnscoped2], captured: [wcpAgyKAvailable])
-        let wcpMerged = wcpMerge(wcpMergedRaw)
-        let wcpMergedPrimary = wcpPrimary(wcpMerged)
-        let wcpMergedW1 = wcpMergedPrimary?.windows.first { $0.cardId == "agy.b1.v1" }
-        let wcpMergedW2 = wcpMergedPrimary?.windows.first { $0.cardId == "agy.b2.v1" }
-        expect(wcpMerged.agents.count == 1 && wcpMergedPrimary?.historyAccountKey == wcpAgyKey
-                   && wcpMergedPrimary?.accountKey == nil,
-               "WCP2-merge the captured account is removed and the primary records it as its history account")
-        expect(wcpMergedW1?.paceStatus.state == .available
-                   && wcpMergedW1?.paceStatus.historyKey == "agy.b1.v1"
-                   && wcpMergedW1?.historicalPace?.expectedUsedPercent == 30
-                   && wcpMergedW1?.usedPercent == 10 && wcpMergedW1?.remainingPercent == 90
-                   && wcpMergedW1?.durationSeconds == 18_000,
-               "WCP2-merge the merged window has K's pace status and historical pace together, and the primary's own usage")
-        expect(wcpMergedPrimary?.windows.map(\.cardId) == ["agy.b1.v1", "agy.b2.v1"]
-                   && wcpMergedW2?.paceStatus.reason == .accountScope
-                   && wcpMergedW2?.paceStatus.historyKey == nil,
-               "WCP2-merge a card K lacks stays on the primary and keeps its own pace status")
-        expect(wcpMerge(wcpMerged).agents.count == 1
-                   && wcpPrimary(wcpMerge(wcpMerged))?.historyAccountKey == wcpAgyKey,
-               "WCP2-merge the dedup stays idempotent")
-
-        // E2: the substituted primary (source "oauth", marker, boundAccountKey).
-        func wcpOAuthPayload(marker: String?, bound: String?, error: String? = nil) -> AgentUsagePayload {
-            let m = marker.map { #""agyLoginMarker":"\#($0)","# } ?? ""
-            let b = bound.map { #""boundAccountKey":"\#($0)","# } ?? ""
-            let e = error.map { #","error":"\#($0)""# } ?? ""
-            return try! JSONDecoder().decode(AgentUsagePayload.self, from: Data("""
-                {"generatedAt":"t","publicationGeneration":9,"agents":[
-                {"clientId":"antigravity",\(m)\(b)"source":"oauth","updatedAt":"t",
-                 "identity":{"email":"k@example.com","plan":"Google AI Pro"},
-                 "windows":[\(wcpAgyUnscoped)]\(e)},
-                {"clientId":"antigravity","accountKey":"\(wcpAgyKey)","source":"oauth","updatedAt":"t",
-                 "identity":{"email":"k@example.com","plan":"Google AI Pro"},
-                 "windows":[\(wcpAgyKAvailable)]}]}
-                """.utf8))
-        }
-        let wcpT8 = wcpMerge(wcpOAuthPayload(marker: "m1", bound: wcpAgyKey))
-        expect(wcpT8.agents.count == 1 && wcpPrimary(wcpT8)?.historyAccountKey == wcpAgyKey
-                   && wcpPrimary(wcpT8)?.source == "oauth"
-                   && wcpPrimary(wcpT8)?.windows.first?.paceStatus.state == .available,
-               "WCP2-oauth T8 a substituted primary with the matching marker and boundAccountKey merges into one card, history under the captured key")
-        expect(wcpMerge(wcpOAuthPayload(marker: "m0", bound: wcpAgyKey)).agents.count == 2,
-               "WCP2-oauth T9 a substituted primary under another marker is not merged")
-        expect(wcpMerge(wcpOAuthPayload(marker: nil, bound: nil)).agents.count == 2,
-               "WCP2-oauth T12 an oauth_creds.json primary (no marker, no boundAccountKey) is not merged")
-        expect(wcpMerge(wcpOAuthPayload(marker: "m1", bound: String(repeating: "ab", count: 32))).agents.count == 2,
-               "WCP2-oauth T15 a boundAccountKey other than the current key is not merged")
-        expect(wcpMerge(wcpOAuthPayload(marker: "m1", bound: wcpAgyKey, error: "boom")).agents.count == 2,
-               "WCP2-oauth an errored substituted primary is not merged")
-        for (name, raw, reason) in [
-            ("K errored", wcpAgyPayload(primary: [wcpAgyUnscoped], captured: [wcpAgyKAvailable],
-                                        capturedError: "boom"), UsagePaceUnavailableReason.accountFetchFailed),
-            ("K has no windows", wcpAgyPayload(primary: [wcpAgyUnscoped], captured: []), .accountScope),
-        ] {
-            let primary = wcpPrimary(wcpMerge(raw))
-            let w = primary?.windows.first
-            expect(primary?.historyAccountKey == nil && w?.paceStatus.reason == reason
-                       && w?.paceStatus.historyKey == nil && w?.historicalPace == nil
-                       && w?.usedPercent == 10 && w?.remainingPercent == 90
-                       && wcpMerge(raw).agents.count == 1,
-                   "WCP2-merge \(name): one card, no history account, the primary's usage, pace reason \(reason.rawValue)")
-        }
-        // Multi-account switch off: the captured card is a paused card with an
-        // error, and must not turn the primary into "quota check failed".
-        // (The loop above is the control: the same payload merges when on.)
-        let wcpPausedRaw = wcpAgyPayload(
-            primary: [wcpAgyUnscoped], captured: [wcpAgyKAvailable], capturedError: "paused")
-        let wcpPaused = AntigravityDedup.apply(
-            wcpPausedRaw, currentAgyKey: wcpAgyKey, currentAgyMarker: "m1", capturedAccountsOn: false)
-        expect(wcpPaused.agents.count == 2
-                   && wcpPrimary(wcpPaused)?.windows.first?.paceStatus.reason
-                       == wcpPrimary(wcpPausedRaw)?.windows.first?.paceStatus.reason
-                   && wcpPrimary(wcpPaused)?.windows.first?.paceStatus.reason != .accountFetchFailed,
-               "WCP2-merge switch off: the paused captured card is kept and the primary is untouched")
-        let wcpKErrored = wcpMerge(wcpAgyPayload(
-            primary: [wcpAgyUnscoped, wcpAgyPaceJSON(card: "agy.b2.v1", state: "unavailable",
-                                                     duration: nil, reason: "history")],
-            captured: [wcpAgyKAvailable], capturedError: "boom"))
-        expect(wcpPrimary(wcpKErrored)?.windows.map { $0.paceStatus.reason }
-                   == [.accountFetchFailed, .history],
-               "WCP2-merge K errored: only the accountScope window is relabelled")
-        // Duration guard: a K window of a different cycle length is not borrowed.
-        let wcpAgyPrimary3600 = wcpAgyPaceJSON(
-            card: "agy.b1.v1", state: "unavailable", duration: 3_600, reason: "accountScope")
-        let wcpDiffDur = wcpPrimary(wcpMerge(
-            wcpAgyPayload(primary: [wcpAgyPrimary3600], captured: [wcpAgyKAvailable])))?.windows.first
-        expect(wcpDiffDur?.paceStatus.reason == .accountScope && wcpDiffDur?.durationSeconds == 3_600
-                   && wcpDiffDur?.historicalPace == nil,
-               "WCP2-merge a K window with a different durationSeconds leaves the primary window unchanged")
-        let wcpSameDur = wcpPrimary(wcpMerge(
-            wcpAgyPayload(primary: [wcpAgyPaceJSON(card: "agy.b1.v1", state: "unavailable",
-                                                   duration: 18_000, reason: "accountScope")],
-                          captured: [wcpAgyKAvailable])))?.windows.first
-        expect(wcpSameDur?.paceStatus.state == .available && wcpSameDur?.historicalPace != nil,
-               "WCP2-merge control: the same duration is merged")
-        // learningHistory without historicalPace is valid and must not trap.
-        let wcpLearning = wcpPrimary(wcpMerge(
-            wcpAgyPayload(primary: [wcpAgyUnscoped], captured: [wcpAgyKLearning])))?.windows.first
-        expect(wcpLearning?.paceStatus.state == .learningHistory && wcpLearning?.historicalPace == nil
-                   && wcpLearning?.paceStatus.historyKey == "agy.b1.v1",
-               "WCP2-merge a K window still learning is adopted without a historical pace and without a trap")
-        // Never traps: pairing a window with a pace that would violate an init
-        // invariant (historicalPace on a non-available state cannot be built by
-        // decoding, so the helper is driven directly with a contradicting pair).
-        let wcpBad = try? JSONDecoder().decode(UsageWindow.self, from: Data(wcpAgyKAvailable.utf8))
-        let wcpOwn = try? JSONDecoder().decode(UsageWindow.self, from: Data(wcpAgyPrimary3600.utf8))
-        expect(wcpOwn.flatMap { own in wcpBad.map { own.replacingPace(from: $0).paceStatus.state } }
-                   == .unavailable,
-               "WCP2-merge the validating copy returns the window unchanged instead of trapping")
-
-        // Model: the merged primary on a quota-only tab reads K's history.
-        // Mutations: curve read with `accountKey` instead of `historyAccountKey`
-        // (card half, cycles, window curves, strip loop); K-error guard dropped.
-        let wcpMergedRun: [String: Bool]? = wcpRun(wcpMerged, client: "antigravity", scan: false) { m, src in
-            var o: [String: Bool] = [:]
-            wcpSetAccount("antigravity", "")
-            m.refreshWindowQuotaHalves()
-            let reads = src.curveReadLog.filter { $0.client == "antigravity" }
-            o["control: reads were issued"] = !reads.isEmpty
-            o["every curve read for the merged primary is issued under account K"] =
-                reads.allSatisfy { $0.account == wcpAgyKey }
-            o["and none is issued with no account for an agy card"] =
-                !reads.contains { $0.account == nil && $0.key.hasPrefix("agy.") }
-            o["the unreadable flag does not name Antigravity"] =
-                !m.quotaUnreadableClients.contains("antigravity")
-            o["the card is drawn from K's curve, not a no-history card"] = {
-                if case let .quotaOnly(q, _)? = m.windowCards["antigravity"] {
-                    return q.samples.first?.usedPercent == 40
-                }
-                return false
-            }()
-            o["the card is stored under the primary's own slot"] =
-                m.windowCardAccounts["antigravity"] == "" && m.cardAccountKey(for: "antigravity") == nil
-            let id = "antigravity|agy.b1.v1"
-            o["the window curve is K's, stored under the primary's key"] =
-                m.windowCurves[id]?.first?.usedPercent == 40
-            o["a strip summary and a heatmap exist under the primary's key"] =
-                m.quotaWindowSummaries.contains { $0.id == id } && m.quotaHeatmaps[id] != nil
-            let h = m.cardHistory(for: "antigravity")
-            o["the history is served and non-empty, with the primary's identity"] =
-                !h.pending && !h.cycles.isEmpty && m.quotaCyclesCardId == id
-                && m.quotaCyclesAccount == ""
-            o["the card's account stays the primary's (no pill row, no header label)"] = {
-                let ctx = m.cardAccountContext(for: "antigravity")
-                return ctx?.resolved == nil && ctx?.showsPills == false && ctx?.label == nil
-            }()
-            return o
-        }
-        for (label, passed) in (wcpMergedRun ?? [:]).sorted(by: { $0.key < $1.key }) {
-            expect(passed, "WCP2-merge-model \(label)")
-        }
-        // K missing one bucket: the primary still lists every agy card id.
-        let wcpMissing: [String: Bool]? = wcpRun(wcpMerge(wcpMergedRaw), client: "antigravity", scan: false) { m, _ in
-            m.refreshWindowQuotaHalves()
-            return ["the primary's candidates still list every agy card id":
-                        m.windowCards["antigravity"]?.quotaHalf?.candidates.map(\.cardId)
-                        == ["antigravity|agy.b1.v1", "antigravity|agy.b2.v1"]]
-        }
-        for (label, passed) in (wcpMissing ?? [:]).sorted(by: { $0.key < $1.key }) {
-            expect(passed, "WCP2-merge-model \(label)")
-        }
-
         expect([wcpOnlyB != nil, wcpState != nil, wcpReopen != nil, wcpScanA != nil,
                 wcpScanB != nil, wcpRetain != nil, wcpHist != nil, wcpUsageB != nil,
                 wcpUsageBFail != nil, wcpUsageAgy != nil, wcpQuotaOnly != nil, wcpRecordsTab != nil,
-                wcpNoHistory != nil, wcpMergedRun != nil, wcpMissing != nil].allSatisfy { $0 },
+                wcpNoHistory != nil].allSatisfy { $0 },
                "WCP every model fixture ran to completion (a nil would silently skip its checks)")
 
         // Restore the staged preferences.
@@ -26043,120 +24745,6 @@ enum SelfTest {
         let data = (try? JSONSerialization.data(withJSONObject: line)) ?? Data("{}".utf8)
         print(String(decoding: data, as: UTF8.self))
         exit(0)
-    }
-}
-
-/// Counting fake of the core calls behind `AntigravityAutoCapture` (AG-5).
-/// The closures run on detached tasks, so every field is behind the lock.
-private final class AGAutoFake: @unchecked Sendable {
-    private let lock = NSLock()
-    var marker = "m1"
-    var markerCalls = 0
-    /// When set, the marker changes during `capture`, as if agy finished a
-    /// sign-in while the Capture button's work was running.
-    var markerAfterCapture: String?
-    /// When set, the marker changes during an automatic attempt.
-    var markerAfterAttempt: String?
-    /// When set, the marker cannot be read once an automatic attempt ran.
-    var markerUnreadableAfterAttempt = false
-    /// Runs on the first marker read after an automatic attempt, as if the
-    /// user acted while that re-read was in flight.
-    var onReadAfterAttempt: (@Sendable () -> Void)?
-    /// Runs once, on the next marker read, as if the user acted while that
-    /// read was in flight.
-    var onNextRead: (@Sendable () -> Void)?
-    private var attemptPending = false
-    private var markerUnreadable = false
-    var attempts = 0
-    var captures = 0
-    var lastRemoved: [String] = []
-    var removedKeys: [String] = []
-    var outcome: Result<AntigravityAutoCaptureResult, TBCoreError>
-    var captureOutcome: Result<AntigravityCapturedAccount, TBCoreError> = .failure(.bridge("agy_not_signed_in"))
-    /// `install:<keys>` and `remove:<key>`, in the order the core saw them.
-    var events: [String] = []
-    /// When set, `remove` fails with it.
-    var removeError: TBCoreError?
-    /// When set, only the next `remove` fails with it (the item is gone by the
-    /// time it is asked again).
-    var removeErrorOnce: TBCoreError?
-    /// When set, the install that drops a key did not land in the core.
-    var installFailed = false
-    /// While set, an attempt blocks on it: the attempt is "in flight".
-    var hold: DispatchSemaphore?
-
-    init(key: String, label: String) {
-        outcome = .success(.init(status: "captured", key: key, label: label))
-        captureOutcome = .success(.init(key: key, label: label))
-    }
-
-    func read<T>(_ body: (AGAutoFake) -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return body(self)
-    }
-
-    func write(_ body: (AGAutoFake) -> Void) { read(body) }
-
-    func markerReadable() { write { $0.markerUnreadable = false } }
-
-    func io() -> AntigravityAutoCapture.IO {
-        .init(
-            marker: {
-                let (marker, unreadable, hook) = self.read { fake -> (String, Bool, (@Sendable () -> Void)?) in
-                    fake.markerCalls += 1
-                    var hook = fake.attemptPending ? fake.onReadAfterAttempt : nil
-                    fake.attemptPending = false
-                    if let next = fake.onNextRead {
-                        fake.onNextRead = nil
-                        hook = next
-                    }
-                    return (fake.marker, fake.markerUnreadable, hook)
-                }
-                hook?()
-                if unreadable { throw TBCoreError.bridge("marker_unreadable") }
-                return marker
-            },
-            autoCapture: { removed in
-                let (hold, outcome) = self.read { fake -> (DispatchSemaphore?, Result<AntigravityAutoCaptureResult, TBCoreError>) in
-                    fake.attempts += 1
-                    fake.attemptPending = true
-                    fake.lastRemoved = removed
-                    // A sign-in that lands while the attempt runs.
-                    if let next = fake.markerAfterAttempt { fake.marker = next }
-                    if fake.markerUnreadableAfterAttempt { fake.markerUnreadable = true }
-                    return (fake.hold, fake.outcome)
-                }
-                hold?.wait()
-                return try outcome.get()
-            },
-            capture: {
-                try self.read { fake in
-                    fake.captures += 1
-                    // A sign-in that lands while the capture runs.
-                    if let next = fake.markerAfterCapture { fake.marker = next }
-                    return fake.captureOutcome
-                }.get()
-            },
-            remove: { key in
-                let error = self.read { fake -> TBCoreError? in
-                    fake.removedKeys.append(key)
-                    fake.events.append("remove:\(key)")
-                    defer { fake.removeErrorOnce = nil }
-                    return fake.removeErrorOnce ?? fake.removeError
-                }
-                if let error { throw error }
-            },
-            registryDropped: { _ in
-                self.read { fake in
-                    fake.events.append("check-dropped")
-                    return !fake.installFailed
-                }
-            },
-            install: { defaults in
-                let keys = AntigravityAccounts.load(defaults: defaults).map(\.key).joined(separator: ",")
-                self.write { $0.events.append("install:\(keys)") }
-            })
     }
 }
 

@@ -617,10 +617,6 @@ final class TrayAnimator {
                 // network-bound and owns most of the cycle, so a registry change
                 // lands during it far more often than during the sleep.
                 let registryEpoch = ClaudeExtraRoots.RegistryChange.epoch
-                // Not awaited: an attempt may wait on Google, and the quota
-                // fetch must not wait on it. A capture that lands mid-fetch
-                // wakes this loop through `RegistryChange` like any edit.
-                await Self.prepareAntigravityAutoCapture()
                 let payload = try? await source.agentUsage()
                 guard let self, !Task.isCancelled else { break }
                 // A payload built for the previous account set must not be
@@ -657,48 +653,6 @@ final class TrayAnimator {
                 await ClaudeExtraRoots.RegistryChange.sleep(upTo: 300, since: registryEpoch)
             }
         }
-    }
-
-    /// Automatic capture's trigger, once per quota-poll iteration (the first
-    /// one is the launch check). The toggle is checked HERE, at the call site:
-    /// with it off nothing reaches the core, not even the attributes-only
-    /// marker query. Returns the started check so the selftest can await it.
-    @discardableResult
-    static func pollAntigravityAutoCapture(
-        defaults: UserDefaults = .standard,
-        autoCapture: AntigravityAutoCapture? = nil
-    ) -> Task<Void, Never>? {
-        guard AntigravityCapturedAccountsGate.isOn(defaults: defaults),
-              defaults.bool(forKey: AntigravityAutoCapture.enabledKey)
-        else { return nil }
-        return Task {
-            await prepareAntigravityAutoCapture(defaults: defaults, autoCapture: autoCapture)?.value
-        }
-    }
-
-    /// What both poll loops await before a quota fetch. Off: the capture
-    /// machinery does not run (no marker query); only the stored binding is
-    /// handed to the core, whose live marker check decides whether it is used.
-    /// When the multi-account gate itself is off, clears the binding and skips
-    /// all marker queries.
-    @discardableResult
-    static func prepareAntigravityAutoCapture(
-        defaults: UserDefaults = .standard,
-        autoCapture: AntigravityAutoCapture? = nil,
-        setBinding: (String?, String?) -> Void = { _ = try? TBCore.setAntigravityBinding(key: $0, marker: $1) }
-    ) async -> Task<Void, Never>? {
-        guard AntigravityCapturedAccountsGate.isOn(defaults: defaults) else {
-            setBinding(nil, nil)
-            return nil
-        }
-        let capture = autoCapture ?? .shared
-        guard defaults.bool(forKey: AntigravityAutoCapture.enabledKey) else {
-            setBinding(capture.currentAgyKey, capture.currentAgyMarker)
-            return nil
-        }
-        let task = await capture.prepareForFetch()
-        setBinding(capture.currentAgyKey, capture.currentAgyMarker)
-        return task
     }
 
     /// The raw tokens/min value from the last load poll — exposed so the

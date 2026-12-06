@@ -95,31 +95,17 @@ struct AgentUsagePublicationState {
 enum AgentUsagePublicationCoordinator {
     private static var state = AgentUsagePublicationState()
 
-    /// Both accessors return the payload after `AntigravityDedup`, so every
-    /// consumer — the popover (`resolve`) and the tray, the status item and
-    /// the individual client trays (`latestPayload`, via
-    /// `TrayAnimator.publishedQuota`) — draws agy's current account once. The
-    /// stored state keeps the raw payload: the dedup depends on
-    /// `currentAgyKey` at the moment of reading, not at publication.
-    static var latestPayload: AgentUsagePayload? { state.latest.map(antigravityDedup) }
+    static var latestPayload: AgentUsagePayload? { state.latest }
 
     /// Seed for a freshly built popover model: the last published payload, but
-    /// only if the Claude config-dir set and the Antigravity registry are the
-    /// ones it was accepted under (a removed account must not reappear).
+    /// only if the Claude config-dir set is the one it was accepted under (a
+    /// removed account must not reappear).
     static func latestPayload(forAccountSet accountSet: String) -> AgentUsagePayload? {
-        state.latest(forAccountSet: accountSet).map(antigravityDedup)
-    }
-
-    /// Test seam: the Antigravity registry as the account-set fingerprint
-    /// reads it. Put back by `resetForTesting()`.
-    static var antigravityRegistryProvider: () -> String = defaultAntigravityRegistry
-
-    private static let defaultAntigravityRegistry: () -> String = {
-        AntigravityAccounts.payloadJSON(AntigravityAccounts.load())
+        state.latest(forAccountSet: accountSet)
     }
 
     static var accountSet: String {
-        ClaudeExtraRoots.appliedConfigDirsJSON + "\n" + antigravityRegistryProvider()
+        ClaudeExtraRoots.appliedConfigDirsJSON
     }
 
     static func resolve(_ candidate: AgentUsagePayload) -> AgentUsagePayload {
@@ -129,7 +115,7 @@ enum AgentUsagePublicationCoordinator {
         // Overview, weekly pills, and history pickers resolve addresses from
         // this publication (and from the UserDefaults cache on relaunch).
         rememberCursorEmails(from: resolved)
-        return antigravityDedup(resolved)
+        return resolved
     }
 
     /// `CursorAccountEmails.remember`, only while the Cursor quota switch is
@@ -141,13 +127,6 @@ enum AgentUsagePublicationCoordinator {
     ) {
         guard CursorQuota.isOn(defaults: defaults) else { return }
         CursorAccountEmails.remember(from: payload, defaults: defaults)
-    }
-
-    private static func antigravityDedup(_ payload: AgentUsagePayload) -> AgentUsagePayload {
-        AntigravityDedup.apply(
-            payload, currentAgyKey: AntigravityAutoCapture.shared.currentAgyKey,
-            currentAgyMarker: AntigravityAutoCapture.shared.currentAgyMarker,
-            capturedAccountsOn: AntigravityAutoCapture.shared.capturedAccountsOn)
     }
 
     /// Test seam only: back to the state of a process that has published
@@ -162,7 +141,6 @@ enum AgentUsagePublicationCoordinator {
     /// lines further down, by doing so.
     static func resetForTesting() {
         state = AgentUsagePublicationState()
-        antigravityRegistryProvider = defaultAntigravityRegistry
     }
 }
 
@@ -1630,12 +1608,9 @@ private struct DashboardSnapshot {
                     // A failed read keeps whatever the row already had. Blanking
                     // it would drop a drawn sparkline to a bar for one refresh
                     // and put it back on the next — a flicker that says nothing.
-                    // Read under the history account (a merged Antigravity
-                    // primary reads its captured account's curve); the row is
-                    // still stored under the snapshot's own accountKey.
                     guard let samples = WindowCardLoader.curveSamples(
                         payload: payload, clientId: agent.clientId,
-                        accountKey: agent.historyReadAccountKey,
+                        accountKey: agent.accountKey,
                         window: window, curve: readCurve, nowMs: now)
                     else { continue }
                     windowCurves[WindowCardLoader.curveKey(
@@ -1772,7 +1747,7 @@ private struct DashboardSnapshot {
                     else { continue }
                     windowsToRead += 1
                     let attempt: QuotaCurve?
-                    do { attempt = try readCurve(agent.clientId, agent.historyReadAccountKey, key, generation) }
+                    do { attempt = try readCurve(agent.clientId, agent.accountKey, key, generation) }
                     catch {
                         // #359. WHICH window could not be read, not merely that
                         // one could not. A single flag made every provider share
@@ -2555,9 +2530,6 @@ private struct DashboardSnapshot {
             // than during the sleep; carrying the epoch across is what stops
             // that change being dropped.
             let registryEpoch = ClaudeExtraRoots.RegistryChange.epoch
-            // A login change in agy must be seen before this fetch, or its
-            // payload is drawn as the previous account (see `prepareForFetch`).
-            await TrayAnimator.prepareAntigravityAutoCapture()
             if Task.isCancelled { break }
             let payload = try? await source.agentUsage()
             if Task.isCancelled { break }

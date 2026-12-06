@@ -15,9 +15,8 @@ struct CardAccountContext: Equatable, Sendable {
     /// tab has none: a scan there returns zeros that read as "nothing used", so
     /// no account on it, the primary included, shows local usage.
     var tabHasLocalRecords = true
-    /// The primary snapshot's own email (the IDE route's, or the captured
-    /// account's when `AntigravityDedup` merged them), so the primary's pill
-    /// names the account rather than the client (maintainer, 2026-10-03).
+    /// The primary snapshot's own email when present, so the primary's pill
+    /// names the account rather than the client.
     var primaryEmail: String? = nil
 
     var identity: AccountIdentity { AccountIdentity(clientId: clientId, accountKey: resolved) }

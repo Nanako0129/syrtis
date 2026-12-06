@@ -143,19 +143,11 @@ struct SettingsPanel: View {
     @State private var dshExtraRoots: [String] = ExtraScanRoots.Dsh.load()
     @State private var dshExtraRootsResult: ExtraScanPathsResult?
     @State private var missingDshRoots: Set<String> = []
-    /// The stored list itself, observed rather than copied: automatic capture
-    /// changes it while this panel is open, and a copy held here would be
-    /// written back over that change.
+    /// Legacy captured Antigravity accounts from earlier versions; kept only
+    /// so upgraded users can delete any leftover local Keychain copies.
     @AppStorage(AntigravityAccounts.storageKey) private var antigravityAccountsRaw = ""
-    @AppStorage(AntigravityLocalIdeRpc.storageKey) private var antigravityLocalIdeOn = false
-    @AppStorage(AntigravityRemoteFallback.storageKey) private var antigravityRemoteFallbackOn = false
-    @AppStorage(AntigravityCapturedAccountsGate.storageKey) private var antigravityCapturedAccountsOn = false
-    @AppStorage(AntigravityAutoCapture.enabledKey) private var antigravityAutoCaptureOn = false
-    @State private var antigravityLocalIdeConfirm = false
-    @State private var antigravityRemoteConfirm = false
-    @State private var antigravityCapturedGateConfirm = false
-    /// Busy, paused, unavailable and the last failure sentence.
-    @ObservedObject private var antigravityAutoCapture = AntigravityAutoCapture.shared
+    @State private var antigravityRemoving = false
+    @State private var antigravityRemoveMessage: String?
     @ObservedObject private var cursorSync = CursorSyncController.shared
     @AppStorage(CursorSync.enabledKey) private var cursorSyncOn = true
     @AppStorage(CursorSync.takeoverKey) private var cursorTakeover = false
@@ -1585,210 +1577,51 @@ struct SettingsPanel: View {
         if !cursorSync.addProfile(root: url.path) { addRefusal.show(CursorSync.Copy.cantAdd) }
     }
 
-    /// Extra Google accounts for Antigravity, each its own card. The copy says
-    /// what is read, where it is kept, where it is sent and what Remove does;
-    /// each claim is checked against `agent_antigravity.rs`'s captured-account
-    /// section, so change them together.
+    /// Antigravity quota uses the official `agy` CLI only. Any legacy captured
+    /// accounts saved by earlier Syrtis versions remain removable here so users
+    /// can clean up their local Keychain copies.
     @ViewBuilder
     private func antigravityAccountsSection() -> some View {
         let accounts = AntigravityAccounts.decode(antigravityAccountsRaw)
-        let busy = antigravityAutoCapture.busy
         infoSection(
             AccountsCopy.antigravity, summary: AccountsCopy.antigravitySummary,
             details: {
-                ForEach(AccountsCopy.antigravityGeneral, id: \.self) { hint($0) }
-                // Last, so the paragraphs under the caption read as that
-                // switch's. `autoOff` is shown only while the switch is off.
-                Text(AccountsCopy.autoToggle.localized)
-                    .font(.caption2.weight(.semibold))
-                ForEach(AccountsCopy.autoToggleGroup(autoCaptureOn: antigravityAutoCaptureOn), id: \.self) { hint($0) }
+                ForEach(AccountsCopy.antigravityDetails, id: \.self) { hint($0) }
             }
         ) {
             hint(AccountsCopy.compliantNote)
                 .padding(.horizontal, 10)
-            // Tier 1: Local IDE internal RPC (default off).
-            confirmedAntigravityToggle(
-                AccountsCopy.localIdeToggle,
-                confirmTitle: AccountsCopy.localIdeConfirmTitle,
-                confirmBody: AccountsCopy.localIdeCaption,
-                isOn: $antigravityLocalIdeOn,
-                confirmPresented: $antigravityLocalIdeConfirm,
-                apply: { AntigravityLocalIdeRpc.apply(wake: true) })
-            hint(AccountsCopy.localIdeCaption)
-                .padding(.horizontal, 10)
-            // Tier 2: OAuth direct internal Cloud Code API (default off, high TOS risk).
-            confirmedAntigravityToggle(
-                AccountsCopy.remoteToggle,
-                confirmTitle: AccountsCopy.remoteConfirmTitle,
-                confirmBody: AccountsCopy.remoteCaption,
-                isOn: $antigravityRemoteFallbackOn,
-                confirmPresented: $antigravityRemoteConfirm,
-                apply: { AntigravityRemoteFallback.apply(wake: true) })
-            riskHint(AccountsCopy.remoteCaption)
-                .padding(.horizontal, 10)
-            // Tier 3: Multi-account capture & polling (Account Pooling, default off, high TOS risk).
-            confirmedAntigravityToggle(
-                AccountsCopy.capturedGateToggle,
-                confirmTitle: AccountsCopy.capturedGateConfirmTitle,
-                confirmBody: AccountsCopy.capturedGateCaption,
-                confirmNote: antigravityAutoCaptureOn ? AccountsCopy.capturedGateAutoCaptureResume : nil,
-                isOn: $antigravityCapturedAccountsOn,
-                confirmPresented: $antigravityCapturedGateConfirm,
-                apply: {
-                    AntigravityCapturedAccountsGate.apply(wake: true)
-                    if !antigravityCapturedAccountsOn, antigravityAutoCaptureOn {
-                        Task { await antigravityAutoCapture.setEnabled(false) }
+            if !accounts.isEmpty {
+                hint(AccountsCopy.legacyAccountsHint)
+                    .padding(.horizontal, 10)
+                ForEach(accounts, id: \.key) { account in
+                    row(account.label) {
+                        Button {
+                            antigravityRemoving = true
+                            antigravityRemoveMessage = nil
+                            Task {
+                                let msg = await AntigravityAccounts.removeLegacy(account)
+                                antigravityRemoveMessage = msg
+                                antigravityRemoving = false
+                            }
+                        } label: {
+                            Image(systemName: "minus.circle")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(antigravityRemoving)
+                        .help(AccountsCopy.removeHelp.localized)
+                        .accessibilityLabel(AccountsCopy.removeName(account.label))
                     }
-                })
-            riskHint(AccountsCopy.capturedGateCaption)
-                .padding(.horizontal, 10)
-            ForEach(accounts, id: \.key) { account in
-                row(account.label) {
-                    Button {
-                        Task { await antigravityAutoCapture.remove(account) }
-                    } label: {
-                        Image(systemName: "minus.circle")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(busy)
-                    .help(AccountsCopy.removeHelp.localized)
-                    .accessibilityLabel(AccountsCopy.removeName(account.label))
                 }
             }
-            if !accounts.isEmpty, !antigravityCapturedAccountsOn {
-                hint(AccountsCopy.capturedAccountsPaused)
-                    .padding(.horizontal, 10)
-            }
-            Button {
-                Task { await antigravityAutoCapture.manualCapture() }
-            } label: {
-                Label(
-                    (busy ? AccountsCopy.capturing : AccountsCopy.captureCurrent).localized,
-                    systemImage: "plus.circle")
-                    .font(.caption)
-            }
-            .buttonStyle(.plain)
-            .disabled(!antigravityCapturedAccountsOn || busy)
-            .padding(.horizontal, 10)
-            if let message = antigravityAutoCapture.message {
+            if let message = antigravityRemoveMessage {
                 Text(message.localized)
                     .font(.caption2)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            // On asks first (`requestTurnOn`); nothing is written until the
-            // user confirms, and the switch stays off meanwhile.
-            toggleRow(
-                AccountsCopy.autoToggle,
-                isOn: Binding(
-                    get: { antigravityCapturedAccountsOn && antigravityAutoCaptureOn },
-                    set: { on in
-                        guard antigravityCapturedAccountsOn else { return }
-                        Task {
-                            if on {
-                                await antigravityAutoCapture.requestTurnOn()
-                            } else {
-                                await antigravityAutoCapture.setEnabled(false)
-                            }
-                        }
-                    }))
-                .disabled(!antigravityCapturedAccountsOn)
-                .popover(
-                    isPresented: Binding(
-                        get: { antigravityAutoCapture.confirmPending },
-                        set: { if !$0 { antigravityAutoCapture.answerTurnOn(false) } }),
-                    arrowEdge: .bottom
-                ) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(AccountsCopy.confirmTitle.localized)
-                            .font(.callout.weight(.semibold))
-                        hint(AccountsCopy.confirmBody)
-                        HStack {
-                            Spacer()
-                            Button(AccountsCopy.confirmCancel.localized) {
-                                antigravityAutoCapture.answerTurnOn(false)
-                            }
-                            .keyboardShortcut(.cancelAction)
-                            // No default-action shortcut: Return must not consent.
-                            Button(AccountsCopy.confirmOk.localized) {
-                                antigravityAutoCapture.answerTurnOn(true)
-                            }
-                        }
-                        .controlSize(.small)
-                    }
-                    .frame(width: 280, alignment: .leading)
-                    .padding(12)
-                }
-                .onDisappear { antigravityAutoCapture.answerTurnOn(false) }
-            if antigravityCapturedAccountsOn, antigravityAutoCaptureOn, antigravityAutoCapture.paused {
-                Text(AccountsCopy.autoPaused.localized)
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if antigravityCapturedAccountsOn, antigravityAutoCaptureOn, antigravityAutoCapture.unavailable {
-                Text(AccountsCopy.autoUnavailable.localized)
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
-    }
-
-    private func confirmedAntigravityToggle(
-        _ label: String,
-        confirmTitle: String,
-        confirmBody: String,
-        confirmNote: String? = nil,
-        isOn: Binding<Bool>,
-        confirmPresented: Binding<Bool>,
-        apply: @escaping () -> Void
-    ) -> some View {
-        toggleRow(
-            label,
-            isOn: Binding(
-                get: { isOn.wrappedValue },
-                set: { on in
-                    if on {
-                        confirmPresented.wrappedValue = true
-                    } else {
-                        isOn.wrappedValue = false
-                        apply()
-                    }
-                }))
-            .popover(isPresented: confirmPresented, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(confirmTitle.localized)
-                        .font(.callout.weight(.semibold))
-                    hint(confirmBody)
-                    if let confirmNote {
-                        riskHint(confirmNote)
-                    }
-                    HStack {
-                        Spacer()
-                        Button(AccountsCopy.confirmCancel.localized) {
-                            confirmPresented.wrappedValue = false
-                        }
-                        .keyboardShortcut(.cancelAction)
-                        // No default-action shortcut: Return must not consent.
-                        Button(AccountsCopy.confirmOk.localized) {
-                            confirmPresented.wrappedValue = false
-                            isOn.wrappedValue = true
-                            apply()
-                        }
-                    }
-                    .controlSize(.small)
-                }
-                .frame(width: 280, alignment: .leading)
-                .padding(12)
-            }
-    }
-
-    private func riskHint(_ text: String) -> some View {
-        Text(text.localized)
-            .font(.caption2)
-            .foregroundStyle(.orange)
-            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func addClaudeExtraRoot() {
@@ -2231,28 +2064,10 @@ enum AccountsCopy {
     static let removeHelp = "Remove"
     static let unreadableFolders = "%lld of %lld folders can't be read right now; Syrtis will retry on the next scan."
     static let rejectedPaths = "%lld path(s) can't be scanned and weren't added."
-    static let capturing = "Capturing…"
-    static let captureCurrent = "Capture current agy login"
-    static let autoPaused = "Automatic capture is paused because the login keychain didn't answer. Press Capture to resume."
-    static let autoUnavailable = "Automatic capture is unavailable on this Mac."
-    /// `AntigravityAccounts.message(for:)`'s sentences, shown under the Capture button.
+    /// `AntigravityAccounts.message(for:)`'s sentences for legacy cleanup.
     static let agyGenericError = "Something went wrong. Try again."
-    static let agyNotSignedIn = "Couldn't read agy's login. Check that agy is signed in, and allow access if macOS asks."
-    static let agyLoginUnreadable = "agy's saved login is in a format Syrtis doesn't recognize."
-    static let agyMissingIdentity = "agy's saved login doesn't say which Google account it is. Sign agy in again, then try again."
-    static let agyClientNotFound = "Couldn't match this login to the installed Antigravity or agy."
-    static let agyRejected = "Google didn't accept this login. Sign agy in again, then try again."
-    static let agyUnreachable = "Google couldn't be reached right now. Try again later."
-    static let agyMismatch = "Google answered for a different account. Nothing was saved."
-    static let agyBadFormat = "The login had an unexpected format. Nothing was saved."
-    static let agyWriteFailed = "Couldn't save to the login keychain."
     static let agyDeleteFailed = "Couldn't delete the copy from the login keychain."
-    static let agyCapturedDisabled = "Turn on multi-account capture & polling first."
-    static let antigravityMessages = [
-        agyGenericError, agyNotSignedIn, agyLoginUnreadable, agyMissingIdentity, agyClientNotFound,
-        agyRejected, agyUnreachable, agyMismatch, agyBadFormat, agyWriteFailed, agyDeleteFailed,
-        agyCapturedDisabled,
-    ]
+    static let antigravityMessages = [agyGenericError, agyDeleteFailed]
     static let pi = "Pi"
     static let piSummary = "Add another Pi sessions folder; its usage joins your totals."
     static let piDetails = [
@@ -2266,59 +2081,18 @@ enum AccountsCopy {
     static let cursor = "Cursor"
     static let cursorSummary = "Sync usage from the Cursor app."
     static let antigravity = "Antigravity"
-    static let antigravitySummary = "Uses agy CLI (-p) by default; risky routes are off by default."
-    static let compliantNote = "Default: Syrtis checks the agy keychain item and queries quota via agy -p /usage, without opening the Antigravity IDE."
-    static let autoToggle = "Capture accounts agy signs into automatically"
-    static let recipe = "To add another Google account:\n1. Sign agy in to that account.\n2. Press Capture current agy login.\n3. Sign agy back in to your main account."
-    static let captureReads = "Capture reads agy's saved Google sign-in once when you press the button and, while automatic capture is on, again each time agy rewrites its saved sign-in (including its routine refresh). macOS may ask you to allow this. The copy is kept in this Mac's login keychain. Syrtis sends its refresh token to Google's token service and the access token it gets back to Google's Cloud Code quota service, where its requests identify as Antigravity."
-    static let autoOn = "When on, Syrtis reads agy's sign-in once when you turn this on, then again each time agy rewrites its saved sign-in (including its routine refresh), and keeps a copy of each account in this Mac's login keychain, updated when it changes. Turning it off keeps the copies. An account you remove while this is on stays removed until you sign agy in to it and press Capture."
-    /// The confirmation before the switch turns on (security review S12/S13).
-    static let confirmTitle = "Turn on automatic capture?"
-    static let confirmBody = "Syrtis reads agy's current sign-in now and again each time agy rewrites its saved sign-in, and keeps a copy of each account in this Mac's login keychain without asking again. To check a new sign-in, Syrtis sends agy's refresh token to Google's token service. macOS may ask you to allow access to agy's keychain item. Accounts you remove while this is on stay removed until you sign agy in to them and press Capture. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension."
-    static let confirmOk = "Turn On"
-    static let confirmCancel = "Cancel"
-    static let autoOff = "Turn this on to keep reading agy's current account through its captured sign-in. While both “Use OAuth direct internal API (Cloud Code)” and “Multi-account capture & polling (Account Pooling)” are on, that account appears in place of the main card as an OAUTH card only when agy cannot answer; otherwise the main card shows agy's result. With this off, a Capture lasts only until agy next refreshes its sign-in (usually within an hour)."
+    static let antigravitySummary = "Uses the official agy CLI only."
+    static let compliantNote = "Syrtis checks the agy keychain item metadata and queries quota exclusively via the headless agy CLI (agy usage --json, falling back to agy -p /usage) in compliance with the Antigravity Terms of Service."
+    static let legacyAccountsHint = "Saved accounts from earlier versions are no longer polled. Remove them below to delete their local Keychain copies."
     static let remove = "Remove deletes only the copy on this Mac. Google still accepts it until you revoke access in Google Account → third-party access, which also signs Antigravity out of that account."
 
-    static let localIdeToggle = "Read from running Antigravity IDE (internal local RPC)"
-    static let localIdeCaption = "Off by default. When on, Syrtis asks the running Antigravity IDE before agy; when the IDE answers, the card shows the account, plan and pace. It reads the running Antigravity language server's CSRF token from process arguments and calls its local internal RPC (not headless -p). With Antigravity 2.38 the language server no longer receives that token as an argument, so there Syrtis falls back to agy."
-    static let localIdeConfirmTitle = "Enable local IDE internal RPC?"
-
-    static let remoteToggle = "Use OAuth direct internal API (Cloud Code)"
-    static let remoteCaption = "Off by default. Reads and writes back Antigravity's oauth_creds.json, scans local binaries for OAuth client secrets, sends the refresh token to Google, spoofs the Antigravity User-Agent, and calls Google's internal v1internal endpoints directly. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension."
-    static let remoteConfirmTitle = "Enable OAuth internal API?"
-
-    static let capturedGateToggle = "Multi-account capture & polling (Account Pooling)"
-    static let capturedGateCaption = "Off by default. Turning this on enables Capture, automatic capture, and polling of saved accounts via Google OAuth and Cloud Code internal APIs (using OAuth client secrets scanned from local binaries); agy's keychain login is only read when you press Capture or while automatic capture is on. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension."
-    static let capturedGateConfirmTitle = "Enable multi-account capture and polling?"
-    static let capturedGateAutoCaptureResume = "Automatic capture was previously enabled and will resume immediately when you turn this on."
-    static let capturedAccountsPaused = "Multi-account polling is paused while this switch is off."
-
-    static let antigravityRemote = [
-        compliantNote,
-        localIdeToggle, localIdeCaption, localIdeConfirmTitle,
-        remoteToggle, remoteCaption, remoteConfirmTitle,
-        capturedGateToggle, capturedGateCaption, capturedGateConfirmTitle,
-        capturedGateAutoCaptureResume, capturedAccountsPaused,
-    ]
-
-    /// Popover order: general paragraphs first, then the toggle group last so
-    /// "When on" / "this" follow the caption naming the switch.
-    static let antigravityGeneral = [recipe, captureReads, remove]
-    /// Paragraphs under the toggle caption; `autoOff` only while it is off.
-    static func autoToggleGroup(autoCaptureOn: Bool) -> [String] {
-        autoCaptureOn ? [autoOn] : [autoOn, autoOff]
-    }
-    /// Every Antigravity paragraph, for presence checks.
-    static let antigravityDetails = antigravityGeneral + [autoOn, autoOff]
-    static let antigravityConfirm = [confirmTitle, confirmBody, confirmOk, confirmCancel]
+    static let antigravityDetails = [compliantNote, remove]
     /// Every string that has a translation; the product names `claude` and
     /// `antigravity` are intentionally the same in every language.
     static let translated = [page, moreDetails, claudeSummary, dshSummary, dshDetails, antigravitySummary,
-                             autoToggle, piSummary, cursorSummary, removeNamed, folderMissing, addConfigDir,
-                             addFolder, addPrompt, removeHelp, unreadableFolders, rejectedPaths, capturing,
-                             captureCurrent, autoPaused, autoUnavailable]
-        + claudeDetails + refusalSentences + piDetails + antigravityDetails + antigravityConfirm + antigravityRemote
+                             legacyAccountsHint, piSummary, cursorSummary, removeNamed, folderMissing,
+                             addConfigDir, addFolder, addPrompt, removeHelp, unreadableFolders, rejectedPaths]
+        + claudeDetails + refusalSentences + piDetails + antigravityDetails
         + antigravityMessages + CursorSync.Copy.all + factoryCopy
 }
 

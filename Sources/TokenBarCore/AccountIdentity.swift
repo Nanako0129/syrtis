@@ -59,12 +59,6 @@ public struct AccountIdentity: Hashable, Sendable {
     /// limits card and the "work" in the overview line mean the same account.
     public var accountLabel: String? {
         guard let accountKey else { return nil }
-        if clientId == Self.antigravityClientId {
-            // Never the key: it is derived from the Google account id. A key
-            // the registry no longer holds (removed while a payload built
-            // before the removal is still on screen) gets a generic label.
-            return Self.antigravityLabel(accountKey) ?? "Antigravity account".localized
-        }
         if clientId == Self.cursorClientId {
             // Prefer the cached login email. Until the first successful poll
             // lands an address, fall back to the opaque id so multi-account
@@ -76,12 +70,9 @@ public struct AccountIdentity: Hashable, Sendable {
     }
 
     /// The tooltip for `accountLabel`: the full config directory for a Claude
-    /// account, whose label is only the basename; the label itself for a
-    /// captured Antigravity account, whose key must not be shown; and for
-    /// Cursor, the email with the stable `user_…` id underneath when both
-    /// differ.
+    /// account, whose label is only the basename; and for Cursor, the email
+    /// with the stable `user_…` id underneath when both differ.
     public var accountTooltip: String? {
-        if clientId == Self.antigravityClientId { return accountLabel }
         if clientId == Self.cursorClientId {
             guard let accountKey else { return nil }
             if let email = Self.cursorLabel(accountKey), email != accountKey {
@@ -94,18 +85,10 @@ public struct AccountIdentity: Hashable, Sendable {
 
     /// Whether this account's usage can be read from local logs. Only the
     /// primary of each client and extra Claude accounts (whose key is a config
-    /// directory) qualify; a captured Antigravity account has no local logs,
-    /// and its key passed to `tb_window_usage` would be looked up as a Claude
-    /// config directory.
+    /// directory) qualify.
     public var hasLocalUsage: Bool { accountKey == nil || clientId == "claude" }
 
-    public static let antigravityClientId = "antigravity"
     public static let cursorClientId = "cursor"
-
-    /// Label for a captured Antigravity account's key, from the app's account
-    /// registry (`AntigravityAccounts.installLabelResolver`). Nil when the key
-    /// is not registered. Set once at launch, or by the selftest.
-    nonisolated(unsafe) public static var antigravityLabel: @Sendable (String) -> String? = { _ in nil }
 
     /// Login email for a Cursor `user_…` account key, from the app's email
     /// cache (`CursorAccountEmails.installLabelResolver`). Nil until a poll

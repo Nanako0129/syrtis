@@ -126,11 +126,6 @@ public enum UsagePaceUnavailableReason: String, Decodable, Sendable, Equatable {
     case storeCapacity
     case history
     case nonRecurring
-    /// Swift only, never sent by the engine: an `accountScope` window of the
-    /// Antigravity agy primary whose merged captured account (the same
-    /// account) failed its own fetch (`AgentUsageSnapshot.adoptingHistory`).
-    /// Like `accountScope`, nothing is recorded or read for it.
-    case accountFetchFailed
 }
 
 /// The typed Rust v3 pace status nested inside one quota window.
@@ -150,11 +145,8 @@ public struct PaceStatus: Decodable, Sendable, Equatable {
     /// "binding is unavailable" on every publication, and reading it anyway
     /// reported a permanent absence as a failed read that "will be retried".
     /// A storage failure is reported as `history` instead and is still read.
-    /// `accountFetchFailed` is an `accountScope` window relabelled for display,
-    /// so it is not read either.
     public var historyKey: String? {
-        state == .unavailable && (reason == .accountScope || reason == .accountFetchFailed)
-            ? nil : windowKey
+        state == .unavailable && reason == .accountScope ? nil : windowKey
     }
 
     public init(
@@ -550,25 +542,10 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
     public let credits: CreditsSnapshot?
     public let error: String?
     public let transportDiagnostic: AgentUsageTransportDiagnostic?
-    /// Antigravity primary on the agy route only: agy's login-item date read
-    /// just before this card was fetched. Display-only (Antigravity dedup).
-    public let agyLoginMarker: String?
-    /// Antigravity primary substituted from the bound captured account's OAuth
-    /// result (`source == "oauth"`): that account's key. Absent on every other
-    /// card. No secret; compared by Antigravity dedup only.
-    public let boundAccountKey: String?
-    /// Swift-only, never decoded: the captured account whose recorded history
-    /// this card's windows answer from. Set only by `adoptingHistory(of:)`
-    /// (Antigravity dedup merging the agy-route primary with its captured
-    /// account). Every identity, key and storage slot stays on `accountKey`;
-    /// only the account handed to a curve read is `historyReadAccountKey`.
-    public private(set) var historyAccountKey: String?
-    /// The account to read this card's quota curves under.
-    public var historyReadAccountKey: String? { historyAccountKey ?? accountKey }
 
     private enum CodingKeys: String, CodingKey {
         case clientId, accountKey, source, updatedAt, identity, windows, credits, error,
-            transportDiagnostic, agyLoginMarker, boundAccountKey
+            transportDiagnostic
     }
 
     public init(from decoder: Decoder) throws {
@@ -583,8 +560,6 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
         self.error = try container.decodeIfPresent(String.self, forKey: .error)
         self.transportDiagnostic = try? container.decode(
             AgentUsageTransportDiagnostic.self, forKey: .transportDiagnostic)
-        self.agyLoginMarker = try container.decodeIfPresent(String.self, forKey: .agyLoginMarker)
-        self.boundAccountKey = try container.decodeIfPresent(String.self, forKey: .boundAccountKey)
     }
 
     /// Backend `source` values that mean "this card is waiting on the user",
@@ -928,135 +903,5 @@ package func agentUsageTransportLogEntries(
             status: status,
             osCode: osCode
         )
-    }
-}
-
-// Copies for the app's display-only rewrites (Antigravity dedup). Every other
-// field is carried over unchanged.
-extension AgentUsageSnapshot {
-    package func replacingIdentity(_ identity: AgentIdentity?) -> AgentUsageSnapshot {
-        AgentUsageSnapshot(copying: self, identity: identity)
-    }
-
-    /// The agy-route primary merged with captured account `captured`: this
-    /// card keeps its own windows and values (usage, reset, label), takes
-    /// `captured`'s pace status, historical pace and duration per matching card
-    /// id (so its windows carry history keys), and records `captured` as the account to read curves under.
-    ///
-    /// Only when `captured` has no error and offers windows. When `captured`
-    /// errored (its fetch failed: a blocked account, an expired login), every
-    /// `accountScope` window here is marked `accountFetchFailed` instead, so
-    /// the merged card says the account's check failed rather than that its
-    /// identity is unknown; nothing else changes. Otherwise this card is
-    /// returned untouched. A window `captured` lacks keeps its own pace
-    /// status. Never traps: see `UsageWindow.replacingPace(from:)`.
-    package func adoptingHistory(of captured: AgentUsageSnapshot) -> AgentUsageSnapshot {
-        guard let key = captured.accountKey else { return self }
-        if captured.error != nil {
-            return AgentUsageSnapshot(
-                copying: self, identity: identity,
-                windows: windows.map { $0.markingAccountFetchFailed() })
-        }
-        guard !captured.windows.isEmpty else { return self }
-        let theirs = captured.rawCardWindows
-        let merged = windows.map { window in
-            theirs.first { $0.cardId == window.cardId }
-                .map { window.replacingPace(from: $0) } ?? window
-        }
-        return AgentUsageSnapshot(
-            copying: self, identity: identity, windows: merged, historyAccountKey: key)
-    }
-
-    private init(
-        copying other: AgentUsageSnapshot, identity: AgentIdentity?,
-        windows: [UsageWindow]? = nil, historyAccountKey: String? = nil
-    ) {
-        clientId = other.clientId
-        accountKey = other.accountKey
-        source = other.source
-        updatedAt = other.updatedAt
-        self.identity = identity
-        self.windows = windows ?? other.windows
-        credits = other.credits
-        error = other.error
-        transportDiagnostic = other.transportDiagnostic
-        agyLoginMarker = other.agyLoginMarker
-        boundAccountKey = other.boundAccountKey
-        self.historyAccountKey = historyAccountKey ?? other.historyAccountKey
-    }
-}
-
-extension UsageWindow {
-    /// This window with `other`'s pace status AND historical pace (they are one
-    /// backend result and travel together) and the duration they describe;
-    /// usage, reset and label are kept.
-    ///
-    /// The duration guard: this window's own duration must be absent or equal
-    /// `other`'s. Absent is the real shape of the window this exists for: the
-    /// engine's `unavailable("accountScope")` clears `durationSeconds` and
-    /// `windowMinutes` (agent_usage.rs `unavailable`), so a primary that
-    /// required equality would never be merged. A different duration is a
-    /// different cycle length, whose pace and history must not be borrowed.
-    ///
-    /// Returns `self` unchanged unless the result passes the same pace
-    /// validation the initializers apply. They `precondition` those
-    /// invariants, so building the copy directly could trap on a payload that
-    /// merely disagrees with itself; this never does.
-    package func replacingPace(from other: UsageWindow) -> UsageWindow {
-        guard durationSeconds == nil || durationSeconds == other.durationSeconds,
-              other.durationSeconds == other.paceStatus.durationSeconds,
-              !cardId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              Self.v3ValidationError(
-                  paceStatus: other.paceStatus, windowMinutes: other.windowMinutes,
-                  durationSeconds: other.durationSeconds,
-                  historicalPace: other.historicalPace) == nil
-        else { return self }
-        return UsageWindow(
-            copying: self, paceStatus: other.paceStatus, historicalPace: other.historicalPace,
-            durationSeconds: other.durationSeconds, windowMinutes: other.windowMinutes)
-    }
-
-    /// This window with its `accountScope` reason replaced by
-    /// `accountFetchFailed`; any other window is returned unchanged.
-    package func markingAccountFetchFailed() -> UsageWindow {
-        guard paceStatus.state == .unavailable, paceStatus.reason == .accountScope else { return self }
-        let status = PaceStatus(
-            state: .unavailable, windowKey: paceStatus.windowKey,
-            durationSeconds: paceStatus.durationSeconds, durationSource: paceStatus.durationSource,
-            completeCycles: paceStatus.completeCycles, reason: .accountFetchFailed)
-        return UsageWindow(
-            copying: self, paceStatus: status, historicalPace: historicalPace,
-            durationSeconds: durationSeconds, windowMinutes: windowMinutes)
-    }
-
-    private init(
-        copying other: UsageWindow, paceStatus: PaceStatus, historicalPace: HistoricalPace?,
-        durationSeconds: Int64?, windowMinutes: Int64?
-    ) {
-        cardId = other.cardId
-        label = other.label
-        usedPercent = other.usedPercent
-        remainingPercent = other.remainingPercent
-        resetsAt = other.resetsAt
-        resetText = other.resetText
-        self.windowMinutes = windowMinutes
-        self.durationSeconds = durationSeconds
-        self.paceStatus = paceStatus
-        self.historicalPace = historicalPace
-        modelScope = other.modelScope
-    }
-}
-
-extension AgentIdentity {
-    package static func make(email: String?, plan: String?) -> AgentIdentity {
-        AgentIdentity(email: email, plan: plan)
-    }
-}
-
-extension AgentUsagePayload {
-    package func replacingAgents(_ agents: [AgentUsageSnapshot]) -> AgentUsagePayload {
-        AgentUsagePayload(
-            generatedAt: generatedAt, publicationGeneration: publicationGeneration,
-            agents: agents, opencodeSubscriptions: opencodeSubscriptions)
     }
 }

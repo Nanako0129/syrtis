@@ -152,18 +152,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // point too; `reconfigure` makes no core call in any test mode.
         CursorSyncController.shared.launch()
 
-        // Captured Antigravity accounts: same in-memory registry story. The
-        // label resolver goes first so no card can render a key as its label.
-        AntigravityAccounts.installLabelResolver()
-        AntigravityAccounts.apply()
+        // Remove obsolete UserDefaults keys left by earlier Antigravity route
+        // toggles/auto-capture; any legacy captured accounts remain removable
+        // from Settings › Accounts › Antigravity.
+        AntigravityAccounts.clearObsoleteDefaults()
         // Cursor multi-account emails: cached user→email map, same "resolver
         // before first paint" rule so Overview / weekly pills do not flash
         // opaque `user_…` ids after relaunch while the next poll is in flight.
         CursorAccountEmails.installLabelResolver()
         // Synchronous, before `animator.start()` below runs the first poll.
-        AntigravityLocalIdeRpc.apply(wake: false)
-        AntigravityRemoteFallback.apply(wake: false)
-        AntigravityCapturedAccountsGate.apply(wake: false)
         CursorQuota.apply(wake: false)
 
         // After the Syrtis rename, repoint a Dock tile still pinned to the

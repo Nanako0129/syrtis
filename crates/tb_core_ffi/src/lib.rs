@@ -1589,211 +1589,11 @@ pub unsafe extern "C" fn tb_claude_config_dir_refusals(json: *const c_char) -> *
     })
 }
 
-/// Replace the process-wide registry of captured Antigravity accounts. `json`
-/// is `[{"key":"<64 lowercase hex>","label":"<display label>"}]`, full-replace
-/// semantics (`[]` clears it). Each entry is fetched as its own Antigravity
-/// card after the primary, with `accountKey` = `key`. Success data is
-/// `{"registeredCount":N,"rejected":[{"index":i,"reason":"..."}]}`; an entry is
-/// rejected when it is not an object with string `key` and `label`, when its
-/// key is not `^[0-9a-f]{64}$`, or when it repeats a key. Malformed JSON is the
-/// error `invalid_accounts_json` and leaves the registry unchanged. The
-/// registry holds no secret; the credentials live in the login keychain.
-///
-/// # Safety
-/// `json` must be NULL or a valid NUL-terminated UTF-8 string.
-#[no_mangle]
-pub unsafe extern "C" fn tb_set_antigravity_accounts(json: *const c_char) -> *mut c_char {
-    guarded("tb_set_antigravity_accounts", || {
-        envelope(unsafe { set_antigravity_accounts_from_c(json) })
-    })
-}
-
-/// Bind agy's current account for the next agent-usage fetches (plan E).
-/// `json` is `{"key":"<64 lowercase hex>","marker":"<agy login marker>"}` to
-/// set, or NULL / `{"key":null}` to clear. `marker` is exactly the `mdat`
-/// value `tb_antigravity_login_marker` returns for a present login
-/// (`0x<hex>  "<YYYYMMDDhhmmss>Z\000"`); `"present"`, `"absent"` and anything
-/// else are refused. Success data is `{"bound":true|false}`. Any other input
-/// clears the binding first, then fails with one fixed code
-/// (`invalid_binding_json`, `invalid_key`, `invalid_marker`); the input is
-/// never echoed. While the key is a registered captured account and agy's
-/// live marker equals the bound one before and after the fetch, the primary
-/// Antigravity card takes that account's OAuth result (source `oauth`, with
-/// `agyLoginMarker` and `boundAccountKey`) instead of running agy. Holds no
-/// secret.
-///
-/// # Safety
-/// `json` must be NULL or a valid NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn tb_set_antigravity_binding(json: *const c_char) -> *mut c_char {
-    guarded("tb_set_antigravity_binding", || {
-        let raw = (!json.is_null()).then(|| unsafe { CStr::from_ptr(json) }.to_bytes());
-        envelope(agent_antigravity::set_antigravity_binding(raw))
-    })
-}
-
-/// Allow or forbid the primary Antigravity card's OAuth internal API routes
-/// (Tier 2). `json` is `{"allowed":true|false}`; NULL turns them off. Off is
-/// the default of every process: the primary card uses only the compliant
-/// `agy` CLI `-p` route (and Local IDE RPC when separately enabled).
-/// Success data is `{"allowed":true|false}`. Any other input turns the routes
-/// off first, then fails with `invalid_remote_fallback_json`; the input is
-/// never echoed.
-///
-/// # Safety
-/// `json` must be NULL or a valid NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn tb_set_antigravity_remote_fallback(json: *const c_char) -> *mut c_char {
-    guarded("tb_set_antigravity_remote_fallback", || {
-        let raw = (!json.is_null()).then(|| unsafe { CStr::from_ptr(json) }.to_bytes());
-        envelope(agent_antigravity::set_remote_fallback(raw))
-    })
-}
-
-/// Allow or forbid the primary Antigravity card's Local IDE loopback RPC route
-/// (Tier 1). `json` is `{"allowed":true|false}`; NULL turns it off (process
-/// default). Success data is `{"allowed":true|false}`; malformed input turns it
-/// off first and returns `invalid_local_ide_rpc_json`.
-///
-/// # Safety
-/// `json` must be NULL or a valid NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn tb_set_antigravity_local_ide_rpc(json: *const c_char) -> *mut c_char {
-    guarded("tb_set_antigravity_local_ide_rpc", || {
-        let raw = (!json.is_null()).then(|| unsafe { CStr::from_ptr(json) }.to_bytes());
-        envelope(agent_antigravity::set_local_ide_rpc(raw))
-    })
-}
-
-/// Allow or forbid Antigravity multi-account capture, auto-capture, bound
-/// substitution, and captured-account polling (Tier 3). `json` is
-/// `{"allowed":true|false}`; NULL turns it off (process default). Success data
-/// is `{"allowed":true|false}`; malformed input turns it off first and returns
-/// `invalid_captured_accounts_enabled_json`.
-///
-/// # Safety
-/// `json` must be NULL or a valid NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn tb_set_antigravity_captured_accounts_enabled(
-    json: *const c_char,
-) -> *mut c_char {
-    guarded("tb_set_antigravity_captured_accounts_enabled", || {
-        let raw = (!json.is_null()).then(|| unsafe { CStr::from_ptr(json) }.to_bytes());
-        envelope(agent_antigravity::set_captured_accounts_enabled(raw))
-    })
-}
-
-/// Copy agy's current Google login into a Syrtis-owned login-keychain item
-/// (service `com.nyanako.tokenbar.antigravity-account`, account = key). Reads
-/// agy's item once through `/usr/bin/security` and never writes it; proves the
-/// token with a refresh at Google, using the client named by its stored
-/// `id_token`'s `aud`, or, for agy 1.4.x's item (no `id_token`, only
-/// `id_token_email`), trying each client found in agy's files. It writes only
-/// when that response carries an `id_token` whose `aud` is the client used
-/// and that names agy's account: agy's stored `sub`, or, for agy 1.4.x, an
-/// `email` equal to `id_token_email` ignoring ASCII case
-/// (`account_mismatch` otherwise, `invalid_credential_format` when there is
-/// no usable `id_token`). The key is derived from Google's `sub`.
-/// Success data is `{"key":"<64 hex>","label":"<email or fallback>"}`, the
-/// label being Google's email, else agy's local one. The
-/// error text is exactly one fixed code: `agy_not_signed_in`,
-/// `agy_login_unreadable`, `agy_login_missing_identity`,
-/// `oauth_client_not_found`, `oauth_client_rejected`, `refresh_rejected`,
-/// `refresh_unreachable`, `account_mismatch`, `invalid_credential_format`,
-/// `keychain_write_failed`. Blocking (keychain + network): call off the main
-/// thread. Does not register the account; the caller adds `{key,label}` to its
-/// list and calls `tb_set_antigravity_accounts`.
-#[no_mangle]
-pub extern "C" fn tb_antigravity_capture() -> *mut c_char {
-    guarded("tb_antigravity_capture", || {
-        envelope(
-            RUNTIME
-                .block_on(agent_antigravity::capture())
-                .map(|account| serde_json::json!({ "key": account.key, "label": account.label }))
-                .map_err(|error| error.code().to_string()),
-        )
-    })
-}
-
-/// agy's login marker for automatic capture, from the attributes-only query
-/// `security find-generic-password -s gemini -a antigravity` (no `-w`, no
-/// `-g`: no secret is requested, and no Keychain dialog can appear). Success
-/// data is `{"marker":"<mdat>"}`, `{"marker":"present"}` when the date cannot
-/// be parsed, or `{"marker":"absent"}` when agy has no login. Any other
-/// outcome (timeout, other exit) is the error `marker_unavailable`. Blocking:
-/// call off the main thread.
-#[no_mangle]
-pub extern "C" fn tb_antigravity_login_marker() -> *mut c_char {
-    guarded("tb_antigravity_login_marker", || {
-        envelope(
-            RUNTIME
-                .block_on(agent_antigravity::login_marker())
-                .map(|marker| serde_json::json!({ "marker": marker }))
-                .ok_or_else(|| "marker_unavailable".to_string()),
-        )
-    })
-}
-
-/// One automatic capture of agy's current login, run by the app once per
-/// login-marker change while automatic capture is on. `removed_keys_json` is
-/// a JSON array of the keys the user removed (`["<64 hex>", ...]`); an account
-/// whose key is listed is never written: with agy's stored `id_token` it is
-/// skipped before any request, while agy 1.4.x's item (no `id_token`) names
-/// its account only in Google's answer, so it is skipped after the refresh and
-/// before the write. Success data is
-/// `{"status":"captured"|"unchanged","key":"<64 hex>","label":"..."}` or
-/// `{"status":"skipped_removed"}`. `unchanged` means a Syrtis item already
-/// holds this refresh token (its own key's item, or, for agy 1.4.x, any
-/// registered account's not in the removed keys): nothing was scanned, requested or written.
-/// `captured` requires Google's refresh response to pass the checks of
-/// `tb_antigravity_capture` (`account_mismatch` for another account or
-/// client, `invalid_credential_format` when there is no usable `id_token`).
-/// The error is one fixed code: the `tb_antigravity_capture`
-/// codes (except `agy_not_signed_in`), plus `not_signed_in` (agy has no
-/// login), `paused` (agy's item read ended any other way, e.g. a cancelled
-/// Keychain dialog or a timeout) and `invalid_removed_keys`. Blocking
-/// (keychain + network): call off the main thread. Does not register the
-/// account.
-///
-/// # Safety
-/// `removed_keys_json` must be NULL or a valid NUL-terminated UTF-8 string.
-#[no_mangle]
-pub unsafe extern "C" fn tb_antigravity_auto_capture(
-    removed_keys_json: *const c_char,
-) -> *mut c_char {
-    guarded("tb_antigravity_auto_capture", || {
-        let removed: Option<Vec<String>> = (!removed_keys_json.is_null())
-            .then(|| unsafe { CStr::from_ptr(removed_keys_json) }.to_str().ok())
-            .flatten()
-            .and_then(|raw| serde_json::from_str(raw).ok());
-        let Some(removed) = removed else {
-            return envelope(Err("invalid_removed_keys".to_string()));
-        };
-        envelope(
-            RUNTIME
-                .block_on(agent_antigravity::auto_capture(&removed))
-                .map(|outcome| match outcome {
-                    agent_antigravity::AutoCaptured::Captured(account) => serde_json::json!({
-                        "status": "captured", "key": account.key, "label": account.label,
-                    }),
-                    agent_antigravity::AutoCaptured::Unchanged(account) => serde_json::json!({
-                        "status": "unchanged", "key": account.key, "label": account.label,
-                    }),
-                    agent_antigravity::AutoCaptured::SkippedRemoved => {
-                        serde_json::json!({ "status": "skipped_removed" })
-                    }
-                })
-                .map_err(|error| error.code().to_string()),
-        )
-    })
-}
-
-/// Delete one captured account's keychain item and its in-memory access
-/// token. `key` must be `^[0-9a-f]{64}$`, otherwise `invalid_key` and no
-/// process is started. An item that is already gone counts as removed.
-/// Never revokes the token at Google. Success data is `{"removed":true}`;
-/// errors are `invalid_key` or `keychain_delete_failed`. Does not change the
-/// registry.
+/// Delete one legacy captured Antigravity account's keychain item. `key` must
+/// be `^[0-9a-f]{64}$`, otherwise `invalid_key` and no process is started. An
+/// item that is already gone counts as removed. Never revokes the token at
+/// Google. Success data is `{"removed":true}`; errors are `invalid_key` or
+/// `keychain_delete_failed`.
 ///
 /// # Safety
 /// `key` must be NULL or a valid NUL-terminated string.
@@ -1810,7 +1610,9 @@ pub unsafe extern "C" fn tb_antigravity_remove(key: *const c_char) -> *mut c_cha
                 .block_on(agent_antigravity::remove(key))
                 .map(|()| serde_json::json!({ "removed": true }))
                 .map_err(|error| error.code().to_string()),
-            None => Err(agent_antigravity::CaptureError::InvalidKey.code().to_string()),
+            None => Err(agent_antigravity::RemoveError::InvalidKey
+                .code()
+                .to_string()),
         })
     })
 }
@@ -1863,20 +1665,6 @@ unsafe fn set_keychain_consent_from_c(json: *const c_char) -> Result<serde_json:
         .to_str()
         .map_err(|_| "Keychain consent payload is not valid UTF-8".to_string())?;
     keychain_consent::set_from_json(raw)
-}
-
-/// # Safety
-/// `json` must be NULL or a valid NUL-terminated UTF-8 string.
-unsafe fn set_antigravity_accounts_from_c(
-    json: *const c_char,
-) -> Result<serde_json::Value, String> {
-    if json.is_null() {
-        return Err("invalid_accounts_json".to_string());
-    }
-    let raw = unsafe { CStr::from_ptr(json) }
-        .to_str()
-        .map_err(|_| "invalid_accounts_json".to_string())?;
-    agent_antigravity::set_captured_accounts_from_json(raw)
 }
 
 /// # Safety
@@ -4225,109 +4013,13 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_remote_fallback_round_trips_and_fails_closed() {
-        let _guard = agent_antigravity::REMOTE_FALLBACK_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let on = CString::new(r#"{"allowed":true}"#).unwrap();
-        let s = unsafe { take(tb_set_antigravity_remote_fallback(on.as_ptr())) };
-        assert_eq!(s, r#"{"data":{"allowed":true},"ok":true}"#);
-        assert!(agent_antigravity::remote_fallback_allowed());
-        let bad = CString::new(r#"{"allowed":"CANARY"}"#).unwrap();
-        let s = unsafe { take(tb_set_antigravity_remote_fallback(bad.as_ptr())) };
-        assert_eq!(s, r#"{"err":"invalid_remote_fallback_json","ok":false}"#);
-        assert!(!agent_antigravity::remote_fallback_allowed());
-        unsafe { take(tb_set_antigravity_remote_fallback(on.as_ptr())) };
-        let off = CString::new(r#"{"allowed":false}"#).unwrap();
-        let s = unsafe { take(tb_set_antigravity_remote_fallback(off.as_ptr())) };
-        assert_eq!(s, r#"{"data":{"allowed":false},"ok":true}"#);
-        assert!(!agent_antigravity::remote_fallback_allowed());
-        unsafe { take(tb_set_antigravity_remote_fallback(on.as_ptr())) };
-        let s = unsafe { take(tb_set_antigravity_remote_fallback(std::ptr::null())) };
-        assert_eq!(s, r#"{"data":{"allowed":false},"ok":true}"#);
-        assert!(!agent_antigravity::remote_fallback_allowed());
-
-        let s = unsafe { take(tb_set_antigravity_local_ide_rpc(on.as_ptr())) };
-        assert_eq!(s, r#"{"data":{"allowed":true},"ok":true}"#);
-        assert!(agent_antigravity::local_ide_rpc_allowed());
-        let s = unsafe { take(tb_set_antigravity_local_ide_rpc(bad.as_ptr())) };
-        assert_eq!(s, r#"{"err":"invalid_local_ide_rpc_json","ok":false}"#);
-        assert!(!agent_antigravity::local_ide_rpc_allowed());
-
-        let s = unsafe { take(tb_set_antigravity_captured_accounts_enabled(on.as_ptr())) };
-        assert_eq!(s, r#"{"data":{"allowed":true},"ok":true}"#);
-        assert!(agent_antigravity::captured_accounts_allowed());
-        let s = unsafe { take(tb_set_antigravity_captured_accounts_enabled(bad.as_ptr())) };
-        assert_eq!(
-            s,
-            r#"{"err":"invalid_captured_accounts_enabled_json","ok":false}"#
-        );
-        assert!(!agent_antigravity::captured_accounts_allowed());
-    }
-
-    #[test]
-    fn antigravity_account_exports_return_fixed_codes_and_validate_before_any_process() {
-        let _guard = agent_antigravity::CAPTURED_ACCOUNTS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let key = agent_antigravity::captured_key("sub-a");
-        let json =
-            CString::new(format!(r#"[{{"key":"{key}","label":"a@example.com"}}]"#)).unwrap();
-        let s = unsafe { take(tb_set_antigravity_accounts(json.as_ptr())) };
-        assert!(
-            s.contains(r#""ok":true"#) && s.contains(r#""registeredCount":1"#),
-            "got: {s}"
-        );
-        let s = unsafe { take(tb_set_antigravity_accounts(std::ptr::null())) };
-        assert_eq!(s, r#"{"err":"invalid_accounts_json","ok":false}"#);
-        let clear = CString::new("[]").unwrap();
-        unsafe { take(tb_set_antigravity_accounts(clear.as_ptr())) };
-        assert!(agent_antigravity::captured_accounts().is_empty());
-
-        // Plan E binding: NULL and {"key":null} clear with ok; a bad input is
-        // one fixed code with no echo of the input (S6; the module tests cover
-        // every code and that each clears first).
-        let s = unsafe { take(tb_set_antigravity_binding(std::ptr::null())) };
-        assert_eq!(s, r#"{"data":{"bound":false},"ok":true}"#);
-        let marker = r#"0x32303236303932333137343035365A00  \"20260923174056Z\\000\""#;
-        let bound = CString::new(format!(r#"{{"key":"{key}","marker":"{marker}"}}"#)).unwrap();
-        let s = unsafe { take(tb_set_antigravity_binding(bound.as_ptr())) };
-        assert_eq!(s, r#"{"data":{"bound":true},"ok":true}"#);
-        assert!(agent_antigravity::antigravity_binding().is_some());
-        for (bad, code) in [
-            (r#"{"key":"CANARY","marker":"present"}"#.to_string(), "invalid_key"),
-            (format!(r#"{{"key":"{key}","marker":"CANARY"}}"#), "invalid_marker"),
-            (r#"{"key":"CANARY" "marker"#.to_string(), "invalid_binding_json"),
-        ] {
-            unsafe { take(tb_set_antigravity_binding(bound.as_ptr())) };
-            let bad = CString::new(bad).unwrap();
-            let s = unsafe { take(tb_set_antigravity_binding(bad.as_ptr())) };
-            assert_eq!(s, format!(r#"{{"err":"{code}","ok":false}}"#));
-            assert!(!s.contains("CANARY"), "got: {s}");
-            assert!(agent_antigravity::antigravity_binding().is_none());
-        }
-        let not_utf8 = CString::new(vec![b'{', 0xff, b'}']).unwrap();
-        let s = unsafe { take(tb_set_antigravity_binding(not_utf8.as_ptr())) };
-        assert_eq!(s, r#"{"err":"invalid_binding_json","ok":false}"#);
-        unsafe { take(tb_set_antigravity_binding(bound.as_ptr())) };
-        let clear = CString::new(r#"{"key":null}"#).unwrap();
-        let s = unsafe { take(tb_set_antigravity_binding(clear.as_ptr())) };
-        assert_eq!(s, r#"{"data":{"bound":false},"ok":true}"#);
-        assert!(agent_antigravity::antigravity_binding().is_none());
-
+    fn antigravity_remove_validates_key_before_any_process() {
         // A NULL or malformed key is refused before `security` could start.
         let s = unsafe { take(tb_antigravity_remove(std::ptr::null())) };
         assert_eq!(s, r#"{"err":"invalid_key","ok":false}"#);
-        let bad = CString::new(format!("{} -w x", &key[..56])).unwrap();
+        let bad = CString::new(format!("{} -w x", "a".repeat(56))).unwrap();
         let s = unsafe { take(tb_antigravity_remove(bad.as_ptr())) };
         assert_eq!(s, r#"{"err":"invalid_key","ok":false}"#);
-
-        // A NULL or non-array removed list is refused before agy's item is read.
-        let s = unsafe { take(tb_antigravity_auto_capture(std::ptr::null())) };
-        assert_eq!(s, r#"{"err":"invalid_removed_keys","ok":false}"#);
-        let bad = CString::new(r#"{"k":1}"#).unwrap();
-        let s = unsafe { take(tb_antigravity_auto_capture(bad.as_ptr())) };
-        assert_eq!(s, r#"{"err":"invalid_removed_keys","ok":false}"#);
     }
 
     #[test]

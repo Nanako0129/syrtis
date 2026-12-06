@@ -203,11 +203,8 @@ enum WindowCardLoader {
         // between the two. Rendering that as a terminal "no quota history" is
         // the same mistake as the one this file's `noQuotaHistory` comment
         // warns about, in the other direction.
-        // The read account, not the card's: a merged Antigravity primary reads
-        // its captured account's history (`historyAccountKey`), while the card
-        // identity everywhere else stays `accountKey`.
         guard let samples = curveSamples(
-            payload: payload, clientId: clientId, accountKey: agent.historyReadAccountKey,
+            payload: payload, clientId: clientId, accountKey: agent.accountKey,
             window: window, curve: curve, nowMs: nowMs)
         else { return .loading }
         guard !samples.isEmpty else {
@@ -369,12 +366,8 @@ enum WindowCardLoader {
               let key = selected.window.paceStatus.historyKey,
               let generation = payload.publicationGeneration
         else { return [] }
-        // History read account: see `AgentUsageSnapshot.historyReadAccountKey`.
-        let readAccount = payload.agents.first {
-            $0.clientId == clientId && $0.accountKey == accountKey
-        }?.historyReadAccountKey ?? accountKey
         let attempt: QuotaCurve?
-        do { attempt = try read(clientId, readAccount, key, generation) } catch { return nil }
+        do { attempt = try read(clientId, accountKey, key, generation) } catch { return nil }
         guard let curve = attempt else { return [] }
         // Capped: this list is what the history card draws AND what bounds the
         // union scan, through its oldest entry's `evidenceStartMs`.

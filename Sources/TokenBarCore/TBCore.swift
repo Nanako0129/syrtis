@@ -112,67 +112,9 @@ public struct ClaudeConfigDirRefusals: Decodable, Equatable, Sendable {
     public let rejected: [RejectedConfigDir]
 }
 
-/// One entry `tb_set_antigravity_accounts` refused, by its position in the
-/// input and a fixed reason. The entry itself is never echoed back.
-public struct RejectedAntigravityAccount: Decodable, Equatable, Sendable {
-    public let index: Int
-    public let reason: String
-}
-
-/// Result of `tb_set_antigravity_accounts`.
-public struct AntigravityAccountsResult: Decodable, Equatable, Sendable {
-    /// Captured accounts now fetched as their own Antigravity card.
-    public let registeredCount: Int
-    public let rejected: [RejectedAntigravityAccount]
-}
-
-/// Success data of `tb_antigravity_capture`: the new account's registry key
-/// (64 hex, not for display) and its label (the Google email, or a fallback).
-public struct AntigravityCapturedAccount: Decodable, Equatable, Sendable {
-    public let key: String
-    public let label: String
-
-    public init(key: String, label: String) {
-        self.key = key
-        self.label = label
-    }
-}
-
-/// Success data of `tb_set_antigravity_binding`.
-package struct AntigravityBindingResult: Decodable {
-    package let bound: Bool
-}
-
-/// Success data of `tb_set_antigravity_remote_fallback`,
-/// `tb_set_antigravity_local_ide_rpc`, and
-/// `tb_set_antigravity_captured_accounts_enabled`.
-package struct AntigravityGateResult: Decodable {
-    package let allowed: Bool
-}
-
 /// Success data of `tb_antigravity_remove`.
 package struct AntigravityRemoved: Decodable {
     package let removed: Bool
-}
-
-/// Success data of `tb_antigravity_login_marker`: the login item's
-/// modification date, `present`, or `absent`. Not a secret.
-package struct AntigravityLoginMarker: Decodable {
-    package let marker: String
-}
-
-/// Success data of `tb_antigravity_auto_capture`. `key` and `label` are
-/// present for `captured` and `unchanged`, absent for `skipped_removed`.
-public struct AntigravityAutoCaptureResult: Decodable, Equatable, Sendable {
-    public let status: String
-    public let key: String?
-    public let label: String?
-
-    public init(status: String, key: String? = nil, label: String? = nil) {
-        self.status = status
-        self.key = key
-        self.label = label
-    }
 }
 
 /// One client id `tb_set_keychain_consent` refused, and why: the core wires
@@ -570,95 +512,10 @@ public enum TBCore {
         return result.rejected
     }
 
-    /// Replace the process-wide registry of captured Antigravity accounts.
-    /// `json` is `[{"key":"<64 hex>","label":"..."}]`; full-replace semantics,
-    /// `[]` clears it. Malformed JSON throws `bridge("invalid_accounts_json")`
-    /// and leaves the registry unchanged. Holds no secret.
-    public static func setAntigravityAccounts(json: String) throws -> AntigravityAccountsResult {
-        try unwrap(json.withCString { tb_set_antigravity_accounts($0) })
-    }
-
-    /// Tell the core which captured account agy is signed into and the login
-    /// marker it was confirmed under (both opaque here; no secret). Rust
-    /// validates them and, when the live marker still matches, fills the
-    /// primary Antigravity card from that account's OAuth result instead of
-    /// running agy. A nil key or marker clears the binding (NULL). Rust also
-    /// clears it on any invalid input and throws `bridge(<fixed code>)`.
-    @discardableResult
-    public static func setAntigravityBinding(key: String?, marker: String?) throws -> Bool {
-        guard let key, let marker else {
-            let r: AntigravityBindingResult = try unwrap(tb_set_antigravity_binding(nil))
-            return r.bound
-        }
-        let json = String(
-            decoding: try JSONEncoder().encode(["key": key, "marker": marker]), as: UTF8.self)
-        let r: AntigravityBindingResult = try unwrap(json.withCString { tb_set_antigravity_binding($0) })
-        return r.bound
-    }
-
-    private static func setAntigravityGate(
-        _ allowed: Bool,
-        call: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
-    ) throws -> Bool {
-        let json = allowed ? #"{"allowed":true}"# : #"{"allowed":false}"#
-        let r: AntigravityGateResult = try unwrap(json.withCString { call($0) })
-        return r.allowed
-    }
-
-    /// Allow or forbid the primary Antigravity card's OAuth internal API routes
-    /// (Tier 2). Off in every new process. An atomic store; no I/O.
-    @discardableResult
-    public static func setAntigravityRemoteFallback(_ allowed: Bool) throws -> Bool {
-        try setAntigravityGate(allowed) { tb_set_antigravity_remote_fallback($0) }
-    }
-
-    /// Allow or forbid the primary Antigravity card's Local IDE loopback RPC
-    /// route (Tier 1). Off in every new process. An atomic store; no I/O.
-    @discardableResult
-    public static func setAntigravityLocalIdeRpc(_ allowed: Bool) throws -> Bool {
-        try setAntigravityGate(allowed) { tb_set_antigravity_local_ide_rpc($0) }
-    }
-
-    /// Allow or forbid Antigravity multi-account capture and polling (Tier 3).
-    /// Off in every new process. An atomic store; no I/O.
-    @discardableResult
-    public static func setAntigravityCapturedAccountsEnabled(_ allowed: Bool) throws -> Bool {
-        try setAntigravityGate(allowed) { tb_set_antigravity_captured_accounts_enabled($0) }
-    }
-
-    /// Copy agy's current Google login into a Syrtis-owned login-keychain
-    /// item. Blocking (spawns `security`, reaches Google): never call on the
-    /// main thread. A failure throws `bridge(<fixed code>)`; the code names no
-    /// account. Does not register the account — the caller adds it to its
-    /// list and calls `setAntigravityAccounts`.
-    public static func antigravityCapture() throws -> AntigravityCapturedAccount {
-        try unwrap(tb_antigravity_capture())
-    }
-
-    /// agy's login marker (attributes only, no secret). Blocking (spawns
-    /// `security`): never call on the main thread. Throws
-    /// `bridge("marker_unavailable")` when the query could not be answered.
-    public static func antigravityLoginMarker() throws -> String {
-        let result: AntigravityLoginMarker = try unwrap(tb_antigravity_login_marker())
-        return result.marker
-    }
-
-    /// One automatic capture of agy's current login, skipping `removedKeys`.
-    /// Blocking (spawns `security`, may reach Google): never call on the main
-    /// thread. A failure throws `bridge(<fixed code>)`, including `paused` and
-    /// `not_signed_in`. Does not register the account.
-    public static func antigravityAutoCapture(removedKeys: [String]) throws
-        -> AntigravityAutoCaptureResult
-    {
-        let json = (try? JSONEncoder().encode(removedKeys))
-            .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-        return try unwrap(json.withCString { tb_antigravity_auto_capture($0) })
-    }
-
-    /// Delete one captured account's keychain item. Blocking (spawns
-    /// `security`): never call on the main thread. Never revokes at Google.
-    /// Throws `bridge("invalid_key")` or `bridge("keychain_delete_failed")`.
-    /// Does not change the registry.
+    /// Delete one legacy captured Antigravity account's keychain item. Blocking
+    /// (spawns `security`): never call on the main thread. Never revokes at
+    /// Google. Throws `bridge("invalid_key")` or
+    /// `bridge("keychain_delete_failed")`.
     public static func antigravityRemove(key: String) throws {
         let result: AntigravityRemoved = try unwrap(key.withCString { tb_antigravity_remove($0) })
         guard result.removed else { throw TBCoreError.bridge("keychain_delete_failed") }
