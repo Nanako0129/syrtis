@@ -644,7 +644,8 @@
 "Extra accounts join your totals." = "额外的账户会并入你的总计。";
 "Add another DSH home's sessions folder; its usage joins your totals." = "添加另一个 DSH home 的 sessions 文件夹；其用量会并入你的总计。";
 "Add the sessions folder of another DeepSeek Harness home, such as <DSH_HOME>/sessions. Its usage joins your DSH totals; homes aren't shown separately, and a session found in two folders counts once." = "添加另一个 DeepSeek Harness home 的 sessions 文件夹，例如 <DSH_HOME>/sessions。其用量会并入你的 DSH 总计，不会分开显示；同一个会话出现在两个文件夹时只计一次。";
-"Capture a Google account agy signs into." = "捕获 agy 登录的 Google 账户。";
+"Uses agy CLI (-p) by default; risky routes are off by default." = "默认通过 agy CLI（-p）查询；有风险的路线默认关闭。";
+"Default: Syrtis checks the agy keychain item and queries quota via agy -p /usage, without opening the Antigravity IDE." = "默认：Syrtis 检查 agy 钥匙串项目，并通过 agy -p /usage 查询额度，无需打开 Antigravity IDE。";
 "More details" = "详细说明";
 "Antigravity account" = "Antigravity 账户";
 "Capture current agy login" = "捕获当前 agy 登录";
@@ -655,11 +656,11 @@
 "Capture accounts agy signs into automatically" = "自动捕获 agy 登录的账户";
 "When on, Syrtis reads agy's sign-in once when you turn this on, then again each time agy rewrites its saved sign-in (including its routine refresh), and keeps a copy of each account in this Mac's login keychain, updated when it changes. Turning it off keeps the copies. An account you remove while this is on stays removed until you sign agy in to it and press Capture." = "开启后，Syrtis 会在开启时读取一次 agy 的登录，之后 agy 每次重写它保存的登录（包括例行刷新）时再读取一次，并把每个账户的副本保存在这台 Mac 的登录钥匙串，有变动时更新。关闭后已有的副本会保留。在开启期间移除的账户会保持移除，直到你让 agy 登录该账户并点按“捕获”。";
 "Turn on automatic capture?" = "要开启自动捕获吗？";
-"Syrtis reads agy's current sign-in now and again each time agy rewrites its saved sign-in, and keeps a copy of each account in this Mac's login keychain without asking again. To check a new sign-in, Syrtis sends agy's refresh token to Google's token service. macOS may ask you to allow access to agy's keychain item. Accounts you remove while this is on stay removed until you sign agy in to them and press Capture." = "Syrtis 会立即读取 agy 当前的登录，之后 agy 每次重写保存的登录时再读取一次，并把每个账户的副本保存到这台 Mac 的登录钥匙串，不会再询问。为了确认新的登录，Syrtis 会把 agy 的刷新令牌发送到 Google 的令牌服务。macOS 可能会请你允许访问 agy 的钥匙串项目。在开启期间移除的账户会保持移除，直到你让 agy 登录该账户并点按“捕获”。";
+"Syrtis reads agy's current sign-in now and again each time agy rewrites its saved sign-in, and keeps a copy of each account in this Mac's login keychain without asking again. To check a new sign-in, Syrtis sends agy's refresh token to Google's token service. macOS may ask you to allow access to agy's keychain item. Accounts you remove while this is on stay removed until you sign agy in to them and press Capture. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension." = "Syrtis 会立即读取 agy 当前的登录，之后 agy 每次重写保存的登录时再读取一次，并把每个账户的副本保存到这台 Mac 的登录钥匙串，不会再询问。为了确认新的登录，Syrtis 会把 agy 的刷新令牌发送到 Google 的令牌服务。macOS 可能会请你允许访问 agy 的钥匙串项目。在开启期间移除的账户会保持移除，直到你让 agy 登录该账户并点按“捕获”。Google 的 Antigravity 条款写明，用第三方软件访问服务可能导致账户被停用。";
 "Turn On" = "开启";
 "Automatic capture is paused because the login keychain didn't answer. Press Capture to resume." = "登录钥匙串没有响应，自动捕获已暂停。点按“捕获”即可恢复。";
 "Automatic capture is unavailable on this Mac." = "这台 Mac 无法使用自动捕获。";
-"Turn this on to keep reading agy's current account through its captured sign-in. While “Read quota while Antigravity is closed” is on, that account and the main card are shown as one OAUTH card, so Syrtis rarely needs to run agy. With this off, a Capture lasts only until agy next refreshes its sign-in (usually within an hour); after that the main card runs agy again, if that switch is on." = "开启后，agy 当前登录的账号会一直用捕获的登录读取额度。「Antigravity 没开时也读取额度」开启时，它会和主卡合并为一张标示 OAUTH 的卡，Syrtis 很少需要运行 agy。关闭时，按「捕获」的效果只维持到 agy 下次更新登录，通常不到一小时；之后如果那个开关是开的，主卡会改回运行 agy。";
+"Turn this on to keep reading agy's current account through its captured sign-in. While both “Use OAuth direct internal API (Cloud Code)” and “Multi-account capture & polling (Account Pooling)” are on, that account appears in place of the main card as an OAUTH card only when agy cannot answer; otherwise the main card shows agy's result. With this off, a Capture lasts only until agy next refreshes its sign-in (usually within an hour)." = "开启后，agy 当前登录的账号会一直用捕获的登录读取额度。同时开启“使用 OAuth 直连内部 API（Cloud Code）”和“多账户捕获与轮询（账户池化）”时，仅在 agy 无法回应的情况下，该账号才会取代主卡显示为一张 OAUTH 卡；否则主卡显示 agy 的结果。关闭时，按“捕获”的效果只维持到 agy 下次更新登录（通常不到一小时）。";
 "Remove deletes only the copy on this Mac. Google still accepts it until you revoke access in Google Account → third-party access, which also signs Antigravity out of that account." = "移除只会删除这台 Mac 上的副本。在你到“Google 账号 → 第三方访问权限”撤销访问之前，Google 仍会接受它；撤销也会让 Antigravity 退出该账户。";
 "Couldn't read agy's login. Check that agy is signed in, and allow access if macOS asks." = "无法读取 agy 的登录。请确认 agy 已登录；macOS 询问时请允许访问。";
 "agy's saved login is in a format Syrtis doesn't recognize." = "agy 保存的登录格式 Syrtis 无法识别。";
@@ -671,11 +672,19 @@
 "The login had an unexpected format. Nothing was saved." = "登录的格式不符合预期，没有保存任何内容。";
 "Couldn't save to the login keychain." = "无法存入登录钥匙串。";
 "Couldn't delete the copy from the login keychain." = "无法从登录钥匙串删除副本。";
+"Turn on multi-account capture & polling first." = "请先开启多账户捕获与轮询。";
 "Something went wrong. Try again." = "出现错误，请再试一次。";
-"Read quota while Antigravity is closed" = "Antigravity 没开时也读取额度";
-"Off: Syrtis reads the main card's quota only from the Antigravity app running on this Mac. On: when the app isn't running, Syrtis uses Antigravity's saved Google sign-in, or the agy CLI, to ask Google for the quota. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension." = "关闭时，主卡的额度只从这台 Mac 上正在运行的 Antigravity 读取。开启后，Antigravity 没开时，Syrtis 会用 Antigravity 保存的 Google 登录或 agy CLI 向 Google 查询额度。Google 的 Antigravity 条款写明，用第三方软件访问服务可能导致账户被停用。";
-"Read quota while Antigravity is closed?" = "要在 Antigravity 没开时也读取额度吗？";
-"Added accounts are always read with their saved Google sign-in, which carries the same risk." = "添加的账户一律用保存的 Google 登录读取，风险相同。";
+"Read from running Antigravity IDE (internal local RPC)" = "从运行中的 Antigravity IDE 读取（本机内部 RPC）";
+"Off by default. When on, Syrtis asks the running Antigravity IDE before agy; when the IDE answers, the card shows the account, plan and pace. It reads the running Antigravity language server's CSRF token from process arguments and calls its local internal RPC (not headless -p). With Antigravity 2.38 the language server no longer receives that token as an argument, so there Syrtis falls back to agy." = "默认关闭。开启后，Syrtis 会先向运行中的 Antigravity IDE 读取，读不到才用 agy；IDE 有回应时，卡片会显示账号、方案与步调。做法是从运行中的 Antigravity 语言服务器的进程参数读取 CSRF 令牌，并调用它的本地内部 RPC（不是 agy -p）。Antigravity 2.38 的语言服务器已不再用参数传这个令牌，在那个版本上会读不到而改用 agy。";
+"Enable local IDE internal RPC?" = "要开启本机 IDE 内部 RPC 吗？";
+"Use OAuth direct internal API (Cloud Code)" = "使用 OAuth 直连内部 API（Cloud Code）";
+"Off by default. Reads and writes back Antigravity's oauth_creds.json, scans local binaries for OAuth client secrets, sends the refresh token to Google, spoofs the Antigravity User-Agent, and calls Google's internal v1internal endpoints directly. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension." = "默认关闭。会读取并写回 Antigravity 的 oauth_creds.json、扫描本地二进制提取 OAuth 客户端密钥、向 Google 发送刷新令牌、伪装 Antigravity User-Agent 并直接调用 Google 的 v1internal 内部接口。Google 的 Antigravity 条款写明，用第三方软件访问服务可能导致账户被停用。";
+"Enable OAuth internal API?" = "要开启 OAuth 内部 API 吗？";
+"Multi-account capture & polling (Account Pooling)" = "多账户捕获与轮询（账户池化）";
+"Off by default. Turning this on enables Capture, automatic capture, and polling of saved accounts via Google OAuth and Cloud Code internal APIs (using OAuth client secrets scanned from local binaries); agy's keychain login is only read when you press Capture or while automatic capture is on. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension." = "默认关闭。开启后将启用手动捕获、自动捕获以及通过 Google OAuth 与 Cloud Code 内部接口轮询已保存的账户（使用从本地二进制扫描的 OAuth 客户端密钥）；仅在你点按“捕获”或自动捕获开启时才会读取 agy 的钥匙串登录。Google 的 Antigravity 条款写明，用第三方软件访问服务可能导致账户被停用。";
+"Enable multi-account capture and polling?" = "要开启多账户捕获与轮询吗？";
+"Automatic capture was previously enabled and will resume immediately when you turn this on." = "自动捕获此前已开启，打开此开关后会立即恢复。";
+"Multi-account polling is paused while this switch is off." = "此开关关闭期间，多账户轮询已暂停。";
 
 /* Cursor usage sync (approved copy: .agent-local/plans/cursor-c3-copy.md) */
 "Cursor usage sync" = "Cursor 用量同步";
@@ -693,7 +702,8 @@
 "Cursor usage couldn't be synced. Syrtis will try again later." = "无法同步 Cursor 用量，Syrtis 稍后会再试。";
 "Cursor usage couldn't be synced (%@). Syrtis will try again later." = "无法同步 Cursor 用量（%@），Syrtis 稍后会再试。";
 "Showing Cursor usage from tokscale CLI." = "目前显示的是 tokscale CLI 的 Cursor 用量。";
-"Sync Now" = "立即同步";
+"Full Sync" = "完整同步";
+"Quick Sync" = "快速同步";
 "Syncing…" = "同步中…";
 "You also have Cursor usage from tokscale CLI on this Mac. Use Syrtis's own sync instead? Choose this only if it's the same Cursor account, or that account's usage will no longer be shown." = "这台 Mac 上也有 tokscale CLI 的 Cursor 用量。要改用 Syrtis 自己的同步吗？只有在是同一个 Cursor 账号时才选，否则那个账号的用量就不会再显示。";
 "Use Syrtis Sync" = "改用 Syrtis 同步";
@@ -743,7 +753,7 @@
 /* Cursor encrypted sign-in (plan CURSOR-SS-M; disclosure approved by the maintainer 2026-11-04) */
 "Cursor stores its sign-in encrypted. Syrtis needs your permission to read it." = "Cursor 以加密方式存储登录信息，Syrtis 需要你的同意才能读取。";
 "macOS didn't let Syrtis read Cursor's encrypted sign-in." = "macOS 没有允许 Syrtis 读取 Cursor 加密的登录信息。";
-"Press Sync Now to read Cursor's encrypted sign-in." = "按“立即同步”以读取 Cursor 加密的登录信息。";
+"Press Full Sync or Quick Sync to read Cursor's encrypted sign-in." = "按“完整同步”或“快速同步”以读取 Cursor 加密的登录信息。";
 "Allow Keychain access…" = "允许访问钥匙串…";
 "Cursor 3.27 and later can store its sign-in encrypted. To read it, Syrtis needs the \"Cursor Safe Storage\" key from your Keychain. That key can decrypt everything Cursor stores encrypted; Syrtis uses it only to read the Cursor sign-in of the profiles listed here, keeps it in memory while Syrtis runs, and never saves or logs it. The sign-in is still sent only to cursor.com. Turning on Cursor sync does not grant this; macOS will ask you to allow Syrtis. If Cursor stores its sign-in unencrypted, nothing is asked." = "Cursor 3.27 及以后的版本可以用加密方式存储登录信息。为了读取它，Syrtis 需要钥匙串中的“Cursor Safe Storage”密钥。这把密钥能解开 Cursor 所有加密存储的数据；Syrtis 只用它读取这里列出的配置的 Cursor 登录信息，只在 Syrtis 运行期间保留在内存中，不会存储或记录。登录信息仍然只会发送到 cursor.com。开启 Cursor 同步不等于同意这项访问；macOS 会请你允许 Syrtis。如果 Cursor 没有加密存储登录信息，就不会询问。";
 
@@ -752,7 +762,14 @@
 "Cursor's new billing didn't provide this account's usage (%@). Syrtis will try again later." = "Cursor 新版计费没有提供这个账号的用量（%@），Syrtis 稍后会再试。";
 "Cursor's new billing has no usage for this account yet (%@). Syrtis will try again later." = "Cursor 新版计费目前还没有这个账号的用量（%@），Syrtis 稍后会再试。";
 "Cursor returned usage of another account, so Syrtis saved nothing (%@)." = "Cursor 返回的是其他账号的用量，因此 Syrtis 没有保存任何数据（%@）。";
-"If Sync Now times out, open cursor-sync-debug.log in ~/Library/Application Support/com.nyanako.tokenbar for timing details. The file never contains your Cursor login." = "如果「立即同步」超时，请打开 ~/Library/Application Support/com.nyanako.tokenbar 中的 cursor-sync-debug.log 查看计时详情。该文件不会存储你的 Cursor 登录信息。";
+"If Quick Sync or Full Sync times out, open cursor-sync-debug.log in ~/Library/Application Support/com.nyanako.tokenbar for timing details. The file never contains your Cursor login." = "如果「快速同步」或「完整同步」超时，请打开 ~/Library/Application Support/com.nyanako.tokenbar 中的 cursor-sync-debug.log 查看计时详情。该文件不会存储你的 Cursor 登录信息。";
+
+/* Cursor quota (plan pr602 P1/P2; draft, shown to the maintainer before merge) */
+"Cursor quota" = "Cursor 额度";
+"Off by default. When on, Syrtis reads your Cursor plan and usage from cursor.com with the Cursor sign-in on this Mac, each time quotas refresh." = "默认关闭。开启后，每次刷新额度时，Syrtis 会使用这台 Mac 上的 Cursor 登录信息从 cursor.com 读取套餐和用量。";
+"Cursor stores its sign-in encrypted. Allow Keychain access in Settings › Accounts › Cursor, then sync once." = "Cursor 以加密方式存储登录信息。请前往“设置”›“账户”›“Cursor”允许访问钥匙串，再同步一次。";
+"Cursor stores its sign-in encrypted. To read it, turn on Cursor sync in Settings › Accounts › Cursor and allow Keychain access." = "Cursor 以加密方式存储登录信息。要读取它，请前往“设置”›“账户”›“Cursor”开启 Cursor 同步并允许访问钥匙串。";
+"Billing cycle" = "计费周期";
 
 /* Settings Devices page (SA-3c) */
 "Devices" = "设备";

@@ -4,6 +4,7 @@ use crate::agent_account_scope::{
 };
 use crate::agent_antigravity;
 use crate::agent_copilot;
+use crate::agent_cursor;
 use crate::agent_factory;
 use crate::agent_grok;
 use crate::agent_grokbot;
@@ -124,7 +125,7 @@ impl AgentUsagePayload {
 }
 
 /// A quota provider's client id (#324). In a non-test build the only values
-/// are the nine provider variants (`Test` exists under `cfg(test)` only), and
+/// are the ten provider variants (`Test` exists under `cfg(test)` only), and
 /// `usable_success` must match each one. `run` hands each fetch its table
 /// entry's id to pass to `apply_provider_outcome`, which stamps it on a
 /// successful snapshot. Serialized as the plain string; the wire is unchanged.
@@ -134,6 +135,7 @@ pub(crate) enum ProviderId {
     Claude,
     Antigravity,
     Copilot,
+    Cursor,
     Grok,
     GrokBot,
     Kiro,
@@ -152,6 +154,7 @@ impl ProviderId {
             Self::Claude => "claude",
             Self::Antigravity => "antigravity",
             Self::Copilot => "copilot",
+            Self::Cursor => "cursor",
             Self::Grok => "grok",
             Self::GrokBot => "grok-bot",
             Self::Kiro => "kiro",
@@ -1491,6 +1494,11 @@ fn usable_success(snapshot: &AgentUsageSnapshot) -> bool {
             .windows
             .iter()
             .any(|window| window.card_id == agent_grokbot::WEEKLY_WINDOW_KEY),
+        // Cursor: weekly/merged uses `weekly.v1`; old Free/monthly uses `cycle.v1`.
+        ProviderId::Cursor => snapshot.windows.iter().any(|window| {
+            window.card_id == agent_cursor::WEEKLY_WINDOW_KEY
+                || window.card_id == agent_cursor::CYCLE_WINDOW_KEY
+        }),
         // "kiro" and "opencode" carry the Kiro and OpenCode Go subscription
         // quotas; like the others their success is a non-empty window set, so a
         // later transient failure keeps the last-good card instead of a bare error.
@@ -1717,6 +1725,14 @@ pub(crate) const QUOTA_PROVIDERS: &[QuotaProvider] = &[
         id: ProviderId::Copilot,
         fetch: |id| provider_fetch(async move { fetch_copilot(id).await.into_iter().collect() }),
     },
+    // Cursor only appears while the Cursor quota switch is on
+    // (`tb_set_cursor_quota`, default off) and a Cursor IDE login exists
+    // (default and/or sync-registered profiles). Separate from usage sync
+    // and Grok Bot sand.
+    QuotaProvider {
+        id: ProviderId::Cursor,
+        fetch: |id| provider_fetch(fetch_cursor_accounts(id)),
+    },
     // Grok only appears when ~/.grok/auth.json has credentials.
     QuotaProvider {
         id: ProviderId::Grok,
@@ -1781,6 +1797,75 @@ async fn fetch_grokbot(id: ProviderId) -> Option<AgentUsageSnapshot> {
     let outcome = grokbot_outcome(result, Utc::now());
     let failure_source = grokbot_failure_source(&outcome);
     apply_provider_outcome(id, None, failure_source, outcome)
+}
+
+async fn fetch_cursor_accounts(id: ProviderId) -> Vec<AgentUsageSnapshot> {
+    agent_cursor::fetch_all()
+        .await
+        .into_iter()
+        .filter_map(|account| cursor_snapshot(&PROVIDER_LAST_GOOD, id, account, Utc::now()))
+        .collect()
+}
+
+/// One Cursor account's card. The account key comes with the result, so a
+/// failed fetch stays on its own row (and its own last-good slot) rather
+/// than landing on the primary's.
+fn cursor_snapshot(
+    cache: &Mutex<ProviderLastGoodCache>,
+    id: ProviderId,
+    (account, result): agent_cursor::CursorAccount,
+    now: DateTime<Utc>,
+) -> Option<AgentUsageSnapshot> {
+    let outcome = cursor_outcome(result, account.clone(), now);
+    let failure_source = cursor_failure_source(&outcome);
+    apply_provider_outcome_with(
+        cache,
+        id,
+        account.as_deref(),
+        failure_source,
+        now,
+        outcome,
+        |snapshot| enrich_snapshot(snapshot, now.timestamp()),
+    )
+}
+
+fn cursor_failure_source(outcome: &ProviderFetchOutcome) -> &'static str {
+    match outcome {
+        ProviderFetchOutcome::Failure(ProviderFetchFailure::Terminal { display })
+            if display == agent_cursor::NEEDS_KEY_MESSAGE =>
+        {
+            "cursor-needs-key"
+        }
+        _ => "oauth",
+    }
+}
+
+fn cursor_outcome(
+    result: Result<agent_cursor::CursorAccountData, ProviderFetchFailure>,
+    account_key: Option<String>,
+    now: DateTime<Utc>,
+) -> ProviderFetchOutcome {
+    match result {
+        Ok(data) => ProviderFetchOutcome::Success {
+            cache_binding: data.cache_binding,
+            snapshot: AgentUsageSnapshot {
+                agy_login_marker: None,
+                bound_account_key: None,
+                account_key,
+                client_id: ProviderId::Cursor,
+                source: "oauth".to_string(),
+                updated_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+                identity: data.identity,
+                account_scope: data.account_scope,
+                history_scope: data.history_scope,
+                windows: data.windows,
+                credits: None,
+                error: None,
+                transport_diagnostic: None,
+            },
+        },
+        Err(failure) => ProviderFetchOutcome::Failure(failure),
+    }
 }
 
 /// Which `source` a failed Grok Bot fetch publishes under. Everything is
@@ -2068,29 +2153,77 @@ fn primary_antigravity_outcome(
 /// first and its raw result is offered to the primary's agy leg.
 async fn fetch_antigravity_accounts(id: ProviderId) -> Vec<AgentUsageSnapshot> {
     let accounts = agent_antigravity::captured_accounts();
-    if accounts.is_empty() {
-        return vec![fetch_antigravity(id, None).await];
-    }
-    // With the remote routes off (#596) the primary never takes a bound
-    // result, so agy's login marker is not read for it either. The captured
-    // accounts below are fetched as before.
-    let binding = agent_antigravity::remote_fallback_allowed()
-        .then(agent_antigravity::antigravity_binding)
-        .flatten();
-    let bound = agent_antigravity::bound_account(
-        binding.as_ref(),
-        &accounts,
-        agent_antigravity::live_agy_marker,
-    )
-    .await;
-    antigravity_accounts_with(
-        move |offer| Box::pin(fetch_antigravity(id, offer)),
+    fetch_antigravity_accounts_with(
+        id,
         accounts,
+        agent_antigravity::captured_accounts_allowed(),
+        agent_antigravity::remote_fallback_allowed(),
+        agent_antigravity::antigravity_binding,
+        agent_antigravity::live_agy_marker,
+        move |offer| Box::pin(fetch_antigravity(id, offer)),
         move |account| Box::pin(fetch_antigravity_captured(id, account)),
-        bound,
         move |account, marker_pre| Box::pin(fetch_antigravity_bound(id, account, marker_pre)),
+        move |account| {
+            apply_provider_outcome(
+                id,
+                Some(&account.key),
+                "oauth",
+                ProviderFetchOutcome::Failure(ProviderFetchFailure::terminal(
+                    agent_antigravity::CAPTURED_ACCOUNTS_DISABLED_ERROR,
+                )),
+            )
+            .expect("a disabled captured Antigravity account still produces a card")
+        },
     )
     .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_antigravity_accounts_with<
+    Binding,
+    Marker,
+    MarkerFuture,
+    Primary,
+    Each,
+    Bound,
+    DisabledCard,
+>(
+    _id: ProviderId,
+    accounts: Vec<agent_antigravity::CapturedAccount>,
+    captured_allowed: bool,
+    remote_allowed: bool,
+    read_binding: Binding,
+    live_marker: Marker,
+    primary: Primary,
+    each: Each,
+    bound_each: Bound,
+    disabled_card: DisabledCard,
+) -> Vec<AgentUsageSnapshot>
+where
+    Binding: FnOnce() -> Option<agent_antigravity::AntigravityBinding>,
+    Marker: FnOnce() -> MarkerFuture,
+    MarkerFuture: Future<Output = Option<String>>,
+    Primary: FnOnce(Option<agent_antigravity::BoundOAuth>) -> SnapshotFuture,
+    Each: Fn(agent_antigravity::CapturedAccount) -> SnapshotFuture,
+    Bound: FnOnce(agent_antigravity::CapturedAccount, String) -> BoundSnapshotFuture,
+    DisabledCard: Fn(agent_antigravity::CapturedAccount) -> AgentUsageSnapshot,
+{
+    if accounts.is_empty() {
+        return vec![primary(None).await];
+    }
+    if !captured_allowed {
+        // Keep each registered captured account visible as a paused error card
+        // explaining why polling is off, without reading keychain/network or
+        // consulting agy's login marker.
+        let mut snapshots = vec![primary(None).await];
+        snapshots.extend(accounts.into_iter().map(disabled_card));
+        return snapshots;
+    }
+    // With OAuth remote routes off, the primary never takes a bound result,
+    // so agy's login marker is not read for it either.
+    let binding = remote_allowed.then(read_binding).flatten();
+    let bound = agent_antigravity::bound_account(binding.as_ref(), &accounts, live_marker).await;
+    antigravity_accounts_with(primary, accounts, each, bound, bound_each).await
 }
 
 type SnapshotFuture = Pin<Box<dyn Future<Output = AgentUsageSnapshot>>>;
@@ -7673,6 +7806,39 @@ mod tests {
         ))
     }
 
+    /// pr602 S5 (review 1810): a failed Cursor account's card keeps its own
+    /// account key; a NeedsKey failure is published as `cursor-needs-key`.
+    #[test]
+    fn cursor_failure_keeps_its_account_key() {
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+        let now = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        let failed = cursor_snapshot(
+            &cache,
+            ProviderId::Cursor,
+            (
+                Some("user_B".to_string()),
+                Err(ProviderFetchFailure::terminal("Cursor usage API returned 500.")),
+            ),
+            now,
+        )
+        .unwrap();
+        assert_eq!(failed.account_key.as_deref(), Some("user_B"));
+        assert_eq!(failed.source, "oauth");
+
+        let needs_key = cursor_snapshot(
+            &cache,
+            ProviderId::Cursor,
+            (
+                Some("user_C".to_string()),
+                Err(ProviderFetchFailure::terminal(agent_cursor::NEEDS_KEY_MESSAGE)),
+            ),
+            now,
+        )
+        .unwrap();
+        assert_eq!(needs_key.account_key.as_deref(), Some("user_C"));
+        assert_eq!(needs_key.source, "cursor-needs-key");
+    }
+
     #[test]
     fn copilot_malformed_optional_reset_remains_success_and_keeps_last_good() {
         let scope = TestRefreshScope::new("copilot", "lossy-optional-reset");
@@ -8503,6 +8669,7 @@ mod tests {
                 "claude",
                 "antigravity",
                 "copilot",
+                "cursor",
                 "grok",
                 "grok-bot",
                 "kiro",
@@ -15073,5 +15240,203 @@ mod plan_e_usage_tests {
             let keys: Vec<Option<&str>> = snapshots.iter().map(|s| s.account_key.as_deref()).collect();
             assert_eq!(keys, vec![None, Some(a.key.as_str()), Some(b.key.as_str()), Some(c.key.as_str())]);
         }
+    }
+
+    /// Gate tests for `fetch_antigravity_accounts_with`:
+    /// - captured gate OFF + registered accounts -> returns primary plus one
+    ///   paused error card per registered account (naming the Settings switch),
+    ///   without reading binding/marker or calling per-account fetch;
+    /// - captured gate ON + remote gate OFF -> fetches captured accounts without
+    ///   reading binding/marker for primary substitution;
+    /// - captured gate ON + remote gate ON -> binds matching account.
+    #[tokio::test]
+    async fn fetch_antigravity_accounts_gate_preserves_paused_cards_and_blocks_polling() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let (a, b) = (account("sub-a"), account("sub-b"));
+        let id = ProviderId::Antigravity;
+        let now = Utc::now();
+        let binding = agent_antigravity::AntigravityBinding {
+            key: a.key.clone(),
+            marker: MARKER.to_string(),
+        };
+        let card = move |key: Option<&str>, msg: &str| {
+            empty_error_snapshot(id, key, "oauth", now, msg.to_string(), None)
+        };
+
+        // Case 1: captured gate OFF with registered accounts -> cards stay visible with disabled message.
+        let binding_reads = Rc::new(Cell::new(0u32));
+        let marker_reads = Rc::new(Cell::new(0u32));
+        let each_calls = Rc::new(Cell::new(0u32));
+        let bound_calls = Rc::new(Cell::new(0u32));
+        let snapshots = fetch_antigravity_accounts_with(
+            id,
+            vec![a.clone(), b.clone()],
+            false,
+            true,
+            {
+                let binding_reads = Rc::clone(&binding_reads);
+                let binding = binding.clone();
+                move || {
+                    binding_reads.set(binding_reads.get() + 1);
+                    Some(binding)
+                }
+            },
+            {
+                let marker_reads = Rc::clone(&marker_reads);
+                move || {
+                    marker_reads.set(marker_reads.get() + 1);
+                    async { Some(MARKER.to_string()) }
+                }
+            },
+            move |offer| {
+                assert!(offer.is_none());
+                Box::pin(async move { card(None, "primary") })
+            },
+            {
+                let each_calls = Rc::clone(&each_calls);
+                move |account| {
+                    each_calls.set(each_calls.get() + 1);
+                    Box::pin(async move { card(Some(&account.key), "unexpected") })
+                }
+            },
+            {
+                let bound_calls = Rc::clone(&bound_calls);
+                move |account, _| {
+                    bound_calls.set(bound_calls.get() + 1);
+                    Box::pin(async move { (card(Some(&account.key), "unexpected"), None) })
+                }
+            },
+            move |account| {
+                card(
+                    Some(&account.key),
+                    agent_antigravity::CAPTURED_ACCOUNTS_DISABLED_ERROR,
+                )
+            },
+        )
+        .await;
+        assert_eq!(binding_reads.get(), 0);
+        assert_eq!(marker_reads.get(), 0);
+        assert_eq!(each_calls.get(), 0);
+        assert_eq!(bound_calls.get(), 0);
+        assert_eq!(snapshots.len(), 3);
+        assert_eq!(snapshots[0].account_key, None);
+        assert_eq!(snapshots[1].account_key.as_deref(), Some(a.key.as_str()));
+        assert_eq!(snapshots[2].account_key.as_deref(), Some(b.key.as_str()));
+        for paused in &snapshots[1..] {
+            assert_eq!(
+                paused.error.as_deref(),
+                Some(agent_antigravity::CAPTURED_ACCOUNTS_DISABLED_ERROR)
+            );
+            assert!(paused
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("Multi-account capture & polling"));
+        }
+
+        // Case 2: captured gate ON, remote gate OFF -> captured accounts poll, no binding/marker read.
+        let binding_reads = Rc::new(Cell::new(0u32));
+        let marker_reads = Rc::new(Cell::new(0u32));
+        let each_calls = Rc::new(Cell::new(0u32));
+        let bound_calls = Rc::new(Cell::new(0u32));
+        let snapshots = fetch_antigravity_accounts_with(
+            id,
+            vec![a.clone(), b.clone()],
+            true,
+            false,
+            {
+                let binding_reads = Rc::clone(&binding_reads);
+                let binding = binding.clone();
+                move || {
+                    binding_reads.set(binding_reads.get() + 1);
+                    Some(binding)
+                }
+            },
+            {
+                let marker_reads = Rc::clone(&marker_reads);
+                move || {
+                    marker_reads.set(marker_reads.get() + 1);
+                    async { Some(MARKER.to_string()) }
+                }
+            },
+            move |offer| {
+                assert!(offer.is_none());
+                Box::pin(async move { card(None, "primary") })
+            },
+            {
+                let each_calls = Rc::clone(&each_calls);
+                move |account| {
+                    each_calls.set(each_calls.get() + 1);
+                    Box::pin(async move { card(Some(&account.key), "polled") })
+                }
+            },
+            {
+                let bound_calls = Rc::clone(&bound_calls);
+                move |account, _| {
+                    bound_calls.set(bound_calls.get() + 1);
+                    Box::pin(async move { (card(Some(&account.key), "bound"), None) })
+                }
+            },
+            move |account| card(Some(&account.key), "disabled"),
+        )
+        .await;
+        assert_eq!(binding_reads.get(), 0);
+        assert_eq!(marker_reads.get(), 0);
+        assert_eq!(each_calls.get(), 2);
+        assert_eq!(bound_calls.get(), 0);
+        assert_eq!(snapshots.len(), 3);
+
+        // Case 3: both gates ON -> bound account uses bound_each and other uses each.
+        let binding_reads = Rc::new(Cell::new(0u32));
+        let marker_reads = Rc::new(Cell::new(0u32));
+        let each_calls = Rc::new(Cell::new(0u32));
+        let bound_calls = Rc::new(Cell::new(0u32));
+        let snapshots = fetch_antigravity_accounts_with(
+            id,
+            vec![a.clone(), b.clone()],
+            true,
+            true,
+            {
+                let binding_reads = Rc::clone(&binding_reads);
+                move || {
+                    binding_reads.set(binding_reads.get() + 1);
+                    Some(binding)
+                }
+            },
+            {
+                let marker_reads = Rc::clone(&marker_reads);
+                move || {
+                    marker_reads.set(marker_reads.get() + 1);
+                    async { Some(MARKER.to_string()) }
+                }
+            },
+            move |offer| {
+                assert!(offer.is_none());
+                Box::pin(async move { card(None, "primary") })
+            },
+            {
+                let each_calls = Rc::clone(&each_calls);
+                move |account| {
+                    each_calls.set(each_calls.get() + 1);
+                    Box::pin(async move { card(Some(&account.key), "polled") })
+                }
+            },
+            {
+                let bound_calls = Rc::clone(&bound_calls);
+                move |account, _| {
+                    bound_calls.set(bound_calls.get() + 1);
+                    Box::pin(async move { (card(Some(&account.key), "bound"), None) })
+                }
+            },
+            move |account| card(Some(&account.key), "disabled"),
+        )
+        .await;
+        assert_eq!(binding_reads.get(), 1);
+        assert_eq!(marker_reads.get(), 1);
+        assert_eq!(each_calls.get(), 1);
+        assert_eq!(bound_calls.get(), 1);
+        assert_eq!(snapshots.len(), 3);
     }
 }

@@ -4,8 +4,8 @@
 //! `--user-data-dir` root, walked one at a time): its `state.vscdb`
 //! (read-only; `cursor_desktop::read_login_checked` for an added profile,
 //! `read_login_resolved` for the default) → access token + its
-//! own JWT `sub` → POST `get-filtered-usage-events` on cursor.com, full
-//! history, paginated → a trimmed JSON file `usage.<hmac>.json` in that
+//! own JWT `sub` → POST `get-filtered-usage-events` on cursor.com,
+//! paginated (full history, or a Quick Sync window, below) → a trimmed JSON file `usage.<hmac>.json` in that
 //! profile's Syrtis-owned dir (`<appDir>/cursor-cache` for the default,
 //! `<appDir>/cursor-profiles/<uuid>` for an added one) → the engine scans
 //! the newest copy of each account's file as an extra Cursor root
@@ -25,7 +25,9 @@
 //!   (cursor.com sends an expired session to WorkOS) means `expired`.
 //! - The switch is in Rust, default off, and is re-read before every page (S-3).
 //! - Only the engine parser's fields are deserialised and written (S-6).
-//! - Only a complete walk replaces the file; partial or failed walks leave it.
+//! - Only a complete walk writes the file; partial or failed walks leave it.
+//!   A complete Full or Background walk replaces it; a complete Quick walk
+//!   replaces only its window (Rounds, below).
 //! - Every round re-checks the appDir first; one that no longer passes
 //!   (`check_app_dir`) gets no read, lock, write or takeover file
 //!   (`app_dir_rejected`).
@@ -56,17 +58,46 @@
 //!   redirect, 403 JSON), disabled (removed mid-walk), client_unavailable,
 //!   write_failed — which leaves the account to the next profile on it.
 //!
-//! Billing V2 (plan CURSOR-BV2-M r4): the old walk runs first every round and
-//! keeps every result it has today. Only when its page 1 is a 2xx JSON object
-//! without `usageEventsDisplay` does that profile's round read
-//! `query-billing-items` (`cursor_billing_v2`) with the same client and
-//! cookie. The live `usage.<stem>.json` stays the one file the engine reads;
-//! beside it, the dot-prefixed sidecar `.cursor-sync.history.<stem>.json`
-//! (never scanned) keeps the old rows frozen at the first V2 commit, the
-//! cutover, and the months V2 has read (`History`). A V2 commit writes
-//! frozen rows ∪ V2 rows after the cutover; an old-walk commit deletes the
-//! sidecar (the full old history is back). Fixed reasons:
-//! `billing_v2_team_required`, `billing_v2_unavailable`,
+//! Rounds (`tb_cursor_sync` mode, `SyncMode`):
+//! - Background (`0`, the 30-minute timer) and Full Sync (`1`; any value but
+//!   `0` and `2`) behave as main's `user_initiated` zero and non-zero: the
+//!   old walk reads the whole history (`startDate "0"`) and replaces the
+//!   file; Billing V2 reads, newest first, every month in range (Full) or
+//!   the last three months plus months never read (Background).
+//! - Quick Sync (`2`, the user's button) is a delta per account. Only an
+//!   account whose own live file exists gets one; any other profile in the
+//!   round runs Full. A stem whose Billing V2 sidecar describes its live
+//!   file skips the old endpoint and reads V2 months overlapping
+//!   `[max(cutover, now − 3 d), now]` (that month's `startTime` one second
+//!   before it, not before the month start; `commit_v2` replacing only rows
+//!   at or after it) plus months never read, whole. Any other stem asks the
+//!   old endpoint from one second before `now − 3 d` (`INCLUSIVE_SLACK_MS`)
+//!   and `commit_file` keeps the stored rows before `now − 3 d`, adding the
+//!   delta's rows from it; a delta page 1 that reads as Billing V2 re-runs the profile
+//!   as Full. If the live file is gone by the commit, neither commit writes
+//!   (Partial, `too_many_pages`); the next round runs Full.
+//! - Quick Sync's ceiling: a row Cursor changes or removes more than 3 days
+//!   after its time (Billing V2: before the window's start) stays as stored
+//!   until the next Background round (old API: always; Billing V2: if its
+//!   month is among the last three) or Full Sync. A Billing V2 month is
+//!   replaced only when the round returned rows for it: a month that comes
+//!   back empty keeps its stored rows, in Full Sync too, so a month whose
+//!   rows Cursor all removed is not cleared. Quick never drops a row outside
+//!   its window and never writes one twice.
+//!
+//! Billing V2 (plan CURSOR-BV2-M r4): the old walk runs first (except the
+//! Quick case above) and keeps every result it has today. When page 1 is a
+//! 2xx JSON object without `usageEventsDisplay`, or only rows with no token
+//! meter above zero (number or numeric string), that profile's round reads
+//! `query-billing-items` (`cursor_billing_v2`) on cursor.com with the same
+//! client and cookie; the cookie goes to no other host. The live
+//! `usage.<stem>.json` stays the one file the engine reads; beside it, the
+//! dot-prefixed sidecar
+//! `.cursor-sync.history.<stem>.json` (never scanned) keeps the old rows
+//! frozen at the first V2 commit, the cutover, and the months V2 has read
+//! (`History`). A V2 commit writes frozen rows ∪ V2 rows after the cutover;
+//! an old-walk commit deletes the sidecar (the full old history is back).
+//! Fixed reasons: `billing_v2_team_required`, `billing_v2_unavailable`,
 //! `billing_v2_no_items`, `billing_v2_principal_mismatch`.
 
 use crate::cursor_billing_v2::{self, Fetched};
@@ -112,12 +143,15 @@ const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// Only a 403 body is read, to tell an auth refusal (JSON) from an HTML wall.
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 /// D4: per-profile allowance for the first sync (no complete file yet) and
-/// every explicit "Sync now"; the round multiplies it by the profile count up
-/// to [`FULL_BUDGET_CAP`] (#520 multi-profile). The result is one budget
-/// shared by the whole round: an earlier profile may use all of it. Measured
-/// profile `took_ms` up to ~598 s on Billing V2 — 15 min leaves headroom.
+/// every round the user starts (Full Sync, Quick Sync); the round multiplies
+/// it by the profile count up to [`FULL_BUDGET_CAP`] (#520 multi-profile).
+/// The result is one budget shared by the whole round: an earlier profile
+/// may use all of it. Measured profile `took_ms` up to ~598 s on Billing V2
+/// — 15 min leaves headroom. A budget is a cap: a Quick round that reads
+/// three days ends long before it, but one whose profile falls back to Full
+/// (no file for this account yet, B4) needs the room.
 const FULL_BUDGET: Duration = Duration::from_secs(15 * 60);
-/// Cap on a Sync Now / first-file round across every profile. Measured round
+/// Cap on a user-started / first-file round across every profile. Measured round
 /// `took_ms` ~21 min when every profile finished; 45 min covers that plus a
 /// slow Keychain prompt without starving later profiles.
 const FULL_BUDGET_CAP: Duration = Duration::from_secs(45 * 60);
@@ -129,6 +163,49 @@ const FULL_BUDGET_CAP: Duration = Duration::from_secs(45 * 60);
 const BACKGROUND_BUDGET: Duration = Duration::from_secs(3 * 60);
 /// Cap on a background round across every profile; it binds from 7 profiles.
 const BACKGROUND_BUDGET_CAP: Duration = Duration::from_secs(20 * 60);
+/// Quick Sync's window: the old API reads `[now − this, now]`; Billing V2
+/// reads from `max(cutover, now − this)`.
+const QUICK_LOOKBACK_MS: i64 = 3 * 24 * 60 * 60 * 1000;
+/// Quick Sync asks both endpoints from one second before its `since`, so a
+/// row stamped exactly at `since` is answered even if Cursor reads the lower
+/// bound as exclusive. The merge rules keep using `since` itself.
+pub(crate) const INCLUSIVE_SLACK_MS: i64 = 1000;
+
+/// `tb_cursor_sync` mode: `0` background (the 30-minute timer; plans and
+/// commits as main's `user_initiated == 0`: old API from `startDate "0"`,
+/// whole-file replace; Billing V2 the last three months plus never-read
+/// ones), `1` Full Sync (main's non-zero), `2` Quick Sync (the delta, see
+/// the module doc). Any other value is Full, as any non-zero was on main.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyncMode {
+    Background,
+    Full,
+    Quick,
+}
+
+impl SyncMode {
+    pub(crate) fn from_i32(value: i32) -> Self {
+        match value {
+            0 => Self::Background,
+            2 => Self::Quick,
+            _ => Self::Full,
+        }
+    }
+
+    /// The user started it (Full or Quick): it may read the Keychain and
+    /// gets the full budget, as main's `user_initiated != 0` did.
+    pub(crate) fn user_started(self) -> bool {
+        !matches!(self, Self::Background)
+    }
+
+    fn log_label(self) -> &'static str {
+        match self {
+            Self::Background => "background",
+            Self::Full => "full",
+            Self::Quick => "quick",
+        }
+    }
+}
 /// Backoffs before the 2nd and 3rd attempts when a page fails transiently
 /// (Cursor 5xx or a request/body timeout), in every round, old walk and
 /// Billing V2 alike (#520). Tests override them through `Limits::backoffs`.
@@ -136,7 +213,10 @@ const TRANSIENT_PAGE_BACKOFFS: [Duration; 2] =
     [Duration::from_millis(500), Duration::from_secs(1)];
 /// A token this close to `exp` could expire mid-walk; treat it as expired.
 const EXP_SKEW_SECS: f64 = 60.0;
-/// Debug log under `appDir` (`cursor-sync-debug.log`). Rotated when larger.
+/// Debug log under `appDir` (`cursor-sync-debug.log`). Rotated at
+/// [`DEBUG_LOG_MAX_BYTES`]: the active file is renamed to
+/// `cursor-sync-debug.log.old` (the previous `.old` is replaced), then a
+/// fresh log starts, so at most two generations are on disk.
 const DEBUG_LOG_NAME: &str = "cursor-sync-debug.log";
 const DEBUG_LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -946,14 +1026,58 @@ fn refresh_if_same(path: &Path, bytes: &[u8]) -> bool {
 /// it can still leave an empty dir and lock file. It is checked again under
 /// the lock, which is what guarantees that no usage file is written after a
 /// concurrent disable or removal, because those delete under the same lock.
+///
+/// `since`: a Quick round's old-API delta (S3); its request asked from one
+/// second earlier (`walk`), so a row stamped exactly at `since` comes back
+/// even from a server that reads `startDate` as exclusive. With no live file
+/// under the lock nothing is written (see the guard below). The live file,
+/// read under the lock, keeps its rows
+/// before `since` and its rows with no readable time; `events` adds only its
+/// rows at or after `since` (a delta row with no readable time is dropped:
+/// the stored file owns those, and a Full or Background round refreshes
+/// them). So a row revised or removed upstream inside the window is
+/// corrected, and a server that ignores `startDate` counts nothing twice.
+/// None: `events` replace the file. Returns the commit and the row count
+/// written.
+// ponytail: a row Cursor changes or removes more than 3 days after its time
+// stays as stored until the next Background or Full round, which replace the
+// whole file; widen QUICK_LOOKBACK_MS if late revisions show up.
 fn commit_file(
     dir: &Path,
     stem: &str,
     events: &[Event],
     still_wanted: &dyn Fn() -> bool,
-) -> Result<Committed, Stop> {
+    since: Option<i64>,
+) -> Result<(Committed, usize), Stop> {
     let failed = || Stop::error("write_failed");
     let _lock = lock_dir(dir, still_wanted)?;
+    let merged: Vec<Event>;
+    let events = match since {
+        None => events,
+        Some(since) => {
+            let live = read_live(dir, stem).map_err(|_| failed())?;
+            // The live file `run` chose Quick for is gone (or no longer a
+            // regular file): the delta alone is three days of history, so
+            // write nothing and report the round as an incomplete walk does
+            // (Partial, `too_many_pages`: the history read is not whole). The
+            // next round finds no live file and runs Full.
+            if live.sha256.is_none() {
+                return Err(Stop::new(State::Partial, Some("too_many_pages")));
+            }
+            merged = live
+                .rows
+                .into_iter()
+                .filter(|event| event_ms(event).is_none_or(|ms| ms < since))
+                .chain(
+                    events
+                        .iter()
+                        .filter(|event| event_ms(event).is_some_and(|ms| ms >= since))
+                        .cloned(),
+                )
+                .collect();
+            &merged
+        }
+    };
     let payload = serde_json::to_vec(&UsageFile {
         total_usage_events_count: events.len(),
         usage_events_display: events,
@@ -963,18 +1087,23 @@ fn commit_file(
     let changed = write_atomic(dir, &final_name, &payload)?;
     // An old walk brings the full old history back, so this stem's Billing
     // V2 sidecar is not kept: the pass below deletes it, only once the live
-    // file holds the old walk's rows. A failed live write returns above and
-    // leaves the V2 live file and its sidecar a matching pair, so the next V2
-    // round does not freeze V2 rows as old history. A sidecar that outlives
-    // this commit (reported as a cleanup failure) no longer matches the live
-    // file's SHA-256: it is stale, and the next V2 commit freezes this file
-    // afresh (`commit_v2`). A non-file at that name never gets here (`run`
-    // refuses the round first).
+    // file holds the old walk's rows. A Quick merge is an old-walk commit as
+    // well: `run` sends a stem whose sidecar matches its live file to the V2
+    // delta instead, so any sidecar here is stale. A failed live write
+    // returns above and leaves the V2 live file and its sidecar a matching
+    // pair, so the next V2 round does not freeze V2 rows as old history. A
+    // sidecar that outlives this commit (reported as a cleanup failure) no
+    // longer matches the live file's SHA-256: it is stale, and the next V2
+    // commit freezes this file afresh (`commit_v2`). A non-file at that name
+    // never gets here (`run` refuses the round first).
     let removal = remove_usage_files(dir, &[&final_name], true);
-    Ok(Committed {
-        changed: changed || removal.usage > 0,
-        cleanup_failed: removal.failed,
-    })
+    Ok((
+        Committed {
+            changed: changed || removal.usage > 0,
+            cleanup_failed: removal.failed,
+        },
+        events.len(),
+    ))
 }
 
 /// `dir` as a real directory, locked exclusively (released when the returned
@@ -1161,18 +1290,23 @@ fn cutover_of(frozen: &[Event], now_ms: i64) -> Option<i64> {
     )
 }
 
-/// The months a V2 round reads, newest first; whether it stops after 3
-/// empty calendar months in a row; and the cutover it plans with.
+/// The months a V2 round reads, newest first, each with the clamp its
+/// `startTime` is read from (None: the whole month); whether it stops after
+/// 3 empty calendar months in a row; and the cutover it plans with.
 struct Plan {
-    windows: Vec<i32>,
+    windows: Vec<(i32, Option<i64>)>,
     stop_after_empty: bool,
     cutover: Option<i64>,
 }
 
 /// Design 5/6. Range: the cutover's month (or 11 months back, whichever is
-/// later) to now. An explicit round reads all of it with no early stop; a
-/// background one the last three months (not before the range) plus any
-/// month V2 never read, and with no cutover stops after 3 empty months.
+/// later) to now. A Full round reads all of it with no early stop; a
+/// Background one the last three months (not before the range) plus any
+/// month V2 never read, and with no cutover stops after 3 empty months. A
+/// Quick round with a trusted sidecar reads the months overlapping
+/// `[since, now]` (`since = quick_since_ms`) plus any month V2 never read;
+/// only the month `since` falls in is clamped to it, every other window is
+/// read whole. A Quick round without one plans as Background does.
 /// `history` is the trusted sidecar (None: none, or `stale`); a stale one
 /// plans as a first commit would (cutover from the live file, nothing read
 /// yet), with no early stop, so no month V2 had read drops out. Read
@@ -1181,13 +1315,14 @@ fn v2_windows(
     history: Option<&History>,
     live: &[Event],
     stale: bool,
-    explicit: bool,
+    mode: SyncMode,
     now_ms: i64,
 ) -> Plan {
     let (cutover, fetched) = match history {
         Some(history) => (history.cutover_ms, Some(&history.fetched)),
         None => (cutover_of(live, now_ms), None),
     };
+    let explicit = mode == SyncMode::Full;
     let stop_after_empty = cutover.is_none() && !explicit && !stale;
     let Some(current) = cursor_billing_v2::month_index(now_ms) else {
         return Plan {
@@ -1201,10 +1336,18 @@ fn v2_windows(
         .and_then(cursor_billing_v2::month_index)
         .map_or(floor, |month| month.max(floor));
     let recent = first.max(current - 2);
+    let since = (mode == SyncMode::Quick && history.is_some())
+        .then(|| quick_since_ms(cutover, now_ms))
+        .and_then(|since| Some((since, cursor_billing_v2::month_index(since)?)));
     let windows = (first..=current)
         .rev()
-        .filter(|month| {
-            explicit || *month >= recent || !fetched.is_some_and(|read| read.contains(month))
+        .filter_map(|month| {
+            let unread = !fetched.is_some_and(|read| read.contains(&month));
+            match since {
+                Some((since, since_month)) => (month >= since_month || unread)
+                    .then_some((month, (month == since_month).then_some(since))),
+                None => (explicit || month >= recent || unread).then_some((month, None)),
+            }
         })
         .collect();
     Plan {
@@ -1214,24 +1357,44 @@ fn v2_windows(
     }
 }
 
+/// Quick Sync's Billing V2 lower bound: `max(cutover, now − 3 days)`.
+fn quick_since_ms(cutover: Option<i64>, now_ms: i64) -> i64 {
+    let floor = now_ms.saturating_sub(QUICK_LOOKBACK_MS);
+    cutover.map_or(floor, |cut| cut.max(floor))
+}
+
 /// Design 4/5b, D6: under the dir lock, the live file becomes frozen rows ∪
 /// the live file's V2 rows in months this walk did not re-read with rows ∪
 /// this walk's rows after the cutover. With no sidecar, or a stale one (the
 /// live file is not the one its last V2 commit wrote), the sidecar is made
 /// afresh from this live file: frozen = its rows, cutover = min(newest,
 /// now), nothing read yet. A month re-read with no rows keeps its rows.
-/// Nothing at all to write (no old rows, no V2 rows): `billing_v2_no_items`,
-/// nothing written. Returns the commit and the live file's row count.
+/// A month read from a Quick clamp (`Fetched::clamp`) only speaks for rows
+/// at or after the clamp: its fresh rows before the clamp are dropped (a
+/// server that ignores `startTime` must not count them twice), only live
+/// rows at or after the clamp are replaced, and the month is not added to
+/// `fetched` (it was not read whole). Nothing at all to write (no old rows, no V2 rows): `billing_v2_no_items`,
+/// nothing written. `quick`: the round is Quick, which `run` chose because
+/// this stem's live file existed; if that file is gone now, nothing is
+/// written and the round stops Partial / `too_many_pages`, as `commit_file`
+/// does. Returns the commit and the live file's row count.
 fn commit_v2(
     dir: &Path,
     stem: &str,
     fetched: Fetched,
     now_ms: i64,
+    quick: bool,
     still_wanted: &dyn Fn() -> bool,
 ) -> Result<(Committed, usize), Stop> {
     let failed = || Stop::error("write_failed");
     let _lock = lock_dir(dir, still_wanted)?;
     let live = read_live(dir, stem).map_err(|_| failed())?;
+    // The live file the Quick round was chosen for has vanished: freezing
+    // nothing and writing the delta would leave a file of a few days. The
+    // next round finds no live file and runs Full.
+    if quick && live.sha256.is_none() {
+        return Err(Stop::new(State::Partial, Some("too_many_pages")));
+    }
     let stored = read_history(dir, stem).map_err(|_| failed())?;
     let trusted = stored.as_ref().is_some_and(|history| history.trusts(&live));
     let (mut history, live_v2) = match stored {
@@ -1252,23 +1415,34 @@ fn commit_v2(
         ),
     };
     let cutover = history.cutover_ms;
+    // At or after this month's clamp, or the month was read whole.
+    let in_window = |month: i32, ms: i64| fetched.clamp(month).is_none_or(|since| ms >= since);
     let fresh: Vec<_> = fetched
         .rows
-        .into_iter()
+        .iter()
         .filter(|row| cutover.is_none_or(|cutover| row.ms > cutover))
+        .filter(|row| in_window(row.month, row.ms))
+        .map(|row| (row.month, &row.event))
         .collect();
-    let with_rows: std::collections::BTreeSet<i32> = fresh.iter().map(|row| row.month).collect();
-    let months = fetched.months;
-    history.fetched.extend(months.iter().copied());
+    let with_rows: std::collections::BTreeSet<i32> =
+        fresh.iter().map(|(month, _)| *month).collect();
+    history.fetched.extend(
+        fetched
+            .months
+            .iter()
+            .copied()
+            .filter(|month| fetched.clamp(*month).is_none()),
+    );
     let replaced = |event: &Event| {
-        event_ms(event)
-            .and_then(cursor_billing_v2::month_index)
-            .is_some_and(|month| with_rows.contains(&month))
+        event_ms(event).is_some_and(|ms| {
+            cursor_billing_v2::month_index(ms)
+                .is_some_and(|month| with_rows.contains(&month) && in_window(month, ms))
+        })
     };
     let frozen_len = history.frozen.len();
     let mut events = history.frozen;
     events.extend(live_v2.into_iter().filter(|event| !replaced(event)));
-    events.extend(fresh.into_iter().map(|row| row.event));
+    events.extend(fresh.into_iter().map(|(_, event)| event.clone()));
     if events.is_empty() {
         return Err(Stop::error("billing_v2_no_items"));
     }
@@ -1328,7 +1502,7 @@ struct Page {
 
 /// The event timestamp: Unix ms as a string (observed) or a number; the
 /// engine accepts both.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Timestamp {
     Text(String),
@@ -1339,7 +1513,7 @@ pub(crate) enum Timestamp {
 /// (`de_opt_*_lenient`), so both are accepted here; anything else (an object,
 /// a non-numeric string) fails the page rather than carrying free text into
 /// the file. Written back as a JSON number.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(transparent)]
 pub(crate) struct Num(pub(crate) serde_json::Number);
 
@@ -1360,7 +1534,7 @@ impl<'de> Deserialize<'de> for Num {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TokenUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1376,7 +1550,7 @@ pub(crate) struct TokenUsage {
     pub(crate) total_cents: Option<Num>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Event {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1592,9 +1766,9 @@ pub(crate) struct Limits {
     /// (S4). The byte cap is per walk too, old or V2.
     pub(crate) max_v2_pages: u32,
     pub(crate) max_body_bytes: usize,
-    /// The round was started by the user: a V2 walk re-reads every month in
-    /// its range (design 6), not only the recent and never-read ones.
-    explicit: bool,
+    /// Round mode (`SyncMode`); `run` turns a Quick round into Full for an
+    /// account without its own live file.
+    mode: SyncMode,
     /// The round's #520 debug log, set by `sync_with` (`None` when the round
     /// opens none).
     pub(crate) debug: Option<Arc<SyncDebugLog>>,
@@ -1606,7 +1780,11 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    pub(crate) fn production(budget: Duration, debug: Option<Arc<SyncDebugLog>>) -> Self {
+    pub(crate) fn production(
+        budget: Duration,
+        mode: SyncMode,
+        debug: Option<Arc<SyncDebugLog>>,
+    ) -> Self {
         Self {
             debug_log: true,
             backoffs: TRANSIENT_PAGE_BACKOFFS,
@@ -1616,7 +1794,7 @@ impl Limits {
             max_pages: MAX_PAGES,
             max_v2_pages: MAX_V2_PAGES,
             max_body_bytes: MAX_BODY_BYTES,
-            explicit: false,
+            mode,
             debug,
         }
     }
@@ -1683,6 +1861,33 @@ pub(crate) fn drop_sealed_key() {
     let mut cache = sealed_key();
     cache.key = None;
     cache.generation = cache.generation.wrapping_add(1);
+}
+
+/// Why `open_with_held_key` returned no token.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HeldKeyError {
+    /// No key in memory, or no "cursor" consent: nothing was decrypted.
+    NoKey,
+    /// The held key did not open this blob (`token_sealed_unreadable`).
+    Unopened,
+}
+
+/// The Cursor quota path's only way to a sealed token's plaintext (plan
+/// pr602 S5, B5'): the key this sync already holds, never a Keychain read.
+/// Takes no `KeyFetch`, so `read_key` is unreachable from here; the key is
+/// borrowed under the cache lock and never returned or cloned. Consent is
+/// checked under that lock, as in `SealedRound::open`: a revoke writes the
+/// registry and then drops the key under this lock, so the answer read here
+/// holds until the decrypt is done.
+pub(crate) fn open_with_held_key(blob: &[u8]) -> Result<String, HeldKeyError> {
+    let cache = sealed_key();
+    if !crate::keychain_consent::allowed("cursor") {
+        return Err(HeldKeyError::NoKey);
+    }
+    let Some(key) = cache.key.as_ref() else {
+        return Err(HeldKeyError::NoKey);
+    };
+    cursor_desktop::unseal(blob, key).map_err(|_| HeldKeyError::Unopened)
 }
 
 fn read_key(fetch: &KeyFetch<'_>) -> Result<cursor_desktop::Key, &'static str> {
@@ -1803,6 +2008,25 @@ impl<'a> SealedRound<'a> {
             drop_sealed_key();
         }
     }
+}
+
+/// Unix ms now; a test on this thread may pin it (`NOW_MS`) so a plan's
+/// months do not depend on the wall-clock date.
+fn now_ms() -> i64 {
+    #[cfg(test)]
+    if let Some(ms) = NOW_MS.with(std::cell::Cell::get) {
+        return ms;
+    }
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `now_ms` for rounds run on this thread (`RUNTIME.block_on` polls the
+    /// round on the calling thread).
+    static NOW_MS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
 }
 
 fn now_secs() -> f64 {
@@ -2094,11 +2318,49 @@ where
     }
 }
 
-/// D1a: a JSON object with no `usageEventsDisplay` key (only the key names
-/// are kept, in memory). Anything else, a malformed array included, is not.
+/// D1a: page 1 is a Billing V2 account shim. True when there is no
+/// `usageEventsDisplay` key, or every listed row lacks token meters (new
+/// billing often leaves a single stub event with model/chargedCents only
+/// while included Auto history is on `query-billing-items`). An empty
+/// display array is still the old endpoint's "no events" answer — keep the
+/// old walk. Malformed bodies are not a V2 signal, nor is a display list
+/// with a non-object row: that page fails `Page` decoding
+/// (`unexpected_response`).
 fn lacks_usage_events(body: &[u8]) -> bool {
-    serde_json::from_slice::<std::collections::BTreeMap<String, serde::de::IgnoredAny>>(body)
-        .is_ok_and(|keys| !keys.contains_key("usageEventsDisplay"))
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    match obj.get("usageEventsDisplay") {
+        None => true,
+        Some(display) => match display.as_array() {
+            Some(rows) if !rows.is_empty() && rows.iter().all(serde_json::Value::is_object) => {
+                !rows.iter().any(old_event_has_token_meters)
+            }
+            _ => false,
+        },
+    }
+}
+
+/// A token meter above zero, read leniently as `Num` reads one: a JSON
+/// number or a numeric string.
+fn old_event_has_token_meters(row: &serde_json::Value) -> bool {
+    let Some(usage) = row.get("tokenUsage").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"]
+        .iter()
+        .any(|key| {
+            usage
+                .get(*key)
+                .and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
+                })
+                .is_some_and(|n| n > 0.0)
+        })
 }
 
 /// The client both walks use: no redirects, https only in production.
@@ -2111,7 +2373,9 @@ fn client(target: &Target<'_>) -> Result<reqwest::Client, Stop> {
 }
 
 /// The old endpoint's complete history, or None when its page 1 is a 2xx
-/// JSON object without `usageEventsDisplay` (a Billing V2 account, D1a).
+/// Billing V2 shim (D1a: no `usageEventsDisplay`, or only token-less stubs).
+/// `start_ms`: a Quick round's delta start (`startDate`, Unix ms); None
+/// asks for the whole history (`"0"`).
 async fn walk(
     client: &reqwest::Client,
     target: &Target<'_>,
@@ -2119,18 +2383,25 @@ async fn walk(
     limits: Limits,
     enabled: &dyn Fn() -> bool,
     profile_id: &str,
+    start_ms: Option<i64>,
 ) -> Result<Option<Vec<Event>>, Stop> {
     use reqwest::header;
     let end_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
+    // Asked from one second before `start_ms` in case Cursor reads
+    // `startDate` as exclusive; `commit_file` still merges at `start_ms`, so
+    // the extra second's rows are dropped there.
+    let start_date = start_ms
+        .map(|ms| ms.saturating_sub(INCLUSIVE_SLACK_MS).to_string())
+        .unwrap_or_else(|| "0".to_string());
     let deadline = Instant::now() + limits.budget;
     let mut events: Vec<Event> = Vec::new();
     let mut bytes_read = 0usize;
     for page in 1..=limits.max_pages {
         let request_body = serde_json::json!({
-            "startDate": "0",
+            "startDate": start_date,
             "endDate": end_ms.to_string(),
             "page": page,
             "pageSize": limits.page_size,
@@ -2299,6 +2570,31 @@ async fn run(
         Err(stop) => return stopped(stop),
     };
     let profile_id = slot.id.as_str();
+    let now_ms = now_ms();
+    // S3: Quick reads a delta only for an account whose own live file
+    // exists (`complete_file(dir)` is per profile, and another account's
+    // file would leave this one with three days of history); otherwise the
+    // profile runs Full.
+    let quick = limits.mode == SyncMode::Quick
+        && std::fs::symlink_metadata(dir.join(live_name(&stem))).is_ok_and(|meta| meta.is_file());
+    let mut limits = Limits {
+        mode: if limits.mode == SyncMode::Quick && !quick {
+            SyncMode::Full
+        } else {
+            limits.mode
+        },
+        ..limits
+    };
+    // B4': a Quick stem whose Billing V2 sidecar describes its live file
+    // goes straight to the V2 delta; the old endpoint is not asked, so its
+    // answer cannot fail the round or merge over the V2 rows.
+    let trusted_v2 = quick
+        && matches!(
+            (read_history(dir, &stem), read_live(dir, &stem)),
+            (Ok(Some(history)), Ok(live)) if history.trusts(&live)
+        );
+    // B3: computed once, for the request and the merge.
+    let mut since = quick.then(|| now_ms.saturating_sub(QUICK_LOOKBACK_MS));
     if let Some(debug) = limits.debug.as_deref() {
         let budget_ms = limits.budget.as_millis().to_string();
         let timeout_ms = limits.page_timeout.as_millis().to_string();
@@ -2308,57 +2604,34 @@ async fn run(
             &[
                 ("budget_ms", &budget_ms),
                 ("timeout_ms", &timeout_ms),
-                ("explicit", if limits.explicit { "1" } else { "0" }),
+                ("mode", limits.mode.log_label()),
             ],
         );
     }
     let walk_started = Instant::now();
-    let events = match walk(&client, target, &cookie, limits.clone(), enabled, profile_id).await {
-        Ok(Some(events)) => events,
-        Ok(None) => {
-            let limits = Limits {
+    let events = if trusted_v2 {
+        None
+    } else {
+        loop {
+            let attempt = Limits {
                 budget: limits.budget.saturating_sub(walk_started.elapsed()),
-                ..limits
+                ..limits.clone()
             };
-            let debug = limits.debug.clone();
-            let (synced, dropped) = billing_v2(
-                &client,
-                target,
-                dir,
-                &stem,
-                &user,
-                &cookie,
-                limits,
-                enabled,
-                profile_id,
-            )
-            .await;
-            drop(cookie);
-            return match synced {
-                Ok((committed, events)) => {
-                    claim(&stem, true);
-                    if let Some(debug) = debug.as_deref() {
-                        let events_s = events.to_string();
-                        let took_ms = walk_started.elapsed().as_millis().to_string();
-                        debug.set_ctx(profile_id, "v2", 0, None);
-                        debug.event(
-                            "profile_ok",
-                            &[("events", &events_s), ("took_ms", &took_ms), ("path", "v2")],
-                        );
-                    }
-                    Outcome {
-                        events,
-                        changed: committed.changed,
-                        cleanup_failed: committed.cleanup_failed,
-                        dropped,
-                        ..stopped(Stop::new(State::Ok, None))
-                    }
+            match walk(&client, target, &cookie, attempt, enabled, profile_id, since).await {
+                Ok(Some(events)) => break Some(events),
+                // B4: a delta page 1 that reads as Billing V2 (no list, or
+                // only stubs) with no trusted sidecar: the profile runs Full,
+                // so the switch is decided on the whole history.
+                Ok(None) if since.is_some() => {
+                    since = None;
+                    limits.mode = SyncMode::Full;
                 }
+                Ok(None) => break None,
                 Err(stop) => {
                     if covers_account(stop) {
                         claim(&stem, true);
                     }
-                    if let Some(debug) = debug.as_deref() {
+                    if let Some(debug) = limits.debug.as_deref() {
                         let took_ms = walk_started.elapsed().as_millis().to_string();
                         let reason = stop.reason.unwrap_or("error");
                         let state = match stop.state {
@@ -2372,62 +2645,103 @@ async fn run(
                             State::CliPresent => "cliPresent",
                             State::Duplicate => "duplicate",
                         };
-                        debug.set_ctx(profile_id, "v2", 0, None);
+                        debug.set_ctx(profile_id, "old", 0, None);
                         debug.event(
                             "profile_fail",
                             &[
                                 ("state", state),
                                 ("reason", reason),
                                 ("took_ms", &took_ms),
-                                ("path", "v2"),
+                                ("path", "old"),
                             ],
                         );
                     }
-                    Outcome {
-                        dropped,
-                        ..stopped(stop)
-                    }
+                    return stopped(stop);
                 }
-            };
-        }
-        Err(stop) => {
-            if covers_account(stop) {
-                claim(&stem, true);
             }
-            if let Some(debug) = limits.debug.as_deref() {
-                let took_ms = walk_started.elapsed().as_millis().to_string();
-                let reason = stop.reason.unwrap_or("error");
-                let state = match stop.state {
-                    State::Ok => "ok",
-                    State::Partial => "partial",
-                    State::Expired => "expired",
-                    State::NotSignedIn => "notSignedIn",
-                    State::Offline => "offline",
-                    State::Error => "error",
-                    State::Disabled => "disabled",
-                    State::CliPresent => "cliPresent",
-                    State::Duplicate => "duplicate",
-                };
-                debug.set_ctx(profile_id, "old", 0, None);
-                debug.event(
-                    "profile_fail",
-                    &[
-                        ("state", state),
-                        ("reason", reason),
-                        ("took_ms", &took_ms),
-                        ("path", "old"),
-                    ],
-                );
-            }
-            return stopped(stop);
         }
     };
+    let Some(events) = events else {
+        let limits = Limits {
+            budget: limits.budget.saturating_sub(walk_started.elapsed()),
+            ..limits
+        };
+        let debug = limits.debug.clone();
+        let (synced, dropped) = billing_v2(
+            &client,
+            target,
+            dir,
+            &stem,
+            &user,
+            &cookie,
+            limits,
+            enabled,
+            profile_id,
+        )
+        .await;
+        drop(cookie);
+        return match synced {
+            Ok((committed, events)) => {
+                claim(&stem, true);
+                if let Some(debug) = debug.as_deref() {
+                    let events_s = events.to_string();
+                    let took_ms = walk_started.elapsed().as_millis().to_string();
+                    debug.set_ctx(profile_id, "v2", 0, None);
+                    debug.event(
+                        "profile_ok",
+                        &[("events", &events_s), ("took_ms", &took_ms), ("path", "v2")],
+                    );
+                }
+                Outcome {
+                    events,
+                    changed: committed.changed,
+                    cleanup_failed: committed.cleanup_failed,
+                    dropped,
+                    ..stopped(Stop::new(State::Ok, None))
+                }
+            }
+            Err(stop) => {
+                if covers_account(stop) {
+                    claim(&stem, true);
+                }
+                if let Some(debug) = debug.as_deref() {
+                    let took_ms = walk_started.elapsed().as_millis().to_string();
+                    let reason = stop.reason.unwrap_or("error");
+                    let state = match stop.state {
+                        State::Ok => "ok",
+                        State::Partial => "partial",
+                        State::Expired => "expired",
+                        State::NotSignedIn => "notSignedIn",
+                        State::Offline => "offline",
+                        State::Error => "error",
+                        State::Disabled => "disabled",
+                        State::CliPresent => "cliPresent",
+                        State::Duplicate => "duplicate",
+                    };
+                    debug.set_ctx(profile_id, "v2", 0, None);
+                    debug.event(
+                        "profile_fail",
+                        &[
+                            ("state", state),
+                            ("reason", reason),
+                            ("took_ms", &took_ms),
+                            ("path", "v2"),
+                        ],
+                    );
+                }
+                Outcome {
+                    dropped,
+                    ..stopped(stop)
+                }
+            }
+        };
+    };
     drop(cookie);
-    match commit_file(dir, &stem, &events, enabled) {
-        Ok(committed) => {
+    match commit_file(dir, &stem, &events, enabled, since) {
+        Ok((committed, written)) => {
             claim(&stem, true);
             if let Some(debug) = limits.debug.as_deref() {
-                let events_s = events.len().to_string();
+                let events_s = written.to_string();
                 let took_ms = walk_started.elapsed().as_millis().to_string();
                 debug.set_ctx(profile_id, "old", 0, None);
                 debug.event(
@@ -2436,7 +2750,7 @@ async fn run(
                 );
             }
             Outcome {
-                events: events.len(),
+                events: written,
                 changed: committed.changed,
                 cleanup_failed: committed.cleanup_failed,
                 ..stopped(Stop::new(State::Ok, None))
@@ -2463,9 +2777,7 @@ async fn billing_v2(
     enabled: &dyn Fn() -> bool,
     profile_id: &str,
 ) -> (Result<(Committed, usize), Stop>, usize) {
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
+    let now_ms = now_ms();
     // A live file (or a sidecar, since `run` checked it) the commit could
     // not read fails here, before any V2 request.
     let (Ok(stored), Ok(live)) = (read_history(dir, stem), read_live(dir, stem)) else {
@@ -2475,7 +2787,7 @@ async fn billing_v2(
         .as_ref()
         .is_some_and(|history| !history.trusts(&live));
     let history = stored.filter(|_| !stale);
-    let plan = v2_windows(history.as_ref(), &live.rows, stale, limits.explicit, now_ms);
+    let plan = v2_windows(history.as_ref(), &live.rows, stale, limits.mode, now_ms);
     drop((history, live));
     if let Some(debug) = limits.debug.as_deref() {
         let windows = plan.windows.len().to_string();
@@ -2485,6 +2797,7 @@ async fn billing_v2(
             &[
                 ("windows", &windows),
                 ("stop_after_empty", if plan.stop_after_empty { "1" } else { "0" }),
+                ("mode", limits.mode.log_label()),
             ],
         );
     }
@@ -2506,7 +2819,8 @@ async fn billing_v2(
         Err(stop) => return (Err(stop), 0),
     };
     let dropped = fetched.dropped_after(plan.cutover);
-    (commit_v2(dir, stem, fetched, now_ms, enabled), dropped)
+    let quick = limits.mode == SyncMode::Quick;
+    (commit_v2(dir, stem, fetched, now_ms, quick, enabled), dropped)
 }
 
 // ---------------------------------------------------------------------------
@@ -2542,19 +2856,20 @@ impl Slot {
     }
 }
 
-/// The round's budget: 15 min × profiles capped at 45 min for "Sync now"
-/// and while some profile has no complete file but could write one; 3 min ×
-/// profiles capped at 20 min otherwise (#520). Shared by the round, not per
-/// profile: an earlier profile may use all of it. A profile whose last round could not write
-/// a file however long it ran (`writes_no_file`) does not hold every later
-/// round at the full budget. One budget still covers the whole round so
-/// several profiles cannot hold `IN_FLIGHT` unboundedly.
-fn round_budget(explicit: bool, slots: &[Slot], no_file: &[(String, Option<PathBuf>)]) -> Duration {
+/// The round's budget: 15 min × profiles capped at 45 min for a round the
+/// user started (Full or Quick Sync) and while some profile has no complete
+/// file but could write one; 3 min × profiles capped at 20 min otherwise
+/// (#520). Shared by the round, not per profile: an earlier profile may use
+/// all of it. A profile whose last round could not write a file however long
+/// it ran (`writes_no_file`) does not hold every later round at the full
+/// budget. One budget still covers the whole round so several profiles
+/// cannot hold `IN_FLIGHT` unboundedly.
+fn round_budget(mode: SyncMode, slots: &[Slot], no_file: &[(String, Option<PathBuf>)]) -> Duration {
     let wants_full = slots
         .iter()
         .any(|slot| complete_file(&slot.dir).is_none() && !no_file.contains(&slot.key()));
     let n = u32::try_from(slots.len()).unwrap_or(u32::MAX).max(1);
-    if explicit || wants_full {
+    if mode.user_started() || wants_full {
         FULL_BUDGET.saturating_mul(n).min(FULL_BUDGET_CAP)
     } else {
         BACKGROUND_BUDGET
@@ -2565,7 +2880,7 @@ fn round_budget(explicit: bool, slots: &[Slot], no_file: &[(String, Option<PathB
 
 /// Run one sync against Cursor. Returns the status JSON and whether a synced
 /// file changed (the caller then invalidates scan caches).
-pub(crate) fn sync_now(explicit: bool, home: Option<&Path>) -> (serde_json::Value, bool) {
+pub(crate) fn sync_now(mode: SyncMode, home: Option<&Path>) -> (serde_json::Value, bool) {
     let stem = |user: &str| {
         crate::agent_account_scope::installation_digest_hex(FILE_NAME_DOMAIN, user.as_bytes()).ok()
     };
@@ -2575,7 +2890,7 @@ pub(crate) fn sync_now(explicit: bool, home: Option<&Path>) -> (serde_json::Valu
     #[cfg(not(target_os = "macos"))]
     let key_fetch: Option<&KeyFetch<'_>> = None;
     sync_with(
-        explicit,
+        mode,
         home,
         &Target {
             db_path: &db_path,
@@ -2606,7 +2921,7 @@ fn headline(outcomes: &[Outcome]) -> Stop {
 }
 
 fn sync_with(
-    explicit: bool,
+    mode: SyncMode,
     home: Option<&Path>,
     target: &Target<'_>,
     config: &(dyn Fn() -> Config + Sync),
@@ -2635,7 +2950,7 @@ fn sync_with(
         _ => true,
     };
     let app_dir_rejected = !app_dir_ok();
-    let budget = round_budget(explicit, &profiles, &last.no_file);
+    let budget = round_budget(mode, &profiles, &last.no_file);
     #[cfg(test)]
     ROUND_BUDGET.with(|cell| cell.set(Some(budget)));
     // Decided before anything is created: no log (and no `create_dir_all`)
@@ -2648,10 +2963,11 @@ fn sync_with(
     };
     let limits = match test_limits {
         Some(limits) => Limits {
+            mode,
             debug: debug.clone(),
             ..limits
         },
-        None => Limits::production(budget, debug.clone()),
+        None => Limits::production(budget, mode, debug.clone()),
     };
     let round_started = Instant::now();
     if let Some(debug) = debug.as_deref() {
@@ -2665,7 +2981,7 @@ fn sync_with(
                 ("profiles", &n),
                 ("budget_ms", &budget_ms),
                 ("timeout_ms", &timeout_ms),
-                ("explicit", if explicit { "1" } else { "0" }),
+                ("mode", mode.log_label()),
             ],
         );
     }
@@ -2678,7 +2994,7 @@ fn sync_with(
     let mut outcomes: Vec<Outcome> = Vec::with_capacity(profiles.len());
     let switch_on = || config().enabled;
     let mut sealed = SealedRound::new(
-        explicit || !FIRST_ROUND_DONE.load(Ordering::SeqCst),
+        mode.user_started() || !FIRST_ROUND_DONE.load(Ordering::SeqCst),
         &switch_on,
     );
     for (index, profile) in profiles.iter().enumerate() {
@@ -2712,7 +3028,7 @@ fn sync_with(
                 profile,
                 Limits {
                     budget: remaining,
-                    explicit,
+                    mode,
                     ..limits.clone()
                 },
                 &still_wanted,
@@ -2848,6 +3164,13 @@ pub(crate) fn reset_sealed_for_test() {
 #[cfg(test)]
 pub(crate) fn sealed_key_cached_for_test() -> bool {
     sealed_key().key.is_some()
+}
+
+/// Put the key derived from `password` in the cache, as a round that read
+/// the Keychain would. Callers hold `TEST_LOCK` and the consent `TEST_LOCK`.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn hold_key_for_test(password: &[u8]) {
+    sealed_key().key = Some(cursor_desktop::Key::from_password(password).unwrap());
 }
 
 #[cfg(test)]

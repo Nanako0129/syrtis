@@ -143,8 +143,10 @@ package struct AntigravityBindingResult: Decodable {
     package let bound: Bool
 }
 
-/// Success data of `tb_set_antigravity_remote_fallback`.
-package struct AntigravityRemoteFallbackResult: Decodable {
+/// Success data of `tb_set_antigravity_remote_fallback`,
+/// `tb_set_antigravity_local_ide_rpc`, and
+/// `tb_set_antigravity_captured_accounts_enabled`.
+package struct AntigravityGateResult: Decodable {
     package let allowed: Bool
 }
 
@@ -594,15 +596,34 @@ public enum TBCore {
         return r.bound
     }
 
-    /// Allow or forbid the primary Antigravity card's remote routes (Google
-    /// sign-in, the bound account, agy) when the IDE is not running (#596).
-    /// Off in every new process. An atomic store; no I/O.
+    private static func setAntigravityGate(
+        _ allowed: Bool,
+        call: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+    ) throws -> Bool {
+        let json = allowed ? #"{"allowed":true}"# : #"{"allowed":false}"#
+        let r: AntigravityGateResult = try unwrap(json.withCString { call($0) })
+        return r.allowed
+    }
+
+    /// Allow or forbid the primary Antigravity card's OAuth internal API routes
+    /// (Tier 2). Off in every new process. An atomic store; no I/O.
     @discardableResult
     public static func setAntigravityRemoteFallback(_ allowed: Bool) throws -> Bool {
-        let json = allowed ? #"{"allowed":true}"# : #"{"allowed":false}"#
-        let r: AntigravityRemoteFallbackResult = try unwrap(
-            json.withCString { tb_set_antigravity_remote_fallback($0) })
-        return r.allowed
+        try setAntigravityGate(allowed) { tb_set_antigravity_remote_fallback($0) }
+    }
+
+    /// Allow or forbid the primary Antigravity card's Local IDE loopback RPC
+    /// route (Tier 1). Off in every new process. An atomic store; no I/O.
+    @discardableResult
+    public static func setAntigravityLocalIdeRpc(_ allowed: Bool) throws -> Bool {
+        try setAntigravityGate(allowed) { tb_set_antigravity_local_ide_rpc($0) }
+    }
+
+    /// Allow or forbid Antigravity multi-account capture and polling (Tier 3).
+    /// Off in every new process. An atomic store; no I/O.
+    @discardableResult
+    public static func setAntigravityCapturedAccountsEnabled(_ allowed: Bool) throws -> Bool {
+        try setAntigravityGate(allowed) { tb_set_antigravity_captured_accounts_enabled($0) }
     }
 
     /// Copy agy's current Google login into a Syrtis-owned login-keychain
@@ -669,11 +690,30 @@ public enum TBCore {
         try unwrap(json.withCString { tb_set_cursor_sync($0) })
     }
 
+    /// Turn the Cursor quota provider on or off (`tb_set_cursor_quota`).
+    /// In-memory and off in the core at every launch, so the app re-applies
+    /// it before polling. A refused payload leaves the core off.
+    public static func setCursorQuota(enabled: Bool) throws {
+        let _: CursorQuotaResult = try unwrap(
+            (enabled ? #"{"enabled":true}"# : #"{"enabled":false}"#).withCString { tb_set_cursor_quota($0) })
+    }
+
+    struct CursorQuotaResult: Decodable { let enabled: Bool }
+
+    /// `tb_cursor_sync` mode: `0` background (the timer; full history, as
+    /// before Quick Sync), `1` Full Sync, `2` Quick Sync (3-day delta).
+    public enum CursorSyncMode: Int32, Sendable {
+        case background = 0
+        case full = 1
+        case quick = 2
+    }
+
     /// One Cursor desktop sync. Blocking (SQLite + network, within a round
-    /// budget of at most 45 min for Sync Now and 20 min in the background):
-    /// never call on the main thread. Single-flight in the core.
-    public static func cursorSync(explicit: Bool) throws -> CursorSyncStatus {
-        try unwrap(tb_cursor_sync(explicit ? 1 : 0))
+    /// budget of at most 45 min for Full and Quick Sync and 20 min in the
+    /// background): never call on the main thread.
+    /// Single-flight in the core.
+    public static func cursorSync(mode: CursorSyncMode) throws -> CursorSyncStatus {
+        try unwrap(tb_cursor_sync(mode.rawValue))
     }
 
     // MARK: Remote agent (`tb_remote_*`, ctb.h). Every call blocks: off the

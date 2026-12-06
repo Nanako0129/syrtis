@@ -125,13 +125,29 @@ enum AgentUsagePublicationCoordinator {
     static func resolve(_ candidate: AgentUsagePayload) -> AgentUsagePayload {
         let resolved = state.resolve(candidate, accountSet: accountSet)
         GrokBotKeychainConsent.revokeIfAccessWasDenied(resolved)
+        // Before any view reads accountLabel: upsert Cursor user→email so
+        // Overview, weekly pills, and history pickers resolve addresses from
+        // this publication (and from the UserDefaults cache on relaunch).
+        rememberCursorEmails(from: resolved)
         return antigravityDedup(resolved)
+    }
+
+    /// `CursorAccountEmails.remember`, only while the Cursor quota switch is
+    /// on. Turning it off clears the stored e-mails (`CursorQuota.apply`), but
+    /// a poll already in flight still finishes and publishes here; without
+    /// this check it would write them back until the next launch.
+    static func rememberCursorEmails(
+        from payload: AgentUsagePayload, defaults: UserDefaults = .standard
+    ) {
+        guard CursorQuota.isOn(defaults: defaults) else { return }
+        CursorAccountEmails.remember(from: payload, defaults: defaults)
     }
 
     private static func antigravityDedup(_ payload: AgentUsagePayload) -> AgentUsagePayload {
         AntigravityDedup.apply(
             payload, currentAgyKey: AntigravityAutoCapture.shared.currentAgyKey,
-            currentAgyMarker: AntigravityAutoCapture.shared.currentAgyMarker)
+            currentAgyMarker: AntigravityAutoCapture.shared.currentAgyMarker,
+            capturedAccountsOn: AntigravityAutoCapture.shared.capturedAccountsOn)
     }
 
     /// Test seam only: back to the state of a process that has published
@@ -629,6 +645,10 @@ private struct DashboardSnapshot {
     /// a payload that may never arrive.
     private(set) var agentUsageAttempted = false
     private(set) var trace: [TraceBucket] = []
+    /// Most recent live trace from `pollTrace()`, or `nil` before a fetch
+    /// succeeds / after a fetch fails so derived live rates distinguish
+    /// unknown from a settled zero.
+    private(set) var liveTrace: [TraceBucket]?
 
     // Memo for the hidden-client Overview slice: lensContent re-evals on every
     // ~10s trace poll, and re-aggregating UsageStats (incl. Streaks' full-range
@@ -2592,13 +2612,21 @@ private struct DashboardSnapshot {
     /// re-parses at most every 10s, so this matches its cadence.
     func pollTrace() async {
         while !Task.isCancelled {
-            let buckets = try? await source.usageTrace(windowSecs: 600)
+            await fetchTraceOnce()
             if Task.isCancelled { break }
-            if let buckets {
-                trace = buckets
-                refreshSnapshotLiveData() // keep the reopen cache's live trace current
-            }
             try? await Task.sleep(for: .seconds(10))
+        }
+    }
+
+    func fetchTraceOnce() async {
+        let buckets = try? await source.usageTrace(windowSecs: 600)
+        if Task.isCancelled { return }
+        if let buckets {
+            trace = buckets
+            liveTrace = buckets
+            refreshSnapshotLiveData() // keep the reopen cache's live trace current
+        } else {
+            liveTrace = nil
         }
     }
 
@@ -2898,13 +2926,6 @@ private struct DashboardSnapshot {
         default:
             break
         }
-    }
-
-    /// Shared async live-rate helper for PopoverView and SettingsWindowView.
-    /// The source remains the only owner of raw usage calls; hidden-client
-    /// filtering follows the same policy as the tray and live-session card.
-    func tokensPerMin() async -> Double? {
-        try? await LiveRate.current(source: source)
     }
 }
 

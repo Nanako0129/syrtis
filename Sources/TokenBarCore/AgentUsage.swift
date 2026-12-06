@@ -600,6 +600,9 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
     /// they pressed Deny, or left the dialog unanswered. Also a prompt rather
     /// than a malfunction: nothing is broken, the permission simply is not
     /// there, and the card offers to ask again.
+    /// `cursor-needs-key`: the Cursor quota switch is on but the sign-in is
+    /// sealed and Cursor sync holds no key for it (`CursorQuota`); the card
+    /// points to Settings › Accounts › Cursor.
     /// Enumerated by `setupBadgeKey`, which is the single place that decides
     /// both membership and what the badge says — see its doc for why they are
     /// not two lists.
@@ -628,7 +631,7 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
     /// state from action cannot serve both from one entry.
     public var setupBadgeKey: String? {
         switch source {
-        case "unconfigured": "Set up"
+        case "unconfigured", "cursor-needs-key": "Set up"
         case "keychain-consent", "keychain-denied": "Allow"
         default: nil
         }
