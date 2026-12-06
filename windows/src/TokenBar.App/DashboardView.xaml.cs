@@ -2220,7 +2220,13 @@ public sealed partial class DashboardView : UserControl
 
             if (agent.IsSetupPlaceholder)
             {
-                if (AgentLimitsText.Setup(agent) is { } prompt)
+                if (agent.Source == CursorQuotaGate.NeedsKeySource)
+                {
+                    // macOS #602: one secondary line, worded by whether Cursor
+                    // sync is on (it is the only route to the sealed sign-in).
+                    section.Children.Add(Ui.Dim(CursorQuotaGate.NeedsKeyLine(AppSettings.Store).Localized(), 10));
+                }
+                else if (AgentLimitsText.Setup(agent) is { } prompt)
                 {
                     section.Children.Add(SetupPrompt(prompt));
                 }

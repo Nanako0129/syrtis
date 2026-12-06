@@ -52,13 +52,18 @@ public sealed class AgentUsageFetchCoordinator(Func<AgentUsagePayload> fetch)
     // Claude accounts' cards; AntigravityFetch installs the captured
     // Antigravity accounts first, runs automatic capture's pre-fetch step,
     // hands the engine agy's current binding and dedups the result, for both
-    // quota consumers.
+    // quota consumers. Then the Cursor quota publication guard (R5,
+    // CursorQuotaGate.Publish), last, so nothing any consumer or Fetched
+    // handler receives skips it. This delegate calls the native library, so
+    // no unit test runs it: the tests cover Publish itself.
     public static AgentUsageFetchCoordinator Shared { get; } = new(() =>
     {
         ClaudeExtraRoots.AwaitLaunch();
-        return AntigravityFetch.Run(
-            TbCore.AgentUsage, AntigravityAccounts.Installer, AntigravityAutoCapture.Shared,
-            TbCore.SetAntigravityBinding);
+        return CursorQuotaGate.Publish(
+            AntigravityFetch.Run(
+                TbCore.AgentUsage, AntigravityAccounts.Installer, AntigravityAutoCapture.Shared,
+                TbCore.SetAntigravityBinding),
+            CursorQuotaGate.Store);
     });
 
     /// <summary>Run <paramref name="action"/> once, on the fetch thread, before
