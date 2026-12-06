@@ -685,7 +685,11 @@ async fn read_dashboard_body(
             binding,
             diagnostic,
         ),
-        ResponseReadFailure::Terminal(401 | 403) => ProviderFetchFailure::terminal(
+        // A redirect is how cursor.com answers a dashboard request whose
+        // session it no longer accepts (measured 2026-12-06: 307 to the
+        // sign-in page, on a PC whose Cursor login had expired); the sync
+        // reads it the same way (`cursor_sync::refusal`). Never followed.
+        ResponseReadFailure::Terminal(401 | 403 | 300..=399) => ProviderFetchFailure::terminal(
             "Cursor login expired. Open Cursor and sign in again, then refresh.",
         ),
         // Only the numeric status: nothing from the response or the request.

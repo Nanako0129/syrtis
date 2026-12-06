@@ -758,6 +758,11 @@ fn redirects_are_refused_and_errors_carry_no_secrets() {
             USER_A.to_ascii_lowercase()
         );
         assert!(head.contains(&cookie), "{status}: not the sync's cookie");
+        // A refused session (redirect, 401, 403) reads as an expired login,
+        // never as a bare status. Mutation: drop `300..=399` from the arm.
+        let expired = text.starts_with("Cursor login expired.");
+        let refused = matches!(&status[..3], "302" | "401" | "403");
+        assert_eq!(expired, refused, "{status}: {text}");
     }
 }
 
