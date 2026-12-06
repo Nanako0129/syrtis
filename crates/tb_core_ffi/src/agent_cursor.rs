@@ -504,6 +504,9 @@ async fn dashboard_get(
     read_dashboard_body(response, binding).await
 }
 
+const LOGIN_EXPIRED_MESSAGE: &str =
+    "Cursor login expired. Open Cursor and sign in again, then refresh.";
+
 async fn read_dashboard_body(
     response: reqwest::Response,
     binding: Option<ProviderCacheBinding>,
@@ -521,8 +524,12 @@ async fn read_dashboard_body(
             binding,
             diagnostic,
         ),
-        ResponseReadFailure::Terminal(401 | 403) => ProviderFetchFailure::terminal(
-            "Cursor login expired. Open Cursor and sign in again, then refresh.",
+        // cursor.com answers a session it no longer accepts with a redirect
+        // to its sign-in page (307 on the dashboard POSTs, measured
+        // 2026-12-06); the client never follows redirects, so the 3xx itself
+        // is the refusal, as in `cursor_sync::refusal`.
+        ResponseReadFailure::Terminal(300..=399 | 401 | 403) => ProviderFetchFailure::terminal(
+            LOGIN_EXPIRED_MESSAGE,
         ),
         ResponseReadFailure::Terminal(code) => {
             ProviderFetchFailure::terminal(format!("Cursor usage API returned {code}."))
@@ -1226,6 +1233,26 @@ mod tests {
         let (base, _) = serve(None);
         let rows = run(seam(true, &base, vec![a, expired]).0);
         assert_eq!(keys(&rows), [Some(USER_A)]);
+    }
+
+    /// A session cursor.com redirects to its sign-in page (307, not followed)
+    /// reads as an expired login, like 401. Control: another status the
+    /// dashboard is not known to use for a refusal keeps its code.
+    #[test]
+    fn a_redirected_session_reads_as_an_expired_login() {
+        let message = |status: &'static str| {
+            let tmp = tempfile::tempdir().unwrap();
+            let a = login_db(&tmp.path().join("a"), &live(USER_A), USER_A);
+            let (base, _) = serve_with(move |_, _| (status, "{}".to_string()));
+            let rows = run(seam(true, &base, vec![a]).0);
+            match &rows[0].1 {
+                Err(ProviderFetchFailure::Terminal { display }) => display.clone(),
+                other => panic!("{status}: {other:?}"),
+            }
+        };
+        assert_eq!(message("307 Temporary Redirect"), LOGIN_EXPIRED_MESSAGE);
+        assert_eq!(message("401 Unauthorized"), LOGIN_EXPIRED_MESSAGE);
+        assert_eq!(message("404 Not Found"), "Cursor usage API returned 404.");
     }
 
     /// Switched off after the first request of a two-account poll: nothing
