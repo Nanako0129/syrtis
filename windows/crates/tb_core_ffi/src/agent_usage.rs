@@ -4,6 +4,7 @@ use crate::agent_account_scope::{
 };
 use crate::agent_antigravity;
 use crate::agent_copilot;
+use crate::agent_cursor;
 use crate::agent_grok;
 use crate::agent_grokbot;
 use crate::agent_kiro;
@@ -1402,6 +1403,12 @@ fn usable_success(snapshot: &AgentUsageSnapshot) -> bool {
         // Go quota; each success is a non-empty window set, so a later transient
         // keeps the last-good card instead of a bare error (macOS `usable_success`).
         "claude" | "copilot" | "antigravity" | "kiro" | "opencode" => !snapshot.windows.is_empty(),
+        // Cursor's card is its weekly or billing-cycle window (macOS
+        // `usable_success`).
+        "cursor" => snapshot.windows.iter().any(|window| {
+            window.card_id == agent_cursor::WEEKLY_WINDOW_KEY
+                || window.card_id == agent_cursor::CYCLE_WINDOW_KEY
+        }),
         _ => false,
     }
 }
@@ -1557,6 +1564,11 @@ struct Fetchers {
     claude_accounts: fn() -> BoxedFetch<Vec<AgentUsageSnapshot>>,
     antigravity: fn() -> BoxedFetch<Vec<AgentUsageSnapshot>>,
     copilot: fn() -> BoxedFetch<Option<AgentUsageSnapshot>>,
+    cursor: fn() -> BoxedFetch<Vec<AgentUsageSnapshot>>,
+    /// The Cursor quota switch, read again where the Cursor rows are
+    /// appended. Production: `agent_cursor::quota_enabled`; tests pass a
+    /// constant (they never read or flip the process switch).
+    cursor_enabled: fn() -> bool,
     grok: fn() -> BoxedFetch<Option<AgentUsageSnapshot>>,
     kiro: fn() -> BoxedFetch<Option<AgentUsageSnapshot>>,
     opencode_go: fn() -> BoxedFetch<Option<AgentUsageSnapshot>>,
@@ -1569,6 +1581,8 @@ const PRODUCTION_FETCHERS: Fetchers = Fetchers {
     claude_accounts: || Box::pin(fetch_claude_accounts()),
     antigravity: || Box::pin(fetch_antigravity_accounts()),
     copilot: || Box::pin(fetch_copilot()),
+    cursor: || Box::pin(fetch_cursor_accounts()),
+    cursor_enabled: agent_cursor::quota_enabled,
     grok: || Box::pin(fetch_grok()),
     kiro: || Box::pin(fetch_kiro()),
     opencode_go: || Box::pin(fetch_opencode_go()),
@@ -1582,11 +1596,12 @@ pub async fn run(publication_generation: u64) -> AgentUsagePayload {
 
 async fn run_with(fetchers: &Fetchers, publication_generation: u64) -> AgentUsagePayload {
     let generated_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-    let (codex, claude, antigravity, copilot, grok, kiro, opencode_go, grok_bot) = tokio::join!(
+    let (codex, claude, antigravity, copilot, cursor, grok, kiro, opencode_go, grok_bot) = tokio::join!(
         (fetchers.codex)(),
         (fetchers.claude_accounts)(),
         (fetchers.antigravity)(),
         (fetchers.copilot)(),
+        (fetchers.cursor)(),
         (fetchers.grok)(),
         (fetchers.kiro)(),
         (fetchers.opencode_go)(),
@@ -1598,6 +1613,15 @@ async fn run_with(fetchers: &Fetchers, publication_generation: u64) -> AgentUsag
     // Copilot only appears when signed in (via opencode); skip a bare not-signed-in error card.
     if let Some(copilot) = copilot {
         agents.push(copilot);
+    }
+    // Cursor after Copilot, as macOS's QUOTA_PROVIDERS orders them. Only while
+    // the Cursor quota switch is on (`tb_set_cursor_quota`, default off) and a
+    // Cursor login exists (default profile, plus added sync profiles while sync
+    // is on); one card per account. Separate from usage sync and Grok Bot.
+    // The switch is read again here: rows fetched while it was on are not
+    // published if it went off while other providers were still running.
+    if (fetchers.cursor_enabled)() {
+        agents.extend(cursor);
     }
     // Grok only appears when ~/.grok/auth.json has credentials.
     if let Some(grok) = grok {
@@ -2083,6 +2107,100 @@ async fn fetch_copilot() -> Option<AgentUsageSnapshot> {
         }
     };
     apply_provider_outcome("copilot", "oauth", outcome)
+}
+
+async fn fetch_cursor_accounts() -> Vec<AgentUsageSnapshot> {
+    let accounts = agent_cursor::fetch_all().await;
+    // Same as `apply_provider_outcome`: the clock is read after the outcome.
+    let now = Utc::now();
+    accounts
+        .into_iter()
+        .filter_map(|account| {
+            cursor_snapshot(&PROVIDER_LAST_GOOD, account, now, |snapshot| {
+                enrich_snapshot(snapshot, now.timestamp())
+            })
+        })
+        .collect()
+}
+
+/// One Cursor account's card. The account key (an installation digest, never
+/// the raw Cursor user id) comes with the result, so a failed fetch stays on
+/// its own row and its own last-good slot rather than landing on the
+/// primary's.
+fn cursor_snapshot<F>(
+    cache: &Mutex<ProviderLastGoodCache>,
+    (account, result): agent_cursor::CursorAccount,
+    now: DateTime<Utc>,
+    enrich: F,
+) -> Option<AgentUsageSnapshot>
+where
+    F: FnMut(&mut AgentUsageSnapshot),
+{
+    let outcome = cursor_outcome(result, now);
+    let failure_source = cursor_failure_source(&outcome);
+    apply_account_outcome_with(
+        cache,
+        "cursor",
+        account.as_deref(),
+        failure_source,
+        now,
+        outcome,
+        enrich,
+    )
+}
+
+/// `cursor-needs-key` for a sealed sign-in the quota path may not open (a D2
+/// gate is off); `oauth` for everything else.
+fn cursor_failure_source(outcome: &ProviderFetchOutcome) -> &'static str {
+    match outcome {
+        ProviderFetchOutcome::Failure(ProviderFetchFailure::Terminal { display })
+            if display == agent_cursor::NEEDS_KEY_MESSAGE =>
+        {
+            "cursor-needs-key"
+        }
+        _ => "oauth",
+    }
+}
+
+/// `account_key` is stamped by `apply_account_outcome_with`.
+fn cursor_outcome(
+    result: Result<agent_cursor::CursorAccountData, ProviderFetchFailure>,
+    now: DateTime<Utc>,
+) -> ProviderFetchOutcome {
+    match result {
+        Ok(data) => ProviderFetchOutcome::Success {
+            cache_binding: data.cache_binding,
+            snapshot: AgentUsageSnapshot {
+                account_key: None,
+                agy_login_marker: None,
+                merge_scope: None,
+                client_id: "cursor".to_string(),
+                source: "oauth".to_string(),
+                updated_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+                identity: data.identity,
+                account_scope: data.account_scope,
+                history_scope: data.history_scope,
+                windows: data.windows,
+                credits: None,
+                error: None,
+                transport_diagnostic: None,
+            },
+        },
+        Err(failure) => ProviderFetchOutcome::Failure(failure),
+    }
+}
+
+/// Drop every last-good slot of `client_id` (all its accounts). Every
+/// Cursor quota switch call, on or off, calls it for `cursor` (R6), so an
+/// "on" never shows a card cached before the user turned it off.
+pub(crate) fn clear_provider_last_good(client_id: &str) {
+    clear_client_last_good(&PROVIDER_LAST_GOOD, client_id);
+}
+
+fn clear_client_last_good(cache: &Mutex<ProviderLastGoodCache>, client_id: &str) {
+    lock_last_good(cache)
+        .entries
+        .retain(|(client, _), _| client != client_id);
 }
 
 async fn fetch_antigravity(bound: Option<agent_antigravity::BoundOAuth>) -> AgentUsageSnapshot {
@@ -8585,6 +8703,130 @@ mod tests {
                 .unwrap();
         assert_eq!(primary.windows.len(), 1);
         assert_eq!(primary.account_key, None);
+        scope.cleanup();
+    }
+
+    /// pr602 S5 (review 1810): a failed Cursor account's card keeps its own
+    /// account key; a NeedsKey failure is published as `cursor-needs-key`.
+    #[test]
+    fn cursor_failure_keeps_its_account_key() {
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+        let now = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        let failed = cursor_snapshot(
+            &cache,
+            (
+                Some("b".repeat(64)),
+                Err(ProviderFetchFailure::terminal("Cursor usage API returned 500.")),
+            ),
+            now,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(failed.account_key, Some("b".repeat(64)));
+        assert_eq!(failed.client_id, "cursor");
+        assert_eq!(failed.source, "oauth");
+
+        let needs_key = cursor_snapshot(
+            &cache,
+            (
+                Some("c".repeat(64)),
+                Err(ProviderFetchFailure::terminal(agent_cursor::NEEDS_KEY_MESSAGE)),
+            ),
+            now,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(needs_key.account_key, Some("c".repeat(64)));
+        assert_eq!(needs_key.source, "cursor-needs-key");
+    }
+
+    /// `usable_success("cursor")`: a card with the weekly or the billing-cycle
+    /// window is kept for a later transient; any other window is not.
+    /// Mutation: drop the `"cursor"` arm and the first two cases fail.
+    #[test]
+    fn cursor_last_good_needs_its_weekly_or_cycle_window() {
+        let now = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        let scope = TestRefreshScope::new("cursor", "cursor-last-good");
+        let binding = ProviderCacheBinding::primary(
+            scope
+                .resolve_current("fixture", "cursor", b"marker")
+                .unwrap(),
+        );
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+        let account = "d".repeat(64);
+        for (key, kept) in [
+            (agent_cursor::WEEKLY_WINDOW_KEY, true),
+            (agent_cursor::CYCLE_WINDOW_KEY, true),
+            ("main.session.v1", false),
+        ] {
+            let mut snapshot = cache_test_snapshot("cursor", Ok(binding.primary.clone()), now);
+            snapshot.credits = None;
+            snapshot.windows = vec![UsageWindow::from_provider_used_percent(
+                "Weekly".to_string(),
+                20.0,
+                Some(now + chrono::Duration::days(3)),
+                now,
+            )
+            .with_identity(key, Some(key.to_string()), None, None)];
+            apply_account_outcome_with(
+                &cache,
+                "cursor",
+                Some(&account),
+                "oauth",
+                now,
+                ProviderFetchOutcome::Success {
+                    snapshot,
+                    cache_binding: Some(binding.clone()),
+                },
+                |_| {},
+            );
+            let after = apply_account_outcome_with(
+                &cache,
+                "cursor",
+                Some(&account),
+                "oauth",
+                now,
+                ProviderFetchOutcome::Failure(ProviderFetchFailure::transient(
+                    "Cursor usage request failed. Retrying automatically.",
+                    Some(binding.clone()),
+                    timeout_diagnostic(),
+                )),
+                |_| {},
+            )
+            .unwrap();
+            assert_eq!(!after.windows.is_empty(), kept, "{key}");
+            assert_eq!(after.account_key.as_deref(), Some(account.as_str()));
+        }
+        scope.cleanup();
+    }
+
+    /// R6: clearing `cursor` drops every Cursor account's slot and no other
+    /// provider's. Mutation: an empty `clear_client_last_good` fails it.
+    #[test]
+    fn clearing_cursor_last_good_drops_every_cursor_slot_only() {
+        let now = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        let scope = TestRefreshScope::new("cursor", "cursor-last-good-clear");
+        let binding = ProviderCacheBinding::primary(
+            scope
+                .resolve_current("fixture", "cursor", b"marker")
+                .unwrap(),
+        );
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+        let account = "e".repeat(64);
+        for (client, key) in [
+            ("cursor", None),
+            ("cursor", Some(account.as_str())),
+            ("claude", None),
+        ] {
+            lock_last_good(&cache).replace(
+                &account_slot(client, key),
+                binding.clone(),
+                cache_test_snapshot(client, Ok(binding.primary.clone()), now),
+            );
+        }
+        clear_client_last_good(&cache, "cursor");
+        let slots: Vec<AccountSlot> = lock_last_good(&cache).entries.keys().cloned().collect();
+        assert_eq!(slots, [account_slot("claude", None)]);
         scope.cleanup();
     }
 
@@ -17277,7 +17519,8 @@ mod kiro_tests {
         }
     }
 
-    /// E: the join publishes every provider's card, in order, kiro after grok,
+    /// E: the join publishes every provider's card, in order (every Cursor
+    /// account right after Copilot, as macOS), kiro after grok,
     /// and the subscriptions come from the fetcher set rather than the profile.
     #[tokio::test]
     async fn run_joins_every_quota_provider() {
@@ -17286,6 +17529,8 @@ mod kiro_tests {
             claude_accounts: || Box::pin(async { vec![stub("claude"), stub("claude")] }),
             antigravity: || Box::pin(async { vec![stub("antigravity"), stub("antigravity")] }),
             copilot: || Box::pin(async { Some(stub("copilot")) }),
+            cursor: || Box::pin(async { vec![stub("cursor"), stub("cursor")] }),
+            cursor_enabled: || true,
             grok: || Box::pin(async { Some(stub("grok")) }),
             kiro: || Box::pin(async { Some(stub("kiro")) }),
             opencode_go: || Box::pin(async { Some(stub("opencode")) }),
@@ -17307,6 +17552,8 @@ mod kiro_tests {
                 "antigravity",
                 "antigravity",
                 "copilot",
+                "cursor",
+                "cursor",
                 "grok",
                 "grok-bot",
                 "kiro",
@@ -17315,6 +17562,38 @@ mod kiro_tests {
         );
         assert_eq!(payload.opencode_subscriptions, ["StubSubscription"]);
         assert_eq!(payload.publication_generation, 7);
+    }
+
+    /// The Cursor switch is read again where the Cursor rows are appended: a
+    /// row the cursor fetcher returns while the switch reads off at
+    /// publication is dropped, and every other provider's row stays.
+    /// Control: `run_joins_every_quota_provider` (switch on, both rows kept).
+    /// Mutation: append `cursor` without the `cursor_enabled` check.
+    #[tokio::test]
+    async fn run_drops_cursor_rows_when_the_switch_is_off_at_publication() {
+        let stubs = Fetchers {
+            codex: || Box::pin(async { stub("codex") }),
+            claude_accounts: || Box::pin(async { vec![stub("claude")] }),
+            antigravity: || Box::pin(async { vec![stub("antigravity")] }),
+            copilot: || Box::pin(async { Some(stub("copilot")) }),
+            cursor: || Box::pin(async { vec![stub("cursor")] }),
+            cursor_enabled: || false,
+            grok: || Box::pin(async { Some(stub("grok")) }),
+            kiro: || Box::pin(async { Some(stub("kiro")) }),
+            opencode_go: || Box::pin(async { Some(stub("opencode")) }),
+            grok_bot: || Box::pin(async { Some(stub("grok-bot")) }),
+            subscriptions: Vec::new,
+        };
+        let payload = run_with(&stubs, 1).await;
+        let ids: Vec<&str> = payload
+            .agents
+            .iter()
+            .map(|agent| agent.client_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["codex", "claude", "antigravity", "copilot", "grok", "grok-bot", "kiro", "opencode"]
+        );
     }
 }
 

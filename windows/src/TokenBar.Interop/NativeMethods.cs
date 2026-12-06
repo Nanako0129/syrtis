@@ -102,6 +102,9 @@ internal static partial class NativeMethods
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial nint tb_set_cursor_sync(string json);
 
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial nint tb_set_cursor_quota(string json);
+
     [LibraryImport(Lib)]
     internal static partial nint tb_cursor_sync(int userInitiated);
 

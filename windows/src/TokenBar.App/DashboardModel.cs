@@ -250,7 +250,8 @@ public sealed class DashboardModel
             async () => await AgentUsageFetchCoordinator.Shared.FetchAsync().ConfigureAwait(false),
             action => _dispatcher.TryEnqueue(() => action()),
             ApplyQuota,
-            log: ex => DevLog.Write($"agentUsage refresh failed: {ex.Message}"));
+            log: ex => DevLog.Write($"agentUsage refresh failed: {ex.Message}"),
+            epochChanged: RefilterQuota);
         _graphCoordinator.Started += OnGraphStarted;
         _graphCoordinator.Published += OnGraphPublished;
         _graphCoordinator.Completed += OnGraphCompleted;
@@ -1198,7 +1199,8 @@ public sealed class DashboardModel
     /// <see cref="QuotaPoller"/>; <see cref="ApplyQuota"/> is its only writer.</summary>
     private void RefreshQuota() => _quotaPoller.Request();
 
-    // Runs on the dispatcher, only for a payload the poller found current.
+    // Runs on the dispatcher, only for a payload the poller found current
+    // (or the held one re-filtered by RefilterQuota).
     // The baseline sources (_latestQuota, _quotaAttempted) are written here,
     // so they hold a payload that was current when written; a signal after
     // this can still reach CreateBaseline with it before the rerun lands
@@ -1278,6 +1280,35 @@ public sealed class DashboardModel
             // reads null as "not yet" waits forever for an answer that
             // already came back.
             Publish(s => s with { QuotaAttempted = true, QuotaFailures = failures }, graph: null, StillCurrent);
+        }
+    }
+
+    // Dispatcher side of a QuotaEpoch change (QuotaPoller epochChanged): the
+    // Cursor quota switch turned off drops the Cursor cards already held at
+    // once, since a failed refetch keeps the previous Quota. The held payload
+    // goes through ApplyQuota like a fetched one; the published snapshot (also
+    // one restored from an earlier model) is re-filtered where it is shown.
+    // Other providers' cards stay; with the switch on nothing changes.
+    private void RefilterQuota()
+    {
+        static AgentUsagePayload Shown(AgentUsagePayload payload) =>
+            CursorQuotaGate.DropCursorWhileOff(payload, CursorQuotaGate.Store);
+
+        if (_latestQuota is { } held)
+        {
+            var shown = Shown(held);
+            if (!ReferenceEquals(shown, held))
+            {
+                ApplyQuota(shown);
+            }
+        }
+
+        // Always, not only when no payload is held: ApplyQuota's publication
+        // is dropped when a second epoch change lands before it runs, and
+        // the held payload is by then already filtered.
+        if (Current?.Quota is { } published && !ReferenceEquals(Shown(published), published))
+        {
+            Publish(s => s.Quota is { } quota ? s with { Quota = Shown(quota) } : s, graph: null);
         }
     }
 

@@ -52,10 +52,16 @@ public static class LimitsPlaceholders
     public static readonly IReadOnlySet<string> Clients = Labels.Keys.ToHashSet(StringComparer.Ordinal);
 
     /// <summary>macOS <c>known(_:)</c>: a client can show a row when it has
-    /// a placeholder or its primary account has a snapshot.</summary>
+    /// a placeholder or its primary account has a snapshot. Cursor is also
+    /// known by a keyed snapshot alone (macOS #602 <c>rowClientIds</c>): with
+    /// two or more Cursor logins every card is keyed and there is no primary,
+    /// and its client tab must still list them. Only Cursor (macOS extends
+    /// it to every client): a keyed-only card of any other client keeps
+    /// today's rule, pinned for copilot in AgentLimitsTextTests.</summary>
     public static bool Known(string clientId, IReadOnlyList<AgentUsageSnapshot> agents) =>
         Labels.ContainsKey(clientId)
-        || agents.Any(a => a.ClientId == clientId && a.Account.AccountKey is null);
+        || agents.Any(a => a.ClientId == clientId
+            && (a.Account.AccountKey is null || clientId == CursorQuotaGate.ClientId));
 
     /// <summary>The rows the card draws: the requested clients that are
     /// known, then every other client with a snapshot (macOS
@@ -220,7 +226,7 @@ public static class AgentLimitsText
     /// authorizing.</summary>
     public static string? SetupBadgeKey(AgentUsageSnapshot snapshot) => snapshot.Source switch
     {
-        "unconfigured" => "Set up",
+        "unconfigured" or CursorQuotaGate.NeedsKeySource => "Set up",
         "keychain-consent" or "keychain-denied" => "Allow",
         _ => null,
     };
