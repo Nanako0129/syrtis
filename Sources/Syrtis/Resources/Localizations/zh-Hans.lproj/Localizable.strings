@@ -645,7 +645,7 @@
 "Add another DSH home's sessions folder; its usage joins your totals." = "添加另一个 DSH home 的 sessions 文件夹；其用量会并入你的总计。";
 "Add the sessions folder of another DeepSeek Harness home, such as <DSH_HOME>/sessions. Its usage joins your DSH totals; homes aren't shown separately, and a session found in two folders counts once." = "添加另一个 DeepSeek Harness home 的 sessions 文件夹，例如 <DSH_HOME>/sessions。其用量会并入你的 DSH 总计，不会分开显示；同一个会话出现在两个文件夹时只计一次。";
 "Uses agy CLI (-p) by default; risky routes are off by default." = "默认通过 agy CLI（-p）查询；有风险的路线默认关闭。";
-"Default: Syrtis checks the agy keychain item and queries quota via agy -p /usage, without opening the Antigravity IDE." = "默认：Syrtis 检查 agy 钥匙串项目，并通过 agy -p /usage 查询额度，无需打开 Antigravity IDE。";
+"Default: Syrtis checks the agy keychain item and queries quota via agy -p /usage, without opening the Antigravity IDE." = "默认：Syrtis 会检查 agy 的钥匙串项目，并用 agy -p /usage 查询额度，不需要打开 Antigravity IDE。";
 "More details" = "详细说明";
 "Antigravity account" = "Antigravity 账户";
 "Capture current agy login" = "捕获当前 agy 登录";
@@ -660,7 +660,7 @@
 "Turn On" = "开启";
 "Automatic capture is paused because the login keychain didn't answer. Press Capture to resume." = "登录钥匙串没有响应，自动捕获已暂停。点按“捕获”即可恢复。";
 "Automatic capture is unavailable on this Mac." = "这台 Mac 无法使用自动捕获。";
-"Turn this on to keep reading agy's current account through its captured sign-in. While both “Use OAuth direct internal API (Cloud Code)” and “Multi-account capture & polling (Account Pooling)” are on, that account appears in place of the main card as an OAUTH card only when agy cannot answer; otherwise the main card shows agy's result. With this off, a Capture lasts only until agy next refreshes its sign-in (usually within an hour)." = "开启后，agy 当前登录的账号会一直用捕获的登录读取额度。同时开启“使用 OAuth 直连内部 API（Cloud Code）”和“多账户捕获与轮询（账户池化）”时，仅在 agy 无法回应的情况下，该账号才会取代主卡显示为一张 OAUTH 卡；否则主卡显示 agy 的结果。关闭时，按“捕获”的效果只维持到 agy 下次更新登录（通常不到一小时）。";
+"Turn this on to keep reading agy's current account through its captured sign-in. While both “Use OAuth direct internal API (Cloud Code)” and “Multi-account capture & polling (Account Pooling)” are on, that account appears in place of the main card as an OAUTH card only when agy cannot answer; otherwise the main card shows agy's result. With this off, a Capture lasts only until agy next refreshes its sign-in (usually within an hour)." = "开启后，agy 当前登录的账号会一直用捕获的登录读取额度。同时开启“使用 OAuth 直连内部 API（Cloud Code）”和“多账户捕获与轮询”时，仅在 agy 无法回应的情况下，该账号才会取代主卡显示为一张 OAUTH 卡；否则主卡显示 agy 的结果。关闭时，按“捕获”的效果只维持到 agy 下次更新登录（通常不到一小时）。";
 "Remove deletes only the copy on this Mac. Google still accepts it until you revoke access in Google Account → third-party access, which also signs Antigravity out of that account." = "移除只会删除这台 Mac 上的副本。在你到“Google 账号 → 第三方访问权限”撤销访问之前，Google 仍会接受它；撤销也会让 Antigravity 退出该账户。";
 "Couldn't read agy's login. Check that agy is signed in, and allow access if macOS asks." = "无法读取 agy 的登录。请确认 agy 已登录；macOS 询问时请允许访问。";
 "agy's saved login is in a format Syrtis doesn't recognize." = "agy 保存的登录格式 Syrtis 无法识别。";
@@ -678,13 +678,13 @@
 "Off by default. When on, Syrtis asks the running Antigravity IDE before agy; when the IDE answers, the card shows the account, plan and pace. It reads the running Antigravity language server's CSRF token from process arguments and calls its local internal RPC (not headless -p). With Antigravity 2.38 the language server no longer receives that token as an argument, so there Syrtis falls back to agy." = "默认关闭。开启后，Syrtis 会先向运行中的 Antigravity IDE 读取，读不到才用 agy；IDE 有回应时，卡片会显示账号、方案与步调。做法是从运行中的 Antigravity 语言服务器的进程参数读取 CSRF 令牌，并调用它的本地内部 RPC（不是 agy -p）。Antigravity 2.38 的语言服务器已不再用参数传这个令牌，在那个版本上会读不到而改用 agy。";
 "Enable local IDE internal RPC?" = "要开启本机 IDE 内部 RPC 吗？";
 "Use OAuth direct internal API (Cloud Code)" = "使用 OAuth 直连内部 API（Cloud Code）";
-"Off by default. Reads and writes back Antigravity's oauth_creds.json, scans local binaries for OAuth client secrets, sends the refresh token to Google, spoofs the Antigravity User-Agent, and calls Google's internal v1internal endpoints directly. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension." = "默认关闭。会读取并写回 Antigravity 的 oauth_creds.json、扫描本地二进制提取 OAuth 客户端密钥、向 Google 发送刷新令牌、伪装 Antigravity User-Agent 并直接调用 Google 的 v1internal 内部接口。Google 的 Antigravity 条款写明，用第三方软件访问服务可能导致账户被停用。";
+"Off by default. Reads and writes back Antigravity's oauth_creds.json, scans local binaries for OAuth client secrets, sends the refresh token to Google, spoofs the Antigravity User-Agent, and calls Google's internal v1internal endpoints directly. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension." = "默认关闭。开启后，Syrtis 会读取并写回 Antigravity 的 oauth_creds.json、从本机的程序文件中找出 OAuth 客户端密钥、把刷新令牌发送到 Google，并伪装成 Antigravity 的 User-Agent 直接调用 Google 的 v1internal 内部接口。Google 的 Antigravity 条款写明，用第三方软件访问服务可能导致账户被停用。";
 "Enable OAuth internal API?" = "要开启 OAuth 内部 API 吗？";
-"Multi-account capture & polling (Account Pooling)" = "多账户捕获与轮询（账户池化）";
-"Off by default. Turning this on enables Capture, automatic capture, and polling of saved accounts via Google OAuth and Cloud Code internal APIs (using OAuth client secrets scanned from local binaries); agy's keychain login is only read when you press Capture or while automatic capture is on. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension." = "默认关闭。开启后将启用手动捕获、自动捕获以及通过 Google OAuth 与 Cloud Code 内部接口轮询已保存的账户（使用从本地二进制扫描的 OAuth 客户端密钥）；仅在你点按“捕获”或自动捕获开启时才会读取 agy 的钥匙串登录。Google 的 Antigravity 条款写明，用第三方软件访问服务可能导致账户被停用。";
+"Multi-account capture & polling (Account Pooling)" = "多账户捕获与轮询";
+"Off by default. Turning this on enables Capture, automatic capture, and polling of saved accounts via Google OAuth and Cloud Code internal APIs (using OAuth client secrets scanned from local binaries); agy's keychain login is only read when you press Capture or while automatic capture is on. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension." = "默认关闭。开启后才能使用“捕获”与自动捕获，Syrtis 也会通过 Google OAuth 与 Cloud Code 内部 API，定期查询已保存账户的额度（使用从本机程序文件中找出的 OAuth 客户端密钥）。只有在你点按“捕获”或自动捕获开启时，才会读取 agy 保存在钥匙串里的登录。Google 的 Antigravity 条款写明，用第三方软件访问服务可能导致账户被停用。";
 "Enable multi-account capture and polling?" = "要开启多账户捕获与轮询吗？";
-"Automatic capture was previously enabled and will resume immediately when you turn this on." = "自动捕获此前已开启，打开此开关后会立即恢复。";
-"Multi-account polling is paused while this switch is off." = "此开关关闭期间，多账户轮询已暂停。";
+"Automatic capture was previously enabled and will resume immediately when you turn this on." = "你之前开启过自动捕获，打开这个开关后它会立刻恢复。";
+"Multi-account polling is paused while this switch is off." = "这个开关关闭时，已保存的账户会暂停查询。";
 
 /* Cursor usage sync (approved copy: .agent-local/plans/cursor-c3-copy.md) */
 "Cursor usage sync" = "Cursor 用量同步";

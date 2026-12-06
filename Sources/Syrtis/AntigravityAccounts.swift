@@ -528,12 +528,26 @@ final class AntigravityAutoCapture: ObservableObject {
     /// written, so both poll loops still see it off and make no marker query
     /// and no capture call; Cancel writes nothing and calls nothing. A switch
     /// already on at upgrade never passes through here and stays on with no
-    /// prompt (maintainer decision 2026-11-03). Returns whether it turned on.
+    /// prompt (maintainer decision 2026-11-03). With the multi-account switch
+    /// off it refuses before asking and writes nothing (as Syrtis-Windows
+    /// does); turning it OFF there goes through `setEnabled(false)` as usual.
+    /// Returns whether it turned on.
     @discardableResult
     func turnOn(confirm: @MainActor () async -> Bool) async -> Bool {
+        guard capturedAccountsOn else {
+            message = AccountsCopy.agyCapturedDisabled
+            return false
+        }
+        clearGateRefusal()
         guard await confirm() else { return false }
         await setEnabled(true)
         return true
+    }
+
+    /// Drops the "turn on multi-account first" sentence once that switch is
+    /// on (Settings calls this when it turns on); any other message stays.
+    func clearGateRefusal() {
+        if capturedAccountsOn, message == AccountsCopy.agyCapturedDisabled { message = nil }
     }
 
     /// The Settings confirmation is showing (`requestTurnOn`).
@@ -675,10 +689,12 @@ final class AntigravityAutoCapture: ObservableObject {
             // An invalid key has no keychain item and no card: the core
             // registry rejects it. Dropping the row is all that is left.
             if currentAgyKey == key { currentAgyKey = nil }
-            // The saved choice, not `isEnabled`: with the multi-account switch
-            // off automatic capture is only paused, and it resumes the moment
-            // the switch comes back on. An account removed meanwhile must
-            // still be on the list by then.
+            // The saved choice, not `isEnabled`. Settings clears the saved
+            // choice when it turns the multi-account switch off, so this
+            // differs from `isEnabled` only for someone who upgraded with
+            // automatic capture on and has not touched that switch: there
+            // automatic capture resumes when the switch is first turned on,
+            // and an account removed meanwhile must still be on the list.
             if defaults.bool(forKey: Self.enabledKey) {
                 let removed = AntigravityAccounts.removedKeys(defaults: defaults)
                 if !removed.contains(key) {
