@@ -1609,11 +1609,15 @@ pub unsafe extern "C" fn tb_test_set_cursor_sync(
 /// While off, the `cursor` provider reads no Cursor login database, opens no
 /// `Local State` and sends no request (`agent_cursor::fetch_all_with`).
 /// Turned off during a poll, that poll sends nothing more and returns no
-/// Cursor rows. While on, a plaintext sign-in is used as stored (the default
-/// profile, and added sync profiles while Cursor sync is on); a sealed one is
-/// opened only while Cursor sync is on, its profile is configured and the
-/// `cursor` consent (`tb_set_keychain_consent`) is given, else its card has
-/// `source: "cursor-needs-key"`. Requests go only to https://cursor.com.
+/// Cursor rows, also when it goes off while other providers are still being
+/// fetched (`agent_usage::run_with` reads it again before publishing). While
+/// on, a plaintext sign-in is used as stored (the default profile, and added
+/// sync profiles while Cursor sync is on); a sealed one is opened only while
+/// Cursor sync is on, its profile is configured with the same id and folder
+/// its login was read from and the `cursor` consent
+/// (`tb_set_keychain_consent`) is given, read again before each request,
+/// else its card has `source: "cursor-needs-key"`. Requests go only to
+/// https://cursor.com.
 ///
 /// # Safety
 /// `json` must be NULL or a valid NUL-terminated string.

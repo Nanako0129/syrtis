@@ -6,8 +6,10 @@
 //! checks that switch before anything else, so while it is off no Cursor
 //! login database is read, no key is used and nothing is requested. It is
 //! checked again before each account and each request: switched off during
-//! a poll, the poll sends nothing more and returns no rows. Switching it off
-//! also drops every Cursor last-good card (R6).
+//! a poll, the poll sends nothing more and returns no rows.
+//! `agent_usage::run_with` reads it once more where the Cursor rows join the
+//! other providers', so rows fetched while it was on are not published once
+//! it is off. Switching it off also drops every Cursor last-good card (R6).
 //!
 //! When on, it reads the same local Cursor logins as the sync, with the
 //! sync's readers (R1): the default profile with `read_login_default` and,
@@ -15,12 +17,15 @@
 //! `read_login_added` (fixed drive, handle-first). A plaintext token needs
 //! only the quota switch. A sealed token (`cursor-safe-storage:`) is opened
 //! only through `cursor_sync::open_sealed_for_quota` (D2, R2), which takes the
-//! profile, never a path, and opens `Local State` only while Cursor sync is
-//! on, that profile is still configured and the "cursor" consent is given,
-//! all read immediately before `Local State` is opened; no key is cached.
+//! profile (an added one by its id and the root its login was read from),
+//! never a database path, and opens `Local State` only while Cursor sync is
+//! on, that profile is still configured with that same id and root and the
+//! "cursor" consent is given, all read immediately before `Local State` is
+//! opened; `Local State` is found from the configured root; no key is cached.
 //! Any of those off gives that account a `NEEDS_KEY_MESSAGE` row. A session
-//! that came from a sealed token re-reads the same gate before each request
-//! (R9). This module never reads `Local State` or DPAPI itself.
+//! that came from a sealed token re-reads the same gate, the same id and
+//! root included, before each request (R9). This module never reads `Local
+//! State` or DPAPI itself.
 //!
 //! The token then goes, as the `WorkosCursorSessionToken` cookie (built by
 //! the sync's `cookie_value`, wiped on drop), only to the cursor.com
@@ -68,7 +73,8 @@ const ORIGIN: &str = "https://cursor.com";
 const ACCOUNT_KEY_DOMAIN: &str = "cursor-quota-account";
 
 /// Display string of a sealed login the quota path may not open (sync off,
-/// profile not configured, or no "cursor" consent). The outcome adapter maps
+/// profile not configured with the id and root it was read from, or no
+/// "cursor" consent). The outcome adapter maps
 /// it to `source: "cursor-needs-key"`; the app shows its own sentences. Same
 /// text as macOS.
 pub(crate) const NEEDS_KEY_MESSAGE: &str = "Cursor sign-in is encrypted and no key is held.";
@@ -166,11 +172,17 @@ struct LoginDb {
 }
 
 impl LoginDb {
-    /// How `cursor_sync` names this login: by profile, never by path.
+    /// How `cursor_sync` names this login: by profile, never by database
+    /// path. An added profile is named by its id and the root this database
+    /// was read from, so the open and every R9 re-check require that same
+    /// (id, root) to still be configured.
     fn quota_login(&self) -> QuotaLogin<'_> {
-        match self.root {
+        match &self.root {
             None => QuotaLogin::Default,
-            Some(_) => QuotaLogin::Added(&self.id),
+            Some(root) => QuotaLogin::Added {
+                id: &self.id,
+                root: root.as_path(),
+            },
         }
     }
 }
@@ -220,7 +232,24 @@ impl Seam {
 /// R8: the installation digest of a Cursor user id (or, for a login naming
 /// none, of its profile id). `None` when the installation key is unavailable.
 fn account_key(id: &str) -> Option<String> {
-    agent_account_scope::installation_digest_hex(ACCOUNT_KEY_DOMAIN, id.as_bytes()).ok()
+    installation_digest(ACCOUNT_KEY_DOMAIN, id.as_bytes())
+}
+
+/// The per-installation keyed digest (`agent_account_scope`'s installation
+/// key, created on first use).
+#[cfg(not(test))]
+fn installation_digest(domain: &str, value: &[u8]) -> Option<String> {
+    agent_account_scope::installation_digest_hex(domain, value).ok()
+}
+
+/// Tests: the same keyed digest with a fixed key, so no test reaches the
+/// per-user scope store (which would create the installation key on the
+/// machine running them). ponytail: the one production line above is
+/// therefore never executed by a test; it is the call every other
+/// `installation_digest_hex` user makes.
+#[cfg(test)]
+fn installation_digest(domain: &str, value: &[u8]) -> Option<String> {
+    agent_account_scope::keyed_digest_hex(&[9u8; 32], domain, value).ok()
 }
 
 fn production_scopes(session: &Session) -> Result<Scopes, ProviderFetchFailure> {

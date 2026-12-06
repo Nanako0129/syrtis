@@ -1,7 +1,8 @@
 //! Hermetic: temp SQLite fixtures, an in-process HTTP server on 127.0.0.1,
 //! injected switch, gates, account key and scopes. No real Cursor data, no
 //! real `Local State`, no DPAPI (the sealed tests feed the fixture key through
-//! the loader seam, Windows only), no installation key, no network.
+//! the loader seam, Windows only), no installation key (under `cfg(test)`
+//! `installation_digest` uses a fixed key), no network.
 //!
 //! Ported from macOS #602 `agent_cursor.rs` tests; the macOS Keychain /
 //! held-key tests are replaced by the Windows D2 gate tests (`sealed`).
@@ -613,17 +614,18 @@ fn account_keys_and_history_owner_are_digests_not_user_ids() {
     }
 }
 
-/// R8 at the production function the seam's `account_key` is set to: it
-/// never hands back the id it was given. `None` (no installation key on
-/// this machine) is allowed; a raw id is not. Mutation: return
-/// `Some(id.to_string())`.
+/// R8 at the production function, through the seam `Seam::production`
+/// builds: the key is the keyed digest of the id in `ACCOUNT_KEY_DOMAIN`,
+/// never the id itself. Hermetic: under `cfg(test)` `installation_digest` is
+/// the fixed-key digest (`key_of`), so the per-user scope store is never
+/// touched. Mutations: `account_key` returns `Some(id.to_string())`; another
+/// domain; the production seam's `account_key` set to anything else.
 #[test]
-fn the_production_account_key_is_a_digest_or_nothing() {
-    if let Some(key) = account_key(USER_A) {
-        assert_ne!(key, USER_A);
-        assert_eq!(key.len(), 64, "{key}");
-        assert!(key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
-    }
+fn the_production_account_key_is_the_digest_never_the_id() {
+    let key = (Seam::production().account_key)(USER_A).expect("fixed-key digest");
+    assert_eq!(key, key_of(USER_A));
+    assert_ne!(key, USER_A);
+    assert_eq!(account_key(USER_A).as_deref(), Some(key.as_str()));
 }
 
 // --- R1: which logins, which reader ------------------------------------------
@@ -828,8 +830,11 @@ fn usage_status_failure_does_not_hide_a_complete_period() {
 }
 
 /// R9 / D2, the production gate the per-request re-check reads: sync on,
-/// the added profile still listed, consent. Each off is false.
-/// Mutation: drop any of the three terms of `quota_seal_allowed`.
+/// the added profile still listed with the same id AND root, consent. Each
+/// off is false; the id re-pointed to another root is false; the same root
+/// spelt another way (case, `/`) is still the profile.
+/// Mutations: drop any of the three terms of `quota_seal_allowed`; compare
+/// the id only (the re-pointed row then passes).
 #[test]
 fn the_sealed_recheck_reads_sync_profile_and_consent() {
     let _sync = cursor_sync::TEST_LOCK
@@ -839,30 +844,39 @@ fn the_sealed_recheck_reads_sync_profile_and_consent() {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     const ID: &str = "0F0E0D0C-0B0A-4908-8706-050403020100";
-    let config = |enabled: bool, listed: bool| cursor_sync::Config {
+    let read_from = PathBuf::from("C:/TB-CQ/Recheck");
+    let respelt = PathBuf::from(r"c:\tb-cq\recheck");
+    let elsewhere = PathBuf::from(r"C:\tb-cq\elsewhere");
+    let config = |enabled: bool, root: Option<&PathBuf>| cursor_sync::Config {
         enabled,
-        profiles: if listed {
-            vec![cursor_sync::Profile {
+        profiles: root
+            .map(|root| cursor_sync::Profile {
                 id: ID.to_string(),
-                root: std::env::temp_dir().join("tb-cq-recheck"),
-            }]
-        } else {
-            Vec::new()
-        },
+                root: root.clone(),
+            })
+            .into_iter()
+            .collect(),
         ..cursor_sync::Config::default()
     };
     let cases = [
-        // (sync on, listed, consent, default allowed, added allowed)
-        (true, true, true, true, true),
-        (false, true, true, false, false),
-        (true, false, true, true, false),
-        (true, true, false, false, false),
+        // (sync on, configured root, consent, default allowed, added allowed)
+        (true, Some(&read_from), true, true, true),
+        (false, Some(&read_from), true, false, false),
+        (true, None, true, true, false),
+        (true, Some(&read_from), false, false, false),
+        (true, Some(&elsewhere), true, true, false),
+        (true, Some(&respelt), true, true, true),
     ];
-    for (enabled, listed, consent, default, added) in cases {
-        cursor_sync::set_config_for_test(config(enabled, listed));
+    let added = QuotaLogin::Added {
+        id: ID,
+        root: read_from.as_path(),
+    };
+    for (enabled, root, consent, default_allowed, added_allowed) in cases {
+        cursor_sync::set_config_for_test(config(enabled, root));
         crate::keychain_consent::set_from_json(&format!(r#"{{"cursor":{consent}}}"#)).unwrap();
-        assert_eq!(cursor_sync::quota_seal_allowed(QuotaLogin::Default), default);
-        assert_eq!(cursor_sync::quota_seal_allowed(QuotaLogin::Added(ID)), added);
+        let case = format!("sync {enabled}, root {root:?}, consent {consent}");
+        assert_eq!(cursor_sync::quota_seal_allowed(QuotaLogin::Default), default_allowed, "{case}");
+        assert_eq!(cursor_sync::quota_seal_allowed(added), added_allowed, "{case}");
     }
     cursor_sync::set_config_for_test(cursor_sync::Config::default());
     crate::keychain_consent::reset_for_test();
@@ -881,12 +895,17 @@ mod sealed {
     const PROFILE_ID: &str = "0F0E0D0C-0B0A-4908-8706-050403020100";
 
     /// The three D2 gates and the `Local State` loads, shared with the seam.
+    /// `repointed`: the root the profile id is configured with instead of
+    /// the login's own (the id re-pointed, or the root respelt).
     #[derive(Clone)]
     struct Gates {
         sync_on: Arc<AtomicBool>,
         listed: Arc<AtomicBool>,
         consent: Arc<AtomicBool>,
         loads: Arc<AtomicUsize>,
+        repointed: Arc<Mutex<Option<PathBuf>>>,
+        /// Every `Local State` path the loader was handed.
+        loaded: Arc<Mutex<Vec<PathBuf>>>,
     }
 
     impl Gates {
@@ -896,15 +915,28 @@ mod sealed {
                 listed: Arc::new(AtomicBool::new(listed)),
                 consent: Arc::new(AtomicBool::new(consent)),
                 loads: Arc::new(AtomicUsize::new(0)),
+                repointed: Arc::new(Mutex::new(None)),
+                loaded: Arc::new(Mutex::new(Vec::new())),
             }
+        }
+
+        fn repoint(&self, root: &Path) {
+            *self.repointed.lock().unwrap() = Some(root.to_path_buf());
         }
 
         fn all_on() -> Self {
             Self::new(true, true, true)
         }
 
-        /// The sync config as the gates say; `root` is the added profile's.
+        /// The sync config as the gates say; `root` is the added profile's
+        /// login root, configured as is unless `repointed`.
         fn config(&self, root: &Path) -> cursor_sync::Config {
+            let root = self
+                .repointed
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| root.to_path_buf());
             cursor_sync::Config {
                 enabled: self.sync_on.load(Ordering::SeqCst),
                 dir: Some(PathBuf::from(r"C:\tb-cq-unused-sync-dir")),
@@ -912,7 +944,7 @@ mod sealed {
                 profiles: if self.listed.load(Ordering::SeqCst) {
                     vec![cursor_sync::Profile {
                         id: PROFILE_ID.to_string(),
-                        root: root.to_path_buf(),
+                        root,
                     }]
                 } else {
                     Vec::new()
@@ -932,8 +964,10 @@ mod sealed {
             let config = || self.config(&root);
             let consent = || self.consent.load(Ordering::SeqCst);
             let loads = self.loads.clone();
-            let loader = move |_: &Path| -> Result<Box<dyn SealKey>, ()> {
+            let loaded = self.loaded.clone();
+            let loader = move |local_state: &Path| -> Result<Box<dyn SealKey>, ()> {
                 loads.fetch_add(1, Ordering::SeqCst);
+                loaded.lock().unwrap().push(local_state.to_path_buf());
                 Ok(Box::new(
                     crate::win_safe_storage::test_support::key_from_raw(SEAL_KEY),
                 ))
@@ -953,11 +987,16 @@ mod sealed {
         let (mut s, counts) = seam(enabled, base, dbs);
         let g = gates.clone();
         s.open_sealed = Arc::new(move |db: &LoginDb, blob: &[u8]| g.open(db, blob));
+        // The R9 re-check through `cursor_sync`'s own check (id and root
+        // included) on the gates' config and consent.
         let g = gates.clone();
         s.sealed_allowed = Arc::new(move |db: &LoginDb| {
-            g.sync_on.load(Ordering::SeqCst)
-                && (db.root.is_none() || g.listed.load(Ordering::SeqCst))
-                && g.consent.load(Ordering::SeqCst)
+            let root = db.root.clone().unwrap_or_default();
+            cursor_sync::quota_seal_allowed_for_test(
+                db.quota_login(),
+                &g.config(&root),
+                g.consent.load(Ordering::SeqCst),
+            )
         });
         (s, counts)
     }
@@ -1144,7 +1183,13 @@ mod sealed {
             });
             crate::keychain_consent::set_from_json(&format!(r#"{{"cursor":{consent}}}"#)).unwrap();
             assert_eq!(
-                cursor_sync::open_sealed_for_quota(QuotaLogin::Added(PROFILE_ID), &blob),
+                cursor_sync::open_sealed_for_quota(
+                    QuotaLogin::Added {
+                        id: PROFILE_ID,
+                        root: root.as_path(),
+                    },
+                    &blob
+                ),
                 Err(expected),
                 "sync {enabled}, consent {consent}"
             );
@@ -1205,6 +1250,81 @@ mod sealed {
         let plain_db = login_db(&tmp.path().join("plain"), &live(USER_B), USER_B);
         let server = withdrawing(&plain);
         let rows = run(sealed_seam(true, &server.base, vec![plain_db], &plain).0);
+        assert!(rows[0].1.is_ok(), "{:?}", display(&rows[0].1));
+        assert_eq!(server.hits(), 3);
+    }
+
+    /// `root` spelt in upper case: the same folder by `same_root`.
+    fn respelt(root: &Path) -> PathBuf {
+        PathBuf::from(root.to_string_lossy().to_uppercase())
+    }
+
+    /// R2: the sealed open is bound to the profile by id AND root. The login
+    /// was read from root A; the same id now configured with root B gives
+    /// the needs-key row, `Local State` is not opened (neither B's nor A's)
+    /// and nothing is sent. Control: the id configured with A spelt another
+    /// way opens once, with `Local State` taken from the configured
+    /// spelling. Mutations: find the profile by id only in
+    /// `open_sealed_for_quota_with` (B's `Local State` is then loaded);
+    /// build the slot's root from the login instead of the configuration.
+    #[test]
+    fn a_profile_re_pointed_to_another_root_is_needs_key_without_opening_local_state() {
+        let tmp = TempDir::new("repoint");
+        let db = added_sealed(&tmp.path().join("p"));
+
+        let gates = Gates::all_on();
+        gates.repoint(&tmp.path().join("q"));
+        let server = serve(None);
+        let rows = run(sealed_seam(true, &server.base, vec![db.clone()], &gates).0);
+        assert_eq!(keys(&rows), [None]);
+        assert!(is_needs_key(&rows[0].1), "{:?}", display(&rows[0].1));
+        assert_eq!(gates.loads(), 0, "Local State opened for a re-pointed id");
+        assert_eq!(server.hits(), 0, "request sent for a re-pointed id");
+
+        let gates = Gates::all_on();
+        let spelt = respelt(db.root.as_deref().unwrap());
+        gates.repoint(&spelt);
+        let server = serve(None);
+        let rows = run(sealed_seam(true, &server.base, vec![db], &gates).0);
+        assert!(rows[0].1.is_ok(), "{:?}", display(&rows[0].1));
+        assert_eq!(gates.loads(), 1);
+        assert_eq!(*gates.loaded.lock().unwrap(), [spelt.join("Local State")]);
+    }
+
+    /// R9: a session unsealed from root A whose profile id is
+    /// re-pointed to root B after the first request sends nothing more and
+    /// becomes the needs-key row. Control: re-pointed to A spelt another way,
+    /// the session sends all three requests.
+    /// Mutation: compare the id only in `QuotaLogin::listed_in` (the
+    /// re-check `quota_seal_allowed` makes).
+    #[test]
+    fn a_sealed_session_stops_when_its_profile_is_re_pointed_mid_poll() {
+        let tmp = TempDir::new("r9root");
+        let db = added_sealed(&tmp.path().join("p"));
+        let repointing = |gates: &Gates, to: PathBuf| {
+            let g = gates.clone();
+            serve_with(move |_, path| {
+                g.repoint(&to);
+                if path.starts_with(PLAN_INFO_PATH) {
+                    ("200 OK", r#"{"planInfo":{"planName":"Pro","includedUsagePeriod":"INCLUDED_USAGE_PERIOD_MONTHLY"}}"#.to_string())
+                } else if path.starts_with(USAGE_SUMMARY_PATH) {
+                    ("200 OK", r#"{"billingCycleStart":"2099-01-01T00:00:00Z","billingCycleEnd":"2099-02-01T00:00:00Z","individualUsage":{"plan":{"totalPercentUsed":12.5}}}"#.to_string())
+                } else {
+                    ("404 Not Found", "{}".to_string())
+                }
+            })
+        };
+
+        let gates = Gates::all_on();
+        let server = repointing(&gates, tmp.path().join("q"));
+        let rows = run(sealed_seam(true, &server.base, vec![db.clone()], &gates).0);
+        assert_eq!(keys(&rows), [None]);
+        assert!(is_needs_key(&rows[0].1), "{:?}", display(&rows[0].1));
+        assert_eq!(server.hits(), 1, "requests sent after the id was re-pointed");
+
+        let gates = Gates::all_on();
+        let server = repointing(&gates, respelt(db.root.as_deref().unwrap()));
+        let rows = run(sealed_seam(true, &server.base, vec![db], &gates).0);
         assert!(rows[0].1.is_ok(), "{:?}", display(&rows[0].1));
         assert_eq!(server.hits(), 3);
     }

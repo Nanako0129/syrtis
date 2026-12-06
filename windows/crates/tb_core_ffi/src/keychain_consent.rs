@@ -38,7 +38,8 @@ use std::sync::{LazyLock, RwLock};
 /// `cursor` gates `cursor_sync` reading Cursor's encrypted sign-in (U3), for
 /// the sync's walk and for the Cursor quota provider (`agent_cursor`, which
 /// opens it only through `cursor_sync::open_sealed_for_quota` and also needs
-/// sync on and the profile configured).
+/// sync on and the profile configured with the id and root its login was
+/// read from).
 const CONSENTABLE_CLIENTS: &[&str] = &["grok-bot", "cursor"];
 
 static KEYCHAIN_CONSENT: LazyLock<RwLock<BTreeSet<String>>> =

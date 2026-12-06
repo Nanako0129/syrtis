@@ -28,9 +28,11 @@
 //!   the key from the user-data-dir the database belongs to (C6); no key is
 //!   cached (U3). Two callers reach it: this sync's walk, and the Cursor
 //!   quota provider (`agent_cursor`) through `open_sealed_for_quota` (port
-//!   #602, D2), which names the default profile or a configured profile id
-//!   (never a path) and whose gate, read at that same point, is sync on +
-//!   that profile still configured + consent; it gets the token only. A
+//!   #602, D2), which names the default profile or an added profile by its
+//!   id and the root its login was read from (that root must still be the
+//!   id's configured root; `Local State` is found from the configuration),
+//!   and whose gate, read at that same point, is sync on + that (id, root)
+//!   still configured + consent; it gets the token only. A
 //!   blob of 3 or more bytes not starting with `v10` is
 //!   `token_sealed_unsupported`; a blob shorter than a v10 blob can be (1 or
 //!   2 bytes included, which the version check cannot see) and any other
@@ -2205,14 +2207,43 @@ fn open_sealed(_blob: &[u8], target: &Target<'_>, _slot: &Slot) -> Result<String
 // shape check and immediately before `Local State` is opened. Any of them off
 // is `NeedsKey`, with `Local State` not opened. The key is used for one
 // decrypt and dropped inside `open_sealed`; nothing is cached.
+//
+// An added login is bound to the profile it was read from by id AND root
+// (`Profile::same_slot`): an id re-pointed to another root is not that
+// profile, for the open and for the per-request re-check (R9) alike.
 
 /// Which Cursor login the quota provider asks to open: the default profile,
-/// or an added profile by its configured id. Never a path: an added
-/// profile's root (and so its `Local State`) comes from the sync config here.
+/// or an added profile by its configured id and the root its login database
+/// was read from. The root only identifies the profile: the open requires
+/// that (id, root) to be configured (`Profile::same_slot`, so a respelling
+/// of the folder passes) and takes the root, and so `Local State`, from the
+/// sync config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuotaLogin<'a> {
     Default,
-    Added(&'a str),
+    Added { id: &'a str, root: &'a Path },
+}
+
+impl QuotaLogin<'_> {
+    /// The added profile this login was read from; `None` for the default.
+    fn profile(&self) -> Option<Profile> {
+        match *self {
+            QuotaLogin::Default => None,
+            QuotaLogin::Added { id, root } => Some(Profile {
+                id: id.to_string(),
+                root: root.to_path_buf(),
+            }),
+        }
+    }
+
+    /// Sync on and, for an added login, its (id, root) still configured
+    /// (`Profile::same_slot`, the profile comparison `Slot::still_in` makes).
+    fn listed_in(&self, config: &Config) -> bool {
+        config.enabled
+            && self
+                .profile()
+                .is_none_or(|me| config.profiles.iter().any(|p| p.same_slot(&me)))
+    }
 }
 
 /// Why the quota provider got no token from a sealed sign-in.
@@ -2245,16 +2276,29 @@ pub(crate) fn open_sealed_for_quota(
 }
 
 /// The quota provider's per-request re-check for a session that came from a
-/// sealed token (R9): sync on, the profile still configured, consent. Reads
-/// nothing but the in-memory config and consent.
+/// sealed token (R9): sync on, the profile still configured with the same id
+/// and root its login was read from, consent. Reads nothing but the
+/// in-memory config and consent.
 pub(crate) fn quota_seal_allowed(login: QuotaLogin<'_>) -> bool {
-    let now = config();
-    now.enabled
-        && match login {
-            QuotaLogin::Default => true,
-            QuotaLogin::Added(id) => now.profiles.iter().any(|p| p.id == id),
-        }
-        && crate::keychain_consent::allowed("cursor")
+    quota_seal_allowed_with(login, &config(), &|| crate::keychain_consent::allowed("cursor"))
+}
+
+fn quota_seal_allowed_with(
+    login: QuotaLogin<'_>,
+    config: &Config,
+    consent: &dyn Fn() -> bool,
+) -> bool {
+    login.listed_in(config) && consent()
+}
+
+/// `quota_seal_allowed` on a given config and consent (tests only).
+#[cfg(test)]
+pub(crate) fn quota_seal_allowed_for_test(
+    login: QuotaLogin<'_>,
+    config: &Config,
+    consent: bool,
+) -> bool {
+    quota_seal_allowed_with(login, config, &|| consent)
 }
 
 fn no_file_stem(_: &str) -> Option<String> {
@@ -2270,17 +2314,22 @@ fn open_sealed_for_quota_with(
     load_seal_key: &LoadSealKey<'_>,
 ) -> Result<String, QuotaSealError> {
     let start = config();
-    let slot = match login {
-        QuotaLogin::Default => Slot {
+    let slot = match login.profile() {
+        None => Slot {
             id: DEFAULT_PROFILE_ID.to_string(),
             root: None,
             dir: None,
         },
-        QuotaLogin::Added(id) => {
+        Some(me) => {
+            // The configured profile with this id AND the root the login was
+            // read from (`same_slot`): an id re-pointed to another root is
+            // not it, so `Local State` of the new root is never opened for
+            // a token read from the old one. The slot keeps the configured
+            // spelling of the root, which `Local State` is found from.
             let profile = start
                 .profiles
                 .iter()
-                .find(|p| p.id == id)
+                .find(|p| p.same_slot(&me))
                 .ok_or(QuotaSealError::NeedsKey)?;
             Slot {
                 id: profile.id.clone(),
