@@ -23,9 +23,14 @@
 //! - An expired token is refused locally, before any request; Cursor's
 //!   refresh token is never used (rotating it could sign the user out).
 //! - A Cursor 3.27+ sealed sign-in (`cursor-safe-storage:v1:…`, S3b) is
-//!   decrypted only here, only after the "cursor" consent check read
-//!   immediately before `Local State` is opened (C2), with the key from the
-//!   user-data-dir the database belongs to (C6); no key is cached (U3). A
+//!   decrypted only in this module (`open_sealed`), only after the "cursor"
+//!   consent check read immediately before `Local State` is opened (C2), with
+//!   the key from the user-data-dir the database belongs to (C6); no key is
+//!   cached (U3). Two callers reach it: this sync's walk, and the Cursor
+//!   quota provider (`agent_cursor`) through `open_sealed_for_quota` (port
+//!   #602, D2), which names the default profile or a configured profile id
+//!   (never a path) and whose gate, read at that same point, is sync on +
+//!   that profile still configured + consent; it gets the token only. A
 //!   blob of 3 or more bytes not starting with `v10` is
 //!   `token_sealed_unsupported`; a blob shorter than a v10 blob can be (1 or
 //!   2 bytes included, which the version check cannot see) and any other
@@ -2157,8 +2162,9 @@ impl Drop for WipedLogin {
 
 /// The cookie value String (it embeds the token), built at its final size so
 /// it never reallocates (a reallocation would leave the old buffer
-/// unwiped), and wiped when it drops.
-struct WipedString(String);
+/// unwiped), and wiped when it drops. Also the quota provider's cookie
+/// (`agent_cursor`).
+pub(crate) struct WipedString(pub(crate) String);
 
 impl Drop for WipedString {
     fn drop(&mut self) {
@@ -2169,7 +2175,7 @@ impl Drop for WipedString {
 /// `WorkosCursorSessionToken=<user>%3A%3A<token>` in one allocation of
 /// exactly its length plus one spare byte (the test-only bad-cookie fault
 /// appends a `\n`).
-fn cookie_value(user: &str, token: &str) -> WipedString {
+pub(crate) fn cookie_value(user: &str, token: &str) -> WipedString {
     const PREFIX: &str = "WorkosCursorSessionToken=";
     const SEPARATOR: &str = "%3A%3A";
     let mut value = String::with_capacity(PREFIX.len() + user.len() + SEPARATOR.len() + token.len() + 1);
@@ -2186,6 +2192,137 @@ fn open_sealed(_blob: &[u8], target: &Target<'_>, _slot: &Slot) -> Result<String
     // fields on the macOS-host test build; neither is consulted here.
     let _ = (&target.consent, target.load_seal_key);
     Err(Stop::error("token_sealed_unsupported"))
+}
+
+// ---------------------------------------------------------------------------
+// The Cursor quota provider's sealed open (port of macOS #602, D2 / R2).
+//
+// macOS lets quota use only the key the sync already holds. Windows holds no
+// key between rounds (U3) and shows no dialog, so quota opens a sealed token
+// through the sync's own `open_sealed`, with a gate of three: sync on, the
+// profile still configured as when this open started, and the "cursor"
+// consent, all read where `open_sealed` reads consent, i.e. after the blob's
+// shape check and immediately before `Local State` is opened. Any of them off
+// is `NeedsKey`, with `Local State` not opened. The key is used for one
+// decrypt and dropped inside `open_sealed`; nothing is cached.
+
+/// Which Cursor login the quota provider asks to open: the default profile,
+/// or an added profile by its configured id. Never a path: an added
+/// profile's root (and so its `Local State`) comes from the sync config here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuotaLogin<'a> {
+    Default,
+    Added(&'a str),
+}
+
+/// Why the quota provider got no token from a sealed sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuotaSealError {
+    /// A gate is off (sync off, profile not configured, no consent): the
+    /// account gets its needs-key card. `Local State` was not opened.
+    NeedsKey,
+    /// The blob, its key or the decrypt failed (`token_sealed_*` in the
+    /// sync): no card for this login.
+    Unopened,
+}
+
+/// Open one sealed sign-in for the quota provider and return only its token
+/// (the caller wipes it). Production gate and key loader.
+pub(crate) fn open_sealed_for_quota(
+    login: QuotaLogin<'_>,
+    blob: &[u8],
+) -> Result<String, QuotaSealError> {
+    // No config dir: an empty path, whose `Local State` cannot be read.
+    let db_path = cursor_desktop::state_db_path().unwrap_or_default();
+    open_sealed_for_quota_with(
+        login,
+        blob,
+        &db_path,
+        &config,
+        &|| crate::keychain_consent::allowed("cursor"),
+        &load_seal_key,
+    )
+}
+
+/// The quota provider's per-request re-check for a session that came from a
+/// sealed token (R9): sync on, the profile still configured, consent. Reads
+/// nothing but the in-memory config and consent.
+pub(crate) fn quota_seal_allowed(login: QuotaLogin<'_>) -> bool {
+    let now = config();
+    now.enabled
+        && match login {
+            QuotaLogin::Default => true,
+            QuotaLogin::Added(id) => now.profiles.iter().any(|p| p.id == id),
+        }
+        && crate::keychain_consent::allowed("cursor")
+}
+
+fn no_file_stem(_: &str) -> Option<String> {
+    None
+}
+
+fn open_sealed_for_quota_with(
+    login: QuotaLogin<'_>,
+    blob: &[u8],
+    db_path: &Path,
+    config: &dyn Fn() -> Config,
+    consent: &dyn Fn() -> bool,
+    load_seal_key: &LoadSealKey<'_>,
+) -> Result<String, QuotaSealError> {
+    let start = config();
+    let slot = match login {
+        QuotaLogin::Default => Slot {
+            id: DEFAULT_PROFILE_ID.to_string(),
+            root: None,
+            dir: None,
+        },
+        QuotaLogin::Added(id) => {
+            let profile = start
+                .profiles
+                .iter()
+                .find(|p| p.id == id)
+                .ok_or(QuotaSealError::NeedsKey)?;
+            Slot {
+                id: profile.id.clone(),
+                root: Some(profile.root.clone()),
+                dir: None,
+            }
+        }
+    };
+    // `open_sealed` calls this as its consent check: after the shape check,
+    // immediately before `Local State` is opened. `still_in` is "sync on and
+    // this profile still configured as at `start`" (WB4).
+    let gates = || slot.still_in(&start, &config()) && consent();
+    let target = Target {
+        db_path,
+        // The walk's fields; `open_sealed` reads none of them.
+        url: USAGE_EVENTS_URL,
+        billing_url: cursor_billing_v2::BILLING_ITEMS_URL,
+        https_only: true,
+        file_stem: &no_file_stem,
+        drive_type: &cursor_desktop::drive_type,
+        consent: &gates,
+        load_seal_key,
+    };
+    open_sealed(blob, &target, &slot).map_err(|stop| match stop.reason {
+        Some("keychain_consent") => QuotaSealError::NeedsKey,
+        _ => QuotaSealError::Unopened,
+    })
+}
+
+/// `open_sealed_for_quota` with the default profile's database, the config,
+/// the consent and the key loader injected (tests only: production takes no
+/// path).
+#[cfg(test)]
+pub(crate) fn open_sealed_for_quota_for_test(
+    login: QuotaLogin<'_>,
+    blob: &[u8],
+    db_path: &Path,
+    config: &dyn Fn() -> Config,
+    consent: &dyn Fn() -> bool,
+    load_seal_key: &dyn Fn(&Path) -> Result<Box<dyn SealKey>, ()>,
+) -> Result<String, QuotaSealError> {
+    open_sealed_for_quota_with(login, blob, db_path, config, consent, load_seal_key)
 }
 
 fn now_secs() -> f64 {
