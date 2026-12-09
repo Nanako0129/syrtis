@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::io::Write as _;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
@@ -786,6 +786,31 @@ fn migrate_codex_v2_at_paths_with_clock_and_mode(
     mode: StorageMode,
     transaction_clock: impl FnOnce() -> i64,
 ) -> Result<MigrationOutcome, HistoryError> {
+    migrate_codex_v2_at_paths_with_cache(
+        request_account_id,
+        history_scope,
+        now,
+        v2_path,
+        v3_path,
+        mode,
+        transaction_clock,
+        &HISTORY_PROCESS_LOCK,
+        verified_file_fingerprint,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn migrate_codex_v2_at_paths_with_cache(
+    request_account_id: &str,
+    history_scope: &HistoryScope,
+    now: i64,
+    v2_path: &Path,
+    v3_path: &Path,
+    mode: StorageMode,
+    transaction_clock: impl FnOnce() -> i64,
+    cache: &Mutex<Option<CachedHistoryStore>>,
+    fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
+) -> Result<MigrationOutcome, HistoryError> {
     let accepted_account = request_account_id.trim();
     if accepted_account.is_empty() || history_scope.as_str().trim().is_empty() {
         return Ok(MigrationOutcome {
@@ -854,6 +879,11 @@ fn migrate_codex_v2_at_paths_with_clock_and_mode(
         return Err(HistoryError::InvalidSeriesKey);
     }
     let transaction = |store: &mut Store, mutated: &mut bool| {
+        let before_target = store
+            .series
+            .binary_search_by(|series| series.key().cmp(&key))
+            .ok()
+            .map(|index| store.series[index].clone());
         let merge = match store
             .series
             .binary_search_by(|series| series.key().cmp(&key))
@@ -861,13 +891,8 @@ fn migrate_codex_v2_at_paths_with_clock_and_mode(
             Ok(index) => {
                 let series = &mut store.series[index];
                 let merge = merge_imported_samples(series, &candidates);
-                *mutated |= merge.samples_changed;
                 if let Some(activity) = merge.accepted_last_activity_at {
-                    let next_activity = series.last_activity_at.max(activity);
-                    if next_activity != series.last_activity_at {
-                        series.last_activity_at = next_activity;
-                        *mutated = true;
-                    }
+                    series.last_activity_at = series.last_activity_at.max(activity);
                 }
                 merge
             }
@@ -879,19 +904,38 @@ fn migrate_codex_v2_at_paths_with_clock_and_mode(
                 }
                 series.last_activity_at = merge.accepted_last_activity_at.unwrap_or(now);
                 store.series.insert(index, series);
-                *mutated = true;
                 merge
             }
         };
         if merge.imported_samples == 0 {
+            let after_target = store
+                .series
+                .binary_search_by(|series| series.key().cmp(&key))
+                .ok()
+                .map(|index| &store.series[index]);
+            *mutated = before_target.as_ref() != after_target;
             return Ok(0);
         }
         let active_keys = BTreeSet::from([key.clone()]);
-        *mutated |= retain_store(store, now, &active_keys)?;
+        let other_mutated = retain_store_tracking_other(store, now, &active_keys, Some(&key))?;
+        let after_target = store
+            .series
+            .binary_search_by(|series| series.key().cmp(&key))
+            .ok()
+            .map(|index| &store.series[index]);
+        *mutated = other_mutated || before_target.as_ref() != after_target;
         Ok(merge.imported_samples)
     };
-    let imported =
-        with_locked_transaction_with_mode(mode, v3_path, now, transaction_clock, transaction)?;
+    let imported = with_locked_transaction_with_cache(
+        mode,
+        v3_path,
+        now,
+        transaction_clock,
+        cache,
+        fingerprint_fn,
+        |path, store| save_store_atomic_with_mode(mode, path, store),
+        transaction,
+    )?;
     Ok(MigrationOutcome {
         imported_samples: imported,
         skipped_samples: skipped,
@@ -902,7 +946,6 @@ fn migrate_codex_v2_at_paths_with_clock_and_mode(
 struct MergeOutcome {
     imported_samples: usize,
     accepted_last_activity_at: Option<i64>,
-    samples_changed: bool,
 }
 
 fn merge_imported_samples(series: &mut SeriesState, imported: &[QuotaSample]) -> MergeOutcome {
@@ -923,7 +966,6 @@ fn merge_imported_samples(series: &mut SeriesState, imported: &[QuotaSample]) ->
     let before = series.samples.clone();
     series.samples = merged.into_values().collect();
     series.samples.sort_by(sample_order);
-    let samples_changed = series.samples != before;
     let accepted = series
         .samples
         .iter()
@@ -933,7 +975,6 @@ fn merge_imported_samples(series: &mut SeriesState, imported: &[QuotaSample]) ->
     MergeOutcome {
         imported_samples: accepted.len(),
         accepted_last_activity_at: accepted.iter().map(|sample| sample.sampled_at).max(),
-        samples_changed,
     }
 }
 
@@ -2888,6 +2929,15 @@ fn evict_inactive_series(
     active_keys: &BTreeSet<SeriesKey>,
     now: i64,
 ) -> Result<bool, HistoryError> {
+    evict_inactive_series_tracking_other(store, active_keys, now, None)
+}
+
+fn evict_inactive_series_tracking_other(
+    store: &mut Store,
+    active_keys: &BTreeSet<SeriesKey>,
+    now: i64,
+    ignored_key: Option<&SeriesKey>,
+) -> Result<bool, HistoryError> {
     if store.series.len() <= MAX_SERIES {
         return Ok(false);
     }
@@ -2908,7 +2958,9 @@ fn evict_inactive_series(
             .binary_search_by(|series| series.key().cmp(&key))
         {
             store.series.remove(index);
-            mutated = true;
+            if ignored_key.is_none_or(|ignored| key != *ignored) {
+                mutated = true;
+            }
         }
     }
     if store.series.len() > MAX_SERIES {
@@ -2917,7 +2969,15 @@ fn evict_inactive_series(
     Ok(mutated)
 }
 
-fn evict_old_completed_samples(store: &mut Store, _now: i64) -> Result<bool, HistoryError> {
+fn evict_old_completed_samples(store: &mut Store, now: i64) -> Result<bool, HistoryError> {
+    evict_old_completed_samples_tracking_other(store, now, None)
+}
+
+fn evict_old_completed_samples_tracking_other(
+    store: &mut Store,
+    _now: i64,
+    ignored_key: Option<&SeriesKey>,
+) -> Result<bool, HistoryError> {
     let mut mutated = false;
     let mut candidates = Vec::new();
     for series in &store.series {
@@ -2967,7 +3027,11 @@ fn evict_old_completed_samples(store: &mut Store, _now: i64) -> Result<bool, His
             series.samples.retain(|sample| {
                 normalize_reset(sample.reset_at, sample.duration_seconds) != reset_at
             });
-            mutated |= series.samples.len() != before_len;
+            if series.samples.len() != before_len
+                && ignored_key.is_none_or(|ignored| series.key() != *ignored)
+            {
+                mutated = true;
+            }
         }
     }
     Ok(mutated)
@@ -2978,29 +3042,45 @@ fn retain_store(
     now: i64,
     active_keys: &BTreeSet<SeriesKey>,
 ) -> Result<bool, HistoryError> {
-    let mut mutated = false;
+    retain_store_tracking_other(store, now, active_keys, None)
+}
+
+fn retain_store_tracking_other(
+    store: &mut Store,
+    now: i64,
+    active_keys: &BTreeSet<SeriesKey>,
+    ignored_key: Option<&SeriesKey>,
+) -> Result<bool, HistoryError> {
+    let mut other_mutated = false;
     for series in &mut store.series {
-        mutated |= retain_series(series, now);
+        let changed = retain_series(series, now);
+        if changed && ignored_key.is_none_or(|ignored| series.key() != *ignored) {
+            other_mutated = true;
+        }
     }
-    let before_len = store.series.len();
     store.series.retain(|series| {
-        !series.samples.is_empty()
+        let keep = !series.samples.is_empty()
             || series.rollover.is_some()
-            || active_keys.contains(&series.key())
+            || active_keys.contains(&series.key());
+        if !keep && ignored_key.is_none_or(|ignored| series.key() != *ignored) {
+            other_mutated = true;
+        }
+        keep
     });
-    mutated |= store.series.len() != before_len;
-    mutated |= sort_series_tracking_change(&mut store.series);
-    mutated |= evict_inactive_series(store, active_keys, now)?;
-    mutated |= evict_old_completed_samples(store, now)?;
-    let before_len = store.series.len();
+    other_mutated |= sort_series_tracking_change(&mut store.series);
+    other_mutated |= evict_inactive_series_tracking_other(store, active_keys, now, ignored_key)?;
+    other_mutated |= evict_old_completed_samples_tracking_other(store, now, ignored_key)?;
     store.series.retain(|series| {
-        !series.samples.is_empty()
+        let keep = !series.samples.is_empty()
             || series.rollover.is_some()
-            || active_keys.contains(&series.key())
+            || active_keys.contains(&series.key());
+        if !keep && ignored_key.is_none_or(|ignored| series.key() != *ignored) {
+            other_mutated = true;
+        }
+        keep
     });
-    mutated |= store.series.len() != before_len;
-    mutated |= sort_series_tracking_change(&mut store.series);
-    Ok(mutated)
+    other_mutated |= sort_series_tracking_change(&mut store.series);
+    Ok(other_mutated)
 }
 
 fn interpolate_curve(curve: &[f64], phase: f64) -> f64 {
@@ -12445,6 +12525,208 @@ mod tests {
             store.series[0].samples.capacity(),
             store.series[0].samples.len()
         );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn migration_skips_save_when_retention_undoes_old_v2_import_and_saves_when_effective() {
+        let (directory, v3_path) = temp_path("migration-retention-undo-noop");
+        let v2_path = directory.join(LEGACY_V2_FILE_NAME);
+        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let now = 60_000_000_i64;
+        let duration = 10_080 * 60;
+        let scope = HistoryScope::for_test("codex-scope");
+        let codex_key = SeriesKey::new("codex", &scope, "main.weekly.v1");
+        let active_reset = now + 3 * DAY;
+        let active_sample = QuotaSample {
+            reset_at: normalize_sample_reset(active_reset, duration, now - HOUR),
+            duration_seconds: duration,
+            duration_source: DurationSource::Provider,
+            used_percent: 20.0,
+            sampled_at: now - HOUR,
+            origin: SampleOrigin::LiveV3,
+            plan: None,
+        };
+        let mut initial_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: codex_key.provider_id.clone(),
+                account_scope: codex_key.account_scope.clone(),
+                window_key: codex_key.window_key.clone(),
+                active_reset_at: Some(active_reset),
+                last_activity_at: now - HOUR,
+                rollover: None,
+                samples: vec![active_sample.clone()],
+            }],
+        };
+        save_store_atomic_with_mode(StorageMode::Generic, &v3_path, &mut initial_store).unwrap();
+        // Keep the fixture as v3 on disk to prove a retention-undone v2 import
+        // neither saves nor eagerly upgrades v3 -> v4.
+        assert_eq!(downgrade_file_to_v3(&v3_path), 1);
+        let before_bytes = fs::read(&v3_path).unwrap();
+
+        // 1) 60-day-old weekly sample (> 56-day retention horizon) merges into the existing
+        //    Codex series without bumping last_activity_at, then retain_store drops it.
+        let expired_reset = normalize_legacy_reset(now - 60 * DAY);
+        fs::write(
+            &v2_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 2,
+                "samples": [{
+                    "accountKey": "acct",
+                    "resetsAt": expired_reset,
+                    "windowMinutes": 10080,
+                    "usedPercent": 45.0,
+                    "sampledAt": expired_reset - 2 * DAY
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        reset_save_call_count();
+        let outcome = migrate_codex_v2_at_paths_with_cache(
+            "acct",
+            &scope,
+            now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(outcome.imported_samples, 1);
+        assert_eq!(
+            save_call_count(),
+            0,
+            "retention undoing the v2 import must skip atomic save"
+        );
+        assert_eq!(
+            fs::read(&v3_path).unwrap(),
+            before_bytes,
+            "disk bytes (including v3 stamp) must remain untouched"
+        );
+
+        // 2) Positive control A: another series trimmed by retention in the same call MUST save.
+        let sibling_key = test_key("claude", "other-scope", "session.v1");
+        let expired_sibling_reset = now - 70 * DAY;
+        let mut store_with_expired_sibling = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![
+                SeriesState {
+                    provider_id: sibling_key.provider_id.clone(),
+                    account_scope: sibling_key.account_scope.clone(),
+                    window_key: sibling_key.window_key.clone(),
+                    active_reset_at: None,
+                    last_activity_at: expired_sibling_reset - HOUR,
+                    rollover: None,
+                    samples: vec![QuotaSample {
+                        reset_at: normalize_sample_reset(
+                            expired_sibling_reset,
+                            5 * HOUR,
+                            expired_sibling_reset - HOUR,
+                        ),
+                        duration_seconds: 5 * HOUR,
+                        duration_source: DurationSource::Provider,
+                        used_percent: 12.0,
+                        sampled_at: expired_sibling_reset - HOUR,
+                        origin: SampleOrigin::LiveV3,
+                        plan: None,
+                    }],
+                },
+                SeriesState {
+                    provider_id: codex_key.provider_id.clone(),
+                    account_scope: codex_key.account_scope.clone(),
+                    window_key: codex_key.window_key.clone(),
+                    active_reset_at: Some(active_reset),
+                    last_activity_at: now - HOUR,
+                    rollover: None,
+                    samples: vec![active_sample],
+                },
+            ],
+        };
+        store_with_expired_sibling.series.sort_by(series_order);
+        save_store_atomic_with_mode(
+            StorageMode::Generic,
+            &v3_path,
+            &mut store_with_expired_sibling,
+        )
+        .unwrap();
+        *cache.lock().unwrap() = None;
+
+        reset_save_call_count();
+        let outcome = migrate_codex_v2_at_paths_with_cache(
+            "acct",
+            &scope,
+            now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(outcome.imported_samples, 1);
+        assert_eq!(
+            save_call_count(),
+            1,
+            "trimming another series during retention must still trigger atomic save"
+        );
+        let after_sibling_trim = read_store(&v3_path);
+        assert_eq!(after_sibling_trim.series.len(), 1);
+        assert_eq!(after_sibling_trim.series[0].key(), codex_key);
+
+        // 3) Positive control B: a recent complete v2 cycle that survives retention MUST save.
+        let recent_reset = normalize_legacy_reset(now - 7 * DAY);
+        let recent_v2_samples = [0.01, 0.10, 0.25, 0.40, 0.60, 0.75, 0.90, 0.99]
+            .into_iter()
+            .enumerate()
+            .map(|(index, phase)| {
+                let sampled_at = recent_reset - duration + (phase * duration as f64) as i64;
+                serde_json::json!({
+                    "accountKey": "acct",
+                    "resetsAt": recent_reset,
+                    "windowMinutes": 10080,
+                    "usedPercent": (phase * 70.0).max(1.0) + index as f64 * 0.1,
+                    "sampledAt": sampled_at
+                })
+            })
+            .collect::<Vec<_>>();
+        fs::write(
+            &v2_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 2,
+                "samples": recent_v2_samples
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        reset_save_call_count();
+        let outcome = migrate_codex_v2_at_paths_with_cache(
+            "acct",
+            &scope,
+            now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(outcome.imported_samples, 8);
+        assert_eq!(
+            save_call_count(),
+            1,
+            "surviving v2 imported samples must trigger atomic save"
+        );
+        let after_surviving = read_store(&v3_path);
+        assert_eq!(after_surviving.series[0].samples.len(), 9);
 
         fs::remove_dir_all(directory).unwrap();
     }
