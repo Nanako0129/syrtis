@@ -572,6 +572,42 @@ static TAIL_TICK: Mutex<TickState> = Mutex::new(TickState {
     in_flight: false,
 });
 
+/// Advise macOS libmalloc to unmap empty magazines across every zone after a
+/// heavy local scan drops millions of temporary parse/cache allocations (#614).
+/// Without this, DefaultMallocZone retains hundreds of megabytes of empty
+/// `Malloc Large (empty)` / `Malloc Small (empty)` pages between periodic scans.
+#[cfg(target_os = "macos")]
+fn release_allocator_pressure() {
+    extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    unsafe {
+        let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn release_allocator_pressure() {}
+
+/// Run `f` and trigger allocator pressure relief once `f` and all of its local
+/// temporary buffers have dropped, including on error or unwind.
+pub(crate) fn run_with_allocator_relief<T>(f: impl FnOnce() -> T) -> T {
+    run_with_relief_hook(f, release_allocator_pressure)
+}
+
+fn run_with_relief_hook<T, R: FnOnce()>(f: impl FnOnce() -> T, relief: R) -> T {
+    struct ReliefGuard<F: FnOnce()>(Option<F>);
+    impl<F: FnOnce()> Drop for ReliefGuard<F> {
+        fn drop(&mut self) {
+            if let Some(relief) = self.0.take() {
+                relief();
+            }
+        }
+    }
+    let _guard = ReliefGuard(Some(relief));
+    f()
+}
+
 fn into_raw_json(json: String) -> *mut c_char {
     // A JSON payload should never contain interior NULs; fall back to an
     // error object instead of returning a dangling/null pointer.
@@ -2534,6 +2570,78 @@ mod tests {
     use usage_tail::UsageTailer;
 
     static QUOTA_CURVE_TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+    #[test]
+    fn allocator_relief_runs_after_body_locals_drop_on_ok_err_and_panic() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        struct TrackDrop(Arc<Mutex<Vec<&'static str>>>);
+        impl Drop for TrackDrop {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().push("body-drop");
+            }
+        }
+
+        let e_ok = Arc::clone(&events);
+        let e_ok_r = Arc::clone(&events);
+        let out: Result<usize, &'static str> = run_with_relief_hook(
+            move || {
+                let _local = TrackDrop(e_ok);
+                Ok(42)
+            },
+            move || e_ok_r.lock().unwrap().push("relief"),
+        );
+        assert_eq!(out, Ok(42));
+        assert_eq!(*events.lock().unwrap(), vec!["body-drop", "relief"]);
+
+        events.lock().unwrap().clear();
+        let e_err = Arc::clone(&events);
+        let e_err_r = Arc::clone(&events);
+        let out: Result<usize, &'static str> = run_with_relief_hook(
+            move || {
+                let _local = TrackDrop(e_err);
+                Err("boom")
+            },
+            move || e_err_r.lock().unwrap().push("relief"),
+        );
+        assert_eq!(out, Err("boom"));
+        assert_eq!(*events.lock().unwrap(), vec!["body-drop", "relief"]);
+
+        events.lock().unwrap().clear();
+        let e_panic = Arc::clone(&events);
+        let e_panic_r = Arc::clone(&events);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            run_with_relief_hook(
+                move || {
+                    let _local = TrackDrop(e_panic);
+                    panic!("expected");
+                },
+                move || e_panic_r.lock().unwrap().push("relief"),
+            )
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(*events.lock().unwrap(), vec!["body-drop", "relief"]);
+
+        // Smoke the real platform call concurrently across threads.
+        let done = Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let done = Arc::clone(&done);
+                std::thread::spawn(move || {
+                    let n = run_with_allocator_relief(|| {
+                        let buf = vec![1u8; 2 * 1024 * 1024];
+                        buf.len()
+                    });
+                    assert_eq!(n, 2 * 1024 * 1024);
+                    done.fetch_add(1, Ordering::SeqCst);
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(done.load(Ordering::SeqCst), 4);
+    }
 
     /// Through the real `guarded`: a listed scan entry called at utility QoS
     /// runs on the one-worker background pool, an unlisted entry at the same QoS

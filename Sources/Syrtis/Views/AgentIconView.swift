@@ -73,9 +73,28 @@ struct AgentIconView: View {
         monoIds.union(fullIds).union(Set(iconAliases.keys))
     }
 
+    /// Cap cached image logical point sizes before AppKit or SwiftUI rasterizes
+    /// vector reps (`_NSSVGImageRep`, `NSPDFImageRep`). SVGs with huge viewBoxes
+    /// and no `width`/`height` (e.g. `codex.svg` at `viewBox="0 0 2406 2406"`)
+    /// otherwise default to 2406×2406 pt and retain 16-bpc 1x (44.2 MB) + 2x
+    /// (176.7 MB) `CGImage` backing stores for the lifetime of the app (#614).
+    /// 48 pt matches the largest display size (`IconGalleryView`); smaller
+    /// assets keep their intrinsic size, and aspect ratio is preserved.
+    nonisolated static let maxCachedImagePointSide: CGFloat = 48
+
+    nonisolated static func boundedImageSize(
+        _ size: NSSize,
+        maxSide: CGFloat = maxCachedImagePointSide
+    ) -> NSSize {
+        let longest = max(size.width, size.height)
+        guard longest > maxSide, size.width > 0, size.height > 0 else { return size }
+        let scale = maxSide / longest
+        return NSSize(width: size.width * scale, height: size.height * scale)
+    }
+
     @MainActor private static var cache: [String: NSImage] = [:]
 
-    @MainActor private static func image(_ id: String) -> NSImage? {
+    @MainActor static func image(_ id: String) -> NSImage? {
         if let cached = cache[id] { return cached }
         guard monoIds.contains(id) || fullIds.contains(id) else { return nil }
         let bundle = Bundle.tokenBarResources
@@ -86,6 +105,7 @@ struct AgentIconView: View {
                     forResource: id, withExtension: "png", subdirectory: "agent-icons"),
               let image = NSImage(contentsOf: url)
         else { return nil }
+        image.size = Self.boundedImageSize(image.size)
         cache[id] = image
         return image
     }

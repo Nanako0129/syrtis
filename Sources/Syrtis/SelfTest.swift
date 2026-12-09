@@ -5110,6 +5110,55 @@ enum SelfTest {
                     && AgentIconView.statusItemImage(clientId: "unknown") == nil
             },
             "fallback-only and unknown clients cannot create status icons")
+        let boundedVectorMetrics = MainActor.assumeIsolated { () -> (
+            allBounded: Bool,
+            codex2xPixels: (Int, Int),
+            ampAspectPreserved: Bool,
+            brandMarkBounded: Bool,
+            brandMark2xPixels: (Int, Int)
+        ) in
+            let maxSide = AgentIconView.maxCachedImagePointSide
+            let uniqueIconIDs = Set(AgentIconView.officialClientIDs).subtracting([
+                "antigravity-cli", "antigravity-extension", "kilo", "grok-bot",
+            ])
+            let allBounded = uniqueIconIDs.allSatisfy { id in
+                guard let img = AgentIconView.image(id) else { return false }
+                return img.size.width > 0
+                    && img.size.height > 0
+                    && max(img.size.width, img.size.height) <= maxSide
+            }
+            func raster2x(_ img: NSImage?) -> (Int, Int) {
+                guard let img else { return (0, 0) }
+                var rect = NSRect(origin: .zero, size: img.size)
+                guard let cg = img.cgImage(
+                    forProposedRect: &rect,
+                    context: nil,
+                    hints: [.ctm: AffineTransform(scale: 2)]
+                ) else { return (0, 0) }
+                return (cg.width, cg.height)
+            }
+            let codex2x = raster2x(AgentIconView.image("codex"))
+            let ampSize = AgentIconView.image("amp")?.size ?? .zero
+            let ampAspect = ampSize.height > 0 ? ampSize.width / ampSize.height : 0
+            let ampAspectPreserved = abs(ampAspect - (281.0 / 144.0)) < 0.02
+            let brandSize = BrandMark.image?.size ?? .zero
+            let brandMarkBounded = brandSize.width > 0
+                && brandSize.height > 0
+                && max(brandSize.width, brandSize.height) <= maxSide
+            let brand2x = raster2x(BrandMark.image)
+            return (allBounded, codex2x, ampAspectPreserved, brandMarkBounded, brand2x)
+        }
+        expect(
+            boundedVectorMetrics.allBounded
+                && boundedVectorMetrics.codex2xPixels.0 > 0
+                && boundedVectorMetrics.codex2xPixels.0 <= 96
+                && boundedVectorMetrics.codex2xPixels.1 <= 96
+                && boundedVectorMetrics.ampAspectPreserved
+                && boundedVectorMetrics.brandMarkBounded
+                && boundedVectorMetrics.brandMark2xPixels.0 > 0
+                && boundedVectorMetrics.brandMark2xPixels.0 <= 96
+                && boundedVectorMetrics.brandMark2xPixels.1 <= 96,
+            "cached vector icons and brandmark bound their point size and 2x raster dimensions (#614)")
 
         let clientDefaultsName = "Syrtis.SelfTest.ClientTray.\(UUID().uuidString)"
         if let clientDefaults = UserDefaults(suiteName: clientDefaultsName) {

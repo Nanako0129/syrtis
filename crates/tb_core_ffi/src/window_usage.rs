@@ -512,12 +512,14 @@ pub(crate) fn run(
 ) -> Result<Value, String> {
     let options = account_options(context, account)?;
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("build runtime: {}", e))?;
-    SCAN_COUNT.fetch_add(1, Ordering::Relaxed);
-    let usage = runtime.block_on(tokscale_core::get_window_usage(options, from_ms, until_ms))?;
+    let usage = crate::run_with_allocator_relief(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("build runtime: {}", e))?;
+        SCAN_COUNT.fetch_add(1, Ordering::Relaxed);
+        runtime.block_on(tokscale_core::get_window_usage(options, from_ms, until_ms))
+    })?;
 
     let data = WindowData {
         messages: usage

@@ -122,11 +122,13 @@ pub(crate) fn compute(
     let year = normalize_year(year)?;
     let options = context.report_options(year, None);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("build runtime: {}", e))?;
-    runtime.block_on(tokscale_core::generate_local_graph_report(options))
+    crate::run_with_allocator_relief(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("build runtime: {}", e))?;
+        runtime.block_on(tokscale_core::generate_local_graph_report(options))
+    })
 }
 
 /// The payload of an engine graph: [`map_graph`], serialized.

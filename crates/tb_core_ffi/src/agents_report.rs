@@ -61,11 +61,13 @@ pub(crate) fn compute(
     let year = normalize_year(year)?;
     let options = context.report_options(year, clients);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("build runtime: {}", e))?;
-    runtime.block_on(tokscale_core::get_agents_report(options))
+    crate::run_with_allocator_relief(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("build runtime: {}", e))?;
+        runtime.block_on(tokscale_core::get_agents_report(options))
+    })
 }
 
 fn normalize_year(year: &str) -> Result<Option<String>, String> {

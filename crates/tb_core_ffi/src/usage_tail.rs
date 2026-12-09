@@ -127,36 +127,38 @@ impl UsageTailer {
 
         #[cfg(all(test, target_os = "macos"))]
         self.parses.fetch_add(1, Ordering::Relaxed);
-        let parsed = match tokscale_core::parse_local_clients(options) {
-            Ok(parsed) => parsed,
-            Err(_) => return self.events.lock().len(),
+        let cutoff = clock() - EVENT_WINDOW_SECS * 1000;
+        let Some(mut next) = crate::run_with_allocator_relief(|| {
+            let parsed = tokscale_core::parse_local_clients(options).ok()?;
+            Some(
+                parsed
+                    .messages
+                    .into_iter()
+                    // ParsedMessage.timestamp is unix milliseconds (see
+                    // tokscale-core sessions::mod::timestamp_to_date, which feeds it to
+                    // chrono's timestamp_millis_opt).
+                    .filter(|m| m.timestamp >= cutoff)
+                    .map(|m| {
+                        let agent = m.agent.clone().unwrap_or_else(|| m.client.clone());
+                        UsageEvent {
+                            ts_ms: m.timestamp,
+                            client: m.client,
+                            agent,
+                            model: m.model_id,
+                            input: m.input,
+                            output: m.output,
+                            reasoning: m.reasoning,
+                            cache_read: m.cache_read,
+                            cache_write: m.cache_write,
+                            message_count: m.message_count,
+                        }
+                    })
+                    .collect::<Vec<UsageEvent>>(),
+            )
+        }) else {
+            return self.events.lock().len();
         };
         *self.last_source_token.lock() = token;
-
-        let cutoff = clock() - EVENT_WINDOW_SECS * 1000;
-        let mut next: Vec<UsageEvent> = parsed
-            .messages
-            .into_iter()
-            // ParsedMessage.timestamp is unix milliseconds (see
-            // tokscale-core sessions::mod::timestamp_to_date, which feeds it to
-            // chrono's timestamp_millis_opt).
-            .filter(|m| m.timestamp >= cutoff)
-            .map(|m| {
-                let agent = m.agent.clone().unwrap_or_else(|| m.client.clone());
-                UsageEvent {
-                    ts_ms: m.timestamp,
-                    client: m.client,
-                    agent,
-                    model: m.model_id,
-                    input: m.input,
-                    output: m.output,
-                    reasoning: m.reasoning,
-                    cache_read: m.cache_read,
-                    cache_write: m.cache_write,
-                    message_count: m.message_count,
-                }
-            })
-            .collect();
         next.sort_by_key(|e| e.ts_ms);
 
         let len = next.len();
