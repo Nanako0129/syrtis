@@ -96,11 +96,13 @@ pub(crate) fn compute(
     let year = normalize_year(year)?;
     let options = model_report_options(context, year);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("build runtime: {}", e))?;
-    runtime.block_on(tokscale_core::get_model_report(options))
+    crate::run_with_allocator_relief(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("build runtime: {}", e))?;
+        runtime.block_on(tokscale_core::get_model_report(options))
+    })
 }
 
 /// What the local pricing table would charge for this row's tokens, or `None`

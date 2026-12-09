@@ -54,11 +54,13 @@ extension Font {
 /// this resolves for both `swift run` and the assembled `.app`.
 struct BrandMark: View {
     /// Loaded once: `NSImage` PDF rasterisation is not free and the mark is
-    /// drawn on every popover layout pass.
-    private static let image: NSImage? = {
+    /// drawn on every popover layout pass. Capped to the shared vector point
+    /// bound so the 690×678 PDF never rasterises at full page size (#614).
+    static let image: NSImage? = {
         guard let url = Bundle.tokenBarResources.url(forResource: "brandmark", withExtension: "pdf"),
               let img = NSImage(contentsOf: url)
         else { return nil }
+        img.size = AgentIconView.boundedImageSize(img.size)
         img.isTemplate = true
         return img
     }()
