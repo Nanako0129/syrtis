@@ -642,6 +642,15 @@ fn read_series_at_path_with_mode(
     )
 }
 
+fn store_within_cache_bounds(store: &Store) -> bool {
+    store.series.len() <= MAX_SERIES
+        && store
+            .series
+            .iter()
+            .try_fold(0usize, |acc, series| acc.checked_add(series.samples.len()))
+            .is_some_and(|total| total <= MAX_SAMPLES)
+}
+
 fn read_series_at_path_with_cache(
     mode: StorageMode,
     key: &SeriesKey,
@@ -696,7 +705,8 @@ fn read_series_at_path_with_cache(
                 dropped_on_load,
                 fingerprint,
             } => {
-                if let Some(fingerprint) = fingerprint {
+                if let Some(fingerprint) = fingerprint.filter(|_| store_within_cache_bounds(&store))
+                {
                     let clock_valid = store_clock_valid(&store, now);
                     shrink_store_for_cache(&mut store);
                     *cache_guard = Some(CachedHistoryStore {
@@ -917,7 +927,9 @@ fn migrate_codex_v2_at_paths_with_cache(
             return Ok(0);
         }
         let active_keys = BTreeSet::from([key.clone()]);
-        let other_mutated = retain_store_tracking_other(store, now, &active_keys, Some(&key))?;
+        let other_mutated = retain_store_tracking_other(store, now, &active_keys, &|series_key| {
+            series_key != &key
+        })?;
         let after_target = store
             .series
             .binary_search_by(|series| series.key().cmp(&key))
@@ -1254,11 +1266,23 @@ fn record_observations_at_path_and_evaluate_with_cache(
     }
 
     let transaction = |store: &mut Store, mutated: &mut bool| {
-        *mutated |= repair_closed_cycles(store, now);
-        *mutated |= retain_store(store, now, &active_keys)?;
+        let mut before_candidates: BTreeMap<SeriesKey, SeriesState> = BTreeMap::new();
+        let mut other_mutated = repair_closed_cycles_tracking_candidates(
+            store,
+            now,
+            &candidate_keys,
+            &mut before_candidates,
+        );
+        if before_candidates.is_empty() {
+            other_mutated |= retain_store(store, now, &active_keys)?;
+        } else {
+            other_mutated |= retain_store_tracking_other(store, now, &active_keys, &|key| {
+                !before_candidates.contains_key(key)
+            })?;
+        }
         let (admitted, admitted_mutated) =
             admit_observation_keys(store, &active_keys, &candidate_keys, now)?;
-        *mutated |= admitted_mutated;
+        other_mutated |= admitted_mutated;
         for admission in &admissions {
             let observation = &observations[admission.index];
             if !admitted.contains(&observation.key) {
@@ -1274,6 +1298,7 @@ fn record_observations_at_path_and_evaluate_with_cache(
                 observation.reset_at.ok_or(HistoryError::Serialize)?,
                 now,
             );
+            let track_direct = !before_candidates.contains_key(&observation.key);
             let outcome = if stale {
                 stale_outcome(admission.resolution)
             } else {
@@ -1298,19 +1323,39 @@ fn record_observations_at_path_and_evaluate_with_cache(
                     )?,
                     DurationResolution::Unavailable(_) => return Err(HistoryError::Serialize),
                 };
-                *mutated |= applied_mutated;
+                if track_direct {
+                    other_mutated |= applied_mutated;
+                }
                 if !matches!(outcome, HistoryOutcome::Unavailable(_)) {
                     let next_activity = series.last_activity_at.max(now);
                     if next_activity != series.last_activity_at {
                         series.last_activity_at = next_activity;
-                        *mutated = true;
+                        if track_direct {
+                            other_mutated = true;
+                        }
                     }
                 }
                 outcome
             };
             results[admission.index] = Some(Ok((outcome, None, 0)));
         }
-        *mutated |= retain_store(store, now, &active_keys)?;
+        if before_candidates.is_empty() {
+            other_mutated |= retain_store(store, now, &active_keys)?;
+            *mutated = other_mutated;
+        } else {
+            other_mutated |= retain_store_tracking_other(store, now, &active_keys, &|key| {
+                !before_candidates.contains_key(key)
+            })?;
+            let repaired_candidate_changed = before_candidates.iter().any(|(key, before)| {
+                let after = store
+                    .series
+                    .binary_search_by(|series| series.key().cmp(key))
+                    .ok()
+                    .map(|index| &store.series[index]);
+                Some(before) != after
+            });
+            *mutated = other_mutated || repaired_candidate_changed;
+        }
         for admission in &admissions {
             let Some(Ok((outcome, _, _))) = results[admission.index].as_ref() else {
                 continue;
@@ -1649,6 +1694,24 @@ fn close_superseded_cycle(
     successor_duration: Option<i64>,
     now: i64,
 ) -> bool {
+    close_superseded_cycle_with_hook(
+        series,
+        old_reset,
+        successor_reset,
+        successor_duration,
+        now,
+        &mut |_| {},
+    )
+}
+
+fn close_superseded_cycle_with_hook(
+    series: &mut SeriesState,
+    old_reset: i64,
+    successor_reset: i64,
+    successor_duration: Option<i64>,
+    now: i64,
+    on_before_mutate: &mut impl FnMut(&SeriesState),
+) -> bool {
     let Some(old_samples) = grouped_samples(&series.samples).remove(&old_reset) else {
         return false;
     };
@@ -1733,9 +1796,19 @@ fn close_superseded_cycle(
         changed = sorted_old != sorted_new;
     }
     if !changed {
-        return sort_samples_tracking_change(&mut series.samples);
+        if series
+            .samples
+            .windows(2)
+            .all(|pair| sample_order(&pair[0], &pair[1]).is_le())
+        {
+            return false;
+        }
+        on_before_mutate(series);
+        series.samples.sort_by(sample_order);
+        return true;
     }
 
+    on_before_mutate(series);
     series
         .samples
         .retain(|sample| normalize_reset(sample.reset_at, sample.duration_seconds) != old_reset);
@@ -1761,7 +1834,11 @@ fn close_groups_superseded_by(
     mutated
 }
 
-fn repair_series_closed_cycles(series: &mut SeriesState, now: i64) -> bool {
+fn repair_series_closed_cycles_with_hook(
+    series: &mut SeriesState,
+    now: i64,
+    on_before_mutate: &mut impl FnMut(&SeriesState),
+) -> bool {
     let mut mutated = false;
     let groups = grouped_samples(&series.samples)
         .into_iter()
@@ -1770,7 +1847,14 @@ fn repair_series_closed_cycles(series: &mut SeriesState, now: i64) -> bool {
         let older_reset = pair[0].0;
         let newer_reset = pair[1].0;
         let newer_duration = cycle_duration(&pair[1].1);
-        mutated |= close_superseded_cycle(series, older_reset, newer_reset, newer_duration, now);
+        mutated |= close_superseded_cycle_with_hook(
+            series,
+            older_reset,
+            newer_reset,
+            newer_duration,
+            now,
+            on_before_mutate,
+        );
     }
     let Some(active_reset) = series.active_reset_at else {
         return mutated;
@@ -1784,7 +1868,14 @@ fn repair_series_closed_cycles(series: &mut SeriesState, now: i64) -> bool {
         })
         .collect::<Vec<_>>();
     for old_reset in remaining {
-        mutated |= close_superseded_cycle(series, old_reset, active_reset, successor_duration, now);
+        mutated |= close_superseded_cycle_with_hook(
+            series,
+            old_reset,
+            active_reset,
+            successor_duration,
+            now,
+            on_before_mutate,
+        );
     }
     mutated
 }
@@ -1792,9 +1883,37 @@ fn repair_series_closed_cycles(series: &mut SeriesState, now: i64) -> bool {
 fn repair_closed_cycles(store: &mut Store, now: i64) -> bool {
     let mut mutated = false;
     for series in &mut store.series {
-        mutated |= repair_series_closed_cycles(series, now);
+        mutated |= repair_series_closed_cycles_with_hook(series, now, &mut |_| {});
     }
     mutated
+}
+
+fn repair_closed_cycles_tracking_candidates(
+    store: &mut Store,
+    now: i64,
+    candidate_keys: &BTreeSet<SeriesKey>,
+    before_candidates: &mut BTreeMap<SeriesKey, SeriesState>,
+) -> bool {
+    let mut other_mutated = false;
+    for series in &mut store.series {
+        let key = series.key();
+        if candidate_keys.contains(&key) {
+            let mut snapshot: Option<SeriesState> = None;
+            let mut capture = |state: &SeriesState| {
+                if snapshot.is_none() {
+                    snapshot = Some(state.clone());
+                }
+            };
+            if repair_series_closed_cycles_with_hook(series, now, &mut capture) {
+                if let Some(before) = snapshot {
+                    before_candidates.entry(key).or_insert(before);
+                }
+            }
+        } else {
+            other_mutated |= repair_series_closed_cycles_with_hook(series, now, &mut |_| {});
+        }
+    }
+    other_mutated
 }
 
 fn apply_known_duration(
@@ -2929,14 +3048,14 @@ fn evict_inactive_series(
     active_keys: &BTreeSet<SeriesKey>,
     now: i64,
 ) -> Result<bool, HistoryError> {
-    evict_inactive_series_tracking_other(store, active_keys, now, None)
+    evict_inactive_series_tracking_other(store, active_keys, now, &|_| true)
 }
 
 fn evict_inactive_series_tracking_other(
     store: &mut Store,
     active_keys: &BTreeSet<SeriesKey>,
     now: i64,
-    ignored_key: Option<&SeriesKey>,
+    track_key: &impl Fn(&SeriesKey) -> bool,
 ) -> Result<bool, HistoryError> {
     if store.series.len() <= MAX_SERIES {
         return Ok(false);
@@ -2958,7 +3077,7 @@ fn evict_inactive_series_tracking_other(
             .binary_search_by(|series| series.key().cmp(&key))
         {
             store.series.remove(index);
-            if ignored_key.is_none_or(|ignored| key != *ignored) {
+            if track_key(&key) {
                 mutated = true;
             }
         }
@@ -2970,13 +3089,13 @@ fn evict_inactive_series_tracking_other(
 }
 
 fn evict_old_completed_samples(store: &mut Store, now: i64) -> Result<bool, HistoryError> {
-    evict_old_completed_samples_tracking_other(store, now, None)
+    evict_old_completed_samples_tracking_other(store, now, &|_| true)
 }
 
 fn evict_old_completed_samples_tracking_other(
     store: &mut Store,
     _now: i64,
-    ignored_key: Option<&SeriesKey>,
+    track_key: &impl Fn(&SeriesKey) -> bool,
 ) -> Result<bool, HistoryError> {
     let mut mutated = false;
     let mut candidates = Vec::new();
@@ -3027,9 +3146,7 @@ fn evict_old_completed_samples_tracking_other(
             series.samples.retain(|sample| {
                 normalize_reset(sample.reset_at, sample.duration_seconds) != reset_at
             });
-            if series.samples.len() != before_len
-                && ignored_key.is_none_or(|ignored| series.key() != *ignored)
-            {
+            if series.samples.len() != before_len && track_key(&series.key()) {
                 mutated = true;
             }
         }
@@ -3042,19 +3159,19 @@ fn retain_store(
     now: i64,
     active_keys: &BTreeSet<SeriesKey>,
 ) -> Result<bool, HistoryError> {
-    retain_store_tracking_other(store, now, active_keys, None)
+    retain_store_tracking_other(store, now, active_keys, &|_| true)
 }
 
 fn retain_store_tracking_other(
     store: &mut Store,
     now: i64,
     active_keys: &BTreeSet<SeriesKey>,
-    ignored_key: Option<&SeriesKey>,
+    track_key: &impl Fn(&SeriesKey) -> bool,
 ) -> Result<bool, HistoryError> {
     let mut other_mutated = false;
     for series in &mut store.series {
         let changed = retain_series(series, now);
-        if changed && ignored_key.is_none_or(|ignored| series.key() != *ignored) {
+        if changed && track_key(&series.key()) {
             other_mutated = true;
         }
     }
@@ -3062,19 +3179,19 @@ fn retain_store_tracking_other(
         let keep = !series.samples.is_empty()
             || series.rollover.is_some()
             || active_keys.contains(&series.key());
-        if !keep && ignored_key.is_none_or(|ignored| series.key() != *ignored) {
+        if !keep && track_key(&series.key()) {
             other_mutated = true;
         }
         keep
     });
     other_mutated |= sort_series_tracking_change(&mut store.series);
-    other_mutated |= evict_inactive_series_tracking_other(store, active_keys, now, ignored_key)?;
-    other_mutated |= evict_old_completed_samples_tracking_other(store, now, ignored_key)?;
+    other_mutated |= evict_inactive_series_tracking_other(store, active_keys, now, track_key)?;
+    other_mutated |= evict_old_completed_samples_tracking_other(store, now, track_key)?;
     store.series.retain(|series| {
         let keep = !series.samples.is_empty()
             || series.rollover.is_some()
             || active_keys.contains(&series.key());
-        if !keep && ignored_key.is_none_or(|ignored| series.key() != *ignored) {
+        if !keep && track_key(&series.key()) {
             other_mutated = true;
         }
         keep
@@ -4067,11 +4184,20 @@ fn with_locked_transaction_with_cache<T>(
                     // that makes the store valid is worth a handful of samples;
                     // an unbounded one is not, and above the bound this refuses
                     // exactly as it did before.
+                    // Sort canonically BEFORE validation/repair so any mixed-duration
+                    // cap violation exposed by canonical ordering is repaired before
+                    // saving and caching (guaranteeing cached & persisted stores always
+                    // satisfy `validate_store`).
                     let mut store_mutated = body_mutated;
+                    let mut save_required = body_mutated;
+                    if store_mutated || loaded.repaired {
+                        store_mutated |= sort_store_in_place(&mut loaded.store);
+                    }
                     let repair_ok = if !validate_store_at(&loaded.store, upper_bound) {
                         match repair_invalid_series(&mut loaded.store, upper_bound) {
                             Some(_dropped) => {
                                 store_mutated = true;
+                                save_required = true;
                                 true
                             }
                             None => false,
@@ -4093,7 +4219,9 @@ fn with_locked_transaction_with_cache<T>(
                         if !store_mutated && !loaded.repaired {
                             // Clean no-op: disk was not rewritten and `loaded.store` is still the
                             // untouched pre-clock-repair store with `dropped_on_load == false`.
-                            if let Some(fingerprint) = loaded_fingerprint {
+                            if let Some(fingerprint) = loaded_fingerprint
+                                .filter(|_| store_within_cache_bounds(&loaded.store))
+                            {
                                 if loaded_from_disk {
                                     shrink_store_for_cache(&mut loaded.store);
                                 }
@@ -4110,7 +4238,7 @@ fn with_locked_transaction_with_cache<T>(
                             // load repeats the repair in memory. Failing here would
                             // turn a full disk into "history unavailable" for every
                             // provider on every poll. Cache remains empty (`SEC-S1-2`).
-                            if !store_mutated {
+                            if !save_required {
                                 Ok(value)
                             } else {
                                 Err(HistoryError::AtomicSave)
@@ -4126,7 +4254,9 @@ fn with_locked_transaction_with_cache<T>(
                                     if let Some(post_save_fp) =
                                         fingerprint_fn(path, &opened.metadata)
                                     {
-                                        if loaded_fingerprint.as_ref() != Some(&post_save_fp) {
+                                        if loaded_fingerprint.as_ref() != Some(&post_save_fp)
+                                            && store_within_cache_bounds(&loaded.store)
+                                        {
                                             shrink_store_for_cache(&mut loaded.store);
                                             *cache_guard = Some(CachedHistoryStore {
                                                 fingerprint: post_save_fp,
@@ -4461,11 +4591,12 @@ where
     save_store_atomic_with_sync(path, store, replace, sync_directory)
 }
 
-fn sort_store_in_place(store: &mut Store) {
-    sort_series_tracking_change(&mut store.series);
+fn sort_store_in_place(store: &mut Store) -> bool {
+    let mut changed = sort_series_tracking_change(&mut store.series);
     for series in &mut store.series {
-        sort_samples_tracking_change(&mut series.samples);
+        changed |= sort_samples_tracking_change(&mut series.samples);
     }
+    changed
 }
 
 fn save_store_atomic_with_sync<F, S>(
@@ -5294,10 +5425,13 @@ mod recovery {
         save_store_atomic_with_mode(StorageMode::Generic, &compact_path, &mut loaded.store)
             .expect("save compact store");
         let compact_bytes = fs::read(&compact_path).expect("read compact store");
-        let original_len = original_bytes.len();
+        let pretty_bytes =
+            serde_json::to_vec_pretty(&loaded.store).expect("serialize canonical pretty store");
+        let input_len = original_bytes.len();
+        let pretty_len = pretty_bytes.len();
         let compact_len = compact_bytes.len();
-        let reduction_pct = if original_len > 0 {
-            (1.0 - (compact_len as f64 / original_len as f64)) * 100.0
+        let reduction_pct = if pretty_len > 0 {
+            (1.0 - (compact_len as f64 / pretty_len as f64)) * 100.0
         } else {
             0.0
         };
@@ -5318,7 +5452,7 @@ mod recovery {
         );
         eprintln!("[QUOTA_BENCH] warm_10x={warm10_ms:.3}ms (parses={warm10_parses})");
         eprintln!(
-            "[QUOTA_BENCH] size: original={original_len}B compact={compact_len}B reduction={reduction_pct:.2}%"
+            "[QUOTA_BENCH] size: input={input_len}B pretty={pretty_len}B compact={compact_len}B reduction={reduction_pct:.2}%"
         );
 
         #[cfg(unix)]
@@ -12727,6 +12861,352 @@ mod tests {
         );
         let after_surviving = read_store(&v3_path);
         assert_eq!(after_surviving.series[0].samples.len(), 9);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_skips_over_capacity_store_without_changing_read_result() {
+        let (directory, path) = temp_path("cache-over-capacity-bounds");
+        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let now = 61_000_000_i64;
+
+        // Build a valid, sorted store with MAX_SERIES + 1 series (exceeds cache bound).
+        let mut series = Vec::with_capacity(MAX_SERIES + 1);
+        for index in 0..=MAX_SERIES {
+            let k = test_key("copilot", format!("acct-{index:04}"), "window.v1");
+            series.push(SeriesState::new(&k, now - 10));
+        }
+        series.sort_by(series_order);
+        let target_key = series[0].key();
+        let mut oversized_series_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series,
+        };
+        assert!(validate_store_at(&oversized_series_store, now));
+        assert!(!store_within_cache_bounds(&oversized_series_store));
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut oversized_series_store)
+            .unwrap();
+
+        reset_parse_call_count();
+        for expected_parses in 1..=2_u64 {
+            let state = read_series_at_path_with_cache(
+                StorageMode::Generic,
+                &target_key,
+                &path,
+                now,
+                &cache,
+                verified_file_fingerprint,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(state.key(), target_key);
+            assert!(
+                cache.lock().unwrap().is_none(),
+                "over-capacity store must not be retained in the process cache"
+            );
+            assert_eq!(parse_call_count(), expected_parses);
+        }
+
+        // Also check the MAX_SAMPLES bound directly.
+        let dummy_sample = QuotaSample {
+            reset_at: now + DAY,
+            duration_seconds: DAY,
+            duration_source: DurationSource::Provider,
+            used_percent: 1.0,
+            sampled_at: now,
+            origin: SampleOrigin::LiveV3,
+            plan: None,
+        };
+        let oversized_samples_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: target_key.provider_id.clone(),
+                account_scope: target_key.account_scope.clone(),
+                window_key: target_key.window_key.clone(),
+                active_reset_at: None,
+                last_activity_at: now,
+                rollover: None,
+                samples: vec![dummy_sample; MAX_SAMPLES + 1],
+            }],
+        };
+        assert!(!store_within_cache_bounds(&oversized_samples_store));
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transaction_sorts_canonically_before_validation_and_repair_for_mixed_duration_group() {
+        let (directory, path) = temp_path("sort-before-validate-mixed-duration");
+        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        // R is a multiple of 900 so both 1-day (quantum 300, cap 48) and 7-day
+        // (quantum 300, cap 192) normalize R and R - 20 to R.
+        const R: i64 = 1_789_933_500;
+        let now = R + 60;
+        let target_key = test_key("claude", "mixed-cap", "session.v1");
+
+        // 48 one-day samples filling buckets 0..48 at reset_at = R.
+        let mut day_samples = Vec::with_capacity(48);
+        for bucket in 0..48_i64 {
+            let sampled_at = R - DAY + bucket * (DAY / 48) + 600;
+            day_samples.push(QuotaSample {
+                reset_at: R,
+                duration_seconds: DAY,
+                duration_source: DurationSource::Provider,
+                used_percent: (bucket as f64) + 1.0,
+                sampled_at,
+                origin: SampleOrigin::LiveV3,
+                plan: None,
+            });
+        }
+        assert_eq!(
+            day_samples
+                .iter()
+                .map(sample_key)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            48
+        );
+
+        // Weekly sample with earlier raw reset_at (R - 20) in bucket >= 48 so its key
+        // is unique, yet sorting by `sample_order` puts it before all 48 one-day samples
+        // and pushes the 48th one-day sample past its 48-sample cap.
+        let weekly_sampled_at = R - 7 * DAY + (7 * DAY * 100 / 192) + 100;
+        let weekly_sample = QuotaSample {
+            reset_at: R - 20,
+            duration_seconds: 7 * DAY,
+            duration_source: DurationSource::Observed,
+            used_percent: 55.0,
+            sampled_at: weekly_sampled_at,
+            origin: SampleOrigin::LiveV3,
+            plan: None,
+        };
+        assert_eq!(
+            normalize_reset(weekly_sample.reset_at, weekly_sample.duration_seconds),
+            R
+        );
+        assert!(sample_key(&weekly_sample).1 >= 48);
+
+        // Control: unsorted [48 day, 1 weekly] passes validate_store, while sorted fails.
+        let mut unsorted_samples = day_samples.clone();
+        unsorted_samples.push(weekly_sample.clone());
+        let unsorted_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: target_key.provider_id.clone(),
+                account_scope: target_key.account_scope.clone(),
+                window_key: target_key.window_key.clone(),
+                active_reset_at: None,
+                last_activity_at: R,
+                rollover: None,
+                samples: unsorted_samples,
+            }],
+        };
+        assert!(
+            validate_store_at(&unsorted_store, now),
+            "control: unsorted mixed-duration group must pass validate_store"
+        );
+        let mut sorted_control = unsorted_store.clone();
+        assert!(sort_store_in_place(&mut sorted_control));
+        assert!(
+            !validate_store_at(&sorted_control, now),
+            "control: canonical sort must expose the cap violation"
+        );
+
+        // Seed the valid 48-sample one-day store on disk, then append the weekly sample
+        // inside a transaction body.
+        let mut initial_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: target_key.provider_id.clone(),
+                account_scope: target_key.account_scope.clone(),
+                window_key: target_key.window_key.clone(),
+                active_reset_at: None,
+                last_activity_at: R,
+                rollover: None,
+                samples: day_samples,
+            }],
+        };
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut initial_store).unwrap();
+
+        with_locked_transaction_with_cache(
+            StorageMode::Generic,
+            &path,
+            now,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+            |store, mutated| {
+                store.series[0].samples.push(weekly_sample.clone());
+                *mutated = true;
+                Ok(())
+            },
+        )
+        .expect("sort-before-validate must repair bounded mixed-duration cap violation");
+
+        // Warm cache hit must pass debug_assert!(validate_store) without reparsing
+        // and agree with a cold disk reload.
+        reset_parse_call_count();
+        let warm = read_series_at_path_with_cache(
+            StorageMode::Generic,
+            &target_key,
+            &path,
+            now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(parse_call_count(), 0, "post-save warm read must hit cache");
+        assert!(validate_series(&warm));
+        assert_eq!(warm.samples.len(), 48);
+
+        *cache.lock().unwrap() = None;
+        let cold = read_series_at_path_with_cache(
+            StorageMode::Generic,
+            &target_key,
+            &path,
+            now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(parse_call_count(), 1);
+        assert_eq!(
+            warm, cold,
+            "cached store must match persisted canonical store"
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn record_observations_skips_save_when_repair_closed_cycles_and_same_second_replay_cancel_out()
+    {
+        let (directory, path) = temp_path("repair-closed-cycles-replay-cancel");
+        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let duration = 5 * HOUR;
+        let now = 62_000_000_i64;
+        let active_reset = now + 2 * HOUR;
+        let future_reset = active_reset + 2 * HOUR;
+        let target_key = test_key("codex", "replay-cancel", "session.v1");
+
+        // 1-point active cycle at `active_reset` + 6-point record group at `future_reset`.
+        // `repair_closed_cycles` restamps the 1-point active cycle against the future group,
+        // `retain_store` drops that 1-point restamped group (< MIN_COMPLETE_BUCKETS),
+        // and the same-second replay re-adds the identical 1-point active sample while
+        // `Watching.consecutive_count == 2` stays unchanged.
+        let active_sample = QuotaSample {
+            reset_at: normalize_sample_reset(active_reset, duration, now),
+            duration_seconds: duration,
+            duration_source: DurationSource::Provider,
+            used_percent: 25.0,
+            sampled_at: now,
+            origin: SampleOrigin::LiveV3,
+            plan: None,
+        };
+        let mut samples = vec![active_sample];
+        for phase in [0.02, 0.05, 0.08, 0.11, 0.14, 0.17] {
+            let sample = quota_sample(
+                future_reset,
+                duration,
+                phase,
+                10.0 + phase * 100.0,
+                SampleOrigin::LiveV3,
+            );
+            assert!(sample.sampled_at <= now);
+            samples.push(sample);
+        }
+        samples.sort_by(sample_order);
+
+        let mut store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: target_key.provider_id.clone(),
+                account_scope: target_key.account_scope.clone(),
+                window_key: target_key.window_key.clone(),
+                active_reset_at: Some(active_reset),
+                last_activity_at: now,
+                rollover: Some(ObservedState::Watching {
+                    reset_at: active_reset,
+                    first_seen_at: now - 60,
+                    last_seen_at: now,
+                    consecutive_count: 2,
+                }),
+                samples,
+            }],
+        };
+        assert!(validate_store_at(&store, now));
+        // Control: repair_closed_cycles truly mutates this fixture before replay cancels it.
+        assert!(
+            repair_closed_cycles(&mut store.clone(), now),
+            "control: fixture must trigger repair_closed_cycles"
+        );
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut store).unwrap();
+        let before_bytes = fs::read(&path).unwrap();
+
+        // Same-second replay: net store state is unchanged -> must not panic shadow assert
+        // and must skip atomic save.
+        reset_save_call_count();
+        let results = record_observations_at_path_and_evaluate_with_cache(
+            std::slice::from_ref(&target_key),
+            &[observation(
+                target_key.clone(),
+                active_reset,
+                25.0,
+                duration,
+            )],
+            now,
+            &path,
+            StorageMode::Generic,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            save_call_count(),
+            0,
+            "cancel-out between repair_closed_cycles and same-second replay must skip save"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before_bytes);
+
+        // Positive control: a different usage value at the same second changes net state and saves.
+        reset_save_call_count();
+        let updated = record_observations_at_path_and_evaluate_with_cache(
+            std::slice::from_ref(&target_key),
+            &[observation(
+                target_key.clone(),
+                active_reset,
+                40.0,
+                duration,
+            )],
+            now,
+            &path,
+            StorageMode::Generic,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(
+            save_call_count(),
+            1,
+            "net-changing observation after repair_closed_cycles must still save"
+        );
+        let on_disk = read_store(&path);
+        assert!(on_disk.series[0]
+            .samples
+            .iter()
+            .any(|sample| sample.used_percent == 40.0));
 
         fs::remove_dir_all(directory).unwrap();
     }
