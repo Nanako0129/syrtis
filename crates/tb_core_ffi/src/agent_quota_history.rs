@@ -188,6 +188,33 @@ fn lock_history_cache<'a>(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WrittenFileIdentity {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+}
+
+#[cfg(unix)]
+fn written_file_identity(file_meta: &fs::Metadata) -> Option<WrittenFileIdentity> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    Some(WrittenFileIdentity {
+        dev: file_meta.dev(),
+        ino: file_meta.ino(),
+        len: file_meta.len(),
+        mtime_sec: file_meta.mtime(),
+        mtime_nsec: file_meta.mtime_nsec(),
+    })
+}
+
+#[cfg(not(unix))]
+fn written_file_identity(_file_meta: &fs::Metadata) -> Option<WrittenFileIdentity> {
+    None
+}
+
 #[cfg(unix)]
 fn verified_file_fingerprint(
     path: &Path,
@@ -945,7 +972,7 @@ fn migrate_codex_v2_at_paths_with_cache(
         transaction_clock,
         cache,
         fingerprint_fn,
-        |path, store| save_store_atomic_with_mode(mode, path, store),
+        |path, store| save_store_atomic_with_mode_identity(mode, path, store),
         transaction,
     )?;
     Ok(MigrationOutcome {
@@ -1205,14 +1232,16 @@ fn record_observations_at_path_and_evaluate_with_clock_and_mode(
     mode: StorageMode,
     transaction_clock: impl FnOnce() -> i64,
 ) -> Result<Vec<BatchObservationResult>, HistoryError> {
-    record_observations_at_path_and_evaluate_with_clock_and_mode_and_save(
+    record_observations_at_path_and_evaluate_with_cache(
         emitted_active_keys,
         observations,
         now,
         path,
         mode,
         transaction_clock,
-        |path, store| save_store_atomic_with_mode(mode, path, store),
+        &HISTORY_PROCESS_LOCK,
+        verified_file_fingerprint,
+        |path, store| save_store_atomic_with_mode_identity(mode, path, store),
     )
 }
 
@@ -1235,7 +1264,7 @@ fn record_observations_at_path_and_evaluate_with_clock_and_mode_and_save(
         transaction_clock,
         &HISTORY_PROCESS_LOCK,
         verified_file_fingerprint,
-        save,
+        |path, store| save(path, store).map(|()| None),
     )
 }
 
@@ -1249,7 +1278,7 @@ fn record_observations_at_path_and_evaluate_with_cache(
     transaction_clock: impl FnOnce() -> i64,
     cache: &Mutex<Option<CachedHistoryStore>>,
     fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
-    save: impl Fn(&Path, &mut Store) -> io::Result<()>,
+    save: impl Fn(&Path, &mut Store) -> io::Result<Option<WrittenFileIdentity>>,
 ) -> Result<Vec<BatchObservationResult>, HistoryError> {
     let active_keys = validate_batch_keys(emitted_active_keys, observations)?;
     let mut results = vec![None; observations.len()];
@@ -4014,12 +4043,14 @@ fn with_locked_transaction_with_mode<T>(
     transaction_clock: impl FnOnce() -> i64,
     body: impl FnOnce(&mut Store, &mut bool) -> Result<T, HistoryError>,
 ) -> Result<T, HistoryError> {
-    with_locked_transaction_with_save_and_mode(
+    with_locked_transaction_with_cache(
         mode,
         path,
         observation_now,
         transaction_clock,
-        |path, store| save_store_atomic_with_mode(mode, path, store),
+        &HISTORY_PROCESS_LOCK,
+        verified_file_fingerprint,
+        |path, store| save_store_atomic_with_mode_identity(mode, path, store),
         body,
     )
 }
@@ -4039,7 +4070,7 @@ fn with_locked_transaction_with_save_and_mode<T>(
         transaction_clock,
         &HISTORY_PROCESS_LOCK,
         verified_file_fingerprint,
-        save,
+        |path, store| save(path, store).map(|()| None),
         body,
     )
 }
@@ -4052,7 +4083,7 @@ fn with_locked_transaction_with_cache<T>(
     transaction_clock: impl FnOnce() -> i64,
     cache: &Mutex<Option<CachedHistoryStore>>,
     fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
-    save: impl Fn(&Path, &mut Store) -> io::Result<()>,
+    save: impl Fn(&Path, &mut Store) -> io::Result<Option<WrittenFileIdentity>>,
     body: impl FnOnce(&mut Store, &mut bool) -> Result<T, HistoryError>,
 ) -> Result<T, HistoryError> {
     let directory = path.parent().ok_or(HistoryError::StorageUnavailable)?;
@@ -4189,7 +4220,6 @@ fn with_locked_transaction_with_cache<T>(
                     // saving and caching (guaranteeing cached & persisted stores always
                     // satisfy `validate_store`).
                     let mut store_mutated = body_mutated;
-                    let mut save_required = body_mutated;
                     if store_mutated || loaded.repaired {
                         store_mutated |= sort_store_in_place(&mut loaded.store);
                     }
@@ -4197,7 +4227,6 @@ fn with_locked_transaction_with_cache<T>(
                         match repair_invalid_series(&mut loaded.store, upper_bound) {
                             Some(_dropped) => {
                                 store_mutated = true;
-                                save_required = true;
                                 true
                             }
                             None => false,
@@ -4232,42 +4261,58 @@ fn with_locked_transaction_with_cache<T>(
                                 });
                             }
                             Ok(value)
-                        } else if save(path, &mut loaded.store).is_err() {
-                            // Writing back only the loader's repair is housekeeping:
-                            // the body's result does not depend on it, and the next
-                            // load repeats the repair in memory. Failing here would
-                            // turn a full disk into "history unavailable" for every
-                            // provider on every poll. Cache remains empty (`SEC-S1-2`).
-                            if !save_required {
-                                Ok(value)
-                            } else {
-                                Err(HistoryError::AtomicSave)
-                            }
                         } else {
-                            // Save succeeded: re-open via `open_existing_owner_only` + `fstat`
-                            // before repopulating cache (`SEC-S1-2`). Reject unchanged fingerprint
-                            // so a no-op custom test `save` hook cannot poison the cache.
-                            if let Ok(Some(opened)) =
-                                open_existing_owner_only_with_meta_and_mode(mode, path)
-                            {
-                                if !opened.permissions_tightened {
-                                    if let Some(post_save_fp) =
-                                        fingerprint_fn(path, &opened.metadata)
-                                    {
-                                        if loaded_fingerprint.as_ref() != Some(&post_save_fp)
-                                            && store_within_cache_bounds(&loaded.store)
-                                        {
-                                            shrink_store_for_cache(&mut loaded.store);
-                                            *cache_guard = Some(CachedHistoryStore {
-                                                fingerprint: post_save_fp,
-                                                store: loaded.store,
-                                                dropped_on_load: false,
-                                            });
-                                        }
+                            match save(path, &mut loaded.store) {
+                                Err(_) => {
+                                    // Writing back only the loader's repair (including any
+                                    // canonicalization-triggered bounded repair when the body
+                                    // changed nothing) is housekeeping: the body's result does
+                                    // not depend on it, and the next load repeats the repair in
+                                    // memory. Failing here would turn a full disk into "history
+                                    // unavailable" for every provider on every poll. Cache
+                                    // remains empty (`SEC-S1-2`).
+                                    if !body_mutated {
+                                        Ok(value)
+                                    } else {
+                                        Err(HistoryError::AtomicSave)
                                     }
                                 }
+                                Ok(written_identity) => {
+                                    // Save succeeded: re-open via `open_existing_owner_only` +
+                                    // `fstat` before repopulating cache (`SEC-S1-2`). Require
+                                    // the reopened fd's identity to match the exact synced file
+                                    // we renamed into place so a concurrent external replacement
+                                    // (or custom unverified save hook) cannot pin a stale store
+                                    // under a different file's fingerprint.
+                                    if let Some(written_id) = written_identity {
+                                        if let Ok(Some(opened)) =
+                                            open_existing_owner_only_with_meta_and_mode(mode, path)
+                                        {
+                                            if !opened.permissions_tightened
+                                                && written_file_identity(&opened.metadata)
+                                                    == Some(written_id)
+                                            {
+                                                if let Some(post_save_fp) =
+                                                    fingerprint_fn(path, &opened.metadata)
+                                                {
+                                                    if loaded_fingerprint.as_ref()
+                                                        != Some(&post_save_fp)
+                                                        && store_within_cache_bounds(&loaded.store)
+                                                    {
+                                                        shrink_store_for_cache(&mut loaded.store);
+                                                        *cache_guard = Some(CachedHistoryStore {
+                                                            fingerprint: post_save_fp,
+                                                            store: loaded.store,
+                                                            dropped_on_load: false,
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Ok(value)
+                                }
                             }
-                            Ok(value)
                         }
                     }
                 }
@@ -4554,9 +4599,17 @@ fn save_store_atomic_with_mode(
     path: &Path,
     store: &mut Store,
 ) -> io::Result<()> {
+    save_store_atomic_with_mode_identity(mode, path, store).map(|_| ())
+}
+
+fn save_store_atomic_with_mode_identity(
+    mode: StorageMode,
+    path: &Path,
+    store: &mut Store,
+) -> io::Result<Option<WrittenFileIdentity>> {
     #[cfg(test)]
     SAVE_CALL_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-    save_store_atomic_with_sync(
+    save_store_atomic_with_sync_identity(
         path,
         store,
         tokscale_core::fs_atomic::replace_file,
@@ -4609,6 +4662,19 @@ where
     F: Fn(&Path, &Path) -> io::Result<()>,
     S: Fn(&Path) -> io::Result<()>,
 {
+    save_store_atomic_with_sync_identity(path, store, replace, sync).map(|_| ())
+}
+
+fn save_store_atomic_with_sync_identity<F, S>(
+    path: &Path,
+    store: &mut Store,
+    replace: F,
+    sync: S,
+) -> io::Result<Option<WrittenFileIdentity>>
+where
+    F: Fn(&Path, &Path) -> io::Result<()>,
+    S: Fn(&Path) -> io::Result<()>,
+{
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     ensure_real_directory(directory)?;
     sort_store_in_place(store);
@@ -4636,19 +4702,26 @@ where
                 .map_err(io::IntoInnerError::into_error)?;
         }
         file.sync_all()?;
+        let written_identity = file
+            .metadata()
+            .ok()
+            .and_then(|meta| written_file_identity(&meta));
         drop(file);
         replace(&temp_path, path)?;
-        Ok::<(), io::Error>(())
+        Ok::<Option<WrittenFileIdentity>, io::Error>(written_identity)
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
-        return result;
-    }
+    let written_identity = match result {
+        Ok(identity) => identity,
+        Err(error) => {
+            let _ = fs::remove_file(&temp_path);
+            return Err(error);
+        }
+    };
 
     // replace is the commit point; directory sync is best-effort because it
     // cannot restore the previous file after the rename has succeeded.
     let _ = sync(directory);
-    Ok(())
+    Ok(written_identity)
 }
 
 fn sync_directory_with_mode(_mode: StorageMode, directory: &Path) -> io::Result<()> {
@@ -5455,11 +5528,18 @@ mod recovery {
             "[QUOTA_BENCH] size: input={input_len}B pretty={pretty_len}B compact={compact_len}B reduction={reduction_pct:.2}%"
         );
 
+        let cache_eligible = store_within_cache_bounds(&loaded.store);
         #[cfg(unix)]
-        {
+        if cache_eligible {
             assert_eq!(cold_plus_nine_parses, 1);
             assert_eq!(warm10_parses, 0);
+        } else {
+            eprintln!(
+                "[QUOTA_BENCH] note: input store exceeds cache bounds (MAX_SERIES={MAX_SERIES}, MAX_SAMPLES={MAX_SAMPLES}); warm-cache parse assertions skipped"
+            );
         }
+        #[cfg(not(unix))]
+        let _ = cache_eligible;
         assert_eq!(uncached_parses, 10);
         assert!(!compact_bytes.contains(&b'\n'));
         let reloaded = load_store(&compact_path, now).expect("reload compact store");
@@ -11787,7 +11867,7 @@ mod tests {
             || now,
             &cache,
             verified_file_fingerprint,
-            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+            |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
         )
         .unwrap();
         assert_eq!(results.len(), 2);
@@ -11941,7 +12021,7 @@ mod tests {
             || t1,
             &cache,
             verified_file_fingerprint,
-            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+            |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
         )
         .expect("clock rollback on cached write transaction must repair, not return Serialize");
         assert_eq!(
@@ -12023,7 +12103,7 @@ mod tests {
             || now,
             &cache,
             verified_file_fingerprint,
-            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+            |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
             |_store, _mutated| Ok(()),
         )
         .unwrap();
@@ -12043,7 +12123,7 @@ mod tests {
             || now,
             &cache,
             verified_file_fingerprint,
-            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+            |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
             |_store, _mutated| Ok(()),
         )
         .unwrap();
@@ -12075,7 +12155,7 @@ mod tests {
             || now,
             &cache,
             verified_file_fingerprint,
-            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+            |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
         )
         .unwrap();
 
@@ -12103,7 +12183,7 @@ mod tests {
             || now,
             &cache,
             verified_file_fingerprint,
-            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+            |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
             |store, mutated| {
                 store.series[0].samples[0].used_percent = 99.0;
                 *mutated = true;
@@ -12155,7 +12235,7 @@ mod tests {
         assert_eq!(parse_call_count(), 3);
         assert_eq!(after_save_err.samples[0].used_percent, 11.0);
 
-        // 3) Custom no-op save hook returning Ok(()) without writing to disk must not poison cache.
+        // 3) Custom no-op save hook returning Ok(None) without writing to disk must not poison cache.
         with_locked_transaction_with_cache(
             StorageMode::Generic,
             &path,
@@ -12163,7 +12243,7 @@ mod tests {
             || now,
             &cache,
             verified_file_fingerprint,
-            |_, _| Ok(()),
+            |_, _| Ok(None),
             |store, mutated| {
                 store.series[0].samples[0].used_percent = 77.0;
                 *mutated = true;
@@ -12195,7 +12275,7 @@ mod tests {
                 || now,
                 &cache,
                 verified_file_fingerprint,
-                |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+                |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
                 |store, mutated| -> Result<(), HistoryError> {
                     store.series[0].samples[0].used_percent = 66.0;
                     *mutated = true;
@@ -12506,7 +12586,7 @@ mod tests {
             || now,
             &cache,
             verified_file_fingerprint,
-            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+            |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
         )
         .unwrap();
         let compact_bytes = fs::read(&path).unwrap();
@@ -12555,7 +12635,7 @@ mod tests {
             || now + 4 * HOUR,
             &uncached_slot,
             |_, _| None,
-            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+            |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
         )
         .unwrap();
         assert!(uncached_slot.lock().unwrap().is_none());
@@ -13038,7 +13118,7 @@ mod tests {
             || now,
             &cache,
             verified_file_fingerprint,
-            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+            |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
             |store, mutated| {
                 store.series[0].samples.push(weekly_sample.clone());
                 *mutated = true;
@@ -13166,7 +13246,7 @@ mod tests {
             || now,
             &cache,
             verified_file_fingerprint,
-            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+            |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
         )
         .unwrap();
         assert_eq!(results.len(), 1);
@@ -13193,7 +13273,7 @@ mod tests {
             || now,
             &cache,
             verified_file_fingerprint,
-            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+            |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
         )
         .unwrap();
         assert_eq!(updated.len(), 1);
@@ -13207,6 +13287,197 @@ mod tests {
             .samples
             .iter()
             .any(|sample| sample.used_percent == 40.0));
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn loader_only_canonical_repair_save_failure_is_best_effort_unlike_body_mutation() {
+        let (directory, path) = temp_path("loader-only-canonical-repair-save-failure");
+        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        const R: i64 = 1_789_933_500;
+        let upper_bound = R + 60;
+        let observation_now = R + 60;
+        let target_key = test_key("claude", "housekeeping-canonical", "session.v1");
+
+        // Build the mixed-duration unsorted group [48 one-day at R, 1 weekly at R - 20]
+        // plus last_activity_at > upper_bound so the loader triggers clock repair
+        // (`loaded.repaired == true`) while keeping all 49 samples in unsorted order.
+        let mut samples = Vec::with_capacity(49);
+        for bucket in 0..48_i64 {
+            let sampled_at = R - DAY + bucket * (DAY / 48) + 600;
+            samples.push(QuotaSample {
+                reset_at: R,
+                duration_seconds: DAY,
+                duration_source: DurationSource::Provider,
+                used_percent: (bucket as f64) + 1.0,
+                sampled_at,
+                origin: SampleOrigin::LiveV3,
+                plan: None,
+            });
+        }
+        let weekly_sampled_at = R - 7 * DAY + (7 * DAY * 100 / 192) + 100;
+        samples.push(QuotaSample {
+            reset_at: R - 20,
+            duration_seconds: 7 * DAY,
+            duration_source: DurationSource::Observed,
+            used_percent: 55.0,
+            sampled_at: weekly_sampled_at,
+            origin: SampleOrigin::LiveV3,
+            plan: None,
+        });
+
+        let unsorted_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: target_key.provider_id.clone(),
+                account_scope: target_key.account_scope.clone(),
+                window_key: target_key.window_key.clone(),
+                active_reset_at: None,
+                last_activity_at: upper_bound + 120,
+                rollover: None,
+                samples,
+            }],
+        };
+        assert!(validate_store(&unsorted_store));
+        assert!(!validate_store_at(&unsorted_store, upper_bound));
+        let mut sorted_after_clock =
+            repair_store_at(unsorted_store.clone(), upper_bound, observation_now);
+        assert!(sort_store_in_place(&mut sorted_after_clock));
+        assert!(
+            !validate_store_at(&sorted_after_clock, upper_bound),
+            "control: canonical sort after clock repair must expose bounded cap violation"
+        );
+        fs::write(&path, serde_json::to_vec(&unsorted_store).unwrap()).unwrap();
+
+        let failing_save = |_: &Path, _: &mut Store| Err(io::Error::other("disk full"));
+
+        // 1) Loader-only repair (`body_mutated == false`, `loaded.repaired == true`) where
+        //    canonical sort triggers `repair_invalid_series` and save fails -> best-effort Ok.
+        let housekeeping = with_locked_transaction_with_cache(
+            StorageMode::Generic,
+            &path,
+            observation_now,
+            || upper_bound,
+            &cache,
+            verified_file_fingerprint,
+            failing_save,
+            |_store, _mutated| Ok(42),
+        );
+        assert_eq!(
+            housekeeping,
+            Ok(42),
+            "loader-only housekeeping repair (including canonical sort repair) must stay best-effort on save failure"
+        );
+        assert!(
+            cache.lock().unwrap().is_none(),
+            "failed housekeeping save must leave cache empty"
+        );
+
+        // 2) Contrast: when the body itself mutates the store, save failure must fail closed.
+        let body_mutated_result = with_locked_transaction_with_cache(
+            StorageMode::Generic,
+            &path,
+            observation_now,
+            || upper_bound,
+            &cache,
+            verified_file_fingerprint,
+            failing_save,
+            |store, mutated| {
+                store.series[0].active_reset_at = Some(R + DAY);
+                *mutated = true;
+                Ok(42)
+            },
+        );
+        assert_eq!(
+            body_mutated_result,
+            Err(HistoryError::AtomicSave),
+            "body mutation must return AtomicSave on save failure"
+        );
+        assert!(cache.lock().unwrap().is_none());
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn post_save_external_replacement_mismatch_leaves_cache_empty_and_reloads_replacement() {
+        let (directory, path) = temp_path("post-save-external-replacement");
+        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let now = 63_000_000_i64;
+        let reset = now + 5 * DAY;
+        let target_key = key("external-replace");
+
+        let make_store = |used_percent: f64| Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: target_key.provider_id.clone(),
+                account_scope: target_key.account_scope.clone(),
+                window_key: target_key.window_key.clone(),
+                active_reset_at: Some(reset),
+                last_activity_at: now,
+                rollover: None,
+                samples: vec![QuotaSample {
+                    reset_at: normalize_sample_reset(reset, 7 * DAY, now),
+                    duration_seconds: 7 * DAY,
+                    duration_source: DurationSource::Provider,
+                    used_percent,
+                    sampled_at: now,
+                    origin: SampleOrigin::LiveV3,
+                    plan: None,
+                }],
+            }],
+        };
+
+        let mut initial = make_store(10.0);
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut initial).unwrap();
+
+        // Simulate a concurrent same-user external writer replacing `path` right after our
+        // atomic rename completes and before post-save re-open runs.
+        with_locked_transaction_with_cache(
+            StorageMode::Generic,
+            &path,
+            now,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| {
+                let our_written_id =
+                    save_store_atomic_with_mode_identity(StorageMode::Generic, p, s)?;
+                assert!(our_written_id.is_some());
+                let mut replacement = make_store(90.0);
+                save_store_atomic_with_mode(StorageMode::Generic, p, &mut replacement)?;
+                Ok(our_written_id)
+            },
+            |store, mutated| {
+                store.series[0].samples[0].used_percent = 25.0;
+                *mutated = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert!(
+            cache.lock().unwrap().is_none(),
+            "post-save identity mismatch must leave cache empty instead of pinning stale store"
+        );
+
+        reset_parse_call_count();
+        let reloaded = read_series_at_path_with_cache(
+            StorageMode::Generic,
+            &target_key,
+            &path,
+            now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(parse_call_count(), 1);
+        assert_eq!(
+            reloaded.samples[0].used_percent, 90.0,
+            "subsequent read must load the replacement snapshot from disk"
+        );
 
         fs::remove_dir_all(directory).unwrap();
     }
