@@ -195,10 +195,14 @@ struct WrittenFileIdentity {
     len: u64,
     mtime_sec: i64,
     mtime_nsec: i64,
+    content_sha256: [u8; 32],
 }
 
 #[cfg(unix)]
-fn written_file_identity(file_meta: &fs::Metadata) -> Option<WrittenFileIdentity> {
+fn written_file_identity(
+    file_meta: &fs::Metadata,
+    content_sha256: [u8; 32],
+) -> Option<WrittenFileIdentity> {
     use std::os::unix::fs::MetadataExt as _;
 
     Some(WrittenFileIdentity {
@@ -207,12 +211,102 @@ fn written_file_identity(file_meta: &fs::Metadata) -> Option<WrittenFileIdentity
         len: file_meta.len(),
         mtime_sec: file_meta.mtime(),
         mtime_nsec: file_meta.mtime_nsec(),
+        content_sha256,
     })
 }
 
 #[cfg(not(unix))]
-fn written_file_identity(_file_meta: &fs::Metadata) -> Option<WrittenFileIdentity> {
+fn written_file_identity(
+    _file_meta: &fs::Metadata,
+    _content_sha256: [u8; 32],
+) -> Option<WrittenFileIdentity> {
     None
+}
+
+#[cfg(unix)]
+fn written_file_identity_matches(
+    file_meta: &fs::Metadata,
+    written_id: &WrittenFileIdentity,
+) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    file_meta.dev() == written_id.dev
+        && file_meta.ino() == written_id.ino
+        && file_meta.len() == written_id.len
+        && file_meta.mtime() == written_id.mtime_sec
+        && file_meta.mtime_nsec() == written_id.mtime_nsec
+}
+
+#[cfg(not(unix))]
+fn written_file_identity_matches(
+    _file_meta: &fs::Metadata,
+    _written_id: &WrittenFileIdentity,
+) -> bool {
+    false
+}
+
+struct Sha256Writer<W> {
+    inner: W,
+    hasher: sha2::Sha256,
+}
+
+impl<W: io::Write> Sha256Writer<W> {
+    fn new(inner: W) -> Self {
+        use sha2::Digest as _;
+        Self {
+            inner,
+            hasher: sha2::Sha256::new(),
+        }
+    }
+
+    fn finish(self) -> (W, [u8; 32]) {
+        use sha2::Digest as _;
+        (self.inner, self.hasher.finalize().into())
+    }
+}
+
+impl<W: io::Write> io::Write for Sha256Writer<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        use sha2::Digest as _;
+        let written = self.inner.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn stream_reader_sha256<R: io::Read>(
+    reader: &mut R,
+    expected_len: u64,
+) -> io::Result<Option<[u8; 32]>> {
+    use sha2::Digest as _;
+
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total_read = 0u64;
+    loop {
+        let read = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let Some(next_total) = total_read.checked_add(read as u64) else {
+            return Ok(None);
+        };
+        total_read = next_total;
+        if total_read > expected_len {
+            return Ok(None);
+        }
+        hasher.update(&buf[..read]);
+    }
+    if total_read != expected_len {
+        return Ok(None);
+    }
+    Ok(Some(hasher.finalize().into()))
 }
 
 #[cfg(unix)]
@@ -4236,7 +4330,16 @@ fn with_locked_transaction_with_cache<T>(
                     };
 
                     if !repair_ok {
-                        Err(HistoryError::Serialize)
+                        // A canonicalization-triggered violation exceeding the bounded
+                        // repair allowance when the body changed nothing is loader-only
+                        // housekeeping: skip the write, leave cache empty, and preserve
+                        // the body's result instead of turning a read-like poll into
+                        // `HistoryError::Serialize`.
+                        if !body_mutated {
+                            Ok(value)
+                        } else {
+                            Err(HistoryError::Serialize)
+                        }
                     } else {
                         #[cfg(test)]
                         assert_eq!(
@@ -4280,31 +4383,72 @@ fn with_locked_transaction_with_cache<T>(
                                 Ok(written_identity) => {
                                     // Save succeeded: re-open via `open_existing_owner_only` +
                                     // `fstat` before repopulating cache (`SEC-S1-2`). Require
-                                    // the reopened fd's identity to match the exact synced file
-                                    // we renamed into place so a concurrent external replacement
-                                    // (or custom unverified save hook) cannot pin a stale store
-                                    // under a different file's fingerprint.
+                                    // both the reopened fd's metadata identity AND its streamed
+                                    // SHA-256 content digest to match the exact file we synced
+                                    // and renamed (with matching post-read fingerprint) so neither
+                                    // a concurrent external replacement nor a same-inode in-place
+                                    // edit preserving `mtime` can pin a stale store under the
+                                    // edited file's fingerprint.
                                     if let Some(written_id) = written_identity {
-                                        if let Ok(Some(opened)) =
-                                            open_existing_owner_only_with_meta_and_mode(mode, path)
-                                        {
-                                            if !opened.permissions_tightened
-                                                && written_file_identity(&opened.metadata)
-                                                    == Some(written_id)
+                                        if store_within_cache_bounds(&loaded.store) {
+                                            if let Ok(Some(mut opened)) =
+                                                open_existing_owner_only_with_meta_and_mode(
+                                                    mode, path,
+                                                )
                                             {
-                                                if let Some(post_save_fp) =
-                                                    fingerprint_fn(path, &opened.metadata)
+                                                if !opened.permissions_tightened
+                                                    && written_file_identity_matches(
+                                                        &opened.metadata,
+                                                        &written_id,
+                                                    )
                                                 {
-                                                    if loaded_fingerprint.as_ref()
-                                                        != Some(&post_save_fp)
-                                                        && store_within_cache_bounds(&loaded.store)
+                                                    if let Some(post_save_fp) =
+                                                        fingerprint_fn(path, &opened.metadata)
                                                     {
-                                                        shrink_store_for_cache(&mut loaded.store);
-                                                        *cache_guard = Some(CachedHistoryStore {
-                                                            fingerprint: post_save_fp,
-                                                            store: loaded.store,
-                                                            dropped_on_load: false,
-                                                        });
+                                                        if loaded_fingerprint.as_ref()
+                                                            != Some(&post_save_fp)
+                                                        {
+                                                            if let Ok(Some(reopened_sha256)) =
+                                                                stream_reader_sha256(
+                                                                    &mut opened.file,
+                                                                    opened.metadata.len(),
+                                                                )
+                                                            {
+                                                                if reopened_sha256
+                                                                    == written_id.content_sha256
+                                                                {
+                                                                    if let Ok(post_read_meta) =
+                                                                        verify_open_regular_file_with_mode(
+                                                                            mode,
+                                                                            path,
+                                                                            &opened.file,
+                                                                        )
+                                                                    {
+                                                                        if fingerprint_fn(
+                                                                            path,
+                                                                            &post_read_meta,
+                                                                        )
+                                                                        .as_ref()
+                                                                            == Some(&post_save_fp)
+                                                                        {
+                                                                            shrink_store_for_cache(
+                                                                                &mut loaded.store,
+                                                                            );
+                                                                            *cache_guard = Some(
+                                                                                CachedHistoryStore {
+                                                                                    fingerprint:
+                                                                                        post_save_fp,
+                                                                                    store: loaded
+                                                                                        .store,
+                                                                                    dropped_on_load:
+                                                                                        false,
+                                                                                },
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -4694,18 +4838,20 @@ where
             options.mode(0o600);
         }
         let mut file = options.open(&temp_path)?;
-        {
-            let mut writer = io::BufWriter::with_capacity(64 * 1024, &mut file);
+        let content_sha256 = {
+            let mut writer = io::BufWriter::with_capacity(64 * 1024, Sha256Writer::new(&mut file));
             serde_json::to_writer(&mut writer, store).map_err(io::Error::other)?;
-            writer
+            let (_, digest) = writer
                 .into_inner()
-                .map_err(io::IntoInnerError::into_error)?;
-        }
+                .map_err(io::IntoInnerError::into_error)?
+                .finish();
+            digest
+        };
         file.sync_all()?;
         let written_identity = file
             .metadata()
             .ok()
-            .and_then(|meta| written_file_identity(&meta));
+            .and_then(|meta| written_file_identity(&meta, content_sha256));
         drop(file);
         replace(&temp_path, path)?;
         Ok::<Option<WrittenFileIdentity>, io::Error>(written_identity)
@@ -13480,5 +13626,292 @@ mod tests {
         );
 
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn loader_only_unrepairable_canonical_violation_returns_ok_without_writing_or_caching() {
+        let (directory, path) = temp_path("loader-only-unrepairable-canonical");
+        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        const R: i64 = 1_789_933_500;
+        let upper_bound = R + 60;
+        let observation_now = R + 60;
+        let target_key = test_key("claude", "unrepairable-canonical", "session.v1");
+
+        // 48 one-day samples at R + 9 weekly samples at R - 20 (all unique buckets >= 48):
+        // unsorted passes `validate_store`, while canonical sort puts all 9 weekly samples
+        // first, requiring 9 drops which exceeds `repair_drop_allowance(57) == 8`.
+        let mut samples = Vec::with_capacity(57);
+        for bucket in 0..48_i64 {
+            let sampled_at = R - DAY + bucket * (DAY / 48) + 600;
+            samples.push(QuotaSample {
+                reset_at: R,
+                duration_seconds: DAY,
+                duration_source: DurationSource::Provider,
+                used_percent: (bucket as f64) + 1.0,
+                sampled_at,
+                origin: SampleOrigin::LiveV3,
+                plan: None,
+            });
+        }
+        for offset in 0..9_i64 {
+            let bucket = 100 + offset;
+            let weekly_sampled_at = R - 7 * DAY + (7 * DAY * bucket / 192) + 100;
+            samples.push(QuotaSample {
+                reset_at: R - 20,
+                duration_seconds: 7 * DAY,
+                duration_source: DurationSource::Observed,
+                used_percent: 50.0 + offset as f64,
+                sampled_at: weekly_sampled_at,
+                origin: SampleOrigin::LiveV3,
+                plan: None,
+            });
+        }
+        assert_eq!(repair_drop_allowance(samples.len()), 8);
+
+        let unsorted_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: target_key.provider_id.clone(),
+                account_scope: target_key.account_scope.clone(),
+                window_key: target_key.window_key.clone(),
+                active_reset_at: None,
+                last_activity_at: upper_bound + 120,
+                rollover: None,
+                samples,
+            }],
+        };
+        assert!(validate_store(&unsorted_store));
+        assert!(!validate_store_at(&unsorted_store, upper_bound));
+        let mut sorted_after_clock =
+            repair_store_at(unsorted_store.clone(), upper_bound, observation_now);
+        assert!(sort_store_in_place(&mut sorted_after_clock));
+        assert!(
+            repair_invalid_series(&mut sorted_after_clock, upper_bound).is_none(),
+            "control: 9-sample canonical cap violation must exceed the 8-sample repair allowance"
+        );
+        let original_bytes = serde_json::to_vec(&unsorted_store).unwrap();
+        fs::write(&path, &original_bytes).unwrap();
+
+        // 1) Loader-only (`body_mutated == false`, `loaded.repaired == true`):
+        //    must succeed without writing or caching.
+        reset_save_call_count();
+        let loader_only = with_locked_transaction_with_cache(
+            StorageMode::Generic,
+            &path,
+            observation_now,
+            || upper_bound,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
+            |_store, _mutated| Ok(99),
+        );
+        assert_eq!(
+            loader_only,
+            Ok(99),
+            "unrepairable canonicalization on a loader-only no-op must preserve body result"
+        );
+        assert_eq!(save_call_count(), 0);
+        assert!(cache.lock().unwrap().is_none());
+        assert_eq!(fs::read(&path).unwrap(), original_bytes);
+
+        // 2) Body mutation (`body_mutated == true`): must still fail closed with Serialize,
+        //    0 saves, and cache empty.
+        reset_save_call_count();
+        let body_mutated_result = with_locked_transaction_with_cache(
+            StorageMode::Generic,
+            &path,
+            observation_now,
+            || upper_bound,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode_identity(StorageMode::Generic, p, s),
+            |store, mutated| {
+                store.series[0].active_reset_at = Some(R + DAY);
+                *mutated = true;
+                Ok(99)
+            },
+        );
+        assert_eq!(body_mutated_result, Err(HistoryError::Serialize));
+        assert_eq!(save_call_count(), 0);
+        assert!(cache.lock().unwrap().is_none());
+        assert_eq!(fs::read(&path).unwrap(), original_bytes);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn post_save_same_inode_in_place_edit_preserving_mtime_leaves_cache_empty_and_reloads() {
+        let (directory, path) = temp_path("post-save-in-place-edit-same-mtime");
+        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let now = 64_000_000_i64;
+        let reset = now + 5 * DAY;
+        let target_key = key("in-place-mtime-preserved");
+
+        let make_store = |used_percent: f64| Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: target_key.provider_id.clone(),
+                account_scope: target_key.account_scope.clone(),
+                window_key: target_key.window_key.clone(),
+                active_reset_at: Some(reset),
+                last_activity_at: now,
+                rollover: None,
+                samples: vec![QuotaSample {
+                    reset_at: normalize_sample_reset(reset, 7 * DAY, now),
+                    duration_seconds: 7 * DAY,
+                    duration_source: DurationSource::Provider,
+                    used_percent,
+                    sampled_at: now,
+                    origin: SampleOrigin::LiveV3,
+                    plan: None,
+                }],
+            }],
+        };
+
+        let mut initial = make_store(10.0);
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut initial).unwrap();
+
+        // Simulate a same-user external editor rewriting the just-saved file IN PLACE on the
+        // exact same inode with identical byte length and preserved `mtime`.
+        with_locked_transaction_with_cache(
+            StorageMode::Generic,
+            &path,
+            now,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| {
+                let our_written_id =
+                    save_store_atomic_with_mode_identity(StorageMode::Generic, p, s)?
+                        .expect("unix save must return WrittenFileIdentity");
+                let saved_meta = fs::metadata(p)?;
+                let saved_modified = saved_meta.modified()?;
+                let replacement_bytes = serde_json::to_vec(&make_store(90.0)).unwrap();
+                assert_eq!(
+                    replacement_bytes.len() as u64,
+                    saved_meta.len(),
+                    "in-place edit fixture requires exact equal length"
+                );
+                {
+                    let mut file = OpenOptions::new().write(true).open(p)?;
+                    file.write_all(&replacement_bytes)?;
+                    file.sync_all()?;
+                    file.set_modified(saved_modified)?;
+                }
+                let edited_meta = fs::metadata(p)?;
+                assert!(
+                    written_file_identity_matches(&edited_meta, &our_written_id),
+                    "control: (dev, ino, len, mtime) must still match after in-place edit"
+                );
+                Ok(Some(our_written_id))
+            },
+            |store, mutated| {
+                store.series[0].samples[0].used_percent = 25.0;
+                *mutated = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert!(
+            cache.lock().unwrap().is_none(),
+            "SHA-256 verification must reject same-inode mtime-preserving in-place edit"
+        );
+
+        reset_parse_call_count();
+        let reloaded = read_series_at_path_with_cache(
+            StorageMode::Generic,
+            &target_key,
+            &path,
+            now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(parse_call_count(), 1);
+        assert_eq!(
+            reloaded.samples[0].used_percent, 90.0,
+            "subsequent read must load the in-place edited snapshot from disk"
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn stream_reader_sha256_retries_interrupted_and_rejects_length_mismatch() {
+        use sha2::Digest as _;
+
+        enum Step {
+            Chunk(&'static [u8]),
+            Interrupted,
+        }
+
+        struct ScriptedReader {
+            steps: std::collections::VecDeque<Step>,
+            reads: usize,
+        }
+
+        impl ScriptedReader {
+            fn new(steps: impl IntoIterator<Item = Step>) -> Self {
+                Self {
+                    steps: steps.into_iter().collect(),
+                    reads: 0,
+                }
+            }
+        }
+
+        impl io::Read for ScriptedReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads += 1;
+                match self.steps.pop_front() {
+                    Some(Step::Interrupted) => {
+                        Err(io::Error::new(io::ErrorKind::Interrupted, "EINTR"))
+                    }
+                    Some(Step::Chunk(bytes)) => {
+                        let count = bytes.len().min(buf.len());
+                        buf[..count].copy_from_slice(&bytes[..count]);
+                        Ok(count)
+                    }
+                    None => Ok(0),
+                }
+            }
+        }
+
+        // 1) Valid stream with interspersed Interrupted errors and partial chunks matches SHA-256.
+        let expected: [u8; 32] = sha2::Sha256::digest(b"hello quota history").into();
+        let mut valid = ScriptedReader::new([
+            Step::Interrupted,
+            Step::Chunk(b"hello "),
+            Step::Interrupted,
+            Step::Chunk(b"quota "),
+            Step::Chunk(b"history"),
+            Step::Interrupted,
+        ]);
+        assert_eq!(
+            stream_reader_sha256(&mut valid, b"hello quota history".len() as u64).unwrap(),
+            Some(expected)
+        );
+
+        // 2) Overflow stream returns Ok(None) immediately without reading past overflow chunk.
+        let mut overflow = ScriptedReader::new([
+            Step::Chunk(b"abc"),
+            Step::Interrupted,
+            Step::Chunk(b"de"),
+            Step::Chunk(b"f"),
+            Step::Chunk(b"must-not-be-read"),
+        ]);
+        assert_eq!(stream_reader_sha256(&mut overflow, 5).unwrap(), None);
+        assert_eq!(
+            overflow.steps.len(),
+            1,
+            "reader must stop immediately upon exceeding expected_len"
+        );
+
+        // 3) Shorter stream returns Ok(None).
+        let mut short =
+            ScriptedReader::new([Step::Interrupted, Step::Chunk(b"ab"), Step::Chunk(b"cd")]);
+        assert_eq!(stream_reader_sha256(&mut short, 5).unwrap(), None);
     }
 }
