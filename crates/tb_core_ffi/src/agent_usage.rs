@@ -12,8 +12,8 @@ use crate::agent_kiro;
 use crate::agent_opencode_go;
 use crate::agent_quota_duration::{DurationEvidence, DurationSource, DurationUnavailableReason};
 use crate::agent_quota_history::{
-    BatchObservationResult, HistoricalPace, HistoryError, HistoryOutcome, QuotaObservation,
-    SeriesKey,
+    BatchEntryResult, BatchObservationResult, HistoricalPace, HistoryError, HistoryOutcome,
+    ObservationBatchEntry, QuotaObservation, SeriesKey,
 };
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use hyper_util::client::legacy::connect::dns::{
@@ -593,6 +593,11 @@ fn account_slot(client_id: ProviderId, account: Option<&str>) -> AccountSlot {
 #[derive(Debug, Default)]
 struct ProviderLastGoodCache {
     entries: HashMap<AccountSlot, LastGoodEntry>,
+    /// Monotonic purge revision per extra Claude `config_dir`, bumped every
+    /// time `purge_claude_accounts` removes that directory. In-flight fetches
+    /// captured before a purge carry the older revision and must not restore
+    /// the purged slot in Phase 3 (`r4867901186`).
+    claude_purge_revisions: HashMap<String, u64>,
 }
 
 impl ProviderLastGoodCache {
@@ -622,6 +627,32 @@ impl ProviderLastGoodCache {
     fn clear(&mut self, slot: &AccountSlot) {
         self.entries.remove(slot);
     }
+
+    fn claude_purge_revision(&self, config_dir: &str) -> u64 {
+        self.claude_purge_revisions
+            .get(config_dir)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn bump_claude_purge_revision(&mut self, config_dir: &str) {
+        let revision = self
+            .claude_purge_revisions
+            .entry(config_dir.to_string())
+            .or_insert(0);
+        *revision = revision.saturating_add(1);
+    }
+
+    fn is_stale_after_claude_purge(
+        &self,
+        slot: &AccountSlot,
+        captured_purge_revision: Option<u64>,
+    ) -> bool {
+        matches!(
+            (slot.0.as_str(), slot.1.as_deref(), captured_purge_revision),
+            ("claude", Some(dir), Some(captured)) if self.claude_purge_revision(dir) != captured
+        )
+    }
 }
 
 static PROVIDER_LAST_GOOD: LazyLock<Mutex<ProviderLastGoodCache>> =
@@ -640,6 +671,7 @@ fn purge_claude_accounts_in(cache: &Mutex<ProviderLastGoodCache>, config_dirs: &
     let mut cache = lock_last_good(cache);
     for dir in config_dirs {
         cache.clear(&account_slot(ProviderId::Claude, Some(dir)));
+        cache.bump_claude_purge_revision(dir);
     }
 }
 
@@ -1521,6 +1553,7 @@ fn lock_last_good(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[cfg(test)]
 fn apply_provider_outcome_with<F>(
     cache: &Mutex<ProviderLastGoodCache>,
     client_id: ProviderId,
@@ -1533,91 +1566,16 @@ fn apply_provider_outcome_with<F>(
 where
     F: FnMut(&mut AgentUsageSnapshot),
 {
-    // `None` is the primary account. Every provider but Claude has only that
-    // one; an extra Claude account passes its config directory, and every
-    // read, replace and clear below is then scoped to its own slot rather
-    // than overwriting the primary's entry on each refresh.
-    let slot = account_slot(client_id, account);
-    match outcome {
-        ProviderFetchOutcome::Absent => {
-            lock_last_good(cache).clear(&slot);
-            None
-        }
-        ProviderFetchOutcome::Success {
-            mut snapshot,
-            cache_binding,
-        } => {
-            // The id the caller was handed by its table entry wins over
-            // whatever the fetch wrote while building the snapshot, so a card
-            // cannot leave here under another provider's name.
-            snapshot.client_id = client_id;
-            match snapshot.account_scope.as_ref() {
-                Ok(_) | Err(AccountScopeError::NoTrustedEvidence) => {}
-                Err(_) => {
-                    lock_last_good(cache).clear(&slot);
-                    let source = snapshot.source.clone();
-                    return Some(empty_error_snapshot(
-                        client_id,
-                        account,
-                        &source,
-                        now,
-                        format!(
-                            "{} account identity could not be verified.",
-                            clean_plan(client_id.as_str())
-                        ),
-                        None,
-                    ));
-                }
-            }
-
-            enrich(&mut snapshot);
-            let cacheable = snapshot.account_scope.is_ok()
-                && snapshot.error.is_none()
-                && snapshot.transport_diagnostic.is_none()
-                && usable_success(&snapshot);
-            let mut cache = lock_last_good(cache);
-            match (cacheable, cache_binding) {
-                (true, Some(binding)) => cache.replace(&slot, binding, snapshot.clone()),
-                _ => cache.clear(&slot),
-            }
-            Some(snapshot)
-        }
-        ProviderFetchOutcome::Failure(ProviderFetchFailure::Terminal { display }) => {
-            lock_last_good(cache).clear(&slot);
-            Some(empty_error_snapshot(
-                client_id,
-                account,
-                failure_source,
-                now,
-                display,
-                None,
-            ))
-        }
-        ProviderFetchOutcome::Failure(ProviderFetchFailure::Transient {
-            display,
-            attempt_binding,
-            transport_diagnostic,
-        }) => {
-            let fallback = attempt_binding
-                .as_ref()
-                .and_then(|binding| lock_last_good(cache).clean_for(&slot, binding));
-            let Some(mut snapshot) = fallback else {
-                lock_last_good(cache).clear(&slot);
-                return Some(empty_error_snapshot(
-                    client_id,
-                    account,
-                    failure_source,
-                    now,
-                    display,
-                    Some(transport_diagnostic),
-                ));
-            };
-            snapshot.account_scope = Err(AccountScopeError::NoTrustedEvidence);
-            snapshot.error = Some(display);
-            snapshot.transport_diagnostic = Some(transport_diagnostic);
-            Some(snapshot)
-        }
-    }
+    let prepared = prepare_pending_outcome(
+        client_id,
+        account.map(str::to_string),
+        failure_source,
+        now,
+        outcome,
+        None,
+        |snapshot| enrich(snapshot),
+    );
+    publish_prepared_outcome(cache, prepared, |_, ()| {})
 }
 
 /// Takes no `now`: it reads the clock itself, and the outcome it is handed is
@@ -1645,6 +1603,8 @@ where
 /// so a pre-request timestamp cannot be handed back in.
 /// `apply_provider_outcome_with` still takes one, because a test needs to
 /// state the instant it is asserting about.
+#[cfg(test)]
+#[allow(dead_code)]
 fn apply_provider_outcome(
     client_id: ProviderId,
     account: Option<&str>,
@@ -1663,37 +1623,96 @@ fn apply_provider_outcome(
     )
 }
 
-/// One provider's fetch, adapted to the shape `run` flattens: every snapshot
-/// the provider wants on screen, in order, and nothing when it has none (a
-/// provider that only appears when signed in returns an empty list rather than
-/// a bare not-signed-in error card).
+/// One fetched provider outcome waiting for the shared three-phase enrichment
+/// and last-good publication pipeline (`SEC-S1b-5`).
+///
+/// Production code constructs this ONLY through [`PendingOutcome::new`] (which
+/// reads `Utc::now()` itself after the fetch completes) or
+/// [`PendingOutcome::with_captured_now`] (for Cursor, GrokBot, and captured/bound
+/// Antigravity callers that capture `Utc::now()` once strictly after `.await` so
+/// the snapshot's `updated_at` and history observation share one instant; `#296`,
+/// `r4867901195`). A pre-request timestamp is never handed in.
+struct PendingOutcome {
+    client_id: ProviderId,
+    account: Option<String>,
+    failure_source: &'static str,
+    now: DateTime<Utc>,
+    outcome: ProviderFetchOutcome,
+    purge_revision: Option<u64>,
+}
+
+impl PendingOutcome {
+    /// Captures `Utc::now()` internally once the fetch has already returned
+    /// (#296). Production callers never pass an external timestamp.
+    fn new(
+        client_id: ProviderId,
+        account: Option<String>,
+        failure_source: &'static str,
+        outcome: ProviderFetchOutcome,
+    ) -> Self {
+        Self::with_captured_now(client_id, account, failure_source, Utc::now(), outcome)
+    }
+
+    /// Private constructor for callers that already captured `now = Utc::now()`
+    /// strictly AFTER the fetch `.await` completed and must stamp the exact
+    /// same instant on both the snapshot (`updated_at`) and the history
+    /// observation (`#296`, `r4867901195`).
+    fn with_captured_now(
+        client_id: ProviderId,
+        account: Option<String>,
+        failure_source: &'static str,
+        now: DateTime<Utc>,
+        outcome: ProviderFetchOutcome,
+    ) -> Self {
+        Self {
+            client_id,
+            account,
+            failure_source,
+            now,
+            outcome,
+            purge_revision: None,
+        }
+    }
+
+    fn with_purge_revision(mut self, revision: u64) -> Self {
+        self.purge_revision = Some(revision);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_now(
+        client_id: ProviderId,
+        account: Option<String>,
+        failure_source: &'static str,
+        now: DateTime<Utc>,
+        outcome: ProviderFetchOutcome,
+    ) -> Self {
+        Self::with_captured_now(client_id, account, failure_source, now, outcome)
+    }
+}
+
+/// One provider's fetch, adapted to the shape `run` flattens: every outcome the
+/// provider wants to publish, in order, and nothing when it has none.
 ///
 /// Not `Send`: the Claude fetch runs its extra accounts on a `LocalSet`. That
 /// costs nothing here, because `tb_agent_usage` drives `run` with
 /// `RUNTIME.block_on` on the calling thread, exactly as it drove the
 /// `tokio::join!` this replaced.
-type ProviderFetch = Pin<Box<dyn Future<Output = Vec<AgentUsageSnapshot>>>>;
+type ProviderFetch = Pin<Box<dyn Future<Output = Vec<PendingOutcome>>>>;
 
 pub(crate) struct QuotaProvider {
     /// The `client_id` this provider's snapshots carry. `run` passes it to
-    /// `fetch`, which is expected to pass it on to `apply_provider_outcome`.
-    /// A card should be published under the id of the provider whose data it
-    /// carries. What checks that: `fetch_table` handing each fetch its own
-    /// entry's id (`each_fetch_is_handed_its_own_entry_id`) and the Success
-    /// branch stamping the caller's id (`the_caller_id_is_stamped_on_a_successful_snapshot`).
-    /// Nothing checks that this line pairs the id with the right provider's
-    /// fetch, that the fetch passes on the id it was handed, or any other place
-    /// where a card's id could change (error cards, the last-good fallback,
-    /// `enrich`).
+    /// `fetch`, which hands it to [`PendingOutcome::new`], and Phase 1 stamps
+    /// it on every successful snapshot before any key construction or
+    /// `usable_success` check.
     pub(crate) id: ProviderId,
-    /// Receives its own entry's `id` and must pass it to
-    /// `apply_provider_outcome`, which stamps it on every snapshot.
+    /// Receives its own entry's `id` and must pass it to `PendingOutcome::new`.
     fetch: fn(ProviderId) -> ProviderFetch,
 }
 
 fn provider_fetch<F>(future: F) -> ProviderFetch
 where
-    F: Future<Output = Vec<AgentUsageSnapshot>> + 'static,
+    F: Future<Output = Vec<PendingOutcome>> + 'static,
 {
     Box::pin(future)
 }
@@ -1723,7 +1742,7 @@ pub(crate) const QUOTA_PROVIDERS: &[QuotaProvider] = &[
     // Copilot only appears when signed in (via opencode).
     QuotaProvider {
         id: ProviderId::Copilot,
-        fetch: |id| provider_fetch(async move { fetch_copilot(id).await.into_iter().collect() }),
+        fetch: |id| provider_fetch(async move { vec![fetch_copilot(id).await] }),
     },
     // Cursor only appears while the Cursor quota switch is on
     // (`tb_set_cursor_quota`, default off) and a Cursor IDE login exists
@@ -1736,35 +1755,35 @@ pub(crate) const QUOTA_PROVIDERS: &[QuotaProvider] = &[
     // Grok only appears when ~/.grok/auth.json has credentials.
     QuotaProvider {
         id: ProviderId::Grok,
-        fetch: |id| provider_fetch(async move { fetch_grok(id).await.into_iter().collect() }),
+        fetch: |id| provider_fetch(async move { vec![fetch_grok(id).await] }),
     },
     // Grok Bot only appears when a desktop or Cursor login exists.
     QuotaProvider {
         id: ProviderId::GrokBot,
-        fetch: |id| provider_fetch(async move { fetch_grokbot(id).await.into_iter().collect() }),
+        fetch: |id| provider_fetch(async move { vec![fetch_grokbot(id).await] }),
     },
     // Kiro only appears when signed in (kiro-cli store or Kiro IDE token file).
     QuotaProvider {
         id: ProviderId::Kiro,
-        fetch: |id| provider_fetch(async move { fetch_kiro(id).await.into_iter().collect() }),
+        fetch: |id| provider_fetch(async move { vec![fetch_kiro(id).await] }),
     },
     // OpenCode Go only appears when opencode's credential store holds an "opencode-go" api key.
     QuotaProvider {
         id: ProviderId::OpenCode,
-        fetch: |id| provider_fetch(async move { fetch_opencode_go(id).await.into_iter().collect() }),
+        fetch: |id| provider_fetch(async move { vec![fetch_opencode_go(id).await] }),
     },
     // Droid only appears when the login Keychain holds a Factory API key under
     // `agent_factory::KEYCHAIN_SERVICE` / `KEYCHAIN_ACCOUNT`.
     QuotaProvider {
         id: ProviderId::Droid,
-        fetch: |id| provider_fetch(async move { fetch_droid(id).await.into_iter().collect() }),
+        fetch: |id| provider_fetch(async move { vec![fetch_droid(id).await] }),
     },
 ];
 
 /// Run every fetch concurrently and concatenate the results in the order the
 /// fetches were given, whatever order they finish in. `join_all` polls all of
 /// them on every wake, as the `tokio::join!` this replaced did.
-async fn fetch_in_order(fetches: Vec<ProviderFetch>) -> Vec<AgentUsageSnapshot> {
+async fn fetch_in_order<T>(fetches: Vec<Pin<Box<dyn Future<Output = Vec<T>>>>>) -> Vec<T> {
     futures_util::future::join_all(fetches)
         .await
         .into_iter()
@@ -1772,9 +1791,339 @@ async fn fetch_in_order(fetches: Vec<ProviderFetch>) -> Vec<AgentUsageSnapshot> 
         .collect()
 }
 
-/// Fetch every entry of `providers`, handing each fetch its own entry's id.
+enum PreparedPendingOutcome<'a, E> {
+    Absent {
+        slot: AccountSlot,
+        purge_revision: Option<u64>,
+    },
+    RejectedAccountScope {
+        slot: AccountSlot,
+        purge_revision: Option<u64>,
+        snapshot: AgentUsageSnapshot,
+    },
+    Success {
+        slot: AccountSlot,
+        purge_revision: Option<u64>,
+        snapshot: AgentUsageSnapshot,
+        cache_binding: Option<ProviderCacheBinding>,
+        enrichment: E,
+    },
+    Terminal {
+        slot: AccountSlot,
+        purge_revision: Option<u64>,
+        snapshot: AgentUsageSnapshot,
+    },
+    Transient {
+        slot: AccountSlot,
+        purge_revision: Option<u64>,
+        client_id: ProviderId,
+        account: Option<String>,
+        failure_source: &'a str,
+        now: DateTime<Utc>,
+        display: String,
+        attempt_binding: Option<ProviderCacheBinding>,
+        transport_diagnostic: SafeTransportDiagnostic,
+    },
+}
+
+/// Phase 1 (lock-free) preparation shared by both the production batched
+/// finalizer and test single-outcome harnesses: stamps the table's `client_id`,
+/// rejects untrusted `account_scope`, and runs caller-supplied enrichment prep.
+fn prepare_pending_outcome<'a, E>(
+    client_id: ProviderId,
+    account: Option<String>,
+    failure_source: &'a str,
+    now: DateTime<Utc>,
+    outcome: ProviderFetchOutcome,
+    purge_revision: Option<u64>,
+    prepare_enrichment: impl FnOnce(&mut AgentUsageSnapshot) -> E,
+) -> PreparedPendingOutcome<'a, E> {
+    let slot = account_slot(client_id, account.as_deref());
+    match outcome {
+        ProviderFetchOutcome::Absent => PreparedPendingOutcome::Absent {
+            slot,
+            purge_revision,
+        },
+        ProviderFetchOutcome::Success {
+            mut snapshot,
+            cache_binding,
+        } => {
+            // Stamp the table entry's id FIRST, before any scope check,
+            // `SeriesKey` construction, or `usable_success` check.
+            snapshot.client_id = client_id;
+            match snapshot.account_scope.as_ref() {
+                Ok(_) | Err(AccountScopeError::NoTrustedEvidence) => {}
+                Err(_) => {
+                    let source = snapshot.source.clone();
+                    let snapshot = empty_error_snapshot(
+                        client_id,
+                        account.as_deref(),
+                        &source,
+                        now,
+                        format!(
+                            "{} account identity could not be verified.",
+                            clean_plan(client_id.as_str())
+                        ),
+                        None,
+                    );
+                    return PreparedPendingOutcome::RejectedAccountScope {
+                        slot,
+                        purge_revision,
+                        snapshot,
+                    };
+                }
+            }
+            let enrichment = prepare_enrichment(&mut snapshot);
+            PreparedPendingOutcome::Success {
+                slot,
+                purge_revision,
+                snapshot,
+                cache_binding,
+                enrichment,
+            }
+        }
+        ProviderFetchOutcome::Failure(ProviderFetchFailure::Terminal { display }) => {
+            let snapshot = empty_error_snapshot(
+                client_id,
+                account.as_deref(),
+                failure_source,
+                now,
+                display,
+                None,
+            );
+            PreparedPendingOutcome::Terminal {
+                slot,
+                purge_revision,
+                snapshot,
+            }
+        }
+        ProviderFetchOutcome::Failure(ProviderFetchFailure::Transient {
+            display,
+            attempt_binding,
+            transport_diagnostic,
+        }) => PreparedPendingOutcome::Transient {
+            slot,
+            purge_revision,
+            client_id,
+            account,
+            failure_source,
+            now,
+            display,
+            attempt_binding,
+            transport_diagnostic,
+        },
+    }
+}
+
+/// Phase 3 (`PROVIDER_LAST_GOOD` lock only) publication shared by both the
+/// production batched finalizer and test single-outcome harnesses.
+fn publish_prepared_outcome<E>(
+    cache: &Mutex<ProviderLastGoodCache>,
+    item: PreparedPendingOutcome<'_, E>,
+    finish_enrichment: impl FnOnce(&mut AgentUsageSnapshot, E),
+) -> Option<AgentUsageSnapshot> {
+    match item {
+        PreparedPendingOutcome::Absent {
+            slot,
+            purge_revision,
+        } => {
+            let mut guard = lock_last_good(cache);
+            if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                guard.clear(&slot);
+            }
+            None
+        }
+        PreparedPendingOutcome::RejectedAccountScope {
+            slot,
+            purge_revision,
+            snapshot,
+        } => {
+            let mut guard = lock_last_good(cache);
+            if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                guard.clear(&slot);
+            }
+            Some(snapshot)
+        }
+        PreparedPendingOutcome::Success {
+            slot,
+            purge_revision,
+            mut snapshot,
+            cache_binding,
+            enrichment,
+        } => {
+            finish_enrichment(&mut snapshot, enrichment);
+            let cacheable = snapshot.account_scope.is_ok()
+                && snapshot.error.is_none()
+                && snapshot.transport_diagnostic.is_none()
+                && usable_success(&snapshot);
+            {
+                let mut guard = lock_last_good(cache);
+                if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                    match (cacheable, cache_binding) {
+                        (true, Some(binding)) => {
+                            guard.replace(&slot, binding, snapshot.clone());
+                        }
+                        _ => guard.clear(&slot),
+                    }
+                }
+            }
+            Some(snapshot)
+        }
+        PreparedPendingOutcome::Terminal {
+            slot,
+            purge_revision,
+            snapshot,
+        } => {
+            let mut guard = lock_last_good(cache);
+            if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                guard.clear(&slot);
+            }
+            Some(snapshot)
+        }
+        PreparedPendingOutcome::Transient {
+            slot,
+            purge_revision,
+            client_id,
+            account,
+            failure_source,
+            now,
+            display,
+            attempt_binding,
+            transport_diagnostic,
+        } => {
+            let fallback = {
+                let mut guard = lock_last_good(cache);
+                if guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                    None
+                } else {
+                    let fallback = attempt_binding
+                        .as_ref()
+                        .and_then(|binding| guard.clean_for(&slot, binding));
+                    if fallback.is_none() {
+                        guard.clear(&slot);
+                    }
+                    fallback
+                }
+            };
+            let snapshot = match fallback {
+                Some(mut snapshot) => {
+                    snapshot.account_scope = Err(AccountScopeError::NoTrustedEvidence);
+                    snapshot.error = Some(display);
+                    snapshot.transport_diagnostic = Some(transport_diagnostic);
+                    snapshot
+                }
+                None => empty_error_snapshot(
+                    client_id,
+                    account.as_deref(),
+                    failure_source,
+                    now,
+                    display,
+                    Some(transport_diagnostic),
+                ),
+            };
+            Some(snapshot)
+        }
+    }
+}
+
+/// Strict three-phase finalization (`SEC-S1b-5`):
+/// - Phase 1 (lock-free): stamp `client_id`, reject untrusted `account_scope`,
+///   dedupe windows, check `account_scope` before `history_scope`, and collect
+///   all participating cards' `ObservationBatchEntry` items (preserving cards
+///   with `active_keys` and empty `observations`).
+/// - Phase 2 (history lock only): execute one batched transaction via
+///   `record_batches` and release `HISTORY_PROCESS_LOCK` completely before
+///   Phase 3 begins.
+/// - Phase 3 (`PROVIDER_LAST_GOOD` lock only): apply per-card or store-level
+///   results in deterministic table order and update `PROVIDER_LAST_GOOD` for
+///   every outcome (`Absent`, `Terminal`, `Transient`, rejected scope, and
+///   all `Success` cards including non-participating ones). The two locks are
+///   never held simultaneously.
+fn finalize_pending_outcomes_with<F>(
+    cache: &Mutex<ProviderLastGoodCache>,
+    pending: Vec<PendingOutcome>,
+    mut record_batches: F,
+) -> Vec<AgentUsageSnapshot>
+where
+    F: FnMut(&[ObservationBatchEntry]) -> Result<Vec<BatchEntryResult>, HistoryError>,
+{
+    // Phase 1: lock-free preparation.
+    let mut prepared_outcomes = Vec::with_capacity(pending.len());
+    let mut batches: Vec<ObservationBatchEntry> = Vec::new();
+    for item in pending {
+        let now_ts = item.now.timestamp();
+        prepared_outcomes.push(prepare_pending_outcome(
+            item.client_id,
+            item.account,
+            item.failure_source,
+            item.now,
+            item.outcome,
+            item.purge_revision,
+            |snapshot| {
+                prepare_snapshot_enrichment(snapshot, now_ts).map(|prepared| {
+                    let batch_index = batches.len();
+                    batches.push(ObservationBatchEntry {
+                        emitted_active_keys: prepared.active_keys,
+                        observations: prepared.observations,
+                        now: now_ts,
+                    });
+                    (batch_index, prepared.mapped_indices)
+                })
+            },
+        ));
+    }
+
+    // Phase 2: single locked history transaction (no `PROVIDER_LAST_GOOD` held).
+    let mut per_batch_results: Result<Vec<Option<BatchEntryResult>>, HistoryError> =
+        if batches.is_empty() {
+            Ok(Vec::new())
+        } else {
+            record_batches(&batches).map(|results| results.into_iter().map(Some).collect())
+        };
+
+    // Phase 3: apply results in table order and update `PROVIDER_LAST_GOOD`
+    // (no `HISTORY_PROCESS_LOCK` held).
+    let mut snapshots = Vec::with_capacity(prepared_outcomes.len());
+    for item in prepared_outcomes {
+        if let Some(snapshot) = publish_prepared_outcome(cache, item, |snapshot, enrichment| {
+            if let Some((batch_index, mapped_indices)) = enrichment {
+                let card_result = match &mut per_batch_results {
+                    Ok(slots) => slots
+                        .get_mut(batch_index)
+                        .and_then(Option::take)
+                        .unwrap_or(Err(HistoryError::Serialize)),
+                    Err(store_error) => Err(*store_error),
+                };
+                apply_snapshot_enrichment_result(snapshot, mapped_indices, card_result);
+            }
+        }) {
+            snapshots.push(snapshot);
+        }
+    }
+    snapshots
+}
+
+/// Fetch every entry of `providers`, handing each fetch its own entry's id,
+/// then finalize all outcomes through the single-transaction three-phase path.
 async fn fetch_table(providers: &[QuotaProvider]) -> Vec<AgentUsageSnapshot> {
-    fetch_in_order(providers.iter().map(|p| (p.fetch)(p.id)).collect()).await
+    fetch_table_with(
+        &PROVIDER_LAST_GOOD,
+        providers,
+        crate::agent_quota_history::record_observation_batches_and_evaluate,
+    )
+    .await
+}
+
+async fn fetch_table_with<F>(
+    cache: &Mutex<ProviderLastGoodCache>,
+    providers: &[QuotaProvider],
+    record_batches: F,
+) -> Vec<AgentUsageSnapshot>
+where
+    F: FnMut(&[ObservationBatchEntry]) -> Result<Vec<BatchEntryResult>, HistoryError>,
+{
+    let pending = fetch_in_order(providers.iter().map(|p| (p.fetch)(p.id)).collect()).await;
+    finalize_pending_outcomes_with(cache, pending, record_batches)
 }
 
 pub async fn run(publication_generation: u64) -> AgentUsagePayload {
@@ -1788,28 +2137,48 @@ pub async fn run(publication_generation: u64) -> AgentUsagePayload {
     }
 }
 
-async fn fetch_grokbot(id: ProviderId) -> Option<AgentUsageSnapshot> {
-    // After the fetch, not before it: `agent_grokbot::fetch` can sit behind a
-    // Keychain authorization prompt for up to 25s, and this instant becomes the
-    // snapshot's `updated_at`. The adapter takes its own instant for the reset
-    // comparison for the same reason.
-    let result = agent_grokbot::fetch().await;
-    let outcome = grokbot_outcome(result, Utc::now());
+fn pending_grokbot_outcome(
+    id: ProviderId,
+    result: Result<Option<agent_grokbot::GrokBotData>, ProviderFetchFailure>,
+    now: DateTime<Utc>,
+) -> PendingOutcome {
+    let outcome = grokbot_outcome(result, now);
     let failure_source = grokbot_failure_source(&outcome);
-    apply_provider_outcome(id, None, failure_source, outcome)
+    PendingOutcome::with_captured_now(id, None, failure_source, now, outcome)
 }
 
-async fn fetch_cursor_accounts(id: ProviderId) -> Vec<AgentUsageSnapshot> {
-    agent_cursor::fetch_all()
-        .await
+async fn fetch_grokbot(id: ProviderId) -> PendingOutcome {
+    // After the fetch, not before it: `agent_grokbot::fetch` can sit behind a
+    // Keychain authorization prompt for up to 25s, and this instant becomes
+    // both the snapshot's `updated_at` and its history observation timestamp
+    // (`#296`, `r4867901195`).
+    let result = agent_grokbot::fetch().await;
+    pending_grokbot_outcome(id, result, Utc::now())
+}
+
+fn pending_cursor_outcome(
+    id: ProviderId,
+    (account, result): agent_cursor::CursorAccount,
+    now: DateTime<Utc>,
+) -> PendingOutcome {
+    let outcome = cursor_outcome(result, account.clone(), now);
+    let failure_source = cursor_failure_source(&outcome);
+    PendingOutcome::with_captured_now(id, account, failure_source, now, outcome)
+}
+
+async fn fetch_cursor_accounts(id: ProviderId) -> Vec<PendingOutcome> {
+    let accounts = agent_cursor::fetch_all().await;
+    let now = Utc::now();
+    accounts
         .into_iter()
-        .filter_map(|account| cursor_snapshot(&PROVIDER_LAST_GOOD, id, account, Utc::now()))
+        .map(|account| pending_cursor_outcome(id, account, now))
         .collect()
 }
 
 /// One Cursor account's card. The account key comes with the result, so a
 /// failed fetch stays on its own row (and its own last-good slot) rather
 /// than landing on the primary's.
+#[cfg(test)]
 fn cursor_snapshot(
     cache: &Mutex<ProviderLastGoodCache>,
     id: ProviderId,
@@ -1922,7 +2291,7 @@ fn grokbot_outcome(
     }
 }
 
-async fn fetch_grok(id: ProviderId) -> Option<AgentUsageSnapshot> {
+async fn fetch_grok(id: ProviderId) -> PendingOutcome {
     let now = Utc::now();
     let outcome = match agent_grok::fetch(now).await {
         Ok(Some(data)) => ProviderFetchOutcome::Success {
@@ -1947,10 +2316,10 @@ async fn fetch_grok(id: ProviderId) -> Option<AgentUsageSnapshot> {
         Ok(None) => ProviderFetchOutcome::Absent,
         Err(failure) => ProviderFetchOutcome::Failure(failure),
     };
-    apply_provider_outcome(id, None, "oauth", outcome)
+    PendingOutcome::new(id, None, "oauth", outcome)
 }
 
-async fn fetch_kiro(id: ProviderId) -> Option<AgentUsageSnapshot> {
+async fn fetch_kiro(id: ProviderId) -> PendingOutcome {
     let now = Utc::now();
     let outcome = match crate::kiro_integrations::kiro_credential(now).await {
         crate::kiro_integrations::KiroCredentialLoad::Absent => ProviderFetchOutcome::Absent,
@@ -1982,10 +2351,10 @@ async fn fetch_kiro(id: ProviderId) -> Option<AgentUsageSnapshot> {
             }
         }
     };
-    apply_provider_outcome(id, None, "oauth", outcome)
+    PendingOutcome::new(id, None, "oauth", outcome)
 }
 
-async fn fetch_copilot(id: ProviderId) -> Option<AgentUsageSnapshot> {
+async fn fetch_copilot(id: ProviderId) -> PendingOutcome {
     let now = Utc::now();
     let outcome = match crate::opencode_integrations::github_copilot_credential() {
         crate::opencode_integrations::GitHubCopilotCredentialLoad::Absent => {
@@ -2019,10 +2388,10 @@ async fn fetch_copilot(id: ProviderId) -> Option<AgentUsageSnapshot> {
             }
         }
     };
-    apply_provider_outcome(id, None, "oauth", outcome)
+    PendingOutcome::new(id, None, "oauth", outcome)
 }
 
-async fn fetch_opencode_go(id: ProviderId) -> Option<AgentUsageSnapshot> {
+async fn fetch_opencode_go(id: ProviderId) -> PendingOutcome {
     let now = Utc::now();
     let outcome = match crate::opencode_integrations::opencode_go_credential() {
         crate::opencode_integrations::OpenCodeGoCredentialLoad::Absent => {
@@ -2060,10 +2429,10 @@ async fn fetch_opencode_go(id: ProviderId) -> Option<AgentUsageSnapshot> {
             }
         }
     };
-    apply_provider_outcome(id, None, "api", outcome)
+    PendingOutcome::new(id, None, "api", outcome)
 }
 
-async fn fetch_droid(id: ProviderId) -> Option<AgentUsageSnapshot> {
+async fn fetch_droid(id: ProviderId) -> PendingOutcome {
     let now = Utc::now();
     let outcome = match agent_factory::factory_credential().await {
         agent_factory::FactoryCredentialLoad::Absent => ProviderFetchOutcome::Absent,
@@ -2097,18 +2466,17 @@ async fn fetch_droid(id: ProviderId) -> Option<AgentUsageSnapshot> {
             }
         }
     };
-    apply_provider_outcome(id, None, "api", outcome)
+    PendingOutcome::new(id, None, "api", outcome)
 }
 
 async fn fetch_antigravity(
     id: ProviderId,
     bound: Option<agent_antigravity::BoundOAuth>,
-) -> AgentUsageSnapshot {
+) -> PendingOutcome {
     let now = Utc::now();
     let outcome = primary_antigravity_outcome(id, agent_antigravity::fetch(now, bound).await, now);
     let source = required_card_source(&outcome, agent_antigravity::ANTIGRAVITY_UNCONFIGURED_ERROR);
-    apply_provider_outcome(id, None, source, outcome)
-        .expect("Antigravity is a required provider card")
+    PendingOutcome::new(id, None, source, outcome)
 }
 
 /// The primary route's result as an outcome. Only the primary carries the
@@ -2151,7 +2519,7 @@ fn primary_antigravity_outcome(
 /// it names a registered captured account and agy's live marker equals it
 /// (conditions 1-3; the marker is read only then), that account is fetched
 /// first and its raw result is offered to the primary's agy leg.
-async fn fetch_antigravity_accounts(id: ProviderId) -> Vec<AgentUsageSnapshot> {
+async fn fetch_antigravity_accounts(id: ProviderId) -> Vec<PendingOutcome> {
     let accounts = agent_antigravity::captured_accounts();
     fetch_antigravity_accounts_with(
         id,
@@ -2164,15 +2532,14 @@ async fn fetch_antigravity_accounts(id: ProviderId) -> Vec<AgentUsageSnapshot> {
         move |account| Box::pin(fetch_antigravity_captured(id, account)),
         move |account, marker_pre| Box::pin(fetch_antigravity_bound(id, account, marker_pre)),
         move |account| {
-            apply_provider_outcome(
+            PendingOutcome::new(
                 id,
-                Some(&account.key),
+                Some(account.key),
                 "oauth",
                 ProviderFetchOutcome::Failure(ProviderFetchFailure::terminal(
                     agent_antigravity::CAPTURED_ACCOUNTS_DISABLED_ERROR,
                 )),
             )
-            .expect("a disabled captured Antigravity account still produces a card")
         },
     )
     .await
@@ -2180,6 +2547,7 @@ async fn fetch_antigravity_accounts(id: ProviderId) -> Vec<AgentUsageSnapshot> {
 
 #[allow(clippy::too_many_arguments)]
 async fn fetch_antigravity_accounts_with<
+    C,
     Binding,
     Marker,
     MarkerFuture,
@@ -2198,15 +2566,16 @@ async fn fetch_antigravity_accounts_with<
     each: Each,
     bound_each: Bound,
     disabled_card: DisabledCard,
-) -> Vec<AgentUsageSnapshot>
+) -> Vec<C>
 where
+    C: 'static,
     Binding: FnOnce() -> Option<agent_antigravity::AntigravityBinding>,
     Marker: FnOnce() -> MarkerFuture,
     MarkerFuture: Future<Output = Option<String>>,
-    Primary: FnOnce(Option<agent_antigravity::BoundOAuth>) -> SnapshotFuture,
-    Each: Fn(agent_antigravity::CapturedAccount) -> SnapshotFuture,
-    Bound: FnOnce(agent_antigravity::CapturedAccount, String) -> BoundSnapshotFuture,
-    DisabledCard: Fn(agent_antigravity::CapturedAccount) -> AgentUsageSnapshot,
+    Primary: FnOnce(Option<agent_antigravity::BoundOAuth>) -> CardFuture<C>,
+    Each: Fn(agent_antigravity::CapturedAccount) -> CardFuture<C>,
+    Bound: FnOnce(agent_antigravity::CapturedAccount, String) -> BoundCardFuture<C>,
+    DisabledCard: Fn(agent_antigravity::CapturedAccount) -> C,
 {
     if accounts.is_empty() {
         return vec![primary(None).await];
@@ -2226,21 +2595,23 @@ where
     antigravity_accounts_with(primary, accounts, each, bound, bound_each).await
 }
 
-type SnapshotFuture = Pin<Box<dyn Future<Output = AgentUsageSnapshot>>>;
-type BoundSnapshotFuture =
-    Pin<Box<dyn Future<Output = (AgentUsageSnapshot, Option<agent_antigravity::BoundOAuth>)>>>;
+type CardFuture<C> = Pin<Box<dyn Future<Output = C>>>;
+#[cfg(test)]
+type SnapshotFuture = CardFuture<AgentUsageSnapshot>;
+type BoundCardFuture<C> = Pin<Box<dyn Future<Output = (C, Option<agent_antigravity::BoundOAuth>)>>>;
 
-async fn antigravity_accounts_with<Primary, Each, Bound>(
+async fn antigravity_accounts_with<C, Primary, Each, Bound>(
     primary: Primary,
     accounts: Vec<agent_antigravity::CapturedAccount>,
     each: Each,
     bound: Option<(agent_antigravity::CapturedAccount, String)>,
     bound_each: Bound,
-) -> Vec<AgentUsageSnapshot>
+) -> Vec<C>
 where
-    Primary: FnOnce(Option<agent_antigravity::BoundOAuth>) -> SnapshotFuture,
-    Each: Fn(agent_antigravity::CapturedAccount) -> SnapshotFuture,
-    Bound: FnOnce(agent_antigravity::CapturedAccount, String) -> BoundSnapshotFuture,
+    C: 'static,
+    Primary: FnOnce(Option<agent_antigravity::BoundOAuth>) -> CardFuture<C>,
+    Each: Fn(agent_antigravity::CapturedAccount) -> CardFuture<C>,
+    Bound: FnOnce(agent_antigravity::CapturedAccount, String) -> BoundCardFuture<C>,
 {
     let Some((bound_account, marker_pre)) = bound else {
         let mut work = vec![primary(None)];
@@ -2254,7 +2625,7 @@ where
         .iter()
         .position(|account| account.key == bound_account.key)
         .unwrap_or(accounts.len());
-    let others: Vec<SnapshotFuture> = accounts
+    let others: Vec<CardFuture<C>> = accounts
         .into_iter()
         .filter(|account| account.key != bound_account.key)
         .map(each)
@@ -2273,34 +2644,42 @@ where
 async fn fetch_antigravity_captured(
     id: ProviderId,
     account: agent_antigravity::CapturedAccount,
-) -> AgentUsageSnapshot {
+) -> PendingOutcome {
     let result = agent_antigravity::fetch_captured(&account.key, &account.label, Utc::now()).await;
-    apply_provider_outcome(
+    let now = Utc::now();
+    PendingOutcome::with_captured_now(
         id,
-        Some(&account.key),
+        Some(account.key.clone()),
         "oauth",
-        captured_antigravity_outcome(id, &account.key, result, Utc::now()),
+        now,
+        captured_antigravity_outcome(id, &account.key, result, now),
     )
-    .expect("a captured Antigravity account always produces a card")
 }
 
-/// The bound account: its card exactly as `fetch_antigravity_captured` makes
+/// The bound account: its outcome exactly as `fetch_antigravity_captured` makes
 /// it, plus the substitution offer taken from the same raw result (one Google
 /// fetch for both).
 async fn fetch_antigravity_bound(
     id: ProviderId,
     account: agent_antigravity::CapturedAccount,
     marker_pre: String,
-) -> (AgentUsageSnapshot, Option<agent_antigravity::BoundOAuth>) {
+) -> (PendingOutcome, Option<agent_antigravity::BoundOAuth>) {
     let result = agent_antigravity::fetch_captured(&account.key, &account.label, Utc::now()).await;
     let now = Utc::now();
-    captured_card_and_offer(&PROVIDER_LAST_GOOD, id, &account, marker_pre, result, now, |snapshot| {
-        enrich_snapshot(snapshot, now.timestamp())
-    })
+    let offer = agent_antigravity::BoundOAuth::from_raw(account.key.clone(), marker_pre, &result);
+    let pending = PendingOutcome::with_captured_now(
+        id,
+        Some(account.key.clone()),
+        "oauth",
+        now,
+        captured_antigravity_outcome(id, &account.key, result, now),
+    );
+    (pending, offer)
 }
 
 /// Condition 4: the RAW result decides the offer, before
 /// `apply_provider_outcome_with` can turn a failure into a last-good stand-in.
+#[cfg(test)]
 fn captured_card_and_offer<F>(
     cache: &Mutex<ProviderLastGoodCache>,
     id: ProviderId,
@@ -2359,11 +2738,10 @@ fn captured_antigravity_outcome(
     }
 }
 
-async fn fetch_codex(id: ProviderId) -> AgentUsageSnapshot {
+async fn fetch_codex(id: ProviderId) -> PendingOutcome {
     let outcome = fetch_codex_inner().await;
     let source = required_card_source(&outcome, CODEX_UNCONFIGURED_ERROR);
-    apply_provider_outcome(id, None, source, outcome)
-        .expect("Codex is a required provider card")
+    PendingOutcome::new(id, None, source, outcome)
 }
 
 /// The `source` a required provider card reports for a failed fetch.
@@ -2494,10 +2872,9 @@ fn parse_retry_after(value: Option<&reqwest::header::HeaderValue>) -> Option<Dat
         .map(|t| t.with_timezone(&Utc))
 }
 
-async fn fetch_claude(id: ProviderId) -> AgentUsageSnapshot {
+async fn fetch_claude(id: ProviderId) -> PendingOutcome {
     let (failure_source, outcome) = fetch_claude_inner().await;
-    apply_provider_outcome(id, None, failure_source, outcome)
-        .expect("Claude is a required provider card")
+    PendingOutcome::new(id, None, failure_source, outcome)
 }
 
 /// Every Claude card this publication carries: the primary config directory,
@@ -2505,7 +2882,7 @@ async fn fetch_claude(id: ProviderId) -> AgentUsageSnapshot {
 ///
 /// With no extra directory configured the registry is empty, the loop body
 /// never runs, and this is the single `fetch_claude()` call it was before.
-async fn fetch_claude_accounts(id: ProviderId) -> Vec<AgentUsageSnapshot> {
+async fn fetch_claude_accounts(id: ProviderId) -> Vec<PendingOutcome> {
     let config_dirs = crate::claude_config_dirs::snapshot();
     if config_dirs.is_empty() {
         return vec![fetch_claude(id).await];
@@ -2523,11 +2900,28 @@ async fn fetch_claude_accounts(id: ProviderId) -> Vec<AgentUsageSnapshot> {
     // simultaneous requests to one provider, which is how a refresh turns into
     // a rate-limit. Four is above any realistic account count, so the bound
     // costs nothing in practice and exists for the case that is not realistic.
-    let mut work: Vec<Pin<Box<dyn Future<Output = AgentUsageSnapshot>>>> =
+    let mut work: Vec<Pin<Box<dyn Future<Output = PendingOutcome>>>> =
         vec![Box::pin(fetch_claude(id))];
-    for config_dir in config_dirs {
+    let captured_revisions: Vec<(String, u64)> = {
+        let guard = lock_last_good(&PROVIDER_LAST_GOOD);
+        config_dirs
+            .into_iter()
+            .map(|config_dir| {
+                let rev = guard.claude_purge_revision(&config_dir);
+                (config_dir, rev)
+            })
+            .collect()
+    };
+    // Re-check the configured directory set AFTER reading purge revisions so a
+    // directory removed between `snapshot()` and `claude_purge_revision()`
+    // cannot be fetched under the already-bumped post-purge revision.
+    let still_configured = crate::claude_config_dirs::snapshot();
+    for (config_dir, captured_purge_revision) in captured_revisions {
+        if !still_configured.contains(&config_dir) {
+            continue;
+        }
         work.push(Box::pin(async move {
-            fetch_claude_extra_account(id, &config_dir).await
+            fetch_claude_extra_account(id, &config_dir, captured_purge_revision).await
         }));
     }
     join_local_ordered(work).await
@@ -2579,10 +2973,14 @@ async fn join_local_ordered<T: 'static>(
         .await
 }
 
-async fn fetch_claude_extra_account(id: ProviderId, config_dir: &str) -> AgentUsageSnapshot {
+async fn fetch_claude_extra_account(
+    id: ProviderId,
+    config_dir: &str,
+    captured_purge_revision: u64,
+) -> PendingOutcome {
     let (failure_source, outcome) = fetch_claude_extra_inner(config_dir).await;
-    apply_provider_outcome(id, Some(config_dir), failure_source, outcome)
-        .expect("an extra Claude account always produces a card")
+    PendingOutcome::new(id, Some(config_dir.to_string()), failure_source, outcome)
+        .with_purge_revision(captured_purge_revision)
 }
 
 async fn fetch_claude_extra_inner(config_dir: &str) -> (&'static str, ProviderFetchOutcome) {
@@ -5281,6 +5679,7 @@ fn rollback_codex_credentials_if_unchanged(
     Ok(true)
 }
 
+#[allow(dead_code)]
 fn enrich_snapshot(snapshot: &mut AgentUsageSnapshot, now: i64) {
     enrich_snapshot_with(snapshot, now, |active_keys, observations, now| {
         crate::agent_quota_history::record_observations_and_evaluate(active_keys, observations, now)
@@ -5288,7 +5687,7 @@ fn enrich_snapshot(snapshot: &mut AgentUsageSnapshot, now: i64) {
 }
 
 /// The pace reason for a verified account whose history scope did not resolve.
-/// See the guard in `enrich_snapshot_with`.
+/// See the guard in `prepare_snapshot_enrichment`.
 fn history_scope_unavailable_reason(error: &AccountScopeError) -> &'static str {
     match error {
         AccountScopeError::NoTrustedEvidence | AccountScopeError::InvalidEvidence => {
@@ -5298,14 +5697,16 @@ fn history_scope_unavailable_reason(error: &AccountScopeError) -> &'static str {
     }
 }
 
-pub(crate) fn enrich_snapshot_with<F>(snapshot: &mut AgentUsageSnapshot, now: i64, mut record: F)
-where
-    F: FnMut(
-        &[SeriesKey],
-        &[QuotaObservation],
-        i64,
-    ) -> Result<Vec<BatchObservationResult>, HistoryError>,
-{
+struct PreparedSnapshotEnrichment {
+    active_keys: Vec<SeriesKey>,
+    observations: Vec<QuotaObservation>,
+    mapped_indices: Vec<usize>,
+}
+
+fn prepare_snapshot_enrichment(
+    snapshot: &mut AgentUsageSnapshot,
+    now: i64,
+) -> Option<PreparedSnapshotEnrichment> {
     let mut card_ids = HashSet::new();
     let mut window_keys = HashSet::new();
     snapshot.windows.retain(|window| {
@@ -5335,7 +5736,7 @@ where
                 window.unavailable("accountScope");
             }
         }
-        return;
+        return None;
     };
     // A verified account can still have no history identity, for two reasons
     // that Swift must tell apart. `NoTrustedEvidence` / `InvalidEvidence` are
@@ -5356,7 +5757,7 @@ where
                     window.unavailable(reason);
                 }
             }
-            return;
+            return None;
         }
     };
     let mut active_keys = Vec::new();
@@ -5402,10 +5803,22 @@ where
     }
 
     if active_keys.is_empty() {
-        return;
+        return None;
     }
 
-    let results = match record(&active_keys, &observations, now) {
+    Some(PreparedSnapshotEnrichment {
+        active_keys,
+        observations,
+        mapped_indices,
+    })
+}
+
+fn apply_snapshot_enrichment_result(
+    snapshot: &mut AgentUsageSnapshot,
+    mapped_indices: Vec<usize>,
+    result: Result<Vec<BatchObservationResult>, HistoryError>,
+) {
+    let results = match result {
         Ok(results) if results.len() == mapped_indices.len() => results,
         Ok(_) => {
             for index in mapped_indices {
@@ -5498,6 +5911,22 @@ where
             }
         }
     }
+}
+
+#[allow(dead_code)]
+pub(crate) fn enrich_snapshot_with<F>(snapshot: &mut AgentUsageSnapshot, now: i64, mut record: F)
+where
+    F: FnMut(
+        &[SeriesKey],
+        &[QuotaObservation],
+        i64,
+    ) -> Result<Vec<BatchObservationResult>, HistoryError>,
+{
+    let Some(prepared) = prepare_snapshot_enrichment(snapshot, now) else {
+        return;
+    };
+    let result = record(&prepared.active_keys, &prepared.observations, now);
+    apply_snapshot_enrichment_result(snapshot, prepared.mapped_indices, result);
 }
 
 fn duration_unavailable_reason(reason: DurationUnavailableReason) -> &'static str {
@@ -8651,8 +9080,10 @@ mod tests {
         snapshots.iter().map(|s| s.client_id.as_str()).collect()
     }
 
-    fn stub(snapshots: Vec<AgentUsageSnapshot>) -> ProviderFetch {
-        provider_fetch(async move { snapshots })
+    fn stub(
+        snapshots: Vec<AgentUsageSnapshot>,
+    ) -> Pin<Box<dyn Future<Output = Vec<AgentUsageSnapshot>>>> {
+        Box::pin(async move { snapshots })
     }
 
     #[test]
@@ -8681,7 +9112,7 @@ mod tests {
 
     #[tokio::test]
     async fn fetches_land_in_table_order_whatever_order_they_finish_in() {
-        let slow_first = provider_fetch(async {
+        let slow_first: Pin<Box<dyn Future<Output = Vec<AgentUsageSnapshot>>>> = Box::pin(async {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             vec![table_test_snapshot(ProviderId::Test("a"))]
         });
@@ -8706,12 +9137,12 @@ mod tests {
         // them one after another deadlocks and the timeout fails the test.
         let (a_started, a_seen) = tokio::sync::oneshot::channel::<()>();
         let (b_started, b_seen) = tokio::sync::oneshot::channel::<()>();
-        let a = provider_fetch(async move {
+        let a: Pin<Box<dyn Future<Output = Vec<AgentUsageSnapshot>>>> = Box::pin(async move {
             a_started.send(()).unwrap();
             b_seen.await.unwrap();
             vec![table_test_snapshot(ProviderId::Test("a"))]
         });
-        let b = provider_fetch(async move {
+        let b: Pin<Box<dyn Future<Output = Vec<AgentUsageSnapshot>>>> = Box::pin(async move {
             b_started.send(()).unwrap();
             a_seen.await.unwrap();
             vec![table_test_snapshot(ProviderId::Test("b"))]
@@ -8731,7 +9162,12 @@ mod tests {
         // exactly the ids `fetch_table` passed in.
         fn echo(id: ProviderId) -> ProviderFetch {
             provider_fetch(async move {
-                vec![empty_error_snapshot(id, None, "fixture", Utc::now(), String::new(), None)]
+                vec![PendingOutcome::new(
+                    id,
+                    None,
+                    "fixture",
+                    ProviderFetchOutcome::Failure(ProviderFetchFailure::terminal(String::new())),
+                )]
             })
         }
         let table = [
@@ -15019,6 +15455,669 @@ mod tests {
         let fresh = codex_test_access_token((Utc::now() + chrono::Duration::days(30)).timestamp());
         assert!(!codex_credentials_needs_refresh(&fresh, Some(Utc::now())));
         assert!(codex_credentials_needs_refresh("not-a-jwt", None));
+    }
+
+    #[tokio::test]
+    async fn s1b_5_three_phase_pipeline_preserves_client_id_scopes_last_good_single_save_and_errors(
+    ) {
+        use crate::agent_antigravity::captured_test_support::FakeIo;
+        use crate::agent_antigravity::{BoundOAuth, CapturedIo};
+        use crate::agent_quota_history::{
+            read_series_at_path, record_observation_batches_at_path_and_evaluate,
+            reset_save_call_count, save_call_count,
+        };
+
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let history_path = tempdir.path().join("quota-pace-history-v3.json");
+        let last_good = Mutex::new(ProviderLastGoodCache::default());
+
+        let t0 = 1_750_000_000_i64;
+        let now_a = Utc.timestamp_opt(t0, 0).single().unwrap();
+        let now_b = Utc.timestamp_opt(t0 + 25, 0).single().unwrap();
+        let now_c = Utc.timestamp_opt(t0 + 15, 0).single().unwrap();
+
+        // 0) Verify `#296`: `PendingOutcome::new` self-reads `Utc::now()` without an external `now`.
+        let before = Utc::now();
+        let self_timed = PendingOutcome::new(
+            ProviderId::Codex,
+            None,
+            "oauth",
+            ProviderFetchOutcome::Absent,
+        );
+        let after = Utc::now();
+        assert!(self_timed.now >= before && self_timed.now <= after);
+
+        let kiro_key = SeriesKey::new(
+            "kiro",
+            &HistoryScope::for_test("kiro-hist"),
+            "main.session.v1",
+        );
+        // Seed one complete prior 5-hour cycle for Kiro so Poll #1's history
+        // enrichment produces `complete_cycles == 1`, strictly distinct from
+        // the un-enriched raw fixture (`complete_cycles == 0`).
+        let prev_reset = t0 - 60;
+        let prev_duration = 18_000_i64;
+        let seed_batches: Vec<ObservationBatchEntry> =
+            [0.01_f64, 0.10, 0.25, 0.40, 0.60, 0.75, 0.90, 0.99]
+                .into_iter()
+                .map(|phase| {
+                    let sampled_at =
+                        prev_reset - prev_duration + (prev_duration as f64 * phase).round() as i64;
+                    ObservationBatchEntry {
+                        emitted_active_keys: vec![kiro_key.clone()],
+                        observations: vec![QuotaObservation {
+                            key: kiro_key.clone(),
+                            reset_at: Some(prev_reset),
+                            used_percent: (80.0 * phase).max(0.5),
+                            provider: None,
+                            contract: Some(DurationEvidence::contract(prev_duration)),
+                        }],
+                        now: sampled_at,
+                    }
+                })
+                .collect();
+        record_observation_batches_at_path_and_evaluate(&seed_batches, &history_path)
+            .expect("seed complete cycle for kiro");
+
+        // Build fixtures for every SEC-S1b-5 edge case in one poll round:
+        // (1) Wrong `snapshot.client_id` stamped to `ProviderId::Kiro` BEFORE SeriesKey creation.
+        let kiro_scope = AccountScope::for_test("kiro-scope");
+        let mut wrong_id_snapshot =
+            cache_test_snapshot(ProviderId::Test("wrong-id"), Ok(kiro_scope.clone()), now_a);
+        wrong_id_snapshot.history_scope = Ok(HistoryScope::for_test("kiro-hist"));
+        assert_eq!(wrong_id_snapshot.client_id, ProviderId::Test("wrong-id"));
+        assert_eq!(
+            wrong_id_snapshot.windows[0].pace_status.state,
+            PaceState::LearningHistory,
+            "raw fixture starts un-enriched in LearningHistory"
+        );
+        assert_eq!(
+            wrong_id_snapshot.windows[0].pace_status.complete_cycles, 0,
+            "raw fixture starts un-enriched with 0 complete cycles"
+        );
+        assert!(
+            wrong_id_snapshot.windows[0].historical_pace.is_none(),
+            "raw fixture starts un-enriched with no historical pace"
+        );
+
+        // (2) Second healthy provider (`ProviderId::Claude`) at a later timestamp `t0 + 25`.
+        let claude_scope = AccountScope::for_test("claude-scope");
+        let mut claude_snapshot =
+            cache_test_snapshot(ProviderId::Claude, Ok(claude_scope.clone()), now_b);
+        claude_snapshot.history_scope = Ok(HistoryScope::for_test("claude-hist"));
+
+        // (3) Verified account with `history_scope: Err(NoTrustedEvidence)`:
+        //     contributes 0 batches, marks windows `accountScope`, STILL enters `PROVIDER_LAST_GOOD`.
+        let grok_scope = AccountScope::for_test("grok-scope");
+        let mut no_hist_snapshot =
+            cache_test_snapshot(ProviderId::Grok, Ok(grok_scope.clone()), now_c);
+        no_hist_snapshot.windows[0].card_id = "billing.weekly.v1".to_string();
+        no_hist_snapshot.windows[0].window_key = Some("billing.weekly.v1".to_string());
+        no_hist_snapshot.history_scope = Err(AccountScopeError::NoTrustedEvidence);
+
+        // (4) `account_scope: Err(NoTrustedEvidence)` -> 0 batches, `accountScope`, not cached.
+        let no_trust_snapshot = cache_test_snapshot(
+            ProviderId::Copilot,
+            Err(AccountScopeError::NoTrustedEvidence),
+            now_c,
+        );
+
+        // (5) `account_scope: Err(StorageUnavailable)` (untrusted) -> rejected to error snapshot, 0 batches.
+        let bad_scope_snapshot = cache_test_snapshot(
+            ProviderId::Droid,
+            Err(AccountScopeError::StorageUnavailable),
+            now_c,
+        );
+
+        // (6) Antigravity `BoundOAuth::substitute` -> 0 batches, clears primary slot.
+        let io = FakeIo::new("s1b-5-bound-sub");
+        let agy_key = agent_antigravity::captured_key("sub-s1b-5");
+        let (agy_acc_scope, agy_hist_scope) = io.scopes(&agy_key);
+        let agy_fetched = io
+            .quota(
+                "ya29.test".to_string(),
+                agy_acc_scope.expect("scope"),
+                agy_hist_scope,
+                now_c,
+            )
+            .await
+            .expect("fetched");
+        let marker = "20260923174056Z".to_string();
+        let substituted = BoundOAuth::from_raw(agy_key, marker.clone(), &Ok(agy_fetched))
+            .expect("raw ok")
+            .substitute(Some(marker))
+            .expect("substituted");
+
+        // (7) Active-keys-only card (window already `Unavailable` -> 0 observations, 1 active_key):
+        //     MUST still participate in Phase 2 so its active key protects history from eviction.
+        let opencode_scope = AccountScope::for_test("opencode-scope");
+        let mut active_only_snapshot =
+            cache_test_snapshot(ProviderId::OpenCode, Ok(opencode_scope.clone()), now_c);
+        active_only_snapshot.history_scope = Ok(HistoryScope::for_test("opencode-hist"));
+        active_only_snapshot.windows[0].unavailable("invalidEvidence");
+
+        // (8) Transient failure with no prior last-good -> 0 batches, error snapshot.
+        let transient_diag = SafeTransportDiagnostic::from_facts(TransportErrorFacts::synthetic(
+            true,
+            false,
+            TransportPhase::Request,
+            None,
+        ));
+
+        let pending = vec![
+            PendingOutcome::with_now(
+                ProviderId::Kiro,
+                None,
+                "oauth",
+                now_a,
+                ProviderFetchOutcome::Success {
+                    snapshot: wrong_id_snapshot,
+                    cache_binding: Some(ProviderCacheBinding::primary(kiro_scope.clone())),
+                },
+            ),
+            PendingOutcome::with_now(
+                ProviderId::Claude,
+                None,
+                "oauth",
+                now_b,
+                ProviderFetchOutcome::Success {
+                    snapshot: claude_snapshot,
+                    cache_binding: Some(ProviderCacheBinding::primary(claude_scope.clone())),
+                },
+            ),
+            PendingOutcome::with_now(
+                ProviderId::Grok,
+                None,
+                "oauth",
+                now_c,
+                ProviderFetchOutcome::Success {
+                    snapshot: no_hist_snapshot,
+                    cache_binding: Some(ProviderCacheBinding::primary(grok_scope.clone())),
+                },
+            ),
+            PendingOutcome::with_now(
+                ProviderId::Copilot,
+                None,
+                "oauth",
+                now_c,
+                ProviderFetchOutcome::Success {
+                    snapshot: no_trust_snapshot,
+                    cache_binding: None,
+                },
+            ),
+            PendingOutcome::with_now(
+                ProviderId::Droid,
+                None,
+                "api",
+                now_c,
+                ProviderFetchOutcome::Success {
+                    snapshot: bad_scope_snapshot,
+                    cache_binding: None,
+                },
+            ),
+            PendingOutcome::with_now(
+                ProviderId::Antigravity,
+                None,
+                "oauth",
+                now_c,
+                primary_antigravity_outcome(ProviderId::Antigravity, Ok(substituted), now_c),
+            ),
+            PendingOutcome::with_now(
+                ProviderId::OpenCode,
+                None,
+                "api",
+                now_c,
+                ProviderFetchOutcome::Success {
+                    snapshot: active_only_snapshot,
+                    cache_binding: Some(ProviderCacheBinding::primary(opencode_scope)),
+                },
+            ),
+            PendingOutcome::with_now(
+                ProviderId::GrokBot,
+                None,
+                "oauth",
+                now_c,
+                ProviderFetchOutcome::Failure(ProviderFetchFailure::transient(
+                    "timeout",
+                    None,
+                    transient_diag,
+                )),
+            ),
+            PendingOutcome::with_now(
+                ProviderId::Cursor,
+                None,
+                "oauth",
+                now_c,
+                ProviderFetchOutcome::Absent,
+            ),
+        ];
+
+        let mut observed_batch_count = 0usize;
+        let mut observed_batch_providers = Vec::new();
+        reset_save_call_count();
+        let snapshots = finalize_pending_outcomes_with(&last_good, pending, |batches| {
+            observed_batch_count = batches.len();
+            observed_batch_providers = batches
+                .iter()
+                .map(|b| {
+                    (
+                        b.emitted_active_keys
+                            .first()
+                            .map(|k| k.provider_id.clone())
+                            .unwrap_or_default(),
+                        b.emitted_active_keys.len(),
+                        b.observations.len(),
+                    )
+                })
+                .collect();
+            record_observation_batches_at_path_and_evaluate(batches, &history_path)
+        });
+
+        // Only Kiro, Claude, and active-keys-only OpenCode participate in Phase 2;
+        // NoTrustedEvidence, InvalidAccountScope, BoundOAuth::substitute, Transient, Absent,
+        // and history_scope=NoTrustedEvidence contribute 0 keys and 0 observations.
+        assert_eq!(observed_batch_count, 3);
+        assert_eq!(
+            observed_batch_providers,
+            vec![
+                ("kiro".to_string(), 1, 1),
+                ("claude".to_string(), 1, 1),
+                ("opencode".to_string(), 1, 0),
+            ]
+        );
+        // Single atomic save across the whole poll round!
+        assert_eq!(save_call_count(), 1);
+        // Absent Cursor omitted -> 8 cards returned in deterministic table order.
+        assert_eq!(snapshots.len(), 8);
+        assert_eq!(snapshots[0].client_id, ProviderId::Kiro);
+        assert_eq!(
+            snapshots[0].windows[0].pace_status.state,
+            PaceState::Available,
+            "Poll #1 enrichment against the seeded cycle transitions Kiro to Available"
+        );
+        assert_eq!(
+            snapshots[0].windows[0].pace_status.complete_cycles, 1,
+            "Poll #1 enrichment must populate complete_cycles from seeded history"
+        );
+        assert!(
+            snapshots[0].windows[0].historical_pace.is_some(),
+            "Poll #1 enrichment must compute historical_pace from seeded history"
+        );
+        assert_eq!(snapshots[1].client_id, ProviderId::Claude);
+        assert_eq!(
+            snapshots[1].windows[0].pace_status.state,
+            PaceState::LearningHistory
+        );
+        // Grok (`history_scope: Err(NoTrustedEvidence)`): `accountScope` pace reason AND cached in last-good!
+        assert_eq!(
+            snapshots[2].windows[0].pace_status.reason.as_deref(),
+            Some("accountScope")
+        );
+        assert!(lock_last_good(&last_good)
+            .entries
+            .contains_key(&account_slot(ProviderId::Grok, None)));
+        // Droid (`account_scope: Err(StorageUnavailable)`): rejected to verification error snapshot.
+        assert!(snapshots[4]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("account identity could not be verified"));
+
+        // Verify individual `sampled_at` timestamps & corrected `client_id` ("kiro") on disk!
+        let claude_key = SeriesKey::new(
+            "claude",
+            &HistoryScope::for_test("claude-hist"),
+            "main.session.v1",
+        );
+        let kiro_series = read_series_at_path(&kiro_key, &history_path, t0 + 30)
+            .unwrap()
+            .expect("kiro series recorded under stamped client_id");
+        let claude_series = read_series_at_path(&claude_key, &history_path, t0 + 30)
+            .unwrap()
+            .expect("claude series recorded");
+        assert_eq!(kiro_series.samples.last().unwrap().sampled_at, t0);
+        assert_eq!(claude_series.samples[0].sampled_at, t0 + 25);
+
+        // Poll #2: Transient failure for Kiro MUST receive the ENRICHED snapshot cached by Poll #1
+        // (`complete_cycles == 1`, strictly distinct from the raw un-enriched fixture's `0`).
+        let mut poll2_batches_called = 0usize;
+        let poll2_snapshots = finalize_pending_outcomes_with(
+            &last_good,
+            vec![PendingOutcome::with_now(
+                ProviderId::Kiro,
+                None,
+                "oauth",
+                now_b,
+                ProviderFetchOutcome::Failure(ProviderFetchFailure::transient(
+                    "temporary outage",
+                    Some(ProviderCacheBinding::primary(kiro_scope.clone())),
+                    transient_diag,
+                )),
+            )],
+            |_| {
+                poll2_batches_called += 1;
+                Ok(Vec::new())
+            },
+        );
+        assert_eq!(poll2_batches_called, 0);
+        assert_eq!(poll2_snapshots.len(), 1);
+        assert_eq!(
+            poll2_snapshots[0].error.as_deref(),
+            Some("temporary outage")
+        );
+        assert_eq!(
+            poll2_snapshots[0].windows[0].pace_status.state,
+            PaceState::Available,
+            "Transient fallback must replay the enriched snapshot stored after Phase 3"
+        );
+        assert_eq!(
+            poll2_snapshots[0].windows[0].pace_status.complete_cycles, 1,
+            "Transient fallback must preserve the Phase-3 enriched complete_cycles distinct from raw fixture (0)"
+        );
+        assert!(
+            poll2_snapshots[0].windows[0].historical_pace.is_some(),
+            "Transient fallback must preserve the Phase-3 enriched historical_pace absent from raw fixture"
+        );
+        assert!(matches!(
+            poll2_snapshots[0].account_scope,
+            Err(AccountScopeError::NoTrustedEvidence)
+        ));
+
+        // Poll #3 (SEC-S1b-2 & SEC-S1b-6): Store-level `StoreCapacity` and `AtomicSave`
+        // degrade ONLY participating cards' `pace_status` without dropping live cards
+        // or skipping `PROVIDER_LAST_GOOD` updates.
+        for (store_err, expected_reason) in [
+            (HistoryError::StoreCapacity, "storeCapacity"),
+            (HistoryError::AtomicSave, "history"),
+        ] {
+            let err_last_good = Mutex::new(ProviderLastGoodCache::default());
+            let mut live_snap =
+                cache_test_snapshot(ProviderId::Kiro, Ok(kiro_scope.clone()), now_b);
+            live_snap.history_scope = Ok(HistoryScope::for_test("kiro-hist"));
+            let out = finalize_pending_outcomes_with(
+                &err_last_good,
+                vec![PendingOutcome::with_now(
+                    ProviderId::Kiro,
+                    None,
+                    "oauth",
+                    now_b,
+                    ProviderFetchOutcome::Success {
+                        snapshot: live_snap,
+                        cache_binding: Some(ProviderCacheBinding::primary(kiro_scope.clone())),
+                    },
+                )],
+                |_| Err(store_err),
+            );
+            assert_eq!(out.len(), 1);
+            assert!(
+                out[0].error.is_none(),
+                "live card must not be turned into an error card"
+            );
+            assert_eq!(out[0].windows[0].pace_status.state, PaceState::Unavailable);
+            assert_eq!(
+                out[0].windows[0].pace_status.reason.as_deref(),
+                Some(expected_reason)
+            );
+            assert!(
+                lock_last_good(&err_last_good)
+                    .entries
+                    .contains_key(&account_slot(ProviderId::Kiro, None)),
+                "store-level history error must not skip PROVIDER_LAST_GOOD update"
+            );
+        }
+    }
+
+    #[test]
+    fn r4867901186_purged_claude_account_not_restored_by_stale_inflight_outcome() {
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+        let config_dir = "/tmp/r4867901186-claude-extra";
+        let slot = account_slot(ProviderId::Claude, Some(config_dir));
+        let now = Utc.timestamp_opt(1_750_000_100, 0).single().unwrap();
+        let scope = AccountScope::for_test("claude-extra-scope");
+
+        let make_outcome = |rev: u64, t: DateTime<Utc>| {
+            let mut snap = cache_test_snapshot(ProviderId::Claude, Ok(scope.clone()), t);
+            snap.account_key = Some(config_dir.to_string());
+            snap.history_scope = Ok(HistoryScope::for_test("claude-extra-hist"));
+            PendingOutcome::with_now(
+                ProviderId::Claude,
+                Some(config_dir.to_string()),
+                "oauth",
+                t,
+                ProviderFetchOutcome::Success {
+                    snapshot: snap,
+                    cache_binding: Some(ProviderCacheBinding::primary(scope.clone())),
+                },
+            )
+            .with_purge_revision(rev)
+        };
+
+        // Capture purge revision before the in-flight fetch completes (even before any slot exists).
+        let rev0 = lock_last_good(&cache).claude_purge_revision(config_dir);
+        let stale_outcome = make_outcome(rev0, now);
+
+        // User removes the extra Claude directory while the poll is in flight.
+        purge_claude_accounts_in(&cache, &[config_dir.to_string()]);
+        let rev1 = lock_last_good(&cache).claude_purge_revision(config_dir);
+        assert_eq!(rev1, rev0 + 1);
+        assert!(
+            !lock_last_good(&cache).entries.contains_key(&slot),
+            "purge removes the extra Claude slot"
+        );
+
+        // Phase 3 for the stale in-flight outcome must NOT restore the purged slot.
+        let _ = finalize_pending_outcomes_with(&cache, vec![stale_outcome], |batches| {
+            Ok(batches
+                .iter()
+                .map(|b| Ok(vec![Err(HistoryError::AtomicSave); b.observations.len()]))
+                .collect())
+        });
+        assert!(
+            !lock_last_good(&cache).entries.contains_key(&slot),
+            "stale outcome captured before purge must not repopulate PROVIDER_LAST_GOOD"
+        );
+
+        // Re-adding the directory starts a fresh fetch that captures `rev1` and populates the slot.
+        let fresh_outcome = make_outcome(rev1, now + chrono::Duration::seconds(30));
+        let _ = finalize_pending_outcomes_with(&cache, vec![fresh_outcome], |batches| {
+            Ok(batches
+                .iter()
+                .map(|b| Ok(vec![Err(HistoryError::AtomicSave); b.observations.len()]))
+                .collect())
+        });
+        assert!(
+            lock_last_good(&cache).entries.contains_key(&slot),
+            "fresh fetch started after purge/re-add must populate PROVIDER_LAST_GOOD"
+        );
+
+        // A late stale Terminal/Absent outcome from `rev0` must NOT clear the re-added entry either.
+        let stale_absent = PendingOutcome::with_now(
+            ProviderId::Claude,
+            Some(config_dir.to_string()),
+            "oauth",
+            now + chrono::Duration::seconds(5),
+            ProviderFetchOutcome::Absent,
+        )
+        .with_purge_revision(rev0);
+        let _ = finalize_pending_outcomes_with(&cache, vec![stale_absent], |_| Ok(Vec::new()));
+        assert!(
+            lock_last_good(&cache).entries.contains_key(&slot),
+            "stale rev0 outcome must not clear a slot populated under rev1"
+        );
+    }
+
+    #[test]
+    fn r4867901195_cursor_and_grokbot_share_single_timestamp_for_row_and_history() {
+        use crate::agent_quota_history::{
+            read_series_at_path, record_observation_batches_at_path_and_evaluate,
+        };
+
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let history_path = tempdir.path().join("quota-pace-history-v3.json");
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+
+        // Pick an instant 50 ms before a reset second so any split clock read
+        // between row construction and history observation would cross the boundary.
+        let now = Utc
+            .timestamp_opt(1_750_000_000, 950_000_000)
+            .single()
+            .unwrap();
+        let resets_at = Utc.timestamp_opt(1_750_000_001, 0).single().unwrap();
+        let expected_updated_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+
+        let cursor_scope = AccountScope::for_test("cursor-r4867901195");
+        let cursor_hist = HistoryScope::for_test("cursor-hist-r4867901195");
+        let cursor_window = UsageWindow::from_provider_used_percent(
+            "Weekly".to_string(),
+            35.0,
+            Some(resets_at),
+            now,
+        )
+        .with_identity(
+            "cursor.weekly.v1",
+            Some(agent_cursor::WEEKLY_WINDOW_KEY.to_string()),
+            None,
+            Some(DurationEvidence::contract(7 * 86_400)),
+        );
+        let cursor_pending = pending_cursor_outcome(
+            ProviderId::Cursor,
+            (
+                Some("acct-a".to_string()),
+                Ok(agent_cursor::CursorAccountData {
+                    identity: None,
+                    account_scope: Ok(cursor_scope.clone()),
+                    history_scope: Ok(cursor_hist.clone()),
+                    cache_binding: Some(ProviderCacheBinding::primary(cursor_scope)),
+                    windows: vec![cursor_window],
+                }),
+            ),
+            now,
+        );
+
+        let grokbot_scope = AccountScope::for_test("grokbot-r4867901195");
+        let grokbot_hist = HistoryScope::for_test("grokbot-hist-r4867901195");
+        let grokbot_window = UsageWindow::from_provider_used_percent(
+            "Weekly".to_string(),
+            42.0,
+            Some(resets_at),
+            now,
+        )
+        .with_identity(
+            "grokbot.weekly.v1",
+            Some(agent_grokbot::WEEKLY_WINDOW_KEY.to_string()),
+            None,
+            Some(DurationEvidence::contract(7 * 86_400)),
+        );
+        let grokbot_pending = pending_grokbot_outcome(
+            ProviderId::GrokBot,
+            Ok(Some(agent_grokbot::GrokBotData {
+                identity: None,
+                account_scope: Ok(grokbot_scope.clone()),
+                history_scope: Ok(grokbot_hist.clone()),
+                cache_binding: Some(ProviderCacheBinding::primary(grokbot_scope)),
+                windows: vec![grokbot_window],
+            })),
+            now,
+        );
+
+        assert_eq!(cursor_pending.now, now);
+        assert_eq!(grokbot_pending.now, now);
+
+        let snapshots = finalize_pending_outcomes_with(
+            &cache,
+            vec![cursor_pending, grokbot_pending],
+            |batches| {
+                assert_eq!(batches.len(), 2);
+                assert_eq!(batches[0].now, now.timestamp());
+                assert_eq!(batches[1].now, now.timestamp());
+                record_observation_batches_at_path_and_evaluate(batches, &history_path)
+            },
+        );
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(snapshots[0].updated_at, expected_updated_at);
+        assert_eq!(snapshots[1].updated_at, expected_updated_at);
+
+        let cursor_series = read_series_at_path(
+            &SeriesKey::new(
+                ProviderId::Cursor.as_str(),
+                &cursor_hist,
+                agent_cursor::WEEKLY_WINDOW_KEY,
+            ),
+            &history_path,
+            now.timestamp(),
+        )
+        .unwrap()
+        .expect("cursor sample recorded at the exact shared timestamp");
+        let grokbot_series = read_series_at_path(
+            &SeriesKey::new(
+                ProviderId::GrokBot.as_str(),
+                &grokbot_hist,
+                agent_grokbot::WEEKLY_WINDOW_KEY,
+            ),
+            &history_path,
+            now.timestamp(),
+        )
+        .unwrap()
+        .expect("grokbot sample recorded at the exact shared timestamp");
+        assert_eq!(cursor_series.samples[0].sampled_at, now.timestamp());
+        assert_eq!(grokbot_series.samples[0].sampled_at, now.timestamp());
+    }
+
+    #[test]
+    fn nitpick_1556_cursor_needs_key_and_account_key_survive_production_finalizer() {
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+        let now = Utc.timestamp_opt(1_750_000_200, 0).single().unwrap();
+        let needs_key_pending = pending_cursor_outcome(
+            ProviderId::Cursor,
+            (
+                Some("user_C".to_string()),
+                Err(ProviderFetchFailure::terminal(
+                    agent_cursor::NEEDS_KEY_MESSAGE,
+                )),
+            ),
+            now,
+        );
+        let generic_err_pending = pending_cursor_outcome(
+            ProviderId::Cursor,
+            (
+                Some("user_B".to_string()),
+                Err(ProviderFetchFailure::terminal(
+                    "Cursor usage API returned 500.",
+                )),
+            ),
+            now,
+        );
+
+        let mut recorder_calls = 0usize;
+        let snapshots = finalize_pending_outcomes_with(
+            &cache,
+            vec![needs_key_pending, generic_err_pending],
+            |_| {
+                recorder_calls += 1;
+                Ok(Vec::new())
+            },
+        );
+        assert_eq!(
+            recorder_calls, 0,
+            "failed Cursor outcomes must not enter history transaction"
+        );
+        assert_eq!(snapshots.len(), 2);
+
+        assert_eq!(snapshots[0].client_id, ProviderId::Cursor);
+        assert_eq!(snapshots[0].account_key.as_deref(), Some("user_C"));
+        assert_eq!(snapshots[0].source, "cursor-needs-key");
+        assert_eq!(
+            snapshots[0].error.as_deref(),
+            Some(agent_cursor::NEEDS_KEY_MESSAGE)
+        );
+
+        assert_eq!(snapshots[1].client_id, ProviderId::Cursor);
+        assert_eq!(snapshots[1].account_key.as_deref(), Some("user_B"));
+        assert_eq!(snapshots[1].source, "oauth");
+        assert_eq!(
+            snapshots[1].error.as_deref(),
+            Some("Cursor usage API returned 500.")
+        );
     }
 }
 
