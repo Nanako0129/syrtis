@@ -1496,14 +1496,6 @@ private struct DashboardSnapshot {
         }
     }
 
-    static func withActiveUnionScanRefreshForTesting<T>(
-        _ body: () async -> T
-    ) async -> T {
-        activeUnionScanRefreshCount += 1
-        defer { finishActiveUnionScanRefresh() }
-        return await body()
-    }
-
     private static func finishActiveUnionScanRefresh() {
         activeUnionScanRefreshCount = max(0, activeUnionScanRefreshCount - 1)
         if activeUnionScanRefreshCount == 0,

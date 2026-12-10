@@ -565,6 +565,9 @@ private final class WindowScanCountingSource: UsageDataSource, @unchecked Sendab
     /// Account slots ("" = primary) whose window-usage scan throws, so a case
     /// can fail one account's scan while another's succeeds.
     var failScanAccounts: Set<String> = []
+    /// Optional hook invoked during `windowUsage(...)` so tests can hold one
+    /// account's scan across an async timer without test-only production hooks.
+    var onWindowUsageScan: (@Sendable (String?, Int) async -> Void)?
     /// Which clients throw, as opposed to `failCurveRead` making every client
     /// throw at once. #359 is a defect that only exists when ONE provider fails
     /// permanently while others answer: `antigravity` returns "quota curve
@@ -640,6 +643,9 @@ private final class WindowScanCountingSource: UsageDataSource, @unchecked Sendab
         scans += 1
         scannedAccounts.append(accountKey)
         if failScanAccounts.contains(accountKey ?? "") { throw QuotaUnavailable() }
+        if let onWindowUsageScan {
+            await onWindowUsageScan(accountKey, scans)
+        }
         return WindowUsage(
             messages: messagesByAccount[accountKey ?? ""] ?? [],
             undatedCount: 0, processingTimeMs: 0)
@@ -26237,16 +26243,52 @@ enum SelfTest {
                 try? await Task.sleep(for: .milliseconds(220))
                 let lateEvicted = DashboardModel.unionScanCacheCountForTesting == 0
 
-                // (e) An in-flight refresh defers eviction past close TTL, then evicts once settled.
+                // (e) A real multi-account `refreshWindowUsage()` defers close eviction
+                // while a later account's scan is held past the eviction delay, keeps the
+                // earlier account's scan for `rebuildQuotaEquivalences()`, and evicts once
+                // the refresh settles.
+                AgentUsagePublicationCoordinator.resetForTesting()
+                defer { AgentUsagePublicationCoordinator.resetForTesting() }
                 DashboardModel.cancelUnionScanEviction()
                 DashboardModel.invalidateScanDerivedCaches()
-                DashboardModel.seedUnionScanForTesting(accountKey: nil)
-                let heldDuringRefresh = await DashboardModel.withActiveUnionScanRefreshForTesting {
-                    DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.10)
-                    try? await Task.sleep(for: .milliseconds(180))
-                    return DashboardModel.unionScanCacheCountForTesting == 1
+                let src = WindowScanCountingSource(payload: m3fPayload)
+                src.curveByAccount = [
+                    nil: m3qCurve(accountUsed: [40, 45, 50]),
+                    m3ExtraKey: m3qCurve(accountUsed: [40, 45, 50]),
+                ]
+                src.messagesByAccount = [
+                    "": m3qPrimaryRows,
+                    m3ExtraKey: m3qExtraRows,
+                ]
+                let m = DashboardModel(source: src, initialYear: nil)
+                m.windowCardClients = ["claude"]
+                let poll = Task { await m.pollAgentUsage() }
+                var spins = 0
+                while !m.agentUsageAttempted, spins < 2_000 {
+                    try? await Task.sleep(nanoseconds: 1_000_000)
+                    spins += 1
                 }
-                try? await Task.sleep(for: .milliseconds(180))
+                poll.cancel()
+                _ = await poll.value
+                m.windowUsageClient = nil
+                m.quotaLensAllAgents = true
+                DashboardModel.cancelUnionScanEviction()
+                DashboardModel.invalidateScanDerivedCaches()
+                src.scans = 0
+                src.scannedAccounts = []
+                src.onWindowUsageScan = { _, scanIndex in
+                    guard scanIndex == 2 else { return }
+                    await MainActor.run {
+                        DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.08)
+                    }
+                    try? await Task.sleep(for: .milliseconds(180))
+                }
+                await m.refreshWindowUsage()
+                let heldDuringRefresh = src.scans == 2
+                    && m3qCost(m.quotaEquivalences["claude|session.v1"]) != nil
+                    && m3qCost(m.quotaEquivalences["claude|\(m3ExtraKey)|session.v1"]) != nil
+                    && DashboardModel.unionScanCacheCountForTesting == 2
+                try? await Task.sleep(for: .milliseconds(200))
                 let evictedAfterRefreshSettled = DashboardModel.unionScanCacheCountForTesting == 0
 
                 return keptImmediately && evictedAfterDelay && keptAfterCancel
