@@ -1235,16 +1235,36 @@ fn migrate_codex_v2_at_paths_with_cache(
             .binary_search_by(|series| series.key().cmp(&key))
             .ok()
             .map(|index| &store.series[index]);
-        // If retention omitted any candidate group whose `reset_at > now`,
-        // advancing `now` past that reset can move it into the completed-cycle
-        // budget on a future poll, so withhold `codex_v2_skip` (`r4867901131`).
+        // Withhold `codex_v2_skip` whenever retention omitted an unexpired `v2`
+        // candidate that can still re-enter the store as time advances:
+        // - an omitted future-reset group (`reset_at > now`) can enter the
+        //   completed-cycle budget once `now` passes its reset (`r4867901131`),
+        // - an omitted unexpired past-reset group (`cutoff <= reset_at <= now`)
+        //   can regain a record-budget slot once a competing future-reset group
+        //   in `after_target` passes its reset and moves into the
+        //   completed-cycle budget (`r4868679106`).
+        let (retention_cutoff, surviving_has_future_group) = match after_target {
+            Some(series) => {
+                let effective_now = now.max(series.last_activity_at);
+                let nominal = series_nominal_duration(series, effective_now);
+                let (_, horizon) = retention_limits(nominal);
+                let has_future = series.samples.iter().any(|sample| sample.reset_at > now);
+                (effective_now.saturating_sub(horizon), has_future)
+            }
+            None => (now.saturating_sub(RETENTION_MIN_SECONDS), false),
+        };
         let surviving_keys: BTreeSet<(i64, usize)> = after_target
             .map(|series| series.samples.iter().map(sample_key).collect())
             .unwrap_or_default();
-        if candidates
+        let has_omitted_future = candidates
             .iter()
-            .any(|sample| sample.reset_at > now && !surviving_keys.contains(&sample_key(sample)))
-        {
+            .any(|sample| sample.reset_at > now && !surviving_keys.contains(&sample_key(sample)));
+        let has_omitted_unexpired_past = candidates.iter().any(|sample| {
+            sample.reset_at <= now
+                && sample.reset_at >= retention_cutoff
+                && !surviving_keys.contains(&sample_key(sample))
+        });
+        if has_omitted_future || (has_omitted_unexpired_past && surviving_has_future_group) {
             flags.withhold_codex_v2_skip = true;
         }
         flags.mutated = retention.other_mutated || before_target.as_ref() != after_target;
@@ -16170,6 +16190,131 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn r4868679106_migration_withholds_skip_when_omitted_past_group_can_regain_record_slot() {
+        let (directory, v3_path) = temp_path("r4868679106-omitted-past-regains-record-slot");
+        let v2_path = directory.join(LEGACY_V2_FILE_NAME);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let now = 75_500_000_i64;
+        let duration = 7 * DAY;
+        let scope = HistoryScope::for_test("codex-r4868679106");
+        let codex_key = SeriesKey::new("codex", &scope, "main.weekly.v1");
+
+        // 1 unexpired past-reset partial record group (6 buckets stopping at phase 0.70,
+        // so it is NOT modelable and competes for `RETENTION_RECORD_GROUPS = 8`) PLUS
+        // 8 future-reset coverage-complete groups (`resets[0..8] > now`) that occupy all
+        // 8 record-budget slots on Poll #1.
+        let past_reset = normalize_legacy_reset(now - 2 * DAY);
+        let future_resets: Vec<i64> = (1..=RETENTION_RECORD_GROUPS as i64)
+            .map(|k| normalize_legacy_reset(now + k * 600))
+            .collect();
+        let mut samples = Vec::new();
+        for (idx, p) in [0.05_f64, 0.15, 0.25, 0.40, 0.55, 0.70]
+            .into_iter()
+            .enumerate()
+        {
+            let sampled_at = past_reset - duration + (p * duration as f64) as i64;
+            samples.push(serde_json::json!({
+                "accountKey": "acct-past-record",
+                "resetsAt": past_reset,
+                "windowMinutes": 10080,
+                "usedPercent": (p * 50.0).max(1.0) + idx as f64 * 0.1,
+                "sampledAt": sampled_at
+            }));
+        }
+        for &reset in &future_resets {
+            for (idx, p) in [0.01_f64, 0.10, 0.25, 0.40, 0.60, 0.75, 0.90, 0.98]
+                .into_iter()
+                .enumerate()
+            {
+                let sampled_at = (reset - duration + (p * duration as f64) as i64).min(now - 60);
+                samples.push(serde_json::json!({
+                    "accountKey": "acct-past-record",
+                    "resetsAt": reset,
+                    "windowMinutes": 10080,
+                    "usedPercent": (p * 60.0).max(1.0) + idx as f64 * 0.1,
+                    "sampledAt": sampled_at
+                }));
+            }
+        }
+        fs::write(
+            &v2_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 2,
+                "samples": samples
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Poll #1: the 8 future groups fill all 8 record slots, omitting `past_reset`
+        // (`past_reset <= now` and unexpired). Because competing future groups can still
+        // move into the completed-cycle budget, `codex_v2_skip` MUST be withheld.
+        let poll1 = migrate_codex_v2_at_paths_with_cache(
+            "acct-past-record",
+            &scope,
+            now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(poll1.imported_samples, 6 + 8 * RETENTION_RECORD_GROUPS);
+        let groups_after_poll1 = grouped_samples(
+            &find_target_series(&read_store(&v3_path), &codex_key)
+                .unwrap()
+                .samples,
+        );
+        assert_eq!(groups_after_poll1.len(), RETENTION_RECORD_GROUPS);
+        assert!(
+            !groups_after_poll1.contains_key(&past_reset),
+            "8 future groups fill the record budget and omit the older past-reset record group"
+        );
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_none(),
+            "omitting an unexpired past-reset group while competing future groups exist must withhold codex_v2_skip"
+        );
+
+        // Poll #2 once `now` passes `future_resets[0]`: `future_resets[0]` moves into the
+        // completed-cycle budget, freeing 1 record slot so `past_reset` is restored!
+        let now_after_first_future = future_resets[0] + 60;
+        reset_v2_parse_call_count();
+        let poll2 = migrate_codex_v2_at_paths_with_cache(
+            "acct-past-record",
+            &scope,
+            now_after_first_future,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now_after_first_future,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(v2_parse_call_count(), 1);
+        assert_eq!(poll2.imported_samples, 6);
+        let groups_after_poll2 = grouped_samples(
+            &find_target_series(&read_store(&v3_path), &codex_key)
+                .unwrap()
+                .samples,
+        );
+        assert_eq!(groups_after_poll2.len(), 9);
+        assert!(
+            groups_after_poll2.contains_key(&past_reset),
+            "past-reset record group must be restored into the freed record slot"
+        );
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_some(),
+            "once every v2 candidate survives retention, codex_v2_skip may be cached"
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn r4867901142_batch_preserves_rollover_candidate_until_its_own_card_applies() {
         let (directory, path) = temp_path("r4867901142-rollover-candidate-deadline");
@@ -17149,22 +17294,45 @@ mod tests {
         let (directory, path) = temp_path("body-1603-shared-key-eight-cycle-cap");
         let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         let shared_key = test_key("cursor", "shared-cap-8", "weekly.v1");
-        let duration = 7 * DAY;
-        let current_reset = normalize_reset(90_000_000_i64, duration);
+        // 6-day nominal duration: `retention_limits(6 * DAY)` is `(8 cycles, 56 days)`,
+        // so 8 non-overlapping completed cycles span only 48 days — every one sits
+        // strictly inside the 56-day horizon and survives pre-apply retention.
+        let duration = 6 * DAY;
+        let (cap_cycles, horizon) = retention_limits(duration);
+        assert_eq!(cap_cycles, 8);
+        assert_eq!(horizon, 56 * DAY);
+
+        let active_start = normalize_reset(90_000_000_i64, duration);
+        let current_reset = active_start + duration;
         let mut samples = Vec::new();
-        // Seed 8 completed weekly cycles (retention cap for 7d is 8).
-        for offset in 1..=8 {
-            samples.extend(complete_cycle(
-                current_reset - offset * duration,
+        for offset in 0..8_i64 {
+            let cycle_reset = active_start - offset * duration;
+            samples.extend(complete_cycle(cycle_reset, duration, 70.0));
+        }
+        // Plus an in-progress active window at `current_reset > card1_now` with 6 readings
+        // up to phase 0.42; Card 1's goodwill reset at `card1_now` closes it into a 9th
+        // completed cycle, requiring post-apply retention BEFORE `calculate_target`.
+        let active_phases = [0.01_f64, 0.08, 0.16, 0.24, 0.32, 0.42];
+        for (idx, phase) in active_phases.iter().enumerate() {
+            samples.push(quota_sample(
+                current_reset,
                 duration,
-                70.0,
+                *phase,
+                (50.0 * phase).max(1.0) + idx as f64 * 0.1,
+                SampleOrigin::LiveV3,
             ));
         }
-        // Plus a 9th coverage-complete window at `current_reset` that closes when
-        // Card 1 arrives past `current_reset` with `next_reset = current_reset + duration`.
-        samples.extend(complete_cycle(current_reset, duration, 75.0));
         samples.sort_by(sample_order);
         let last_activity = samples.iter().map(|s| s.sampled_at).max().unwrap();
+        let card1_now = last_activity + 60;
+        let card2_now = card1_now + 30;
+        let next_reset = card1_now + duration;
+        assert!(current_reset > card1_now);
+        assert!(
+            active_start - 7 * duration > card1_now - horizon,
+            "all 8 prior completed cycles must sit strictly inside the 56-day retention horizon"
+        );
+
         let mut store = Store {
             schema_version: HISTORY_SCHEMA_VERSION,
             series: vec![SeriesState {
@@ -17177,22 +17345,59 @@ mod tests {
                 samples,
             }],
         };
-        assert!(validate_store_at(&store, current_reset));
+        assert!(validate_store_at(&store, card1_now));
+
+        // Direct control proving post-apply retention is load-bearing (`r4868679133`):
+        // pre-apply retention keeps all 8 prior cycles, applying Card 1 closes a 9th
+        // modelable cycle, and evaluating BEFORE post-apply retention would report 9.
+        let mut control_series = store.series[0].clone();
+        retain_series(&mut control_series, card1_now);
+        assert_eq!(
+            retention_cycles(&control_series, card1_now).len(),
+            8,
+            "pre-apply retention must keep all 8 prior completed cycles"
+        );
+        let _ = apply_known_duration(
+            &mut control_series,
+            next_reset,
+            duration,
+            DurationSource::Provider,
+            0.0,
+            card1_now,
+        );
+        assert_eq!(
+            retention_cycles(&control_series, card1_now).len(),
+            9,
+            "applying Card 1 must close a 9th modelable cycle before post-apply retention"
+        );
+        let pre_post_retain_calc = calculate_target(
+            &Store {
+                schema_version: HISTORY_SCHEMA_VERSION,
+                series: vec![control_series],
+            },
+            &shared_key,
+            next_reset,
+            duration,
+            0.0,
+            card1_now,
+        );
+        assert_eq!(
+            pre_post_retain_calc.complete_cycles, 9,
+            "without post-apply retention, Card 1 would evaluate 9 complete cycles"
+        );
+
         save_store_atomic_with_mode(StorageMode::Generic, &path, &mut store).unwrap();
 
-        let card1_now = current_reset + 120;
-        let card2_now = card1_now + 30;
-        let next_reset = current_reset + duration;
         let results = record_observation_batches_at_path_and_evaluate_with_cache(
             &[
                 ObservationBatchEntry {
                     emitted_active_keys: vec![shared_key.clone()],
-                    observations: vec![observation(shared_key.clone(), next_reset, 5.0, duration)],
+                    observations: vec![observation(shared_key.clone(), next_reset, 0.0, duration)],
                     now: card1_now,
                 },
                 ObservationBatchEntry {
                     emitted_active_keys: vec![shared_key.clone()],
-                    observations: vec![observation(shared_key.clone(), next_reset, 8.0, duration)],
+                    observations: vec![observation(shared_key.clone(), next_reset, 5.0, duration)],
                     now: card2_now,
                 },
             ],
@@ -17208,11 +17413,10 @@ mod tests {
         let (_, _, cycles_1) = results[0].as_ref().unwrap()[0].as_ref().unwrap();
         let (_, _, cycles_2) = results[1].as_ref().unwrap()[0].as_ref().unwrap();
         assert_eq!(
-            *cycles_1,
-            retention_limits(duration).0,
+            *cycles_1, cap_cycles,
             "Card 1 on a shared key must evaluate against the 8-cycle cap after post-apply retention, not 9"
         );
-        assert_eq!(*cycles_2, retention_limits(duration).0);
+        assert_eq!(*cycles_2, cap_cycles);
 
         fs::remove_dir_all(directory).unwrap();
     }
