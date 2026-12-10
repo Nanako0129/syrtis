@@ -26231,23 +26231,28 @@ enum SelfTest {
                     DashboardModel.unionScanCacheCountForTesting == 0
                 }
 
-                // (b) Reopen (cancelUnionScanEviction) within delay -> preserved past delay.
+                // (b) Reopen (cancelUnionScanEviction) cancels the scheduled task before yielding and retains the scan.
                 DashboardModel.seedUnionScanForTesting(accountKey: nil)
-                DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.12)
-                try? await Task.sleep(for: .milliseconds(30))
+                DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 5.0)
+                let cancelTask = DashboardModel.unionScanEvictionTaskForTesting
                 DashboardModel.cancelUnionScanEviction()
-                try? await Task.sleep(for: .milliseconds(180))
-                let keptAfterCancel = DashboardModel.unionScanCacheCountForTesting == 1
+                await cancelTask?.value
+                let keptAfterCancel = cancelTask != nil
+                    && DashboardModel.unionScanEvictionTaskForTesting == nil
+                    && DashboardModel.unionScanCacheCountForTesting == 1
 
-                // (c) Reopen via DashboardModel(cachesSnapshot: true) cancels eviction too.
-                DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.12)
+                // (c) Reopen via DashboardModel(cachesSnapshot: true) cancels eviction before yielding too.
+                DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 5.0)
+                let initTask = DashboardModel.unionScanEvictionTaskForTesting
                 _ = DashboardModel(
                     cachesSnapshot: true,
                     source: DemoUsageDataSource(),
                     initialYear: nil,
                     buildIdentity: nil)
-                try? await Task.sleep(for: .milliseconds(180))
-                let keptAfterModelInit = DashboardModel.unionScanCacheCountForTesting == 1
+                await initTask?.value
+                let keptAfterModelInit = initTask != nil
+                    && DashboardModel.unionScanEvictionTaskForTesting == nil
+                    && DashboardModel.unionScanCacheCountForTesting == 1
 
                 // (d) Late scan finishing while popover is already closed still gets evicted.
                 DashboardModel.invalidateScanDerivedCaches()

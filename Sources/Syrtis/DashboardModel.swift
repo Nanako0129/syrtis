@@ -1518,6 +1518,7 @@ private struct DashboardSnapshot {
     }
 
     static var unionScanCacheCountForTesting: Int { lastUnionScans.count }
+    static var unionScanEvictionTaskForTesting: Task<Void, Never>? { unionScanEvictionTask }
     private(set) static var unionScanEvictionDeferCountForTesting = 0
 
     static func seedUnionScanForTesting(
