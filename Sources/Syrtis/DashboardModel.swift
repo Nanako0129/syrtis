@@ -352,6 +352,9 @@ private struct DashboardSnapshot {
     /// each scan to its account's roots, so selecting the right entry here is
     /// the whole of the Swift side's job.
     private static var lastUnionScans: [String: UnionScan] = [:]
+    private static var unionScanEvictionTask: Task<Void, Never>?
+    private static var popoverClosedForUnionScan = false
+    private static var unionScanEvictionDelay: TimeInterval = unionScanMaxAge
     private static var lastSnapshotOwner: ObjectIdentifier?
     /// Reopen cache for the expensive hourly fold. Multiple slices coexist so
     /// Daily/Monthly's Codex+Claude report cannot evict Hourly's all-client one.
@@ -381,6 +384,8 @@ private struct DashboardSnapshot {
         // guard drop it — the guard already existed, it was simply never told
         // that a root change also overtakes a scan.
         windowScanToken &+= 1
+        unionScanEvictionTask?.cancel()
+        unionScanEvictionTask = nil
         lastUnionScans.removeAll()
         lastSnapshot = nil
         lastSnapshotOwner = nil
@@ -571,6 +576,7 @@ private struct DashboardSnapshot {
             phase = .loading
         }
         if cachesSnapshot {
+            Self.cancelUnionScanEviction()
             // A restore with no quota (disk branch, or an in-memory snapshot
             // dropped by `invalidateScanDerivedCaches`) would open the quota
             // area empty until a full provider round. The tray keeps the
@@ -1451,6 +1457,53 @@ private struct DashboardSnapshot {
 
     private func setUnionScan(_ scan: UnionScan?, for accountKey: String?) {
         Self.lastUnionScans[Self.scanSlot(accountKey)] = scan
+        if scan != nil, Self.popoverClosedForUnionScan {
+            Self.scheduleUnionScanEvictionAfterPopoverClose(delay: Self.unionScanEvictionDelay)
+        }
+    }
+
+    /// Schedules eviction of `lastUnionScans` once the popover has remained
+    /// closed for `delay` seconds (default: `unionScanMaxAge`, 30s). A cached
+    /// union scan older than `unionScanMaxAge` is never reused on reopen, so
+    /// retaining its `[WindowMessage]` buffer indefinitely while closed only
+    /// pins memory.
+    static func scheduleUnionScanEvictionAfterPopoverClose(
+        delay: TimeInterval = unionScanMaxAge
+    ) {
+        popoverClosedForUnionScan = true
+        unionScanEvictionDelay = delay
+        unionScanEvictionTask?.cancel()
+        unionScanEvictionTask = nil
+        guard !lastUnionScans.isEmpty else { return }
+        unionScanEvictionTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, Self.popoverClosedForUnionScan else { return }
+            Self.lastUnionScans.removeAll()
+            Self.unionScanEvictionTask = nil
+        }
+    }
+
+    /// Cancels any pending popover-close union-scan eviction when the popover
+    /// reopens or tears down.
+    static func cancelUnionScanEviction() {
+        popoverClosedForUnionScan = false
+        unionScanEvictionDelay = unionScanMaxAge
+        unionScanEvictionTask?.cancel()
+        unionScanEvictionTask = nil
+    }
+
+    static var unionScanCacheCountForTesting: Int { lastUnionScans.count }
+
+    static func seedUnionScanForTesting(
+        accountKey: String? = nil,
+        capturedAt: Date = Date()
+    ) {
+        lastUnionScans[scanSlot(accountKey)] = UnionScan(
+            fromMs: 0, untilMs: 1_000, capturedAt: capturedAt,
+            messages: [], undatedCount: 0)
+        if popoverClosedForUnionScan {
+            scheduleUnionScanEvictionAfterPopoverClose(delay: unionScanEvictionDelay)
+        }
     }
 
     /// Dictionary key for an account. The empty string is the primary, which no

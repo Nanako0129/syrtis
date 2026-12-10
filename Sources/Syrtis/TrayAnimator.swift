@@ -72,7 +72,7 @@ final class TrayAnimator {
     var onQuotaUpdated: (() -> Void)?
 
     init(
-        controller: StatusItemController,
+        controller: StatusItemController?,
         source: any UsageDataSource = UsageDataSources.current
     ) {
         self.controller = controller
@@ -206,6 +206,7 @@ final class TrayAnimator {
         controller?.setAppearanceChangeHandler(nil)
         controller?.stopTrayAnimation()
         presentedAnimationKey = nil
+        frames.removeAll()
     }
 
     private var currentStyle: String {
@@ -243,13 +244,16 @@ final class TrayAnimator {
             now: Date())
     }
 
-    private func renderGaugeIcon() {
-        let style = currentStyle
+    private func renderGaugeIcon(styleOverride: String? = nil) {
+        let style = styleOverride ?? currentStyle
         guard let gaugeStyle = QuotaIconStyle(rawValue: style) else { return }
         let coloring = IconColoring(
             rawValue: UserDefaults.standard.string(forKey: IconColoring.storageKey) ?? ""
         ) ?? .warningOnly
         presentedAnimationKey = nil
+        // Switching to a static gauge no longer needs animated PNG frames
+        // (up to 144 frames for sand); release them immediately.
+        frames.removeAll()
         let stale = readingIsStaleNow
         drawnStale = stale
         controller?.setStaticIcon(
@@ -423,12 +427,41 @@ final class TrayAnimator {
         return loaded
     }
 
+    private func retainOnlyFrameCacheKey(_ activeKey: String) {
+        guard frames.count > 1 || (frames.count == 1 && frames[activeKey] == nil) else { return }
+        if let active = frames[activeKey] {
+            frames = [activeKey: active]
+        } else {
+            frames.removeAll()
+        }
+    }
+
     private func resolveFrames(style: String, dark: Bool) -> (key: String, frames: [NSImage]) {
         let resolvedStyle = frameStyle(style)
         let key = "\(resolvedStyle)|\(dark ? "dark" : "light")"
         let loaded = loadFramesIfNeeded(frameStyle: resolvedStyle, dark: dark)
-        if !loaded.isEmpty { return (key, loaded) }
-        return ("cat|dark", loadFramesIfNeeded(frameStyle: "cat", dark: true))
+        if !loaded.isEmpty {
+            retainOnlyFrameCacheKey(key)
+            return (key, loaded)
+        }
+        let fallback = loadFramesIfNeeded(frameStyle: "cat", dark: true)
+        if !fallback.isEmpty {
+            retainOnlyFrameCacheKey("cat|dark")
+        } else {
+            frames.removeAll()
+        }
+        return ("cat|dark", fallback)
+    }
+
+    var cachedFrameKeysForTesting: Set<String> { Set(frames.keys) }
+
+    func resolveFramesForTesting(style: String, dark: Bool) -> (key: String, count: Int) {
+        let resolved = resolveFrames(style: style, dark: dark)
+        return (resolved.key, resolved.frames.count)
+    }
+
+    func renderGaugeIconForTesting(style: String) {
+        renderGaugeIcon(styleOverride: style)
     }
 
     private func currentFrames() -> [NSImage] {

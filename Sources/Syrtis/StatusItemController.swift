@@ -68,6 +68,7 @@ final class StatusItemController: NSObject {
                 guard let self else { return }
                 self.host?.rootView = AnyView(
                     Color.clear.frame(width: self.chrome.width, height: self.chrome.minHeight))
+                DashboardModel.scheduleUnionScanEvictionAfterPopoverClose()
             }
             glassPanel = presenter
             statusItem.expandedInterfaceDelegate = self
@@ -95,6 +96,7 @@ final class StatusItemController: NSObject {
                     self.popoverAnchorIdentity = nil
                     self.host?.rootView = AnyView(
                         Color.clear.frame(width: self.chrome.width, height: self.chrome.minHeight))
+                    DashboardModel.scheduleUnionScanEvictionAfterPopoverClose()
                 }
             }
         }
@@ -197,18 +199,45 @@ final class StatusItemController: NSObject {
         _ title: String, color: NSColor? = nil, quotaRemaining: Double? = nil, stale: Bool = false
     ) {
         guard let button = statusItem.button else { return }
+        Self.applyTitleUpdate(
+            title,
+            color: color,
+            quotaRemaining: quotaRemaining,
+            stale: stale,
+            dark: isDarkAppearance,
+            lastTitleKey: &lastTitleKey,
+            on: button,
+            scheduleLayout: { animationSurface?.scheduleLayout() })
+    }
+
+    static func applyTitleUpdate(
+        _ title: String,
+        color: NSColor? = nil,
+        quotaRemaining: Double? = nil,
+        stale: Bool = false,
+        dark: Bool,
+        lastTitleKey: inout String,
+        on button: NSStatusBarButton,
+        scheduleLayout: () -> Void
+    ) {
         let color = MenuBarTextColor.applyingStale(
             MenuBarTextColor.resolve(automatic: color, quotaRemaining: quotaRemaining),
-            stale: stale, quotaRemaining: quotaRemaining, dark: isDarkAppearance)
+            stale: stale, quotaRemaining: quotaRemaining, dark: dark)
         // Leading space keeps a gap between the template icon and the text.
         let value = title.isEmpty ? "" : " \(title)"
         let key = "\(value)|\(color?.description ?? "")"
-        if key != lastTitleKey {
+        let targetImagePosition: NSControl.ImagePosition = value.isEmpty ? .imageOnly : .imageLeft
+        let titleChanged = key != lastTitleKey
+        let imagePositionChanged = button.imagePosition != targetImagePosition
+        guard titleChanged || imagePositionChanged else { return }
+        if titleChanged {
             lastTitleKey = key
             Self.setTitle(value, color: color, on: button)
         }
-        button.imagePosition = value.isEmpty ? .imageOnly : .imageLeft
-        animationSurface?.scheduleLayout()
+        if imagePositionChanged {
+            button.imagePosition = targetImagePosition
+        }
+        scheduleLayout()
     }
 
     private static func setTitle(_ value: String, color: NSColor?, on button: NSStatusBarButton) {
@@ -277,6 +306,7 @@ final class StatusItemController: NSObject {
 
     private func presentPopover(from button: NSStatusBarButton, identity: String) {
         guard !isPopoverShown else { return }
+        DashboardModel.cancelUnionScanEviction()
         // Reinstall the live PopoverView so its .task loops start fresh
         // (the previous close swapped it for a static placeholder).
         host?.rootView = liveRoot()
@@ -478,8 +508,10 @@ final class StatusItemController: NSObject {
         defaultsObserver = nil
         if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
         closeObserver = nil
+        glassPanel?.onHidden = nil
         if isPopoverShown { closePopover() }
         glassPanel?.tearDown()
+        DashboardModel.cancelUnionScanEviction()
         for clientId in Array(clientStatusItems.keys) {
             removeClientItem(clientId)
         }
