@@ -593,6 +593,11 @@ fn account_slot(client_id: ProviderId, account: Option<&str>) -> AccountSlot {
 #[derive(Debug, Default)]
 struct ProviderLastGoodCache {
     entries: HashMap<AccountSlot, LastGoodEntry>,
+    /// Monotonic purge revision per extra Claude `config_dir`, bumped every
+    /// time `purge_claude_accounts` removes that directory. In-flight fetches
+    /// captured before a purge carry the older revision and must not restore
+    /// the purged slot in Phase 3 (`r4867901186`).
+    claude_purge_revisions: HashMap<String, u64>,
 }
 
 impl ProviderLastGoodCache {
@@ -622,6 +627,32 @@ impl ProviderLastGoodCache {
     fn clear(&mut self, slot: &AccountSlot) {
         self.entries.remove(slot);
     }
+
+    fn claude_purge_revision(&self, config_dir: &str) -> u64 {
+        self.claude_purge_revisions
+            .get(config_dir)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn bump_claude_purge_revision(&mut self, config_dir: &str) {
+        let revision = self
+            .claude_purge_revisions
+            .entry(config_dir.to_string())
+            .or_insert(0);
+        *revision = revision.saturating_add(1);
+    }
+
+    fn is_stale_after_claude_purge(
+        &self,
+        slot: &AccountSlot,
+        captured_purge_revision: Option<u64>,
+    ) -> bool {
+        matches!(
+            (slot.0.as_str(), slot.1.as_deref(), captured_purge_revision),
+            ("claude", Some(dir), Some(captured)) if self.claude_purge_revision(dir) != captured
+        )
+    }
 }
 
 static PROVIDER_LAST_GOOD: LazyLock<Mutex<ProviderLastGoodCache>> =
@@ -640,6 +671,7 @@ fn purge_claude_accounts_in(cache: &Mutex<ProviderLastGoodCache>, config_dirs: &
     let mut cache = lock_last_good(cache);
     for dir in config_dirs {
         cache.clear(&account_slot(ProviderId::Claude, Some(dir)));
+        cache.bump_claude_purge_revision(dir);
     }
 }
 
@@ -1668,15 +1700,19 @@ fn apply_provider_outcome(
 /// One fetched provider outcome waiting for the shared three-phase enrichment
 /// and last-good publication pipeline (`SEC-S1b-5`).
 ///
-/// Production code constructs this ONLY through [`PendingOutcome::new`], which
-/// reads `Utc::now()` itself after the fetch completes (#296), so a pre-request
-/// timestamp can never be handed back in.
+/// Production code constructs this ONLY through [`PendingOutcome::new`] (which
+/// reads `Utc::now()` itself after the fetch completes) or
+/// [`PendingOutcome::with_captured_now`] (for Cursor, GrokBot, and captured/bound
+/// Antigravity callers that capture `Utc::now()` once strictly after `.await` so
+/// the snapshot's `updated_at` and history observation share one instant; `#296`,
+/// `r4867901195`). A pre-request timestamp is never handed in.
 struct PendingOutcome {
     client_id: ProviderId,
     account: Option<String>,
     failure_source: &'static str,
     now: DateTime<Utc>,
     outcome: ProviderFetchOutcome,
+    purge_revision: Option<u64>,
 }
 
 impl PendingOutcome {
@@ -1688,17 +1724,14 @@ impl PendingOutcome {
         failure_source: &'static str,
         outcome: ProviderFetchOutcome,
     ) -> Self {
-        Self {
-            client_id,
-            account,
-            failure_source,
-            now: Utc::now(),
-            outcome,
-        }
+        Self::with_captured_now(client_id, account, failure_source, Utc::now(), outcome)
     }
 
-    #[cfg(test)]
-    fn with_now(
+    /// Private constructor for callers that already captured `now = Utc::now()`
+    /// strictly AFTER the fetch `.await` completed and must stamp the exact
+    /// same instant on both the snapshot (`updated_at`) and the history
+    /// observation (`#296`, `r4867901195`).
+    fn with_captured_now(
         client_id: ProviderId,
         account: Option<String>,
         failure_source: &'static str,
@@ -1711,7 +1744,24 @@ impl PendingOutcome {
             failure_source,
             now,
             outcome,
+            purge_revision: None,
         }
+    }
+
+    fn with_purge_revision(mut self, revision: u64) -> Self {
+        self.purge_revision = Some(revision);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_now(
+        client_id: ProviderId,
+        account: Option<String>,
+        failure_source: &'static str,
+        now: DateTime<Utc>,
+        outcome: ProviderFetchOutcome,
+    ) -> Self {
+        Self::with_captured_now(client_id, account, failure_source, now, outcome)
     }
 }
 
@@ -1818,23 +1868,28 @@ async fn fetch_in_order<T>(fetches: Vec<Pin<Box<dyn Future<Output = Vec<T>>>>>) 
 enum PreparedPendingOutcome {
     Absent {
         slot: AccountSlot,
+        purge_revision: Option<u64>,
     },
     RejectedAccountScope {
         slot: AccountSlot,
+        purge_revision: Option<u64>,
         snapshot: AgentUsageSnapshot,
     },
     Success {
         slot: AccountSlot,
+        purge_revision: Option<u64>,
         snapshot: AgentUsageSnapshot,
         cache_binding: Option<ProviderCacheBinding>,
         enrichment: Option<(usize, Vec<usize>)>,
     },
     Terminal {
         slot: AccountSlot,
+        purge_revision: Option<u64>,
         snapshot: AgentUsageSnapshot,
     },
     Transient {
         slot: AccountSlot,
+        purge_revision: Option<u64>,
         client_id: ProviderId,
         account: Option<String>,
         failure_source: &'static str,
@@ -1871,9 +1926,13 @@ where
     let mut batches: Vec<ObservationBatchEntry> = Vec::new();
     for item in pending {
         let slot = account_slot(item.client_id, item.account.as_deref());
+        let purge_revision = item.purge_revision;
         match item.outcome {
             ProviderFetchOutcome::Absent => {
-                prepared_outcomes.push(PreparedPendingOutcome::Absent { slot });
+                prepared_outcomes.push(PreparedPendingOutcome::Absent {
+                    slot,
+                    purge_revision,
+                });
             }
             ProviderFetchOutcome::Success {
                 mut snapshot,
@@ -1897,8 +1956,11 @@ where
                             ),
                             None,
                         );
-                        prepared_outcomes
-                            .push(PreparedPendingOutcome::RejectedAccountScope { slot, snapshot });
+                        prepared_outcomes.push(PreparedPendingOutcome::RejectedAccountScope {
+                            slot,
+                            purge_revision,
+                            snapshot,
+                        });
                         continue;
                     }
                 }
@@ -1914,6 +1976,7 @@ where
                     });
                 prepared_outcomes.push(PreparedPendingOutcome::Success {
                     slot,
+                    purge_revision,
                     snapshot,
                     cache_binding,
                     enrichment,
@@ -1928,7 +1991,11 @@ where
                     display,
                     None,
                 );
-                prepared_outcomes.push(PreparedPendingOutcome::Terminal { slot, snapshot });
+                prepared_outcomes.push(PreparedPendingOutcome::Terminal {
+                    slot,
+                    purge_revision,
+                    snapshot,
+                });
             }
             ProviderFetchOutcome::Failure(ProviderFetchFailure::Transient {
                 display,
@@ -1937,6 +2004,7 @@ where
             }) => {
                 prepared_outcomes.push(PreparedPendingOutcome::Transient {
                     slot,
+                    purge_revision,
                     client_id: item.client_id,
                     account: item.account,
                     failure_source: item.failure_source,
@@ -1962,15 +2030,29 @@ where
     let mut snapshots = Vec::with_capacity(prepared_outcomes.len());
     for item in prepared_outcomes {
         match item {
-            PreparedPendingOutcome::Absent { slot } => {
-                lock_last_good(cache).clear(&slot);
+            PreparedPendingOutcome::Absent {
+                slot,
+                purge_revision,
+            } => {
+                let mut guard = lock_last_good(cache);
+                if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                    guard.clear(&slot);
+                }
             }
-            PreparedPendingOutcome::RejectedAccountScope { slot, snapshot } => {
-                lock_last_good(cache).clear(&slot);
+            PreparedPendingOutcome::RejectedAccountScope {
+                slot,
+                purge_revision,
+                snapshot,
+            } => {
+                let mut guard = lock_last_good(cache);
+                if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                    guard.clear(&slot);
+                }
                 snapshots.push(snapshot);
             }
             PreparedPendingOutcome::Success {
                 slot,
+                purge_revision,
                 mut snapshot,
                 cache_binding,
                 enrichment,
@@ -1991,19 +2073,31 @@ where
                     && usable_success(&snapshot);
                 {
                     let mut guard = lock_last_good(cache);
-                    match (cacheable, cache_binding) {
-                        (true, Some(binding)) => guard.replace(&slot, binding, snapshot.clone()),
-                        _ => guard.clear(&slot),
+                    if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                        match (cacheable, cache_binding) {
+                            (true, Some(binding)) => {
+                                guard.replace(&slot, binding, snapshot.clone());
+                            }
+                            _ => guard.clear(&slot),
+                        }
                     }
                 }
                 snapshots.push(snapshot);
             }
-            PreparedPendingOutcome::Terminal { slot, snapshot } => {
-                lock_last_good(cache).clear(&slot);
+            PreparedPendingOutcome::Terminal {
+                slot,
+                purge_revision,
+                snapshot,
+            } => {
+                let mut guard = lock_last_good(cache);
+                if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                    guard.clear(&slot);
+                }
                 snapshots.push(snapshot);
             }
             PreparedPendingOutcome::Transient {
                 slot,
+                purge_revision,
                 client_id,
                 account,
                 failure_source,
@@ -2012,9 +2106,20 @@ where
                 attempt_binding,
                 transport_diagnostic,
             } => {
-                let fallback = attempt_binding
-                    .as_ref()
-                    .and_then(|binding| lock_last_good(cache).clean_for(&slot, binding));
+                let fallback = {
+                    let mut guard = lock_last_good(cache);
+                    if guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                        None
+                    } else {
+                        let fallback = attempt_binding
+                            .as_ref()
+                            .and_then(|binding| guard.clean_for(&slot, binding));
+                        if fallback.is_none() {
+                            guard.clear(&slot);
+                        }
+                        fallback
+                    }
+                };
                 let snapshot = match fallback {
                     Some(mut snapshot) => {
                         snapshot.account_scope = Err(AccountScopeError::NoTrustedEvidence);
@@ -2022,17 +2127,14 @@ where
                         snapshot.transport_diagnostic = Some(transport_diagnostic);
                         snapshot
                     }
-                    None => {
-                        lock_last_good(cache).clear(&slot);
-                        empty_error_snapshot(
-                            client_id,
-                            account.as_deref(),
-                            failure_source,
-                            now,
-                            display,
-                            Some(transport_diagnostic),
-                        )
-                    }
+                    None => empty_error_snapshot(
+                        client_id,
+                        account.as_deref(),
+                        failure_source,
+                        now,
+                        display,
+                        Some(transport_diagnostic),
+                    ),
                 };
                 snapshots.push(snapshot);
             }
@@ -2075,27 +2177,41 @@ pub async fn run(publication_generation: u64) -> AgentUsagePayload {
     }
 }
 
+fn pending_grokbot_outcome(
+    id: ProviderId,
+    result: Result<Option<agent_grokbot::GrokBotData>, ProviderFetchFailure>,
+    now: DateTime<Utc>,
+) -> PendingOutcome {
+    let outcome = grokbot_outcome(result, now);
+    let failure_source = grokbot_failure_source(&outcome);
+    PendingOutcome::with_captured_now(id, None, failure_source, now, outcome)
+}
+
 async fn fetch_grokbot(id: ProviderId) -> PendingOutcome {
     // After the fetch, not before it: `agent_grokbot::fetch` can sit behind a
-    // Keychain authorization prompt for up to 25s, and this instant becomes the
-    // snapshot's `updated_at`. The adapter takes its own instant for the reset
-    // comparison for the same reason.
+    // Keychain authorization prompt for up to 25s, and this instant becomes
+    // both the snapshot's `updated_at` and its history observation timestamp
+    // (`#296`, `r4867901195`).
     let result = agent_grokbot::fetch().await;
-    let outcome = grokbot_outcome(result, Utc::now());
-    let failure_source = grokbot_failure_source(&outcome);
-    PendingOutcome::new(id, None, failure_source, outcome)
+    pending_grokbot_outcome(id, result, Utc::now())
+}
+
+fn pending_cursor_outcome(
+    id: ProviderId,
+    (account, result): agent_cursor::CursorAccount,
+    now: DateTime<Utc>,
+) -> PendingOutcome {
+    let outcome = cursor_outcome(result, account.clone(), now);
+    let failure_source = cursor_failure_source(&outcome);
+    PendingOutcome::with_captured_now(id, account, failure_source, now, outcome)
 }
 
 async fn fetch_cursor_accounts(id: ProviderId) -> Vec<PendingOutcome> {
-    agent_cursor::fetch_all()
-        .await
+    let accounts = agent_cursor::fetch_all().await;
+    let now = Utc::now();
+    accounts
         .into_iter()
-        .map(|(account, result)| {
-            let now = Utc::now();
-            let outcome = cursor_outcome(result, account.clone(), now);
-            let failure_source = cursor_failure_source(&outcome);
-            PendingOutcome::new(id, account, failure_source, outcome)
-        })
+        .map(|account| pending_cursor_outcome(id, account, now))
         .collect()
 }
 
@@ -2571,10 +2687,11 @@ async fn fetch_antigravity_captured(
 ) -> PendingOutcome {
     let result = agent_antigravity::fetch_captured(&account.key, &account.label, Utc::now()).await;
     let now = Utc::now();
-    PendingOutcome::new(
+    PendingOutcome::with_captured_now(
         id,
         Some(account.key.clone()),
         "oauth",
+        now,
         captured_antigravity_outcome(id, &account.key, result, now),
     )
 }
@@ -2590,10 +2707,11 @@ async fn fetch_antigravity_bound(
     let result = agent_antigravity::fetch_captured(&account.key, &account.label, Utc::now()).await;
     let now = Utc::now();
     let offer = agent_antigravity::BoundOAuth::from_raw(account.key.clone(), marker_pre, &result);
-    let pending = PendingOutcome::new(
+    let pending = PendingOutcome::with_captured_now(
         id,
         Some(account.key.clone()),
         "oauth",
+        now,
         captured_antigravity_outcome(id, &account.key, result, now),
     );
     (pending, offer)
@@ -2824,9 +2942,26 @@ async fn fetch_claude_accounts(id: ProviderId) -> Vec<PendingOutcome> {
     // costs nothing in practice and exists for the case that is not realistic.
     let mut work: Vec<Pin<Box<dyn Future<Output = PendingOutcome>>>> =
         vec![Box::pin(fetch_claude(id))];
-    for config_dir in config_dirs {
+    let captured_revisions: Vec<(String, u64)> = {
+        let guard = lock_last_good(&PROVIDER_LAST_GOOD);
+        config_dirs
+            .into_iter()
+            .map(|config_dir| {
+                let rev = guard.claude_purge_revision(&config_dir);
+                (config_dir, rev)
+            })
+            .collect()
+    };
+    // Re-check the configured directory set AFTER reading purge revisions so a
+    // directory removed between `snapshot()` and `claude_purge_revision()`
+    // cannot be fetched under the already-bumped post-purge revision.
+    let still_configured = crate::claude_config_dirs::snapshot();
+    for (config_dir, captured_purge_revision) in captured_revisions {
+        if !still_configured.contains(&config_dir) {
+            continue;
+        }
         work.push(Box::pin(async move {
-            fetch_claude_extra_account(id, &config_dir).await
+            fetch_claude_extra_account(id, &config_dir, captured_purge_revision).await
         }));
     }
     join_local_ordered(work).await
@@ -2878,9 +3013,14 @@ async fn join_local_ordered<T: 'static>(
         .await
 }
 
-async fn fetch_claude_extra_account(id: ProviderId, config_dir: &str) -> PendingOutcome {
+async fn fetch_claude_extra_account(
+    id: ProviderId,
+    config_dir: &str,
+    captured_purge_revision: u64,
+) -> PendingOutcome {
     let (failure_source, outcome) = fetch_claude_extra_inner(config_dir).await;
     PendingOutcome::new(id, Some(config_dir.to_string()), failure_source, outcome)
+        .with_purge_revision(captured_purge_revision)
 }
 
 async fn fetch_claude_extra_inner(config_dir: &str) -> (&'static str, ProviderFetchOutcome) {
@@ -15387,6 +15527,38 @@ mod tests {
         let after = Utc::now();
         assert!(self_timed.now >= before && self_timed.now <= after);
 
+        let kiro_key = SeriesKey::new(
+            "kiro",
+            &HistoryScope::for_test("kiro-hist"),
+            "main.session.v1",
+        );
+        // Seed one complete prior 5-hour cycle for Kiro so Poll #1's history
+        // enrichment produces `complete_cycles == 1`, strictly distinct from
+        // the un-enriched raw fixture (`complete_cycles == 0`).
+        let prev_reset = t0 - 60;
+        let prev_duration = 18_000_i64;
+        let seed_batches: Vec<ObservationBatchEntry> =
+            [0.01_f64, 0.10, 0.25, 0.40, 0.60, 0.75, 0.90, 0.99]
+                .into_iter()
+                .map(|phase| {
+                    let sampled_at =
+                        prev_reset - prev_duration + (prev_duration as f64 * phase).round() as i64;
+                    ObservationBatchEntry {
+                        emitted_active_keys: vec![kiro_key.clone()],
+                        observations: vec![QuotaObservation {
+                            key: kiro_key.clone(),
+                            reset_at: Some(prev_reset),
+                            used_percent: (80.0 * phase).max(0.5),
+                            provider: None,
+                            contract: Some(DurationEvidence::contract(prev_duration)),
+                        }],
+                        now: sampled_at,
+                    }
+                })
+                .collect();
+        record_observation_batches_at_path_and_evaluate(&seed_batches, &history_path)
+            .expect("seed complete cycle for kiro");
+
         // Build fixtures for every SEC-S1b-5 edge case in one poll round:
         // (1) Wrong `snapshot.client_id` stamped to `ProviderId::Kiro` BEFORE SeriesKey creation.
         let kiro_scope = AccountScope::for_test("kiro-scope");
@@ -15394,6 +15566,19 @@ mod tests {
             cache_test_snapshot(ProviderId::Test("wrong-id"), Ok(kiro_scope.clone()), now_a);
         wrong_id_snapshot.history_scope = Ok(HistoryScope::for_test("kiro-hist"));
         assert_eq!(wrong_id_snapshot.client_id, ProviderId::Test("wrong-id"));
+        assert_eq!(
+            wrong_id_snapshot.windows[0].pace_status.state,
+            PaceState::LearningHistory,
+            "raw fixture starts un-enriched in LearningHistory"
+        );
+        assert_eq!(
+            wrong_id_snapshot.windows[0].pace_status.complete_cycles, 0,
+            "raw fixture starts un-enriched with 0 complete cycles"
+        );
+        assert!(
+            wrong_id_snapshot.windows[0].historical_pace.is_none(),
+            "raw fixture starts un-enriched with no historical pace"
+        );
 
         // (2) Second healthy provider (`ProviderId::Claude`) at a later timestamp `t0 + 25`.
         let claude_scope = AccountScope::for_test("claude-scope");
@@ -15587,7 +15772,16 @@ mod tests {
         assert_eq!(snapshots[0].client_id, ProviderId::Kiro);
         assert_eq!(
             snapshots[0].windows[0].pace_status.state,
-            PaceState::LearningHistory
+            PaceState::Available,
+            "Poll #1 enrichment against the seeded cycle transitions Kiro to Available"
+        );
+        assert_eq!(
+            snapshots[0].windows[0].pace_status.complete_cycles, 1,
+            "Poll #1 enrichment must populate complete_cycles from seeded history"
+        );
+        assert!(
+            snapshots[0].windows[0].historical_pace.is_some(),
+            "Poll #1 enrichment must compute historical_pace from seeded history"
         );
         assert_eq!(snapshots[1].client_id, ProviderId::Claude);
         assert_eq!(
@@ -15610,11 +15804,6 @@ mod tests {
             .contains("account identity could not be verified"));
 
         // Verify individual `sampled_at` timestamps & corrected `client_id` ("kiro") on disk!
-        let kiro_key = SeriesKey::new(
-            "kiro",
-            &HistoryScope::for_test("kiro-hist"),
-            "main.session.v1",
-        );
         let claude_key = SeriesKey::new(
             "claude",
             &HistoryScope::for_test("claude-hist"),
@@ -15626,11 +15815,11 @@ mod tests {
         let claude_series = read_series_at_path(&claude_key, &history_path, t0 + 30)
             .unwrap()
             .expect("claude series recorded");
-        assert_eq!(kiro_series.samples[0].sampled_at, t0);
+        assert_eq!(kiro_series.samples.last().unwrap().sampled_at, t0);
         assert_eq!(claude_series.samples[0].sampled_at, t0 + 25);
 
         // Poll #2: Transient failure for Kiro MUST receive the ENRICHED snapshot cached by Poll #1
-        // (`pace_status.state == LearningHistory`, not un-enriched initial state).
+        // (`complete_cycles == 1`, strictly distinct from the raw un-enriched fixture's `0`).
         let mut poll2_batches_called = 0usize;
         let poll2_snapshots = finalize_pending_outcomes_with(
             &last_good,
@@ -15658,8 +15847,16 @@ mod tests {
         );
         assert_eq!(
             poll2_snapshots[0].windows[0].pace_status.state,
-            PaceState::LearningHistory,
+            PaceState::Available,
             "Transient fallback must replay the enriched snapshot stored after Phase 3"
+        );
+        assert_eq!(
+            poll2_snapshots[0].windows[0].pace_status.complete_cycles, 1,
+            "Transient fallback must preserve the Phase-3 enriched complete_cycles distinct from raw fixture (0)"
+        );
+        assert!(
+            poll2_snapshots[0].windows[0].historical_pace.is_some(),
+            "Transient fallback must preserve the Phase-3 enriched historical_pace absent from raw fixture"
         );
         assert!(matches!(
             poll2_snapshots[0].account_scope,
@@ -15708,6 +15905,202 @@ mod tests {
                 "store-level history error must not skip PROVIDER_LAST_GOOD update"
             );
         }
+    }
+
+    #[test]
+    fn r4867901186_purged_claude_account_not_restored_by_stale_inflight_outcome() {
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+        let config_dir = "/tmp/r4867901186-claude-extra";
+        let slot = account_slot(ProviderId::Claude, Some(config_dir));
+        let now = Utc.timestamp_opt(1_750_000_100, 0).single().unwrap();
+        let scope = AccountScope::for_test("claude-extra-scope");
+
+        let make_outcome = |rev: u64, t: DateTime<Utc>| {
+            let mut snap = cache_test_snapshot(ProviderId::Claude, Ok(scope.clone()), t);
+            snap.account_key = Some(config_dir.to_string());
+            snap.history_scope = Ok(HistoryScope::for_test("claude-extra-hist"));
+            PendingOutcome::with_now(
+                ProviderId::Claude,
+                Some(config_dir.to_string()),
+                "oauth",
+                t,
+                ProviderFetchOutcome::Success {
+                    snapshot: snap,
+                    cache_binding: Some(ProviderCacheBinding::primary(scope.clone())),
+                },
+            )
+            .with_purge_revision(rev)
+        };
+
+        // Capture purge revision before the in-flight fetch completes (even before any slot exists).
+        let rev0 = lock_last_good(&cache).claude_purge_revision(config_dir);
+        let stale_outcome = make_outcome(rev0, now);
+
+        // User removes the extra Claude directory while the poll is in flight.
+        purge_claude_accounts_in(&cache, &[config_dir.to_string()]);
+        let rev1 = lock_last_good(&cache).claude_purge_revision(config_dir);
+        assert_eq!(rev1, rev0 + 1);
+        assert!(
+            !lock_last_good(&cache).entries.contains_key(&slot),
+            "purge removes the extra Claude slot"
+        );
+
+        // Phase 3 for the stale in-flight outcome must NOT restore the purged slot.
+        let _ = finalize_pending_outcomes_with(&cache, vec![stale_outcome], |batches| {
+            Ok(batches
+                .iter()
+                .map(|b| Ok(vec![Err(HistoryError::AtomicSave); b.observations.len()]))
+                .collect())
+        });
+        assert!(
+            !lock_last_good(&cache).entries.contains_key(&slot),
+            "stale outcome captured before purge must not repopulate PROVIDER_LAST_GOOD"
+        );
+
+        // Re-adding the directory starts a fresh fetch that captures `rev1` and populates the slot.
+        let fresh_outcome = make_outcome(rev1, now + chrono::Duration::seconds(30));
+        let _ = finalize_pending_outcomes_with(&cache, vec![fresh_outcome], |batches| {
+            Ok(batches
+                .iter()
+                .map(|b| Ok(vec![Err(HistoryError::AtomicSave); b.observations.len()]))
+                .collect())
+        });
+        assert!(
+            lock_last_good(&cache).entries.contains_key(&slot),
+            "fresh fetch started after purge/re-add must populate PROVIDER_LAST_GOOD"
+        );
+
+        // A late stale Terminal/Absent outcome from `rev0` must NOT clear the re-added entry either.
+        let stale_absent = PendingOutcome::with_now(
+            ProviderId::Claude,
+            Some(config_dir.to_string()),
+            "oauth",
+            now + chrono::Duration::seconds(5),
+            ProviderFetchOutcome::Absent,
+        )
+        .with_purge_revision(rev0);
+        let _ = finalize_pending_outcomes_with(&cache, vec![stale_absent], |_| Ok(Vec::new()));
+        assert!(
+            lock_last_good(&cache).entries.contains_key(&slot),
+            "stale rev0 outcome must not clear a slot populated under rev1"
+        );
+    }
+
+    #[test]
+    fn r4867901195_cursor_and_grokbot_share_single_timestamp_for_row_and_history() {
+        use crate::agent_quota_history::{
+            read_series_at_path, record_observation_batches_at_path_and_evaluate,
+        };
+
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let history_path = tempdir.path().join("quota-pace-history-v3.json");
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+
+        // Pick an instant 50 ms before a reset second so any split clock read
+        // between row construction and history observation would cross the boundary.
+        let now = Utc
+            .timestamp_opt(1_750_000_000, 950_000_000)
+            .single()
+            .unwrap();
+        let resets_at = Utc.timestamp_opt(1_750_000_001, 0).single().unwrap();
+        let expected_updated_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+
+        let cursor_scope = AccountScope::for_test("cursor-r4867901195");
+        let cursor_hist = HistoryScope::for_test("cursor-hist-r4867901195");
+        let cursor_window = UsageWindow::from_provider_used_percent(
+            "Weekly".to_string(),
+            35.0,
+            Some(resets_at),
+            now,
+        )
+        .with_identity(
+            "cursor.weekly.v1",
+            Some(agent_cursor::WEEKLY_WINDOW_KEY.to_string()),
+            None,
+            Some(DurationEvidence::contract(7 * 86_400)),
+        );
+        let cursor_pending = pending_cursor_outcome(
+            ProviderId::Cursor,
+            (
+                Some("acct-a".to_string()),
+                Ok(agent_cursor::CursorAccountData {
+                    identity: None,
+                    account_scope: Ok(cursor_scope.clone()),
+                    history_scope: Ok(cursor_hist.clone()),
+                    cache_binding: Some(ProviderCacheBinding::primary(cursor_scope)),
+                    windows: vec![cursor_window],
+                }),
+            ),
+            now,
+        );
+
+        let grokbot_scope = AccountScope::for_test("grokbot-r4867901195");
+        let grokbot_hist = HistoryScope::for_test("grokbot-hist-r4867901195");
+        let grokbot_window = UsageWindow::from_provider_used_percent(
+            "Weekly".to_string(),
+            42.0,
+            Some(resets_at),
+            now,
+        )
+        .with_identity(
+            "grokbot.weekly.v1",
+            Some(agent_grokbot::WEEKLY_WINDOW_KEY.to_string()),
+            None,
+            Some(DurationEvidence::contract(7 * 86_400)),
+        );
+        let grokbot_pending = pending_grokbot_outcome(
+            ProviderId::GrokBot,
+            Ok(Some(agent_grokbot::GrokBotData {
+                identity: None,
+                account_scope: Ok(grokbot_scope.clone()),
+                history_scope: Ok(grokbot_hist.clone()),
+                cache_binding: Some(ProviderCacheBinding::primary(grokbot_scope)),
+                windows: vec![grokbot_window],
+            })),
+            now,
+        );
+
+        assert_eq!(cursor_pending.now, now);
+        assert_eq!(grokbot_pending.now, now);
+
+        let snapshots = finalize_pending_outcomes_with(
+            &cache,
+            vec![cursor_pending, grokbot_pending],
+            |batches| {
+                assert_eq!(batches.len(), 2);
+                assert_eq!(batches[0].now, now.timestamp());
+                assert_eq!(batches[1].now, now.timestamp());
+                record_observation_batches_at_path_and_evaluate(batches, &history_path)
+            },
+        );
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(snapshots[0].updated_at, expected_updated_at);
+        assert_eq!(snapshots[1].updated_at, expected_updated_at);
+
+        let cursor_series = read_series_at_path(
+            &SeriesKey::new(
+                ProviderId::Cursor.as_str(),
+                &cursor_hist,
+                agent_cursor::WEEKLY_WINDOW_KEY,
+            ),
+            &history_path,
+            now.timestamp(),
+        )
+        .unwrap()
+        .expect("cursor sample recorded at the exact shared timestamp");
+        let grokbot_series = read_series_at_path(
+            &SeriesKey::new(
+                ProviderId::GrokBot.as_str(),
+                &grokbot_hist,
+                agent_grokbot::WEEKLY_WINDOW_KEY,
+            ),
+            &history_path,
+            now.timestamp(),
+        )
+        .unwrap()
+        .expect("grokbot sample recorded at the exact shared timestamp");
+        assert_eq!(cursor_series.samples[0].sampled_at, now.timestamp());
+        assert_eq!(grokbot_series.samples[0].sampled_at, now.timestamp());
     }
 }
 

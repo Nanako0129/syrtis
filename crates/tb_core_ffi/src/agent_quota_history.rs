@@ -18,11 +18,12 @@ use crate::agent_quota_duration::{
 };
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 #[cfg(test)]
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-#[cfg(all(test, unix))]
+#[cfg(test)]
 use std::io::Write as _;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
@@ -160,6 +161,7 @@ impl HistoryProcessCache {
 struct TransactionFlags {
     mutated: bool,
     evicted_old_completed_samples: bool,
+    withhold_codex_v2_skip: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -242,12 +244,28 @@ fn lock_history_cache<'a>(
     }
 }
 
-fn codex_skip_series_still_present(store: &Store, skip: &CodexV2SkipRecord) -> bool {
-    let key = SeriesKey::from_stored_parts("codex", &skip.history_scope, "main.weekly.v1");
+fn codex_scope_series_present(store: &Store, history_scope: &str) -> bool {
+    let key = SeriesKey::from_stored_parts("codex", history_scope, "main.weekly.v1");
     store
         .series
         .binary_search_by(|series| series.key().cmp(&key))
         .is_ok()
+}
+
+fn codex_skip_series_still_present(store: &Store, skip: &CodexV2SkipRecord) -> bool {
+    codex_scope_series_present(store, &skip.history_scope)
+}
+
+#[cfg(unix)]
+fn is_owner_only_0600(metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    metadata.permissions().mode() & 0o7777 == 0o600
+        && metadata.uid() == crate::cursor_desktop::current_uid()
+}
+
+#[cfg(not(unix))]
+fn is_owner_only_0600(_metadata: &fs::Metadata) -> bool {
+    false
 }
 
 fn store_max_activity_at(store: &Store) -> i64 {
@@ -986,8 +1004,11 @@ fn migrate_codex_v2_at_paths_with_cache(
 
     if let Some(skip) = skip_candidate.as_ref() {
         if before_v2_fp.as_ref() == Some(&skip.v2_fp) {
-            let v3_live_ok = match open_existing_owner_only_with_meta_and_mode(mode, v3_path) {
-                Ok(Some(opened_v3)) if !opened_v3.permissions_tightened => {
+            // Strictly read-only `v3` probe: never call `fchmod` before
+            // directory/lock checks (`r4867901114`). Non-0o600 or wrong-owner
+            // files fall through to the normal locked transaction.
+            let v3_live_ok = match open_existing_regular_file_readonly(v3_path) {
+                Ok(Some(opened_v3)) if is_owner_only_0600(&opened_v3.metadata) => {
                     fingerprint_fn(v3_path, &opened_v3.metadata).as_ref() == Some(&skip.v3_fp)
                 }
                 _ => false,
@@ -1167,6 +1188,18 @@ fn migrate_codex_v2_at_paths_with_cache(
             .binary_search_by(|series| series.key().cmp(&key))
             .ok()
             .map(|index| &store.series[index]);
+        // If retention omitted any candidate group whose `reset_at > now`,
+        // advancing `now` past that reset can move it into the completed-cycle
+        // budget on a future poll, so withhold `codex_v2_skip` (`r4867901131`).
+        let surviving_keys: BTreeSet<(i64, usize)> = after_target
+            .map(|series| series.samples.iter().map(sample_key).collect())
+            .unwrap_or_default();
+        if candidates
+            .iter()
+            .any(|sample| sample.reset_at > now && !surviving_keys.contains(&sample_key(sample)))
+        {
+            flags.withhold_codex_v2_skip = true;
+        }
         flags.mutated = retention.other_mutated || before_target.as_ref() != after_target;
         Ok(merge.imported_samples)
     };
@@ -1179,8 +1212,14 @@ fn migrate_codex_v2_at_paths_with_cache(
         cache,
         &fingerprint_fn,
         pending_skip,
-        |path, store| {
-            save_store_atomic_with_mode_and_fingerprint(mode, path, store, &fingerprint_fn)
+        |path, store, verify_fp| {
+            save_store_atomic_with_mode_and_fingerprint(
+                mode,
+                path,
+                store,
+                verify_fp,
+                &fingerprint_fn,
+            )
         },
         transaction,
     )?;
@@ -1294,14 +1333,22 @@ fn record_observation_batches_at_path_and_evaluate_with_clock_and_mode(
     mode: StorageMode,
     transaction_clock: impl FnOnce() -> i64,
 ) -> Result<Vec<BatchEntryResult>, HistoryError> {
-    record_observation_batches_at_path_and_evaluate_with_cache(
+    record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
         batches,
         path,
         mode,
         transaction_clock,
         &HISTORY_PROCESS_LOCK,
         verified_file_fingerprint,
-        |path, store| save_store_atomic_with_mode(mode, path, store),
+        |path, store, verify_fp| {
+            save_store_atomic_with_mode_and_fingerprint(
+                mode,
+                path,
+                store,
+                verify_fp,
+                &verified_file_fingerprint,
+            )
+        },
     )
 }
 
@@ -1310,6 +1357,7 @@ struct PreparedBatchEntry {
     now: i64,
     admissions: Vec<ObservationAdmission>,
     results: Vec<Option<BatchObservationResult>>,
+    evaluated: Vec<bool>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1321,6 +1369,27 @@ fn record_observation_batches_at_path_and_evaluate_with_cache(
     cache: &Mutex<HistoryProcessCache>,
     fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
     save: impl FnOnce(&Path, &mut Store) -> io::Result<Option<HistoryFileFingerprint>>,
+) -> Result<Vec<BatchEntryResult>, HistoryError> {
+    record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
+        batches,
+        path,
+        mode,
+        transaction_clock,
+        cache,
+        fingerprint_fn,
+        |path, store, _verify_fp| save(path, store),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
+    batches: &[ObservationBatchEntry],
+    path: &Path,
+    mode: StorageMode,
+    transaction_clock: impl FnOnce() -> i64,
+    cache: &Mutex<HistoryProcessCache>,
+    fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
+    save: impl FnOnce(&Path, &mut Store, bool) -> io::Result<Option<HistoryFileFingerprint>>,
 ) -> Result<Vec<BatchEntryResult>, HistoryError> {
     if batches.is_empty() {
         return Ok(Vec::new());
@@ -1345,6 +1414,7 @@ fn record_observation_batches_at_path_and_evaluate_with_cache(
             };
         merged_active_keys.extend(card_active_keys);
         let mut results = vec![None; batch.observations.len()];
+        let evaluated = vec![false; batch.observations.len()];
         let mut admissions = Vec::new();
         for (index, observation) in batch.observations.iter().enumerate() {
             match prepare_observation(observation, batch.now) {
@@ -1363,6 +1433,7 @@ fn record_observation_batches_at_path_and_evaluate_with_cache(
             now: batch.now,
             admissions,
             results,
+            evaluated,
         });
     }
 
@@ -1384,6 +1455,16 @@ fn record_observation_batches_at_path_and_evaluate_with_cache(
         .max()
         .expect("non-empty participating batches");
     let candidate_keys: BTreeSet<SeriesKey> = candidate_earliest_now.keys().cloned().collect();
+    let mut last_batch_for_key: BTreeMap<SeriesKey, usize> = BTreeMap::new();
+    for (prepared_idx, prepared) in prepared_batches.iter().enumerate() {
+        let batch_observations = &batches[prepared.batch_index].observations;
+        for admission in &prepared.admissions {
+            last_batch_for_key.insert(
+                batch_observations[admission.index].key.clone(),
+                prepared_idx,
+            );
+        }
+    }
 
     let transaction = |store: &mut Store, flags: &mut TransactionFlags| {
         let mut before_candidates: BTreeMap<SeriesKey, SeriesState> = BTreeMap::new();
@@ -1393,12 +1474,25 @@ fn record_observation_batches_at_path_and_evaluate_with_cache(
             &candidate_keys,
             &mut before_candidates,
         );
+        // Do NOT expire rollover state on observed `candidate_keys` at
+        // `max_batch_now` before their own cards run (`r4867901142`): each
+        // card expires rollover on its observed series at its own `batch.now`.
         let first_retention = if before_candidates.is_empty() {
-            retain_store_detailed(store, max_batch_now, &merged_active_keys, &|_| true)?
+            retain_store_detailed_with_rollover_policy(
+                store,
+                max_batch_now,
+                &merged_active_keys,
+                &|_| true,
+                &|key| !candidate_keys.contains(key),
+            )?
         } else {
-            retain_store_detailed(store, max_batch_now, &merged_active_keys, &|key| {
-                !before_candidates.contains_key(key)
-            })?
+            retain_store_detailed_with_rollover_policy(
+                store,
+                max_batch_now,
+                &merged_active_keys,
+                &|key| !before_candidates.contains_key(key),
+                &|key| !candidate_keys.contains(key),
+            )?
         };
         other_mutated |= first_retention.other_mutated;
         flags.evicted_old_completed_samples |= first_retention.evicted_old_completed_samples;
@@ -1411,7 +1505,7 @@ fn record_observation_batches_at_path_and_evaluate_with_cache(
         )?;
         other_mutated |= admitted_mutated;
 
-        for prepared in &mut prepared_batches {
+        for (prepared_idx, prepared) in prepared_batches.iter_mut().enumerate() {
             let batch_observations = &batches[prepared.batch_index].observations;
             for admission in &prepared.admissions {
                 let observation = &batch_observations[admission.index];
@@ -1423,6 +1517,26 @@ fn record_observation_batches_at_path_and_evaluate_with_cache(
                     .series
                     .binary_search_by(|series| series.key().cmp(&observation.key))
                     .map_err(|_| HistoryError::Serialize)?;
+                // Expire any stale or 56-day-idle empty rollover on this
+                // observed series at THIS card's own `prepared.now`
+                // (`r4867901142`) before checking staleness or applying
+                // rollover transitions.
+                {
+                    let effective_now = prepared.now.max(store.series[key_index].last_activity_at);
+                    if rollover_needs_expiry(&store.series[key_index], effective_now) {
+                        if !before_candidates.contains_key(&observation.key) {
+                            let snapshot = store.series[key_index].clone();
+                            if expire_rollover_if_needed(
+                                &mut store.series[key_index],
+                                effective_now,
+                            ) {
+                                before_candidates.insert(observation.key.clone(), snapshot);
+                            }
+                        } else {
+                            expire_rollover_if_needed(&mut store.series[key_index], effective_now);
+                        }
+                    }
+                }
                 let stale = is_stale_observation(
                     &store.series[key_index],
                     observation.reset_at.ok_or(HistoryError::Serialize)?,
@@ -1469,6 +1583,37 @@ fn record_observation_batches_at_path_and_evaluate_with_cache(
                 };
                 prepared.results[admission.index] = Some(Ok((outcome, None, 0)));
             }
+
+            // If a later card in this batch also targets the same `SeriesKey`,
+            // evaluate this card BEFORE the later card can overwrite a shared
+            // phase bucket with a newer timestamp (`r4867901162`).
+            for admission in &prepared.admissions {
+                let observation = &batch_observations[admission.index];
+                if last_batch_for_key.get(&observation.key) == Some(&prepared_idx) {
+                    continue;
+                }
+                let Some(Ok((outcome, _, _))) = prepared.results[admission.index].as_ref() else {
+                    continue;
+                };
+                let Some(reset_at) = observation.reset_at else {
+                    continue;
+                };
+                let (pace, complete_cycles) = duration_for_outcome(*outcome)
+                    .map(|duration| {
+                        let calculation = calculate_target(
+                            store,
+                            &observation.key,
+                            reset_at,
+                            duration,
+                            observation.used_percent,
+                            prepared.now,
+                        );
+                        (calculation.pace, calculation.complete_cycles)
+                    })
+                    .unwrap_or((None, 0));
+                prepared.results[admission.index] = Some(Ok((*outcome, pace, complete_cycles)));
+                prepared.evaluated[admission.index] = true;
+            }
         }
 
         if before_candidates.is_empty() {
@@ -1498,6 +1643,9 @@ fn record_observation_batches_at_path_and_evaluate_with_cache(
         for prepared in &mut prepared_batches {
             let batch_observations = &batches[prepared.batch_index].observations;
             for admission in &prepared.admissions {
+                if prepared.evaluated[admission.index] {
+                    continue;
+                }
                 let Some(Ok((outcome, _, _))) = prepared.results[admission.index].as_ref() else {
                     continue;
                 };
@@ -1519,6 +1667,7 @@ fn record_observation_batches_at_path_and_evaluate_with_cache(
                     })
                     .unwrap_or((None, 0));
                 prepared.results[admission.index] = Some(Ok((*outcome, pace, complete_cycles)));
+                prepared.evaluated[admission.index] = true;
             }
         }
         Ok(())
@@ -1736,17 +1885,29 @@ fn record_observations_at_path_and_evaluate_with_clock_and_mode(
     mode: StorageMode,
     transaction_clock: impl FnOnce() -> i64,
 ) -> Result<Vec<BatchObservationResult>, HistoryError> {
-    record_observations_at_path_and_evaluate_with_cache(
-        emitted_active_keys,
-        observations,
+    let batch = ObservationBatchEntry {
+        emitted_active_keys: emitted_active_keys.to_vec(),
+        observations: observations.to_vec(),
         now,
+    };
+    let mut results = record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
+        std::slice::from_ref(&batch),
         path,
         mode,
         transaction_clock,
         &HISTORY_PROCESS_LOCK,
         verified_file_fingerprint,
-        |path, store| save_store_atomic_with_mode(mode, path, store),
-    )
+        |path, store, verify_fp| {
+            save_store_atomic_with_mode_and_fingerprint(
+                mode,
+                path,
+                store,
+                verify_fp,
+                &verified_file_fingerprint,
+            )
+        },
+    )?;
+    results.pop().ok_or(HistoryError::Serialize)?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3348,8 +3509,8 @@ fn retention_limits(nominal_duration: i64) -> (usize, i64) {
     (retained, horizon)
 }
 
-fn clear_stale_rollover(series: &mut SeriesState, now: i64) -> bool {
-    let stale = series
+fn rollover_is_stale(series: &SeriesState, now: i64) -> bool {
+    series
         .rollover
         .as_ref()
         .is_some_and(|rollover| match rollover {
@@ -3362,8 +3523,31 @@ fn clear_stale_rollover(series: &mut SeriesState, now: i64) -> bool {
             ObservedState::Ready { reset_at, .. } => reset_at
                 .checked_add(agent_quota_duration::ROLLOVER_GRACE_SECONDS)
                 .is_some_and(|deadline| now > deadline),
-        });
-    if stale {
+        })
+}
+
+fn clear_stale_rollover(series: &mut SeriesState, now: i64) -> bool {
+    if rollover_is_stale(series, now) {
+        let changed = series.rollover.is_some() || series.active_reset_at.is_some();
+        series.rollover = None;
+        series.active_reset_at = None;
+        return changed;
+    }
+    false
+}
+
+fn idle_empty_rollover_is_expired(series: &SeriesState, now: i64) -> bool {
+    series.samples.is_empty()
+        && series.rollover.is_some()
+        && series.last_activity_at < now.saturating_sub(RETENTION_MIN_SECONDS)
+}
+
+fn rollover_needs_expiry(series: &SeriesState, now: i64) -> bool {
+    rollover_is_stale(series, now) || idle_empty_rollover_is_expired(series, now)
+}
+
+fn expire_rollover_if_needed(series: &mut SeriesState, now: i64) -> bool {
+    if rollover_needs_expiry(series, now) {
         let changed = series.rollover.is_some() || series.active_reset_at.is_some();
         series.rollover = None;
         series.active_reset_at = None;
@@ -3373,8 +3557,20 @@ fn clear_stale_rollover(series: &mut SeriesState, now: i64) -> bool {
 }
 
 fn retain_series(series: &mut SeriesState, now: i64) -> bool {
+    retain_series_with_rollover_policy(series, now, true)
+}
+
+fn retain_series_with_rollover_policy(
+    series: &mut SeriesState,
+    now: i64,
+    allow_rollover_expiry: bool,
+) -> bool {
     let now = now.max(series.last_activity_at);
-    let mut mutated = clear_stale_rollover(series, now);
+    let mut mutated = if allow_rollover_expiry {
+        clear_stale_rollover(series, now)
+    } else {
+        false
+    };
     let nominal = series_nominal_duration(series, now);
     let (retained_cycles, horizon) = retention_limits(nominal);
     let cutoff = now.saturating_sub(horizon);
@@ -3428,10 +3624,7 @@ fn retain_series(series: &mut SeriesState, now: i64) -> bool {
     mutated |= series.samples.len() != before_len;
     mutated |= sort_samples_tracking_change(&mut series.samples);
 
-    if series.samples.is_empty()
-        && series.rollover.is_some()
-        && series.last_activity_at < now.saturating_sub(RETENTION_MIN_SECONDS)
-    {
+    if allow_rollover_expiry && idle_empty_rollover_is_expired(series, now) {
         series.rollover = None;
         series.active_reset_at = None;
         mutated = true;
@@ -3608,10 +3801,21 @@ fn retain_store_detailed(
     active_keys: &BTreeSet<SeriesKey>,
     track_key: &impl Fn(&SeriesKey) -> bool,
 ) -> Result<RetainOutcome, HistoryError> {
+    retain_store_detailed_with_rollover_policy(store, now, active_keys, track_key, &|_| true)
+}
+
+fn retain_store_detailed_with_rollover_policy(
+    store: &mut Store,
+    now: i64,
+    active_keys: &BTreeSet<SeriesKey>,
+    track_key: &impl Fn(&SeriesKey) -> bool,
+    allow_rollover_expiry: &impl Fn(&SeriesKey) -> bool,
+) -> Result<RetainOutcome, HistoryError> {
     let mut other_mutated = false;
     for series in &mut store.series {
-        let changed = retain_series(series, now);
-        if changed && track_key(&series.key()) {
+        let key = series.key();
+        let changed = retain_series_with_rollover_policy(series, now, allow_rollover_expiry(&key));
+        if changed && track_key(&key) {
             other_mutated = true;
         }
     }
@@ -4459,15 +4663,25 @@ fn with_locked_transaction_with_mode<T>(
     transaction_clock: impl FnOnce() -> i64,
     body: impl FnOnce(&mut Store, &mut bool) -> Result<T, HistoryError>,
 ) -> Result<T, HistoryError> {
-    with_locked_transaction_with_cache(
+    with_locked_transaction_full(
         mode,
         path,
         observation_now,
+        observation_now,
         transaction_clock,
         &HISTORY_PROCESS_LOCK,
-        verified_file_fingerprint,
-        |path, store| save_store_atomic_with_mode(mode, path, store),
-        body,
+        &verified_file_fingerprint,
+        None,
+        |path, store, verify_fp| {
+            save_store_atomic_with_mode_and_fingerprint(
+                mode,
+                path,
+                store,
+                verify_fp,
+                &verified_file_fingerprint,
+            )
+        },
+        |store, flags| body(store, &mut flags.mutated),
     )
 }
 
@@ -4511,7 +4725,7 @@ fn with_locked_transaction_with_cache<T>(
         cache,
         &fingerprint_fn,
         None,
-        save,
+        |path, store, _verify_fp| save(path, store),
         |store, flags| body(store, &mut flags.mutated),
     )
 }
@@ -4535,7 +4749,7 @@ fn with_locked_transaction_full<T>(
     cache: &Mutex<HistoryProcessCache>,
     fingerprint_fn: &impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
     pending_codex_skip: Option<PendingCodexV2Skip>,
-    save: impl FnOnce(&Path, &mut Store) -> io::Result<Option<HistoryFileFingerprint>>,
+    save: impl FnOnce(&Path, &mut Store, bool) -> io::Result<Option<HistoryFileFingerprint>>,
     body: impl FnOnce(&mut Store, &mut TransactionFlags) -> Result<T, HistoryError>,
 ) -> Result<T, HistoryError> {
     debug_assert!(
@@ -4742,18 +4956,28 @@ fn with_locked_transaction_full<T>(
                             "post-repair mutated flag diverged from actual store equality"
                         );
 
+                        let skip_eligible = !loaded.quarantined
+                            && !dropped_on_load
+                            && !clock_repaired
+                            && !repaired_invalid_series
+                            && !flags.evicted_old_completed_samples
+                            && !flags.withhold_codex_v2_skip
+                            && store_within_cache_bounds(&loaded.store);
+                        // Only compute SHA-256 + read-back byte verification during save
+                        // when a `codex_v2_skip` record is actually being created or
+                        // carried forward (`r4867901172`).
+                        let need_verified_fingerprint = skip_eligible
+                            && (pending_codex_skip.as_ref().is_some_and(|pending| {
+                                codex_scope_series_present(&loaded.store, &pending.history_scope)
+                            }) || eligible_prior_skip.as_ref().is_some_and(|skip| {
+                                codex_skip_series_still_present(&loaded.store, skip)
+                            }));
+
                         let compute_next_skip =
                             |committed_v3_fp: Option<HistoryFileFingerprint>,
                              store: &Store|
                              -> Option<CodexV2SkipRecord> {
-                                if loaded.quarantined
-                                    || permissions_tightened
-                                    || dropped_on_load
-                                    || clock_repaired
-                                    || repaired_invalid_series
-                                    || flags.evicted_old_completed_samples
-                                    || !store_within_cache_bounds(store)
-                                {
+                                if !skip_eligible {
                                     return None;
                                 }
                                 let v3_fp = committed_v3_fp?;
@@ -4784,11 +5008,11 @@ fn with_locked_transaction_full<T>(
                         if !store_mutated && !loaded.repaired {
                             // Clean no-op: disk was not rewritten and `loaded.store` is still the
                             // untouched pre-clock-repair store with `dropped_on_load == false`.
-                            let committed_v3_fp = (!permissions_tightened)
-                                .then(|| loaded_fingerprint.clone())
-                                .flatten();
+                            // Note: `eligible_prior_skip` already required `!permissions_tightened`,
+                            // while a fresh `pending_codex_skip` was just evaluated against the
+                            // freshly reloaded post-tightening `0o600` `loaded_fingerprint`.
                             cache_guard.codex_v2_skip =
-                                compute_next_skip(committed_v3_fp, &loaded.store);
+                                compute_next_skip(loaded_fingerprint.clone(), &loaded.store);
                             if let Some(fingerprint) = loaded_fingerprint
                                 .filter(|_| store_within_cache_bounds(&loaded.store))
                             {
@@ -4803,7 +5027,7 @@ fn with_locked_transaction_full<T>(
                             }
                             Ok(value)
                         } else {
-                            match save(path, &mut loaded.store) {
+                            match save(path, &mut loaded.store, need_verified_fingerprint) {
                                 Err(_) => {
                                     // Writing back only the loader's repair (including any
                                     // canonicalization-triggered bounded repair when the body
@@ -5103,18 +5327,96 @@ where
     ))
 }
 
+struct Sha256Writer<W> {
+    inner: W,
+    hasher: Sha256,
+    bytes_written: u64,
+}
+
+impl<W: io::Write> Sha256Writer<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+            bytes_written: 0,
+        }
+    }
+
+    fn finish(self) -> ([u8; 32], u64) {
+        let digest: [u8; 32] = self.hasher.finalize().into();
+        (digest, self.bytes_written)
+    }
+}
+
+impl<W: io::Write> io::Write for Sha256Writer<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        self.bytes_written = self.bytes_written.saturating_add(written as u64);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Stream-read and verify that `reader` yields exact length `expected_len`
+/// bytes whose SHA-256 equals `expected_digest`, retrying on `EINTR` and
+/// confirming EOF so extended or truncated files are rejected (`r4867901172`).
+#[cfg(any(unix, test))]
+fn verify_reader_digest_exact(
+    reader: &mut impl io::Read,
+    expected_digest: &[u8; 32],
+    expected_len: u64,
+) -> bool {
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total_read: u64 = 0;
+    loop {
+        let remaining = expected_len.saturating_sub(total_read);
+        if remaining == 0 {
+            let mut extra = [0u8; 1];
+            loop {
+                match reader.read(&mut extra) {
+                    Ok(0) => break,
+                    Ok(_) => return false,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => return false,
+                }
+            }
+            break;
+        }
+        let to_read = usize::try_from(remaining)
+            .unwrap_or(buf.len())
+            .min(buf.len());
+        match reader.read(&mut buf[..to_read]) {
+            Ok(0) => return false,
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+                total_read = total_read.saturating_add(n as u64);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    let actual_digest: [u8; 32] = hasher.finalize().into();
+    actual_digest == *expected_digest
+}
+
 fn save_store_atomic_with_mode(
     mode: StorageMode,
     path: &Path,
     store: &mut Store,
 ) -> io::Result<Option<HistoryFileFingerprint>> {
-    save_store_atomic_with_mode_and_fingerprint(mode, path, store, &verified_file_fingerprint)
+    save_store_atomic_with_mode_and_fingerprint(mode, path, store, true, &verified_file_fingerprint)
 }
 
 fn save_store_atomic_with_mode_and_fingerprint(
     mode: StorageMode,
     path: &Path,
     store: &mut Store,
+    verify_fingerprint: bool,
     fingerprint_fn: &impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
 ) -> io::Result<Option<HistoryFileFingerprint>> {
     #[cfg(test)]
@@ -5124,6 +5426,7 @@ fn save_store_atomic_with_mode_and_fingerprint(
         store,
         tokscale_core::fs_atomic::replace_file,
         |directory| sync_directory_with_mode(mode, directory),
+        verify_fingerprint,
         fingerprint_fn,
     )
 }
@@ -5171,6 +5474,7 @@ where
         store,
         replace,
         sync_directory,
+        true,
         &verified_file_fingerprint,
     )
 }
@@ -5187,22 +5491,36 @@ fn sort_store_in_place(store: &mut Store) -> bool {
 fn verify_post_rename_fingerprint(
     path: &Path,
     written_file: &File,
+    written_digest: &[u8; 32],
+    written_len: u64,
     fingerprint_fn: &impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
 ) -> Option<HistoryFileFingerprint> {
     let written_meta = written_file.metadata().ok()?;
-    let opened = open_existing_owner_only_with_meta(path).ok()??;
-    if opened.permissions_tightened || !same_file(&written_meta, &opened.metadata) {
+    let mut opened = open_existing_regular_file_readonly(path).ok()??;
+    if !is_owner_only_0600(&opened.metadata)
+        || !same_file(&written_meta, &opened.metadata)
+        || opened.metadata.len() != written_len
+    {
         return None;
     }
-    let written_fp = fingerprint_fn(path, &written_meta)?;
-    let opened_fp = fingerprint_fn(path, &opened.metadata)?;
-    (written_fp == opened_fp).then_some(opened_fp)
+    let before_fp = fingerprint_fn(path, &opened.metadata)?;
+    if !verify_reader_digest_exact(&mut opened.file, written_digest, written_len) {
+        return None;
+    }
+    let after_meta = verify_open_regular_file(path, &opened.file).ok()?;
+    if !is_owner_only_0600(&after_meta) || !same_file(&written_meta, &after_meta) {
+        return None;
+    }
+    let after_fp = fingerprint_fn(path, &after_meta)?;
+    (before_fp == after_fp).then_some(after_fp)
 }
 
 #[cfg(not(unix))]
 fn verify_post_rename_fingerprint(
     _path: &Path,
     _written_file: &File,
+    _written_digest: &[u8; 32],
+    _written_len: u64,
     _fingerprint_fn: &impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
 ) -> Option<HistoryFileFingerprint> {
     None
@@ -5223,6 +5541,7 @@ where
         store,
         replace,
         sync,
+        true,
         &verified_file_fingerprint,
     )
 }
@@ -5232,6 +5551,7 @@ fn save_store_atomic_with_sync_and_fingerprint<F, S>(
     store: &mut Store,
     replace: F,
     sync: S,
+    verify_fingerprint: bool,
     fingerprint_fn: &impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
 ) -> io::Result<Option<HistoryFileFingerprint>>
 where
@@ -5248,7 +5568,8 @@ where
         .unwrap_or(HISTORY_FILE_NAME);
     let temp_path = directory.join(format!(".{file_name}.tmp-{}-{counter}", std::process::id()));
 
-    let result = (|| -> io::Result<Option<File>> {
+    let should_verify = verify_fingerprint && cfg!(unix);
+    let result = (|| -> io::Result<Option<(File, [u8; 32], u64)>> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -5257,31 +5578,36 @@ where
             options.mode(0o600);
         }
         let mut file = options.open(&temp_path)?;
-        {
+        let written_digest_and_len = if should_verify {
+            let mut writer = io::BufWriter::with_capacity(64 * 1024, Sha256Writer::new(&mut file));
+            serde_json::to_writer(&mut writer, store).map_err(io::Error::other)?;
+            let hashing = writer
+                .into_inner()
+                .map_err(io::IntoInnerError::into_error)?;
+            Some(hashing.finish())
+        } else {
             let mut writer = io::BufWriter::with_capacity(64 * 1024, &mut file);
             serde_json::to_writer(&mut writer, store).map_err(io::Error::other)?;
             writer
                 .into_inner()
                 .map_err(io::IntoInnerError::into_error)?;
-        }
+            None
+        };
         file.sync_all()?;
-        #[cfg(unix)]
-        {
-            // Keep the written fd open across rename so we can fstat it AFTER
-            // rename and verify `(dev, ino)` + fingerprint against `&path`
-            // with zero TOCTOU.
+        if let Some((digest, len)) = written_digest_and_len {
+            // Keep the written fd open across rename on Unix so we can verify
+            // `(dev, ino)`, mode/owner, exact SHA-256 bytes, and pre/post
+            // fingerprints against `&path` with zero TOCTOU (`r4867901172`).
             replace(&temp_path, path)?;
-            Ok(Some(file))
-        }
-        #[cfg(not(unix))]
-        {
+            Ok(Some((file, digest, len)))
+        } else {
             drop(file);
             replace(&temp_path, path)?;
             Ok(None)
         }
     })();
-    let written_file = match result {
-        Ok(file) => file,
+    let written_check = match result {
+        Ok(check) => check,
         Err(error) => {
             let _ = fs::remove_file(&temp_path);
             return Err(error);
@@ -5291,9 +5617,9 @@ where
     // replace is the commit point; directory sync is best-effort because it
     // cannot restore the previous file after the rename has succeeded.
     let _ = sync(directory);
-    let saved_fp = written_file
-        .as_ref()
-        .and_then(|file| verify_post_rename_fingerprint(path, file, fingerprint_fn));
+    let saved_fp = written_check.as_ref().and_then(|(file, digest, len)| {
+        verify_post_rename_fingerprint(path, file, digest, *len, fingerprint_fn)
+    });
     Ok(saved_fp)
 }
 
@@ -14948,7 +15274,7 @@ mod tests {
                 "sampledAt": recent_reset - 2 * DAY
             }));
             if let Some(future_ts) = extra_future_at {
-                let future_reset = normalize_legacy_reset(future_ts + 2 * DAY);
+                let future_reset = normalize_legacy_reset(future_ts + 10 * 60);
                 samples.push(serde_json::json!({
                     "accountKey": "acct-a",
                     "resetsAt": future_reset,
@@ -15489,8 +15815,11 @@ mod tests {
             "dropping codex main.weekly.v1 in a transaction must clear codex_v2_skip"
         );
 
-        // 12) future_skipped > 0 prevents caching skip so time advancing imports the sample.
+        // 12) future_skipped > 0 prevents caching skip so time advancing imports the sample,
+        //     and once `now` passes `future_reset` too, the skip caches cleanly (`r4867901131`).
         let future_ts = now + 500;
+        let future_reset = normalize_legacy_reset(future_ts + 10 * 60);
+        let fut2_now = future_reset + 10;
         fs::write(&v2_path, make_v2_bytes(0.0, Some(future_ts))).unwrap();
         let fut1 = migrate_codex_v2_at_paths_with_cache(
             "acct-a",
@@ -15513,11 +15842,11 @@ mod tests {
         let fut2 = migrate_codex_v2_at_paths_with_cache(
             "acct-a",
             &scope,
-            future_ts + 10,
+            fut2_now,
             &v2_path,
             &v3_path,
             StorageMode::Generic,
-            || future_ts + 10,
+            || fut2_now,
             &cache,
             verified_file_fingerprint,
         )
@@ -15532,7 +15861,7 @@ mod tests {
             StorageMode::Generic,
             &codex_key,
             &v3_path,
-            future_ts + 10,
+            fut2_now,
             &cache,
             verified_file_fingerprint,
         )
@@ -15543,8 +15872,8 @@ mod tests {
             let _ = with_locked_transaction_with_cache(
                 StorageMode::Generic,
                 &v3_path,
-                future_ts + 10,
-                || future_ts + 10,
+                fut2_now,
+                || fut2_now,
                 &cache,
                 verified_file_fingerprint,
                 |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
@@ -15559,11 +15888,11 @@ mod tests {
         let after_poison = migrate_codex_v2_at_paths_with_cache(
             "acct-a",
             &scope,
-            future_ts + 20,
+            fut2_now + 10,
             &v2_path,
             &v3_path,
             StorageMode::Generic,
-            || future_ts + 20,
+            || fut2_now + 10,
             &cache,
             verified_file_fingerprint,
         )
@@ -15575,6 +15904,706 @@ mod tests {
             "poison recovery must clear codex_v2_skip and force re-read"
         );
         assert_eq!(after_poison.skipped_samples, 1);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r4867901114_skip_probe_does_not_chmod_v3_when_lock_open_fails() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (directory, v3_path) = temp_path("r4867901114-readonly-v3-probe");
+        let v2_path = directory.join(LEGACY_V2_FILE_NAME);
+        let lock_path = directory.join(HISTORY_LOCK_FILE_NAME);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let now = 74_000_000_i64;
+        let scope = HistoryScope::for_test("codex-r4867901114");
+        let recent_reset = normalize_legacy_reset(now - 7 * DAY);
+        fs::write(
+            &v2_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 2,
+                "samples": [{
+                    "accountKey": "acct-1",
+                    "resetsAt": recent_reset,
+                    "windowMinutes": 10080,
+                    "usedPercent": 25.0,
+                    "sampledAt": recent_reset - 3 * DAY
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let poll1 = migrate_codex_v2_at_paths_with_cache(
+            "acct-1",
+            &scope,
+            now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(poll1.imported_samples, 1);
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+
+        // Widen v3 permissions to 0o644 AND sabotage the lock file with a directory
+        // so `open_history_lock` fails with `HistoryError::LockOpen`.
+        fs::set_permissions(&v3_path, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::remove_file(&lock_path).unwrap();
+        fs::create_dir(&lock_path).unwrap();
+
+        let err = migrate_codex_v2_at_paths_with_cache(
+            "acct-1",
+            &scope,
+            now + 60,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 60,
+            &cache,
+            verified_file_fingerprint,
+        );
+        assert_eq!(err, Err(HistoryError::LockOpen));
+        assert_eq!(
+            unix_mode(&v3_path),
+            0o644,
+            "skip probe must stay strictly read-only and must not chmod v3 before lock acquisition"
+        );
+        assert!(cache.lock().unwrap().codex_v2_skip.is_none());
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r4867901131_migration_withholds_skip_when_future_reset_group_omitted_by_retention() {
+        let (directory, v3_path) = temp_path("r4867901131-future-reset-retention-expiry");
+        let v2_path = directory.join(LEGACY_V2_FILE_NAME);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let duration = 10_080 * 60; // 604_800s (7 days)
+                                    // Multiple of 300s so every `reset_k` lands on the exact legacy quantum.
+        let now = 75_000_000_i64;
+        assert_eq!(now % 300, 0);
+        let scope = HistoryScope::for_test("codex-r4867901131");
+        let codex_key = SeriesKey::new("codex", &scope, "main.weekly.v1");
+
+        // Build 9 weekly groups whose resets are ALL > now + quantum (600s..=5400s ahead),
+        // with 8 coverage-complete samples each (phase 0.01..=0.99 -> sampled_at <= now - 648 < now).
+        let resets: Vec<i64> = (1..=9_i64).map(|k| now + k * 600).collect();
+        let mut v2_samples = Vec::new();
+        for &reset_k in &resets {
+            for (idx, phase) in [0.01, 0.15, 0.30, 0.45, 0.60, 0.75, 0.90, 0.99]
+                .into_iter()
+                .enumerate()
+            {
+                let sampled_at = reset_k - duration + (phase * duration as f64) as i64;
+                assert!(sampled_at <= now, "every sample must be <= now");
+                v2_samples.push(serde_json::json!({
+                    "accountKey": "acct-future",
+                    "resetsAt": reset_k,
+                    "windowMinutes": 10080,
+                    "usedPercent": (phase * 70.0).max(1.0) + idx as f64 * 0.1,
+                    "sampledAt": sampled_at
+                }));
+            }
+        }
+        fs::write(
+            &v2_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 2,
+                "samples": v2_samples
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Poll #1 at `now`: all 9 groups have reset_at > now + 300, so `retain_series` keeps only
+        // the newest RETENTION_RECORD_GROUPS (8) and omits `resets[0]`. Skip MUST be withheld.
+        let poll1 = migrate_codex_v2_at_paths_with_cache(
+            "acct-future",
+            &scope,
+            now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(poll1.imported_samples, 72);
+        let groups_after_poll1 = grouped_samples(
+            &find_target_series(&read_store(&v3_path), &codex_key)
+                .unwrap()
+                .samples,
+        );
+        assert_eq!(groups_after_poll1.len(), RETENTION_RECORD_GROUPS);
+        assert!(!groups_after_poll1.contains_key(&resets[0]));
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_none(),
+            "omitting a future-reset v2 group must withhold codex_v2_skip"
+        );
+
+        // Poll #2 once `now` passes `resets[0]`: `resets[0]` enters the completed-cycle budget
+        // alongside the 8 record groups, so all 9 groups are now recovered and skip IS cached.
+        let now_after_first_reset = resets[0] + 60;
+        reset_v2_parse_call_count();
+        let poll2 = migrate_codex_v2_at_paths_with_cache(
+            "acct-future",
+            &scope,
+            now_after_first_reset,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now_after_first_reset,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(v2_parse_call_count(), 1);
+        assert_eq!(poll2.imported_samples, 8);
+        let groups_after_poll2 = grouped_samples(
+            &find_target_series(&read_store(&v3_path), &codex_key)
+                .unwrap()
+                .samples,
+        );
+        assert_eq!(groups_after_poll2.len(), 9);
+        assert!(groups_after_poll2.contains_key(&resets[0]));
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_some(),
+            "once no future-reset group is omitted, codex_v2_skip may be cached"
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn r4867901142_batch_preserves_rollover_candidate_until_its_own_card_applies() {
+        let (directory, path) = temp_path("r4867901142-rollover-candidate-deadline");
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let key_a = test_key("kiro", "acct-a", "session.v1");
+        let key_b = test_key("claude", "acct-b", "session.v1");
+        let old_reset = 76_000_000_i64;
+        let duration = 5 * HOUR;
+        let new_reset = old_reset + duration;
+        let deadline = old_reset + agent_quota_duration::ROLLOVER_GRACE_SECONDS;
+        let first_new_seen_at = deadline - 60;
+
+        let seed_candidate_store = |target_path: &Path| {
+            let mut store = Store {
+                schema_version: HISTORY_SCHEMA_VERSION,
+                series: vec![SeriesState {
+                    provider_id: key_a.provider_id.clone(),
+                    account_scope: key_a.account_scope.clone(),
+                    window_key: key_a.window_key.clone(),
+                    active_reset_at: Some(new_reset),
+                    last_activity_at: first_new_seen_at,
+                    rollover: Some(ObservedState::Candidate {
+                        old_reset_at: old_reset,
+                        old_seen_at: old_reset - 60,
+                        new_reset_at: new_reset,
+                        first_new_seen_at,
+                    }),
+                    samples: Vec::new(),
+                }],
+            };
+            assert!(validate_store_at(&store, deadline));
+            save_store_atomic_with_mode(StorageMode::Generic, target_path, &mut store).unwrap();
+        };
+
+        // Case 1: Card A arrives right ON its grace deadline `T`, while Card B arrives at `T + 1`.
+        // Pre-apply retention MUST NOT expire Card A's Candidate at `max_batch_now = T + 1`.
+        seed_candidate_store(&path);
+        let obs_a = QuotaObservation {
+            key: key_a.clone(),
+            reset_at: Some(new_reset),
+            used_percent: 15.0,
+            provider: None,
+            contract: None,
+        };
+        let obs_b = observation(key_b.clone(), deadline + 1 + 5 * HOUR, 25.0, 5 * HOUR);
+        let res = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![key_a.clone()],
+                    observations: vec![obs_a.clone()],
+                    now: deadline,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![key_b.clone()],
+                    observations: vec![obs_b],
+                    now: deadline + 1,
+                },
+            ],
+            &path,
+            StorageMode::Generic,
+            || deadline + 1,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert_eq!(
+            res[0].as_ref().unwrap()[0],
+            Ok((
+                HistoryOutcome::Ready {
+                    duration_seconds: duration,
+                    source: DurationSource::Observed,
+                    sampled: true,
+                },
+                None,
+                0,
+            )),
+            "Card A at its exact grace deadline must confirm rollover even when Card B is at deadline + 1"
+        );
+        let persisted = read_store(&path);
+        let series_a = find_target_series(&persisted, &key_a).unwrap();
+        assert_eq!(series_a.samples.len(), 1);
+        assert_eq!(series_a.samples[0].sampled_at, deadline);
+
+        // Case 2 (control): Card A arriving 1s past its OWN grace deadline (`deadline + 1`)
+        // MUST expire its candidate and return `LearningDuration`.
+        let (ctrl_dir, ctrl_path) = temp_path("r4867901142-own-deadline-expired");
+        let ctrl_cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        seed_candidate_store(&ctrl_path);
+        let ctrl_res = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![key_a.clone()],
+                observations: vec![obs_a],
+                now: deadline + 1,
+            }],
+            &ctrl_path,
+            StorageMode::Generic,
+            || deadline + 1,
+            &ctrl_cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert_eq!(
+            ctrl_res[0].as_ref().unwrap()[0],
+            Ok((HistoryOutcome::LearningDuration, None, 0)),
+            "Card A 1s past its own grace deadline must still expire its candidate"
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+        fs::remove_dir_all(ctrl_dir).unwrap();
+    }
+
+    #[test]
+    fn r4867901142_idle_empty_rollover_expires_at_each_cards_own_clock() {
+        let key_a = test_key("kiro", "acct-idle-a", "session.v1");
+        let key_b = test_key("claude", "acct-idle-b", "session.v1");
+        let t0 = 76_000_000_i64;
+        let duration = 100 * DAY;
+        let reset = t0 + duration;
+        let ready = agent_quota_duration::ready_state(reset, t0, duration)
+            .expect("100-day Ready rollover is valid");
+
+        let seed_idle_ready_store = |target_path: &Path| {
+            let mut store = Store {
+                schema_version: HISTORY_SCHEMA_VERSION,
+                series: vec![SeriesState {
+                    provider_id: key_a.provider_id.clone(),
+                    account_scope: key_a.account_scope.clone(),
+                    window_key: key_a.window_key.clone(),
+                    active_reset_at: Some(reset),
+                    last_activity_at: t0,
+                    rollover: Some(ready.clone()),
+                    samples: Vec::new(),
+                }],
+            };
+            assert!(validate_store_at(&store, t0));
+            save_store_atomic_with_mode(StorageMode::Generic, target_path, &mut store).unwrap();
+        };
+
+        let obs_a = QuotaObservation {
+            key: key_a.clone(),
+            reset_at: Some(reset),
+            used_percent: 25.0,
+            provider: None,
+            contract: None,
+        };
+        let obs_b = |now_b: i64| QuotaObservation {
+            key: key_b.clone(),
+            reset_at: Some(now_b + 5 * HOUR),
+            used_percent: 10.0,
+            provider: None,
+            contract: Some(DurationEvidence::contract(5 * HOUR)),
+        };
+
+        // 1) Single-card arrival at `T0 + 57 * DAY` (> 56-day RETENTION_MIN_SECONDS):
+        //    must expire the idle empty `Ready` rollover before apply and return `LearningDuration`.
+        let t_57d = t0 + 57 * DAY;
+        let (dir_single, path_single) = temp_path("r4867901142-idle-57d-single");
+        let cache_single: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        seed_idle_ready_store(&path_single);
+        let single_res = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![key_a.clone()],
+                observations: vec![obs_a.clone()],
+                now: t_57d,
+            }],
+            &path_single,
+            StorageMode::Generic,
+            || t_57d,
+            &cache_single,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert_eq!(
+            single_res[0].as_ref().unwrap()[0],
+            Ok((HistoryOutcome::LearningDuration, None, 0)),
+            "single-card arrival after 56d idle must expire rollover before apply"
+        );
+        let stored_single = read_series_at_path(&key_a, &path_single, t_57d)
+            .unwrap()
+            .unwrap();
+        assert!(stored_single.samples.is_empty());
+        assert!(matches!(
+            stored_single.rollover,
+            Some(ObservedState::Watching { .. })
+        ));
+
+        // 2) Multi-card arrival with Card A at `T0 + 57 * DAY` and Card B at `T0 + 57 * DAY + 1`:
+        //    Card A must also expire its 56-day-idle rollover before apply and return `LearningDuration`.
+        let (dir_multi, path_multi) = temp_path("r4867901142-idle-57d-multi");
+        let cache_multi: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        seed_idle_ready_store(&path_multi);
+        let multi_res = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![key_a.clone()],
+                    observations: vec![obs_a.clone()],
+                    now: t_57d,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![key_b.clone()],
+                    observations: vec![obs_b(t_57d + 1)],
+                    now: t_57d + 1,
+                },
+            ],
+            &path_multi,
+            StorageMode::Generic,
+            || t_57d + 1,
+            &cache_multi,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert_eq!(
+            multi_res[0].as_ref().unwrap()[0],
+            Ok((HistoryOutcome::LearningDuration, None, 0)),
+            "multi-card arrival after 56d idle must expire Card A's rollover before apply"
+        );
+
+        // 3) Boundary case: Card A arrives right at `T0 + 56 * DAY` while Card B arrives
+        //    at `T0 + 56 * DAY + 1`. Card A's rollover MUST remain alive (NOT prematurely
+        //    expired by Card B's clock) and record its sample as `Ready`.
+        let t_56d = t0 + RETENTION_MIN_SECONDS;
+        let (dir_bound, path_bound) = temp_path("r4867901142-idle-56d-boundary");
+        let cache_bound: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        seed_idle_ready_store(&path_bound);
+        let bound_res = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![key_a.clone()],
+                    observations: vec![obs_a],
+                    now: t_56d,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![key_b.clone()],
+                    observations: vec![obs_b(t_56d + 1)],
+                    now: t_56d + 1,
+                },
+            ],
+            &path_bound,
+            StorageMode::Generic,
+            || t_56d + 1,
+            &cache_bound,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert_eq!(
+            bound_res[0].as_ref().unwrap()[0],
+            Ok((
+                HistoryOutcome::Ready {
+                    duration_seconds: duration,
+                    source: DurationSource::Observed,
+                    sampled: true,
+                },
+                None,
+                0,
+            )),
+            "Card A arriving at exact 56d boundary must keep its Ready rollover even when Card B is at 56d + 1s"
+        );
+        let stored_bound = read_series_at_path(&key_a, &path_bound, t_56d + 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored_bound.samples.len(), 1);
+        assert_eq!(stored_bound.samples[0].sampled_at, t_56d);
+
+        fs::remove_dir_all(dir_single).unwrap();
+        fs::remove_dir_all(dir_multi).unwrap();
+        fs::remove_dir_all(dir_bound).unwrap();
+    }
+
+    #[test]
+    fn r4867901162_shared_key_card_evaluates_before_later_card_replaces_bucket() {
+        let (directory, path) = temp_path("r4867901162-shared-key-eval-before-overwrite");
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let shared_key = test_key("cursor", "shared-user-eval", "weekly.v1");
+        let duration = 5 * HOUR; // 18_000s, 48 buckets (375s per bucket)
+        let reset = normalize_reset(77_000_000_i64, duration);
+        let start = reset - duration;
+
+        // Seed 5 linearly rising partial-current buckets (phases 0.02..0.14).
+        let seed_samples: Vec<QuotaSample> = [0.02, 0.05, 0.08, 0.11, 0.14]
+            .into_iter()
+            .map(|p| {
+                let sampled_at = start + (p * duration as f64) as i64;
+                QuotaSample {
+                    reset_at: reset,
+                    duration_seconds: duration,
+                    duration_source: DurationSource::Provider,
+                    used_percent: 50.0 * p,
+                    sampled_at,
+                    origin: SampleOrigin::LiveV3,
+                    plan: None,
+                }
+            })
+            .collect();
+        let last_seed = seed_samples.iter().map(|s| s.sampled_at).max().unwrap();
+        let mut initial_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: shared_key.provider_id.clone(),
+                account_scope: shared_key.account_scope.clone(),
+                window_key: shared_key.window_key.clone(),
+                active_reset_at: Some(reset),
+                last_activity_at: last_seed,
+                rollover: None,
+                samples: seed_samples,
+            }],
+        };
+        assert!(validate_store_at(&initial_store, last_seed));
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut initial_store).unwrap();
+
+        // Card 1 adds the 6th usable bucket at phase ~0.17 (T1); Card 2 lands in the
+        // SAME phase bucket 10s later (T2 = T1 + 10) with >= 1.0 delta, replacing Card 1's sample.
+        let t1 = start + (0.17 * duration as f64) as i64;
+        let t2 = t1 + 10;
+        assert_eq!(
+            phase_bucket(reset, duration, t1),
+            phase_bucket(reset, duration, t2),
+            "control: Card 1 and Card 2 must fall in the exact same phase bucket"
+        );
+        let used_1 = 50.0 * 0.17; // 8.5 -> linear fit RMSE = 0
+        let used_2 = used_1 + 2.0; // 10.5 -> delta 2.0 >= 1.0 replaces bucket with sampled_at = t2
+
+        reset_save_call_count();
+        let res = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![shared_key.clone()],
+                    observations: vec![observation(shared_key.clone(), reset, used_1, duration)],
+                    now: t1,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![shared_key.clone()],
+                    observations: vec![observation(shared_key.clone(), reset, used_2, duration)],
+                    now: t2,
+                },
+            ],
+            &path,
+            StorageMode::Generic,
+            || t2,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+
+        assert_eq!(save_call_count(), 1);
+        let (outcome1, pace1, _) = res[0].as_ref().unwrap()[0].as_ref().unwrap();
+        let (outcome2, pace2, _) = res[1].as_ref().unwrap()[0].as_ref().unwrap();
+        assert!(matches!(
+            outcome1,
+            HistoryOutcome::Ready { sampled: true, .. }
+        ));
+        assert!(matches!(
+            outcome2,
+            HistoryOutcome::Ready { sampled: true, .. }
+        ));
+        assert!(
+            pace1.is_some(),
+            "Card 1 must evaluate with all 6 buckets before Card 2 overwrites its bucket with T2 > T1"
+        );
+        assert!(pace2.is_some());
+
+        // Persisted store keeps Card 2's sample as the bucket winner.
+        let persisted = read_store(&path);
+        let series = find_target_series(&persisted, &shared_key).unwrap();
+        assert_eq!(series.samples.len(), 6);
+        let winning = series.samples.last().unwrap();
+        assert_eq!(winning.sampled_at, t2);
+        assert_eq!(winning.used_percent, used_2);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn r4867901172_post_rename_byte_verification_rejects_tamper_retries_eintr_and_skips_when_unneeded(
+    ) {
+        // 1) Direct test of `verify_reader_digest_exact` with EINTR injection, truncation,
+        //    extension, and content mismatch.
+        struct InterruptingReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            interrupt_every: usize,
+            calls: usize,
+        }
+        impl io::Read for InterruptingReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.calls % self.interrupt_every == 1 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "simulated EINTR",
+                    ));
+                }
+                if self.pos >= self.data.len() {
+                    return Ok(0);
+                }
+                let take = buf.len().min(3).min(self.data.len() - self.pos);
+                buf[..take].copy_from_slice(&self.data[self.pos..self.pos + take]);
+                self.pos += take;
+                Ok(take)
+            }
+        }
+
+        let payload = b"{\"schemaVersion\":4,\"series\":[]}";
+        let expected_digest: [u8; 32] = Sha256::digest(payload).into();
+        let expected_len = payload.len() as u64;
+
+        let mut ok_reader = InterruptingReader {
+            data: payload,
+            pos: 0,
+            interrupt_every: 2,
+            calls: 0,
+        };
+        assert!(
+            verify_reader_digest_exact(&mut ok_reader, &expected_digest, expected_len),
+            "exact bytes with repeated EINTR must verify"
+        );
+
+        let mut tampered = payload.to_vec();
+        tampered[0] = b' ';
+        let mut bad_reader = InterruptingReader {
+            data: &tampered,
+            pos: 0,
+            interrupt_every: 2,
+            calls: 0,
+        };
+        assert!(
+            !verify_reader_digest_exact(&mut bad_reader, &expected_digest, expected_len),
+            "tampered bytes of equal length must fail digest verification"
+        );
+
+        let mut short_reader = InterruptingReader {
+            data: &payload[..payload.len() - 1],
+            pos: 0,
+            interrupt_every: 2,
+            calls: 0,
+        };
+        assert!(
+            !verify_reader_digest_exact(&mut short_reader, &expected_digest, expected_len),
+            "truncated stream must fail verification"
+        );
+
+        let mut extended = payload.to_vec();
+        extended.push(b' ');
+        let mut long_reader = InterruptingReader {
+            data: &extended,
+            pos: 0,
+            interrupt_every: 2,
+            calls: 0,
+        };
+        assert!(
+            !verify_reader_digest_exact(&mut long_reader, &expected_digest, expected_len),
+            "extended stream (extra byte past expected_len) must fail EOF check"
+        );
+
+        // 2) Post-rename same-inode in-place tamper during save MUST return Ok(None)
+        //    so `codex_v2_skip` is never cached against unverified bytes.
+        let (directory, path) = temp_path("r4867901172-in-place-tamper");
+        let mut store = Store::default();
+        let tampered_fp = save_store_atomic_with_sync_and_fingerprint(
+            &path,
+            &mut store,
+            tokscale_core::fs_atomic::replace_file,
+            |_dir| {
+                // In-place same-inode rewrite of exact same length after rename!
+                let mut existing = fs::read(&path)?;
+                assert!(!existing.is_empty());
+                if let Some(last) = existing.last_mut() {
+                    *last = b' ';
+                }
+                let mut f = OpenOptions::new().write(true).open(&path)?;
+                io::Write::write_all(&mut f, &existing)?;
+                f.sync_all()?;
+                Ok(())
+            },
+            true,
+            &verified_file_fingerprint,
+        )
+        .unwrap();
+        assert!(
+            tampered_fp.is_none(),
+            "in-place same-inode tamper after rename must return Ok(None)"
+        );
+
+        // 3) When no `codex_v2_skip` is active, transactions pass `verify_fp == false`
+        //    to `save`, skipping SHA-256 hashing and read-back completely.
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let now = 78_000_000_i64;
+        let key_plain = test_key("claude", "no-v2-skip", "session.v1");
+        let mut observed_verify_flag = None;
+        let _ = record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![key_plain.clone()],
+                observations: vec![observation(key_plain, now + 5 * HOUR, 20.0, 5 * HOUR)],
+                now,
+            }],
+            &path,
+            StorageMode::Generic,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s, verify_fp| {
+                observed_verify_flag = Some(verify_fp);
+                save_store_atomic_with_mode_and_fingerprint(
+                    StorageMode::Generic,
+                    p,
+                    s,
+                    verify_fp,
+                    &verified_file_fingerprint,
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            observed_verify_flag,
+            Some(false),
+            "saves without an active codex_v2_skip must skip SHA-256 + read-back"
+        );
 
         fs::remove_dir_all(directory).unwrap();
     }
