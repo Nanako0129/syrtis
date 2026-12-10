@@ -1561,6 +1561,7 @@ fn record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
         // series and rejecting a store that already exceeds `MAX_SERIES` / `MAX_SAMPLES`
         // before any card runs (`r4868360166`).
         let mut repaired_keys: BTreeSet<SeriesKey> = BTreeSet::new();
+        let mut pre_retained_at: BTreeMap<SeriesKey, i64> = BTreeMap::new();
         for series in &mut store.series {
             let key = series.key();
             if candidate_earliest_now.contains_key(&key) {
@@ -1603,7 +1604,9 @@ fn record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
                             &mut |_| {},
                         );
                     }
+                    let effective_now = (*earliest_now).max(store.series[index].last_activity_at);
                     retain_series(&mut store.series[index], *earliest_now);
+                    pre_retained_at.insert(key.clone(), effective_now);
                 }
             }
             if total_store_samples(store) > MAX_SAMPLES {
@@ -1643,6 +1646,7 @@ fn record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
                 })
                 .collect();
             let mut newly_repaired: Vec<SeriesKey> = Vec::new();
+            let mut consumed_pre_retained: Vec<(SeriesKey, i64)> = Vec::new();
 
             // 1) Pre-apply repair (at most once per series) & retain on this card's
             //    existing candidate series at `card_now`.
@@ -1660,7 +1664,18 @@ fn record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
                             &mut |_| {},
                         );
                     }
-                    retain_series(&mut store.series[index], card_now);
+                    let effective_now = card_now.max(store.series[index].last_activity_at);
+                    if let Some(prev_retained_now) = pre_retained_at.remove(key) {
+                        consumed_pre_retained.push((key.clone(), prev_retained_now));
+                        // Do not run a redundant second pre-apply retention at the
+                        // exact same effective clock after oversized-restore recovery
+                        // (`r4869278080`).
+                        if prev_retained_now != effective_now {
+                            retain_series(&mut store.series[index], card_now);
+                        }
+                    } else {
+                        retain_series(&mut store.series[index], card_now);
+                    }
                 }
             }
 
@@ -1765,6 +1780,9 @@ fn record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
                         }
                         for key in newly_repaired {
                             repaired_keys.remove(&key);
+                        }
+                        for (key, prev_retained_now) in consumed_pre_retained {
+                            pre_retained_at.insert(key, prev_retained_now);
                         }
                         prepared.card_error = Some(HistoryError::StoreCapacity);
                         continue;
@@ -5128,9 +5146,10 @@ fn with_locked_transaction_full<T>(
                                     // Preserve `#617` Round 5: `cache_guard.store` MUST stay
                                     // `None` after a mutating save until the next verified disk
                                     // load populates it so warm and cold paths observe identical
-                                    // `serde_json` `f64` round-trip values. Only the O(1)
-                                    // fingerprint-verified `codex_v2_skip` record (which holds
-                                    // no `Store` or `f64`) is recorded or carried forward here.
+                                    // `serde_json` `f64` round-trip values. Only the
+                                    // fingerprint-verified `codex_v2_skip` record (holding no
+                                    // cached `Store`, only JSON-deserialized
+                                    // `covered_v2_samples`) is recorded or carried forward here.
                                     cache_guard.codex_v2_skip =
                                         compute_next_skip(saved_v3_fp, &loaded.store);
                                     Ok(value)
@@ -18186,5 +18205,178 @@ mod tests {
 
         fs::remove_dir_all(directory).unwrap();
         fs::remove_dir_all(cold_dir).unwrap();
+    }
+
+    #[test]
+    fn r4869278080_oversized_restore_does_not_repeat_pre_apply_retention_at_same_clock() {
+        let (directory, path) = temp_path("r4869278080-no-double-pre-apply-retention");
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let duration_30d = 30 * DAY;
+        let duration_7d = 7 * DAY;
+        let buckets_7d = phase_bucket_count(duration_7d); // 192
+        let t = 92_000_000_i64;
+
+        // Target observed series contains 3 groups (24 samples):
+        // 1) Completed 30-day cycle at `T - 200d` (8 samples): dropped by first retention
+        //    pass (148-day median horizon of `[30d, 7d]`), freeing 8 samples so total drops
+        //    back within `MAX_SAMPLES`.
+        // 2) Completed weekly cycle at `T - 60d` (8 samples): survives the first pass's
+        //    148-day horizon, and MUST NOT be dropped by a redundant second pre-apply
+        //    retention pass (which would see only `[7d]` -> 56-day horizon!).
+        // 3) Active 30-day cycle resetting at `T + 600` (8 samples covering `[0.01..0.99]`):
+        //    closed into a ~30-day completed cycle when Card 1 arrives at `T` with `T + 30d`,
+        //    so post-apply retention again sees `[~30d, 7d]` -> 148-day horizon and keeps BOTH!
+        let old_30d_reset = normalize_reset(t - 200 * DAY, duration_30d);
+        let mid_7d_reset = normalize_reset(t - 60 * DAY, duration_7d);
+        let active_30d_reset = normalize_reset(t + 600, duration_30d);
+        assert!(active_30d_reset > t);
+        let mut target_samples = complete_cycle(old_30d_reset, duration_30d, 75.0);
+        target_samples.extend(complete_cycle(mid_7d_reset, duration_7d, 65.0));
+        let active_30d_samples = complete_cycle(active_30d_reset, duration_30d, 70.0);
+        assert!(active_30d_samples.iter().all(|s| s.sampled_at < t));
+        target_samples.extend(active_30d_samples);
+        target_samples.sort_by(sample_order);
+        assert_eq!(target_samples.len(), 24);
+        let target_last = target_samples.iter().map(|s| s.sampled_at).max().unwrap();
+        let target_key = test_key("kiro", "r4869278080-target", "monthly.v1");
+
+        // Fill active filler series so total restored samples = `MAX_SAMPLES + 1` (65,537).
+        let filler_budget = MAX_SAMPLES + 1 - target_samples.len(); // 65,513
+        let filler_full_count = filler_budget / buckets_7d; // 341 * 192 = 65,472
+        let filler_rem = filler_budget % buckets_7d; // 41
+        let filler_reset = normalize_reset(t + 600, duration_7d);
+        let filler_start = filler_reset - duration_7d;
+        let filler_sample = |bucket: usize| {
+            let sampled_at =
+                filler_start + ((bucket as i64) * duration_7d / buckets_7d as i64) + 100;
+            QuotaSample {
+                reset_at: filler_reset,
+                duration_seconds: duration_7d,
+                duration_source: DurationSource::Provider,
+                used_percent: ((bucket % 80) + 1) as f64,
+                sampled_at: sampled_at.min(t - 10),
+                origin: SampleOrigin::LiveV3,
+                plan: None,
+            }
+        };
+        let mut series = Vec::with_capacity(filler_full_count + 2);
+        for index in 0..filler_full_count {
+            let k = test_key("codex", format!("r4869278080-fill-{index:04}"), "weekly.v1");
+            // Keep filler samples strictly before `t` and in distinct buckets.
+            let samples: Vec<QuotaSample> = (0..buckets_7d)
+                .map(|b| {
+                    let s = filler_sample(b);
+                    QuotaSample {
+                        sampled_at: filler_start
+                            + ((b as i64) * duration_7d / buckets_7d as i64)
+                            + 10,
+                        ..s
+                    }
+                })
+                .collect();
+            let last_activity_at = samples.iter().map(|s| s.sampled_at).max().unwrap();
+            series.push(SeriesState {
+                provider_id: k.provider_id,
+                account_scope: k.account_scope,
+                window_key: k.window_key,
+                active_reset_at: Some(filler_reset),
+                last_activity_at,
+                rollover: None,
+                samples,
+            });
+        }
+        let rem_key = test_key("codex", "r4869278080-fill-rem", "weekly.v1");
+        let rem_samples: Vec<QuotaSample> = (0..filler_rem)
+            .map(|b| {
+                let s = filler_sample(b);
+                QuotaSample {
+                    sampled_at: filler_start + ((b as i64) * duration_7d / buckets_7d as i64) + 10,
+                    ..s
+                }
+            })
+            .collect();
+        let rem_last = rem_samples.iter().map(|s| s.sampled_at).max().unwrap();
+        series.push(SeriesState {
+            provider_id: rem_key.provider_id,
+            account_scope: rem_key.account_scope,
+            window_key: rem_key.window_key,
+            active_reset_at: Some(filler_reset),
+            last_activity_at: rem_last,
+            rollover: None,
+            samples: rem_samples,
+        });
+        series.push(SeriesState {
+            provider_id: target_key.provider_id.clone(),
+            account_scope: target_key.account_scope.clone(),
+            window_key: target_key.window_key.clone(),
+            active_reset_at: Some(active_30d_reset),
+            last_activity_at: target_last,
+            rollover: None,
+            samples: target_samples,
+        });
+        series.sort_by(series_order);
+        assert_eq!(
+            series.iter().map(|s| s.samples.len()).sum::<usize>(),
+            MAX_SAMPLES + 1
+        );
+
+        let query_now = series
+            .iter()
+            .map(|s| s.last_activity_at)
+            .max()
+            .unwrap()
+            .max(t);
+        // Ensure `query_now == t` by placing `filler_reset` so all filler samples sit before `t`.
+        let mut store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series,
+        };
+        assert_eq!(query_now, t);
+        assert!(validate_store_at(&store, t));
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut store).unwrap();
+
+        let next_30d_reset = t + duration_30d;
+        let results = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![target_key.clone()],
+                observations: vec![observation(
+                    target_key.clone(),
+                    next_30d_reset,
+                    0.0,
+                    duration_30d,
+                )],
+                now: t,
+            }],
+            &path,
+            StorageMode::Generic,
+            || t,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+
+        let (outcome, _, complete_cycles) = results[0].as_ref().unwrap()[0].as_ref().unwrap();
+        assert_eq!(
+            *outcome,
+            HistoryOutcome::Ready {
+                duration_seconds: duration_30d,
+                source: DurationSource::Provider,
+                sampled: true,
+            }
+        );
+        assert_eq!(
+            *complete_cycles, 2,
+            "without a redundant second pre-apply retention pass, the T-60d weekly cycle survives alongside the newly closed 30-day cycle"
+        );
+        let persisted = read_series_at_path(&target_key, &path, t).unwrap().unwrap();
+        let groups = grouped_samples(&persisted.samples);
+        assert!(
+            groups.contains_key(&mid_7d_reset),
+            "T - 60d weekly cycle must still be persisted on disk"
+        );
+        assert!(!groups.contains_key(&old_30d_reset));
+
+        fs::remove_dir_all(directory).unwrap();
     }
 }
