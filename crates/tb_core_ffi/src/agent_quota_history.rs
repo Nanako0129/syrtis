@@ -13062,6 +13062,12 @@ mod tests {
             cache.lock().unwrap().is_none(),
             "mutating save must leave cache empty until the next verified disk load"
         );
+        let persisted = read_store(&path);
+        assert!(
+            validate_store_at(&persisted, now),
+            "persisted file must already pass validate_store_at before any read-side repair"
+        );
+        assert_eq!(persisted.series[0].samples.len(), 48);
         reset_parse_call_count();
         let first_read = read_series_at_path_with_cache(
             StorageMode::Generic,
