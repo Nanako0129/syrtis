@@ -1358,6 +1358,9 @@ fn record_observation_batches_at_path_and_evaluate_with_cache(
         }
         let mut other_mutated = false;
 
+        // Pass round-wide `merged_active_keys` intentionally (`SEC-S1b-2`) so a
+        // sibling card fetched in the same poll round cannot evict another live
+        // card's active series under `MAX_SERIES`.
         for prepared in &mut prepared_batches {
             let batch_observations = &batches[prepared.batch_index].observations;
             apply_prepared_card_to_store(
@@ -16220,15 +16223,35 @@ mod tests {
         );
         deadline_samples.sort_by(sample_order);
         let deadline_last = deadline_samples.iter().map(|s| s.sampled_at).max().unwrap();
-        series.push(SeriesState {
+        let deadline_series = SeriesState {
             provider_id: deadline_key.provider_id.clone(),
             account_scope: deadline_key.account_scope.clone(),
             window_key: deadline_key.window_key.clone(),
             active_reset_at: Some(deadline_reset),
             last_activity_at: deadline_last,
-            rollover: None,
+            rollover: Some(ObservedState::Watching {
+                reset_at: deadline_reset,
+                first_seen_at: deadline_last,
+                last_seen_at: deadline_last,
+                consecutive_count: 1,
+            }),
             samples: deadline_samples.clone(),
-        });
+        };
+        let mut probe_deadline = deadline_series.clone();
+        retain_series(&mut probe_deadline, t);
+        assert!(
+            probe_deadline.rollover.is_some()
+                && probe_deadline.active_reset_at == Some(deadline_reset),
+            "at exact grace deadline T, retain_series must keep deadline_key active"
+        );
+        retain_series(&mut probe_deadline, t + 1);
+        assert!(
+            probe_deadline.rollover.is_none()
+                && probe_deadline.active_reset_at.is_none()
+                && probe_deadline.samples == deadline_samples,
+            "at T + 1, retain_series must clear deadline_key's stale rollover and active_reset_at while keeping its completed samples"
+        );
+        series.push(deadline_series);
         series.sort_by(series_order);
         assert_eq!(series.len(), MAX_SERIES);
 
@@ -16286,6 +16309,8 @@ mod tests {
             .unwrap()
             .expect("deadline_key completed history must NOT be evicted");
         assert_eq!(persisted_deadline.samples, deadline_samples);
+        assert!(persisted_deadline.rollover.is_none());
+        assert!(persisted_deadline.active_reset_at.is_none());
         assert!(read_series_at_path(&key_a_new, &path, t + 1)
             .unwrap()
             .is_none());
