@@ -591,13 +591,14 @@ pub(crate) fn run(
 }
 
 #[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
     use std::path::{Path, PathBuf};
-    use std::sync::{LazyLock, Mutex};
-
-    static TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
     /// The primary account, spelled out so a call site reads as a choice
     /// rather than as a `None` nobody thought about.

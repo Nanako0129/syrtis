@@ -4830,6 +4830,9 @@ mod tests {
 
     #[test]
     fn s2_shared_runtime_handles_concurrent_reports_and_nested_context_without_deadlock() {
+        let _window_guard = window_usage::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let context = LocalSourceContext::for_home(dir.path().to_path_buf());
         std::thread::scope(|scope| {
