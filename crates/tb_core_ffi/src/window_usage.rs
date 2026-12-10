@@ -415,13 +415,18 @@ pub(crate) fn cached(
 
     // Source changed (or probe failed): drop the stale entry before recomputing
     // so its buffer is released before the new scan allocates and never stays
-    // behind if `compute` fails. Guard on `entry.1 == token` so a concurrent
-    // refresh is not evicted.
+    // behind if `compute` fails. Guard on both token and observed `Arc`
+    // instance so a concurrent replacement under the same key/token is preserved.
     {
         let mut cache = crate::WINDOW_USAGE_CACHE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if cache.get(&key).is_some_and(|(_, existing_token, _)| *existing_token == token) {
+        if cache
+            .get(&key)
+            .is_some_and(|(_, existing_token, existing_data)| {
+                *existing_token == token && Arc::ptr_eq(existing_data, &data)
+            })
+        {
             cache.remove(&key);
         }
     }
@@ -1999,9 +2004,10 @@ mod tests {
 
     #[test]
     fn s2_window_usage_cache_reuses_arc_string_evicts_expired_and_stays_compact() {
-        let _guard = TEST_LOCK
+        let _scan_guard = crate::SCAN_CACHE_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guards = lock_registries();
         reset_cache_only();
         let context = crate::LocalSourceContext::for_home(PathBuf::from("/private/tmp"));
         let from_ms = 1_700_000_000_000;
@@ -2035,11 +2041,19 @@ mod tests {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             cache.insert(
                 expired_other_key.clone(),
-                (expired_idle, 1, Arc::new(r#"{"data":{},"ok":true}"#.to_string())),
+                (
+                    expired_idle,
+                    1,
+                    Arc::new(r#"{"data":{},"ok":true}"#.to_string()),
+                ),
             );
             cache.insert(
                 stale_same_key.clone(),
-                (stale_oneshot, 1, Arc::new(r#"{"data":{},"ok":true}"#.to_string())),
+                (
+                    stale_oneshot,
+                    1,
+                    Arc::new(r#"{"data":{},"ok":true}"#.to_string()),
+                ),
             );
         }
         let _ = cached(&context, &PRIMARY, from_ms, until_a).expect("hit triggers eviction");

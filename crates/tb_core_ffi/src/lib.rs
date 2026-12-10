@@ -2650,6 +2650,9 @@ pub unsafe extern "C" fn tb_free(p: *mut c_char) {
 }
 
 #[cfg(test)]
+pub(crate) static SCAN_CACHE_TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
@@ -2808,6 +2811,9 @@ mod tests {
     /// window, again on `force`, and again after the roots move.
     #[test]
     fn the_engine_graph_is_shared_until_forced_or_invalidated() {
+        let _scan_guard = SCAN_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let home = tempfile::tempdir().unwrap();
         let context = LocalSourceContext::for_home(home.path().to_path_buf());
         let first = raw_graph(&context, "", RawGraphReuse::Fresh).unwrap();
@@ -4786,7 +4792,13 @@ mod tests {
 
     #[test]
     fn s2_graph_cache_reuses_arc_string_and_matches_to_payload_schema() {
-        let _g = extra_scan_paths::TEST_LOCK
+        let _scan_guard = SCAN_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _extra_guard = extra_scan_paths::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _claude_guard = claude_config_dirs::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let dir = tempfile::tempdir().unwrap();
