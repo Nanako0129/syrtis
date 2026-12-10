@@ -3,9 +3,10 @@
 //! "YYYY-MM-DD HH:00" slot with the token breakdown, message/turn counts, and
 //! cost. The frontend folds these slots into a 24-hour-of-day distribution.
 //!
-//! Like `model_report`, this drives the async core on a short-lived
-//! current-thread runtime (callers run it inside `spawn_blocking`) and maps the
-//! result onto a camelCase JSON shape the frontend consumes directly.
+//! Like `model_report`, this drives the async core on the crate's shared
+//! Tokio runtime (`crate::block_on_shared_runtime`, with callers typically
+//! running inside `spawn_blocking`) and maps the result onto a camelCase JSON
+//! shape the frontend consumes directly.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -35,17 +36,26 @@ pub(crate) struct HourlyReportData {
     total_cost: f64,
 }
 
-/// Build the per-hour report for `year` (empty string = all time), restricted
-/// to `clients` (None = every client). The client filter is applied in the
-/// streaming scan, so shared-hour buckets carry only the selected clients'
-/// tokens/cost — a membership filter downstream cannot do this because each
-/// `HourAggregator` folds all clients into one mixed total.
+/// Build the typed per-hour report for `year` (empty string = all time),
+/// restricted to `clients` (None = every client). The client filter is applied
+/// in the streaming scan, so shared-hour buckets carry only the selected
+/// clients' tokens/cost — a membership filter downstream cannot do this because
+/// each `HourAggregator` folds all clients into one mixed total.
+pub(crate) fn run_data(
+    context: &crate::LocalSourceContext,
+    year: &str,
+    clients: Option<Vec<String>>,
+) -> Result<HourlyReportData, String> {
+    Ok(map_report(compute(context, year, clients)?))
+}
+
+/// Build the per-hour report as a `Value` (used by `remote_pages` and parity probes).
 pub(crate) fn run(
     context: &crate::LocalSourceContext,
     year: &str,
     clients: Option<Vec<String>>,
 ) -> Result<Value, String> {
-    let data = map_report(compute(context, year, clients)?);
+    let data = run_data(context, year, clients)?;
     serde_json::to_value(data).map_err(|e| format!("serialize hourly report: {}", e))
 }
 
@@ -60,11 +70,7 @@ pub(crate) fn compute(
     let options = context.report_options(year, clients);
 
     crate::run_with_allocator_relief(|| {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("build runtime: {}", e))?;
-        runtime.block_on(tokscale_core::get_hourly_report(options))
+        crate::block_on_shared_runtime(tokscale_core::get_hourly_report(options))?
     })
 }
 

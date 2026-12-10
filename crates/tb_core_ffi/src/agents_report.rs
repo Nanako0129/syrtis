@@ -7,9 +7,10 @@
 //! `get_agents_report` folds the SAME deduped, per-client-gated, priced stream
 //! as the model/graph/hourly reports (`scan_messages_streaming`), so the agents
 //! report agrees with them on copilot/codebuff/kimi/cursor/warp totals
-//! (issue #6). Like the other reports, it drives the async core on a
-//! short-lived current-thread runtime (callers run it inside `spawn_blocking`)
-//! and maps the result onto a camelCase JSON shape the frontend consumes.
+//! (issue #6). Like the other reports, it drives the async core on the crate's
+//! shared Tokio runtime (`crate::block_on_shared_runtime`, with callers
+//! typically running inside `spawn_blocking`) and maps the result onto a
+//! camelCase JSON shape the frontend consumes directly.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -37,17 +38,26 @@ pub(crate) struct AgentsReportData {
     total_messages: i32,
 }
 
-/// Build the per-agent report for `year` (empty string = all time), restricted
-/// to `clients` (None = every client). The client filter is applied in the
-/// streaming scan, so an agent bucket shared across clients carries only the
-/// selected clients' tokens/cost — a membership filter downstream cannot do
+/// Build the typed per-agent report for `year` (empty string = all time),
+/// restricted to `clients` (None = every client). The client filter is applied
+/// in the streaming scan, so an agent bucket shared across clients carries only
+/// the selected clients' tokens/cost — a membership filter downstream cannot do
 /// this because each `AgentAccumulator` folds all clients into one mixed total.
+pub(crate) fn run_data(
+    context: &crate::LocalSourceContext,
+    year: &str,
+    clients: Option<Vec<String>>,
+) -> Result<AgentsReportData, String> {
+    Ok(map_report(compute(context, year, clients)?))
+}
+
+/// Build the per-agent report as a `Value` (used by `remote_pages` and parity probes).
 pub(crate) fn run(
     context: &crate::LocalSourceContext,
     year: &str,
     clients: Option<Vec<String>>,
 ) -> Result<Value, String> {
-    let data = map_report(compute(context, year, clients)?);
+    let data = run_data(context, year, clients)?;
     serde_json::to_value(data).map_err(|e| format!("serialize agents report: {}", e))
 }
 
@@ -62,11 +72,7 @@ pub(crate) fn compute(
     let options = context.report_options(year, clients);
 
     crate::run_with_allocator_relief(|| {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("build runtime: {}", e))?;
-        runtime.block_on(tokscale_core::get_agents_report(options))
+        crate::block_on_shared_runtime(tokscale_core::get_agents_report(options))?
     })
 }
 

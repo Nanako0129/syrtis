@@ -13,10 +13,10 @@
 //! model, and therefore the source-message cache's bincode layout, untouched.
 
 use serde::Serialize;
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// `None` is the primary account. An extra Claude account is keyed by its
@@ -30,10 +30,20 @@ use std::time::{Duration, Instant};
 /// gets `NO_REGISTERED_ROOTS`.
 pub(crate) type Account = Option<String>;
 pub(crate) type CacheKey = (Account, i64, i64);
-pub(crate) type CacheEntry = (Instant, u64, Value);
+/// `(computed_at, source_change_token, pre-serialized {"data":...,"ok":true} envelope)`.
+/// Storing a compact pre-serialized `Arc<String>` avoids retaining ~39 MB of
+/// `serde_json::Value` DOM trees per account and eliminates deep-cloning /
+/// re-serializing on every cache hit.
+pub(crate) type CacheEntry = (Instant, u64, Arc<String>);
 
 const MINUTE_MS: i64 = 60_000;
 const CLAUDE: &str = "claude";
+/// Entries older than 2x the 60s poll cadence belong to an idle account or an
+/// expired minute bucket and are actively evicted on cache access/publish so
+/// multi-account or stopped-polling payloads never stay pinned for process life.
+/// Strictly larger than `ONESHOT_MAX_AGE_SECS` (30s) so an unchanged entry aged
+/// just past 30s still re-stamps cleanly via its source change token.
+const WINDOW_CACHE_IDLE_EVICT_SECS: u64 = 120;
 static SCAN_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn cache_key(account: &Account, from_ms: i64, until_ms: i64) -> CacheKey {
@@ -351,19 +361,34 @@ pub(crate) fn cached(
     account: &Account,
     from_ms: i64,
     until_ms: i64,
-) -> Result<Value, String> {
+) -> Result<Arc<String>, String> {
     let key = cache_key(account, from_ms, until_ms);
+    let oneshot_max_age = Duration::from_secs(crate::ONESHOT_MAX_AGE_SECS);
+    let idle_evict_age = Duration::from_secs(WINDOW_CACHE_IDLE_EVICT_SECS);
     let cached = {
-        let cache = crate::WINDOW_USAGE_CACHE
+        let mut cache = crate::WINDOW_USAGE_CACHE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache.get(&key).map(|(at, token, data)| {
-            (
-                at.elapsed() <= Duration::from_secs(crate::ONESHOT_MAX_AGE_SECS),
-                *token,
-                data.clone(),
-            )
-        })
+        // Actively drop expired entries belonging to other accounts (past idle
+        // TTL) or superseded minute keys of this account (past oneshot TTL)
+        // before running a new scan, freeing old ~7 MB buffers ahead of any
+        // new allocation while keeping `&key` intact for its token re-stamp.
+        cache.retain(|existing_key, (at, _, _)| {
+            if existing_key == &key {
+                return true;
+            }
+            let elapsed = at.elapsed();
+            if elapsed > idle_evict_age {
+                return false;
+            }
+            if existing_key.0 == key.0 && elapsed > oneshot_max_age {
+                return false;
+            }
+            true
+        });
+        cache
+            .get(&key)
+            .map(|(at, token, data)| (at.elapsed() <= oneshot_max_age, *token, Arc::clone(data)))
     };
     let Some((fresh_enough, token, data)) = cached else {
         return compute(context, account, from_ms, until_ms, key);
@@ -387,6 +412,20 @@ pub(crate) fn cached(
             return Ok(data);
         }
     }
+
+    // Source changed (or probe failed): drop the stale entry before recomputing
+    // so its buffer is released before the new scan allocates and never stays
+    // behind if `compute` fails. Guard on `entry.1 == token` so a concurrent
+    // refresh is not evicted.
+    {
+        let mut cache = crate::WINDOW_USAGE_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cache.get(&key).is_some_and(|(_, existing_token, _)| *existing_token == token) {
+            cache.remove(&key);
+        }
+    }
+    drop(data);
 
     compute(context, account, from_ms, until_ms, key)
 }
@@ -412,7 +451,7 @@ fn compute(
     from_ms: i64,
     until_ms: i64,
     key: CacheKey,
-) -> Result<Value, String> {
+) -> Result<Arc<String>, String> {
     let _serialised = COMPUTE.lock().unwrap_or_else(|p| p.into_inner());
     // Re-check under the lock. A caller that queued behind another's scan is
     // asking a question that scan may have just answered; running a second one
@@ -423,7 +462,7 @@ fn compute(
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some((at, _, data)) = cache.get(&key) {
             if at.elapsed() <= Duration::from_secs(crate::ONESHOT_MAX_AGE_SECS) {
-                return Ok(data.clone());
+                return Ok(Arc::clone(data));
             }
         }
     }
@@ -434,7 +473,7 @@ fn compute(
     let data = run(context, account, from_ms, until_ms)?;
     // The caller still gets this payload when `publish` refuses it: it answers
     // a question asked before the roots changed, and the next call recomputes.
-    publish(key, generation, (Instant::now(), token, data.clone()));
+    publish(key, generation, (Instant::now(), token, Arc::clone(&data)));
     Ok(data)
 }
 
@@ -475,7 +514,8 @@ pub(crate) fn publish(key: CacheKey, generation: u64, entry: CacheEntry) -> bool
     if crate::root_generation() != generation {
         return false;
     }
-    cache.retain(|(account, _, _), _| account != &key.0);
+    let idle_evict_age = Duration::from_secs(WINDOW_CACHE_IDLE_EVICT_SECS);
+    cache.retain(|(account, _, _), (at, _, _)| account != &key.0 && at.elapsed() <= idle_evict_age);
     cache.insert(key, entry);
     true
 }
@@ -509,45 +549,46 @@ pub(crate) fn run(
     account: &Account,
     from_ms: i64,
     until_ms: i64,
-) -> Result<Value, String> {
+) -> Result<Arc<String>, String> {
     let options = account_options(context, account)?;
 
-    let usage = crate::run_with_allocator_relief(|| {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("build runtime: {}", e))?;
+    crate::run_with_allocator_relief(|| {
         SCAN_COUNT.fetch_add(1, Ordering::Relaxed);
-        runtime.block_on(tokscale_core::get_window_usage(options, from_ms, until_ms))
-    })?;
+        let usage = crate::block_on_shared_runtime(tokscale_core::get_window_usage(
+            options, from_ms, until_ms,
+        ))??;
 
-    let data = WindowData {
-        messages: usage
-            .messages
-            .into_iter()
-            .map(|m| Message {
-                timestamp: m.timestamp,
-                client: m.client,
-                provider_id: m.provider_id,
-                model_id: m.model_id,
-                input: m.input,
-                output: m.output,
-                cache_read: m.cache_read,
-                cache_write: m.cache_write,
-                reasoning: m.reasoning,
-                cost: m.cost,
-                is_turn_start: m.is_turn_start,
-            })
-            .collect(),
-        undated_count: usage.undated_count,
-        processing_time_ms: usage.processing_time_ms,
-    };
-    serde_json::to_value(data).map_err(|e| format!("serialize window usage: {}", e))
+        let data = WindowData {
+            messages: usage
+                .messages
+                .into_iter()
+                .map(|m| Message {
+                    timestamp: m.timestamp,
+                    client: m.client,
+                    provider_id: m.provider_id,
+                    model_id: m.model_id,
+                    input: m.input,
+                    output: m.output,
+                    cache_read: m.cache_read,
+                    cache_write: m.cache_write,
+                    reasoning: m.reasoning,
+                    cost: m.cost,
+                    is_turn_start: m.is_turn_start,
+                })
+                .collect(),
+            undated_count: usage.undated_count,
+            processing_time_ms: usage.processing_time_ms,
+        };
+        crate::serialize_ok_envelope(&data)
+            .map(Arc::new)
+            .map_err(|e| format!("serialize window usage: {}", e))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::path::{Path, PathBuf};
     use std::sync::{LazyLock, Mutex};
 
@@ -742,8 +783,16 @@ mod tests {
     const WINDOW_FROM: i64 = 1_767_225_600_000;
     const WINDOW_UNTIL: i64 = 1_767_312_000_000;
 
+    fn decode_envelope_data(envelope_json: &str) -> Value {
+        let envelope: Value =
+            serde_json::from_str(envelope_json).expect("window scan envelope JSON");
+        assert_eq!(envelope["ok"], Value::Bool(true));
+        envelope["data"].clone()
+    }
+
     fn scan(context: &crate::LocalSourceContext, account: &Account) -> Value {
-        run(context, account, WINDOW_FROM, WINDOW_UNTIL).expect("window scan")
+        let envelope_json = run(context, account, WINDOW_FROM, WINDOW_UNTIL).expect("window scan");
+        decode_envelope_data(&envelope_json)
     }
 
     /// The defect issue #258 reports: with a second Claude account configured,
@@ -1596,7 +1645,7 @@ mod tests {
         )
         .unwrap();
         let answered = run(&context, &account, WINDOW_FROM, WINDOW_UNTIL).expect("registered");
-        assert_eq!(output_tokens(&answered), D_OUTPUT);
+        assert_eq!(output_tokens(&decode_envelope_data(&answered)), D_OUTPUT);
         reset_registries();
     }
 
@@ -1612,9 +1661,9 @@ mod tests {
         let first = cached(&context, &PRIMARY, WINDOW_FROM, WINDOW_UNTIL).expect("primary");
         let second = cached(&context, &d, WINDOW_FROM, WINDOW_UNTIL).expect("account D");
 
-        assert_eq!(output_tokens(&first), PRIMARY_OUTPUT);
+        assert_eq!(output_tokens(&decode_envelope_data(&first)), PRIMARY_OUTPUT);
         assert_eq!(
-            output_tokens(&second),
+            output_tokens(&decode_envelope_data(&second)),
             D_OUTPUT,
             "account D was served the primary's cached window: {second}"
         );
@@ -1722,7 +1771,8 @@ mod tests {
         // The production entry the window card uses, cache included.
         let card = |account: &Account| {
             reset_cache_only();
-            cached(&context, account, WINDOW_FROM, WINDOW_UNTIL).map(|v| output_tokens(&v))
+            cached(&context, account, WINDOW_FROM, WINDOW_UNTIL)
+                .map(|v| output_tokens(&decode_envelope_data(&v)))
         };
         let dashboard = || {
             crate::model_report::run(&context, "").expect("model report")["totalOutput"]
@@ -1862,7 +1912,8 @@ mod tests {
         let context = crate::LocalSourceContext::for_home(home.clone());
         let card = |account: &Account| {
             reset_cache_only();
-            cached(&context, account, WINDOW_FROM, WINDOW_UNTIL).map(|v| output_tokens(&v))
+            cached(&context, account, WINDOW_FROM, WINDOW_UNTIL)
+                .map(|v| output_tokens(&decode_envelope_data(&v)))
         };
         let dashboard = || {
             crate::model_report::run(&context, "").expect("model report")["totalOutput"]
@@ -1944,5 +1995,97 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
+    }
+
+    #[test]
+    fn s2_window_usage_cache_reuses_arc_string_evicts_expired_and_stays_compact() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        reset_cache_only();
+        let context = crate::LocalSourceContext::for_home(PathBuf::from("/private/tmp"));
+        let from_ms = 1_700_000_000_000;
+        let until_a = 1_700_000_060_001;
+        let until_b = 1_700_000_060_999;
+
+        // 1. Repeated hit returns the exact same `Arc<String>` allocation (no DOM clone).
+        let first = cached(&context, &PRIMARY, from_ms, until_a).expect("first scan");
+        let second = cached(&context, &PRIMARY, from_ms, until_b).expect("cached hit");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "cache hit must reuse the same Arc<String> without cloning payload bytes"
+        );
+        let parsed: Value = serde_json::from_str(&first).expect("valid envelope JSON");
+        assert_eq!(parsed["ok"], Value::Bool(true));
+        assert!(parsed["data"]["messages"].is_array());
+
+        // 2. Active eviction drops expired entries belonging to another account (> idle TTL)
+        //    and stale minute keys belonging to the same account (> oneshot TTL).
+        let expired_other_key = (Some("/tmp/s2-idle-account".to_string()), from_ms, until_a);
+        let stale_same_key = (PRIMARY, from_ms, from_ms);
+        let expired_idle = Instant::now()
+            .checked_sub(Duration::from_secs(WINDOW_CACHE_IDLE_EVICT_SECS + 5))
+            .expect("monotonic clock > idle TTL");
+        let stale_oneshot = Instant::now()
+            .checked_sub(Duration::from_secs(crate::ONESHOT_MAX_AGE_SECS + 5))
+            .expect("monotonic clock > oneshot TTL");
+        {
+            let mut cache = crate::WINDOW_USAGE_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache.insert(
+                expired_other_key.clone(),
+                (expired_idle, 1, Arc::new(r#"{"data":{},"ok":true}"#.to_string())),
+            );
+            cache.insert(
+                stale_same_key.clone(),
+                (stale_oneshot, 1, Arc::new(r#"{"data":{},"ok":true}"#.to_string())),
+            );
+        }
+        let _ = cached(&context, &PRIMARY, from_ms, until_a).expect("hit triggers eviction");
+        {
+            let cache = crate::WINDOW_USAGE_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            assert!(
+                !cache.contains_key(&expired_other_key),
+                "expired entry from an idle account must be actively evicted"
+            );
+            assert!(
+                !cache.contains_key(&stale_same_key),
+                "stale older-minute entry for the same account must be actively evicted"
+            );
+        }
+
+        // 3. Verify pre-serialized compact envelope size for a 35,000-message
+        //    window (~39 MB as a `serde_json::Value` DOM tree per the shipping
+        //    measurement at `publish`) stays <= 8 MiB (~7.0 MiB contiguous String).
+        let messages: Vec<Message> = (0..35_000_i64)
+            .map(|i| Message {
+                timestamp: 1_767_225_600_000 + i * 1_000,
+                client: "claude".to_string(),
+                provider_id: "anthropic".to_string(),
+                model_id: "claude-opus-4-6".to_string(),
+                input: 1200,
+                output: 340,
+                cache_read: 45_000,
+                cache_write: 1_500,
+                reasoning: 0,
+                cost: 0.0425,
+                is_turn_start: i % 3 == 0,
+            })
+            .collect();
+        let big = WindowData {
+            messages,
+            undated_count: 0,
+            processing_time_ms: 42,
+        };
+        let encoded = crate::serialize_ok_envelope(&big).expect("serialize 35k window");
+        assert!(
+            encoded.len() <= 8 * 1024 * 1024,
+            "35k-message pre-serialized window cache should stay <= 8 MiB, got {} bytes",
+            encoded.len()
+        );
+        reset_cache_only();
     }
 }
