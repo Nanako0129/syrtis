@@ -1235,36 +1235,21 @@ fn migrate_codex_v2_at_paths_with_cache(
             .binary_search_by(|series| series.key().cmp(&key))
             .ok()
             .map(|index| &store.series[index]);
-        // Withhold `codex_v2_skip` whenever retention omitted an unexpired `v2`
-        // candidate that can still re-enter the store as time advances:
-        // - an omitted future-reset group (`reset_at > now`) can enter the
-        //   completed-cycle budget once `now` passes its reset (`r4867901131`),
-        // - an omitted unexpired past-reset group (`cutoff <= reset_at <= now`)
-        //   can regain a record-budget slot once a competing future-reset group
-        //   in `after_target` passes its reset and moves into the
-        //   completed-cycle budget (`r4868679106`).
-        let (retention_cutoff, surviving_has_future_group) = match after_target {
-            Some(series) => {
-                let effective_now = now.max(series.last_activity_at);
-                let nominal = series_nominal_duration(series, effective_now);
-                let (_, horizon) = retention_limits(nominal);
-                let has_future = series.samples.iter().any(|sample| sample.reset_at > now);
-                (effective_now.saturating_sub(horizon), has_future)
-            }
-            None => (now.saturating_sub(RETENTION_MIN_SECONDS), false),
-        };
+        // Only allow `codex_v2_skip` when every valid `v2` candidate key
+        // survived retention in `codex/<scope>/main.weekly.v1`. Any omitted
+        // candidate can re-enter on a later poll (future reset elapsing,
+        // competing budget freeing, nominal horizon expanding, or a live
+        // reading activating that group's normalized reset), whereas a fully
+        // covered migration is provably idempotent as long as every covered
+        // key stays present (`r4867901131`, `r4868679106`, `r4868873424`,
+        // `r4868873441`).
         let surviving_keys: BTreeSet<(i64, usize)> = after_target
             .map(|series| series.samples.iter().map(sample_key).collect())
             .unwrap_or_default();
-        let has_omitted_future = candidates
+        if candidates
             .iter()
-            .any(|sample| sample.reset_at > now && !surviving_keys.contains(&sample_key(sample)));
-        let has_omitted_unexpired_past = candidates.iter().any(|sample| {
-            sample.reset_at <= now
-                && sample.reset_at >= retention_cutoff
-                && !surviving_keys.contains(&sample_key(sample))
-        });
-        if has_omitted_future || (has_omitted_unexpired_past && surviving_has_future_group) {
+            .any(|sample| !surviving_keys.contains(&sample_key(sample)))
+        {
             flags.withhold_codex_v2_skip = true;
         }
         flags.mutated = retention.other_mutated || before_target.as_ref() != after_target;
@@ -15190,24 +15175,29 @@ mod tests {
         let duration = 10_080 * 60;
         let scope = HistoryScope::for_test("codex-s1b-3");
         let recent_reset = normalize_legacy_reset(now - 7 * DAY);
-        let v2_payload = serde_json::to_vec(&serde_json::json!({
-            "schemaVersion": 2,
-            "samples": [
-                {
+        let mut v2_samples: Vec<serde_json::Value> = [6_i64, 5, 4, 3, 2, 1]
+            .into_iter()
+            .enumerate()
+            .map(|(idx, offset_days)| {
+                serde_json::json!({
                     "accountKey": "acct-1",
                     "resetsAt": recent_reset,
                     "windowMinutes": 10080,
-                    "usedPercent": 18.0,
-                    "sampledAt": recent_reset - 6 * DAY
-                },
-                {
-                    "accountKey": "other-acct",
-                    "resetsAt": recent_reset,
-                    "windowMinutes": 10080,
-                    "usedPercent": 22.0,
-                    "sampledAt": recent_reset - 5 * DAY
-                }
-            ]
+                    "usedPercent": 10.0 + idx as f64 * 10.0,
+                    "sampledAt": recent_reset - offset_days * DAY
+                })
+            })
+            .collect();
+        v2_samples.push(serde_json::json!({
+            "accountKey": "other-acct",
+            "resetsAt": recent_reset,
+            "windowMinutes": 10080,
+            "usedPercent": 22.0,
+            "sampledAt": recent_reset - 5 * DAY
+        }));
+        let v2_payload = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 2,
+            "samples": v2_samples
         }))
         .unwrap();
 
@@ -15226,7 +15216,7 @@ mod tests {
             verified_file_fingerprint,
         )
         .unwrap();
-        assert_eq!(outcome.imported_samples, 1);
+        assert_eq!(outcome.imported_samples, 6);
         assert_eq!(outcome.skipped_samples, 1);
         assert_eq!(
             unix_mode(&v2_path),
@@ -15383,6 +15373,18 @@ mod tests {
             }));
             if let Some(future_ts) = extra_future_at {
                 let future_reset = normalize_legacy_reset(future_ts + 10 * 60);
+                // 5 buckets strictly before `now + 300` + 6th bucket at `future_ts`
+                // so `fut1` sees `future_skipped == 1` and `fut2` retains all 6 buckets
+                // with zero omitted candidates.
+                for (idx, offset_days) in [6_i64, 5, 4, 3, 2].into_iter().enumerate() {
+                    samples.push(serde_json::json!({
+                        "accountKey": "acct-a",
+                        "resetsAt": future_reset,
+                        "windowMinutes": 10080,
+                        "usedPercent": 10.0 + idx as f64 * 5.0,
+                        "sampledAt": future_reset - offset_days * DAY
+                    }));
+                }
                 samples.push(serde_json::json!({
                     "accountKey": "acct-a",
                     "resetsAt": future_reset,
@@ -15960,7 +15962,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(v2_parse_call_count(), 1);
-        assert_eq!(fut2.imported_samples, 1);
+        assert_eq!(fut2.imported_samples, 6);
         assert_eq!(fut2.skipped_samples, 1);
         assert!(cache.lock().unwrap().codex_v2_skip.is_some());
 
@@ -16028,17 +16030,24 @@ mod tests {
         let now = 74_000_000_i64;
         let scope = HistoryScope::for_test("codex-r4867901114");
         let recent_reset = normalize_legacy_reset(now - 7 * DAY);
+        let v2_samples: Vec<serde_json::Value> = [6_i64, 5, 4, 3, 2, 1]
+            .into_iter()
+            .enumerate()
+            .map(|(idx, offset_days)| {
+                serde_json::json!({
+                    "accountKey": "acct-1",
+                    "resetsAt": recent_reset,
+                    "windowMinutes": 10080,
+                    "usedPercent": 10.0 + idx as f64 * 10.0,
+                    "sampledAt": recent_reset - offset_days * DAY
+                })
+            })
+            .collect();
         fs::write(
             &v2_path,
             serde_json::to_vec(&serde_json::json!({
                 "schemaVersion": 2,
-                "samples": [{
-                    "accountKey": "acct-1",
-                    "resetsAt": recent_reset,
-                    "windowMinutes": 10080,
-                    "usedPercent": 25.0,
-                    "sampledAt": recent_reset - 3 * DAY
-                }]
+                "samples": v2_samples
             }))
             .unwrap(),
         )
@@ -16056,7 +16065,7 @@ mod tests {
             verified_file_fingerprint,
         )
         .unwrap();
-        assert_eq!(poll1.imported_samples, 1);
+        assert_eq!(poll1.imported_samples, 6);
         assert!(cache.lock().unwrap().codex_v2_skip.is_some());
 
         // Widen v3 permissions to 0o644 AND sabotage the lock file with a directory
@@ -16313,6 +16322,315 @@ mod tests {
         );
 
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r4868873424_migration_withholds_skip_when_omitted_group_can_reenter_expanded_horizon() {
+        let (directory, v3_path) = temp_path("r4868873424-expanded-horizon-recovery");
+        let v2_path = directory.join(LEGACY_V2_FILE_NAME);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let t = 86_000_000_i64;
+        let scope = HistoryScope::for_test("codex-r4868873424");
+        let codex_key = SeriesKey::new("codex", &scope, "main.weekly.v1");
+
+        // Seed a valid `v3` store at time `T` containing:
+        // 1) A coverage-complete 30-day group resetting at `T + 600` (not completed at `T`,
+        //    becomes completed at `T + 600` and widens median nominal duration -> 148-day horizon).
+        // 2) An incomplete weekly group with 10 samples (more than the 30-day group's 8 samples)
+        //    so fallback median sample duration at `T` is 7d (56-day horizon).
+        let duration_30d = 30 * DAY;
+        let reset_30d = normalize_reset(t + 600, duration_30d);
+        assert!(reset_30d > t);
+        let mut v3_samples = complete_cycle(reset_30d, duration_30d, 70.0);
+        assert!(
+            v3_samples.iter().all(|s| s.sampled_at < t),
+            "every 30-day sample sits strictly before T"
+        );
+        let weekly_reset = normalize_reset(t - DAY, 7 * DAY);
+        for (idx, phase) in [
+            0.02_f64, 0.08, 0.14, 0.20, 0.28, 0.36, 0.44, 0.52, 0.60, 0.68,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            v3_samples.push(quota_sample(
+                weekly_reset,
+                7 * DAY,
+                phase,
+                (40.0 * phase).max(1.0) + idx as f64 * 0.1,
+                SampleOrigin::LiveV3,
+            ));
+        }
+        v3_samples.sort_by(sample_order);
+        let last_activity = v3_samples.iter().map(|s| s.sampled_at).max().unwrap();
+        let mut store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: codex_key.provider_id.clone(),
+                account_scope: codex_key.account_scope.clone(),
+                window_key: codex_key.window_key.clone(),
+                active_reset_at: None,
+                last_activity_at: last_activity,
+                rollover: None,
+                samples: v3_samples,
+            }],
+        };
+        assert!(validate_store_at(&store, t));
+        save_store_atomic_with_mode(StorageMode::Generic, &v3_path, &mut store).unwrap();
+
+        // Legacy `v2` complete weekly group at `T - 60 days`:
+        // dropped by the 56-day horizon on Poll #1 at `T`, recovered under the 148-day horizon at `reset_30d`.
+        let legacy_reset = normalize_legacy_reset(t - 60 * DAY);
+        let v2_samples: Vec<serde_json::Value> =
+            [0.01_f64, 0.10, 0.25, 0.40, 0.60, 0.75, 0.90, 0.99]
+                .into_iter()
+                .enumerate()
+                .map(|(idx, p)| {
+                    let sampled_at = legacy_reset - 7 * DAY + (p * (7 * DAY) as f64) as i64;
+                    serde_json::json!({
+                        "accountKey": "acct-horizon",
+                        "resetsAt": legacy_reset,
+                        "windowMinutes": 10080,
+                        "usedPercent": (p * 60.0).max(1.0) + idx as f64 * 0.1,
+                        "sampledAt": sampled_at
+                    })
+                })
+                .collect();
+        fs::write(
+            &v2_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 2,
+                "samples": v2_samples
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Poll #1 at `T`: `legacy_reset` is omitted by the 56-day horizon -> skip MUST be withheld.
+        let poll1 = migrate_codex_v2_at_paths_with_cache(
+            "acct-horizon",
+            &scope,
+            t,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || t,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(poll1.imported_samples, 8);
+        let groups_poll1 = grouped_samples(
+            &find_target_series(&read_store(&v3_path), &codex_key)
+                .unwrap()
+                .samples,
+        );
+        assert!(
+            !groups_poll1.contains_key(&legacy_reset),
+            "56-day horizon at T drops the 60-day-old legacy weekly group"
+        );
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_none(),
+            "omitting any v2 candidate must withhold codex_v2_skip"
+        );
+
+        // Poll #2 at `reset_30d`: 30-day group completes, median duration expands to 18.5d
+        // (148-day horizon), and `legacy_reset` is recovered and skip is now cached!
+        let poll2_now = reset_30d;
+        reset_v2_parse_call_count();
+        let poll2 = migrate_codex_v2_at_paths_with_cache(
+            "acct-horizon",
+            &scope,
+            poll2_now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || poll2_now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(v2_parse_call_count(), 1);
+        assert_eq!(poll2.imported_samples, 8);
+        let groups_poll2 = grouped_samples(
+            &find_target_series(&read_store(&v3_path), &codex_key)
+                .unwrap()
+                .samples,
+        );
+        assert!(
+            groups_poll2.contains_key(&legacy_reset),
+            "expanded 148-day horizon must recover the 60-day-old legacy group on Poll #2"
+        );
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_some(),
+            "once every v2 candidate survives retention, codex_v2_skip may be cached"
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r4868873441_migration_withholds_skip_when_omitted_group_can_become_active() {
+        let (directory, v3_path) = temp_path("r4868873441-omitted-group-becomes-active");
+        let v2_path = directory.join(LEGACY_V2_FILE_NAME);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let duration = 7 * DAY;
+        let t = normalize_legacy_reset(87_000_000_i64);
+        assert_eq!(normalize_reset(t + 140, duration), t);
+        let older_reset = normalize_legacy_reset(t - duration);
+        let scope = HistoryScope::for_test("codex-r4868873441");
+        let codex_key = SeriesKey::new("codex", &scope, "main.weekly.v1");
+
+        // Legacy `v2`: 1 complete older weekly group (`older_reset`) + 5 legacy buckets
+        // with reset `T` (`< MIN_COMPLETE_BUCKETS`, so omitted by retention on Poll #1).
+        let mut v2_samples = Vec::new();
+        for (idx, p) in [0.01_f64, 0.10, 0.25, 0.40, 0.60, 0.75, 0.90, 0.99]
+            .into_iter()
+            .enumerate()
+        {
+            let sampled_at = older_reset - duration + (p * duration as f64) as i64;
+            v2_samples.push(serde_json::json!({
+                "accountKey": "acct-active",
+                "resetsAt": older_reset,
+                "windowMinutes": 10080,
+                "usedPercent": (p * 60.0).max(1.0) + idx as f64 * 0.1,
+                "sampledAt": sampled_at
+            }));
+        }
+        for (idx, p) in [0.05_f64, 0.20, 0.35, 0.50, 0.65].into_iter().enumerate() {
+            let sampled_at = t - duration + (p * duration as f64) as i64;
+            v2_samples.push(serde_json::json!({
+                "accountKey": "acct-active",
+                "resetsAt": t,
+                "windowMinutes": 10080,
+                "usedPercent": (p * 50.0).max(1.0) + idx as f64 * 0.1,
+                "sampledAt": sampled_at
+            }));
+        }
+        fs::write(
+            &v2_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 2,
+                "samples": v2_samples
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Poll #1 at `T`: 5 buckets at `T` are omitted by retention -> skip MUST be withheld.
+        let poll1 = migrate_codex_v2_at_paths_with_cache(
+            "acct-active",
+            &scope,
+            t,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || t,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(poll1.imported_samples, 13);
+        let groups_poll1 = grouped_samples(
+            &find_target_series(&read_store(&v3_path), &codex_key)
+                .unwrap()
+                .samples,
+        );
+        assert!(!groups_poll1.contains_key(&t));
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_none(),
+            "omitting the 5 legacy buckets at T must withhold codex_v2_skip"
+        );
+
+        // Live weekly reading at `T + 1` with raw reset `T + 140` activates normalized reset `T`.
+        let live_now = t + 1;
+        let raw_active_reset = t + 140;
+        let _ = record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![codex_key.clone()],
+                observations: vec![observation(
+                    codex_key.clone(),
+                    raw_active_reset,
+                    80.0,
+                    duration,
+                )],
+                now: live_now,
+            }],
+            &v3_path,
+            StorageMode::Generic,
+            || live_now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s, verify_fp| {
+                save_store_atomic_with_mode_and_fingerprint(
+                    StorageMode::Generic,
+                    p,
+                    s,
+                    verify_fp,
+                    &verified_file_fingerprint,
+                )
+            },
+        )
+        .unwrap();
+
+        // Copy files for a cold-migration parity check before Poll #2.
+        let (cold_dir, cold_v3_path) = temp_path("r4868873441-cold-comparison");
+        let cold_v2_path = cold_dir.join(LEGACY_V2_FILE_NAME);
+        fs::copy(&v2_path, &cold_v2_path).unwrap();
+        fs::copy(&v3_path, &cold_v3_path).unwrap();
+
+        // Poll #2 at `T + 61`: restores the 5 legacy buckets into the now-active group `T`,
+        // matching cold migration identically, and caches `codex_v2_skip` once all keys survive.
+        let poll2_now = t + 61;
+        reset_v2_parse_call_count();
+        let warm_poll2 = migrate_codex_v2_at_paths_with_cache(
+            "acct-active",
+            &scope,
+            poll2_now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || poll2_now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(v2_parse_call_count(), 1);
+        assert_eq!(warm_poll2.imported_samples, 5);
+
+        let cold_cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let cold_poll2 = migrate_codex_v2_at_paths_with_cache(
+            "acct-active",
+            &scope,
+            poll2_now,
+            &cold_v2_path,
+            &cold_v3_path,
+            StorageMode::Generic,
+            || poll2_now,
+            &cold_cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(warm_poll2, cold_poll2);
+        assert_eq!(read_store(&v3_path), read_store(&cold_v3_path));
+        let active_group = grouped_samples(
+            &find_target_series(&read_store(&v3_path), &codex_key)
+                .unwrap()
+                .samples,
+        )
+        .remove(&t)
+        .expect("normalized reset T group must exist");
+        assert_eq!(
+            active_group.len(),
+            6,
+            "1 live reading + 5 restored legacy buckets must survive in active group T"
+        );
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+
+        fs::remove_dir_all(directory).unwrap();
+        fs::remove_dir_all(cold_dir).unwrap();
     }
 
     #[test]
