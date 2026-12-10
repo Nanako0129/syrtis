@@ -16102,6 +16102,63 @@ mod tests {
         assert_eq!(cursor_series.samples[0].sampled_at, now.timestamp());
         assert_eq!(grokbot_series.samples[0].sampled_at, now.timestamp());
     }
+
+    #[test]
+    fn nitpick_1556_cursor_needs_key_and_account_key_survive_production_finalizer() {
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+        let now = Utc.timestamp_opt(1_750_000_200, 0).single().unwrap();
+        let needs_key_pending = pending_cursor_outcome(
+            ProviderId::Cursor,
+            (
+                Some("user_C".to_string()),
+                Err(ProviderFetchFailure::terminal(
+                    agent_cursor::NEEDS_KEY_MESSAGE,
+                )),
+            ),
+            now,
+        );
+        let generic_err_pending = pending_cursor_outcome(
+            ProviderId::Cursor,
+            (
+                Some("user_B".to_string()),
+                Err(ProviderFetchFailure::terminal(
+                    "Cursor usage API returned 500.",
+                )),
+            ),
+            now,
+        );
+
+        let mut recorder_calls = 0usize;
+        let snapshots = finalize_pending_outcomes_with(
+            &cache,
+            vec![needs_key_pending, generic_err_pending],
+            |_| {
+                recorder_calls += 1;
+                Ok(Vec::new())
+            },
+        );
+        assert_eq!(
+            recorder_calls, 0,
+            "failed Cursor outcomes must not enter history transaction"
+        );
+        assert_eq!(snapshots.len(), 2);
+
+        assert_eq!(snapshots[0].client_id, ProviderId::Cursor);
+        assert_eq!(snapshots[0].account_key.as_deref(), Some("user_C"));
+        assert_eq!(snapshots[0].source, "cursor-needs-key");
+        assert_eq!(
+            snapshots[0].error.as_deref(),
+            Some(agent_cursor::NEEDS_KEY_MESSAGE)
+        );
+
+        assert_eq!(snapshots[1].client_id, ProviderId::Cursor);
+        assert_eq!(snapshots[1].account_key.as_deref(), Some("user_B"));
+        assert_eq!(snapshots[1].source, "oauth");
+        assert_eq!(
+            snapshots[1].error.as_deref(),
+            Some("Cursor usage API returned 500.")
+        );
+    }
 }
 
 /// Plan E, the agent-usage half: the substituted primary's card and wire

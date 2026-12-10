@@ -133,6 +133,12 @@ struct CodexV2SkipRecord {
     /// when `HistoryProcessCache::store` is `None` after a mutating save.
     store_max_activity_at: i64,
     skipped_samples: usize,
+    /// Sorted unique `(reset_at, bucket_index)` keys of `v2` candidate samples
+    /// present in `codex/<history_scope>/main.weekly.v1` when this skip was
+    /// recorded. If a later live write restamps or drops any covered key,
+    /// `codex_skip_series_still_present` invalidates the skip so the next poll
+    /// re-merges identically to a cold migration.
+    covered_v2_sample_keys: Vec<(i64, u32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -142,6 +148,7 @@ struct PendingCodexV2Skip {
     history_scope: String,
     evaluated_at_now: i64,
     skipped_samples: usize,
+    candidate_sample_keys: Vec<(i64, u32)>,
 }
 
 #[derive(Debug, Default)]
@@ -244,16 +251,47 @@ fn lock_history_cache<'a>(
     }
 }
 
-fn codex_scope_series_present(store: &Store, history_scope: &str) -> bool {
+fn sample_key_u32(sample: &QuotaSample) -> (i64, u32) {
+    let (reset_at, bucket) = sample_key(sample);
+    (reset_at, u32::try_from(bucket).unwrap_or(u32::MAX))
+}
+
+fn codex_scope_series<'a>(store: &'a Store, history_scope: &str) -> Option<&'a SeriesState> {
     let key = SeriesKey::from_stored_parts("codex", history_scope, "main.weekly.v1");
     store
         .series
         .binary_search_by(|series| series.key().cmp(&key))
-        .is_ok()
+        .ok()
+        .map(|index| &store.series[index])
+}
+
+fn codex_scope_series_present(store: &Store, history_scope: &str) -> bool {
+    codex_scope_series(store, history_scope).is_some()
+}
+
+fn codex_covered_v2_sample_keys(
+    series: &SeriesState,
+    candidate_sample_keys: &[(i64, u32)],
+) -> Vec<(i64, u32)> {
+    let present: BTreeSet<(i64, u32)> = series.samples.iter().map(sample_key_u32).collect();
+    candidate_sample_keys
+        .iter()
+        .copied()
+        .filter(|key| present.contains(key))
+        .collect()
 }
 
 fn codex_skip_series_still_present(store: &Store, skip: &CodexV2SkipRecord) -> bool {
-    codex_scope_series_present(store, &skip.history_scope)
+    let Some(series) = codex_scope_series(store, &skip.history_scope) else {
+        return false;
+    };
+    if skip.covered_v2_sample_keys.is_empty() {
+        return true;
+    }
+    let present: BTreeSet<(i64, u32)> = series.samples.iter().map(sample_key_u32).collect();
+    skip.covered_v2_sample_keys
+        .iter()
+        .all(|key| present.contains(key))
 }
 
 #[cfg(unix)]
@@ -1134,12 +1172,21 @@ fn migrate_codex_v2_at_paths_with_cache(
     let pending_skip = (future_skipped == 0)
         .then_some(verified_v2_fp)
         .flatten()
-        .map(|v2_fp| PendingCodexV2Skip {
-            v2_fp,
-            accepted_account: accepted_account.to_string(),
-            history_scope: history_scope.as_str().to_string(),
-            evaluated_at_now: now,
-            skipped_samples: skipped,
+        .map(|v2_fp| {
+            let candidate_sample_keys: Vec<(i64, u32)> = candidates
+                .iter()
+                .map(sample_key_u32)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            PendingCodexV2Skip {
+                v2_fp,
+                accepted_account: accepted_account.to_string(),
+                history_scope: history_scope.as_str().to_string(),
+                evaluated_at_now: now,
+                skipped_samples: skipped,
+                candidate_sample_keys,
+            }
         });
     let transaction = |store: &mut Store, flags: &mut TransactionFlags| {
         let before_target = store
@@ -1355,9 +1402,46 @@ fn record_observation_batches_at_path_and_evaluate_with_clock_and_mode(
 struct PreparedBatchEntry {
     batch_index: usize,
     now: i64,
+    candidate_keys: BTreeSet<SeriesKey>,
     admissions: Vec<ObservationAdmission>,
     results: Vec<Option<BatchObservationResult>>,
-    evaluated: Vec<bool>,
+    card_error: Option<HistoryError>,
+}
+
+fn snapshot_series_before_mutation(
+    store: &Store,
+    key: &SeriesKey,
+    before_series: &mut BTreeMap<SeriesKey, Option<SeriesState>>,
+) {
+    before_series.entry(key.clone()).or_insert_with(|| {
+        store
+            .series
+            .binary_search_by(|series| series.key().cmp(key))
+            .ok()
+            .map(|index| store.series[index].clone())
+    });
+}
+
+fn total_store_samples(store: &Store) -> usize {
+    store.series.iter().map(|series| series.samples.len()).sum()
+}
+
+fn restore_series_snapshot(store: &mut Store, rollback: Vec<(SeriesKey, Option<SeriesState>)>) {
+    for (key, previous) in rollback {
+        match (
+            store
+                .series
+                .binary_search_by(|series| series.key().cmp(&key)),
+            previous,
+        ) {
+            (Ok(index), Some(state)) => store.series[index] = state,
+            (Ok(index), None) => {
+                store.series.remove(index);
+            }
+            (Err(index), Some(state)) => store.series.insert(index, state),
+            (Err(_), None) => {}
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1414,13 +1498,14 @@ fn record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
             };
         merged_active_keys.extend(card_active_keys);
         let mut results = vec![None; batch.observations.len()];
-        let evaluated = vec![false; batch.observations.len()];
         let mut admissions = Vec::new();
+        let mut card_candidate_keys = BTreeSet::new();
         for (index, observation) in batch.observations.iter().enumerate() {
             match prepare_observation(observation, batch.now) {
                 PreparedObservation::Early(result) => results[index] = Some(result),
                 PreparedObservation::Candidate(resolution) => {
                     admissions.push(ObservationAdmission { index, resolution });
+                    card_candidate_keys.insert(observation.key.clone());
                     candidate_earliest_now
                         .entry(observation.key.clone())
                         .and_modify(|earliest| *earliest = (*earliest).min(batch.now))
@@ -1431,9 +1516,10 @@ fn record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
         prepared_batches.push(PreparedBatchEntry {
             batch_index,
             now: batch.now,
+            candidate_keys: card_candidate_keys,
             admissions,
             results,
-            evaluated,
+            card_error: None,
         });
     }
 
@@ -1454,59 +1540,118 @@ fn record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
         .map(|batch| batch.now)
         .max()
         .expect("non-empty participating batches");
-    let candidate_keys: BTreeSet<SeriesKey> = candidate_earliest_now.keys().cloned().collect();
-    let mut last_batch_for_key: BTreeMap<SeriesKey, usize> = BTreeMap::new();
-    for (prepared_idx, prepared) in prepared_batches.iter().enumerate() {
-        let batch_observations = &batches[prepared.batch_index].observations;
-        for admission in &prepared.admissions {
-            last_batch_for_key.insert(
-                batch_observations[admission.index].key.clone(),
-                prepared_idx,
-            );
-        }
-    }
 
     let transaction = |store: &mut Store, flags: &mut TransactionFlags| {
-        let mut before_candidates: BTreeMap<SeriesKey, SeriesState> = BTreeMap::new();
-        let mut other_mutated = repair_closed_cycles_tracking_candidates(
-            store,
-            max_batch_now,
-            &candidate_keys,
-            &mut before_candidates,
-        );
-        // Do NOT expire rollover state on observed `candidate_keys` at
-        // `max_batch_now` before their own cards run (`r4867901142`): each
-        // card expires rollover on its observed series at its own `batch.now`.
-        let first_retention = if before_candidates.is_empty() {
-            retain_store_detailed_with_rollover_policy(
-                store,
-                max_batch_now,
-                &merged_active_keys,
-                &|_| true,
-                &|key| !candidate_keys.contains(key),
-            )?
-        } else {
-            retain_store_detailed_with_rollover_policy(
-                store,
-                max_batch_now,
-                &merged_active_keys,
-                &|key| !before_candidates.contains_key(key),
-                &|key| !candidate_keys.contains(key),
-            )?
-        };
-        other_mutated |= first_retention.other_mutated;
-        flags.evicted_old_completed_samples |= first_retention.evicted_old_completed_samples;
+        let mut before_series: BTreeMap<SeriesKey, Option<SeriesState>> = BTreeMap::new();
+        let mut other_mutated = false;
 
-        let (admitted, admitted_mutated) = admit_observation_keys_with_creation_times(
+        // Pre-loop housekeeping for non-candidate series and pre-over-capacity loaded stores:
+        // keep candidate series untouched until their own card runs at its own `batch.now`
+        // (`r4868360146`, `r4868360153`, `r4867901142`), while pruning expired non-candidate
+        // series and rejecting a store that already exceeds `MAX_SERIES` / `MAX_SAMPLES`
+        // before any card runs (`r4868360166`).
+        let mut repaired_keys: BTreeSet<SeriesKey> = BTreeSet::new();
+        for series in &mut store.series {
+            let key = series.key();
+            if candidate_earliest_now.contains_key(&key) {
+                continue;
+            }
+            other_mutated |=
+                repair_series_closed_cycles_with_hook(series, max_batch_now, &mut |_| {});
+            other_mutated |= retain_series(series, max_batch_now);
+            repaired_keys.insert(key);
+        }
+        let before_untouched_len = store.series.len();
+        store.series.retain(|series| {
+            !series.samples.is_empty()
+                || series.rollover.is_some()
+                || merged_active_keys.contains(&series.key())
+        });
+        other_mutated |= store.series.len() != before_untouched_len;
+        other_mutated |= sort_series_tracking_change(&mut store.series);
+        other_mutated |= evict_inactive_series_tracking_other(
             store,
             &merged_active_keys,
-            &candidate_earliest_now,
-            max_batch_now,
+            min_batch_now,
+            &|_| true,
         )?;
-        other_mutated |= admitted_mutated;
+        if total_store_samples(store) > MAX_SAMPLES {
+            let (evict_mutated, evicted_any) =
+                evict_old_completed_samples_detailed(store, min_batch_now, &|_| true)?;
+            other_mutated |= evict_mutated;
+            flags.evicted_old_completed_samples |= evicted_any;
+        }
 
-        for (prepared_idx, prepared) in prepared_batches.iter_mut().enumerate() {
+        // Process each valid participating card sequentially in deterministic table order,
+        // applying pre-apply repair+retain, admission, observation mutation, post-apply
+        // retain, sample-cap isolation, and immediate evaluation at THAT card's
+        // own `card_now` (`r4868360146`, `r4868360153`, `r4868360166`, `body_1603`).
+        for prepared in &mut prepared_batches {
+            if prepared.admissions.is_empty() {
+                continue;
+            }
             let batch_observations = &batches[prepared.batch_index].observations;
+            let card_now = prepared.now;
+
+            // Capture per-card rollback state BEFORE Step 1 so a card failing
+            // with `StoreCapacity` commits zero stray pre-apply housekeeping
+            // mutations and restores any evicted inactive series cleanly.
+            let card_rollback: Vec<(SeriesKey, Option<SeriesState>)> = prepared
+                .candidate_keys
+                .iter()
+                .map(|key| {
+                    let prev = store
+                        .series
+                        .binary_search_by(|series| series.key().cmp(key))
+                        .ok()
+                        .map(|index| store.series[index].clone());
+                    (key.clone(), prev)
+                })
+                .collect();
+            let mut newly_repaired: Vec<SeriesKey> = Vec::new();
+
+            // 1) Pre-apply repair (at most once per series) & retain on this card's
+            //    existing candidate series at `card_now`.
+            for key in &prepared.candidate_keys {
+                snapshot_series_before_mutation(store, key, &mut before_series);
+                if let Ok(index) = store
+                    .series
+                    .binary_search_by(|series| series.key().cmp(key))
+                {
+                    if repaired_keys.insert(key.clone()) {
+                        newly_repaired.push(key.clone());
+                        repair_series_closed_cycles_with_hook(
+                            &mut store.series[index],
+                            card_now,
+                            &mut |_| {},
+                        );
+                    }
+                    retain_series(&mut store.series[index], card_now);
+                }
+            }
+
+            // 2) Admit this card's candidate keys (creating new series at each key's
+            //    earliest `batch.now` per `SEC-S1b-1`). Defer setting `other_mutated`
+            //    for `evicted_inactive` until Step 5 succeeds so a rolled-back card
+            //    restores evicted inactive series without leaving stray mutations.
+            let card_creation_times: BTreeMap<SeriesKey, i64> = prepared
+                .candidate_keys
+                .iter()
+                .map(|key| {
+                    let created_at = candidate_earliest_now.get(key).copied().unwrap_or(card_now);
+                    (key.clone(), created_at)
+                })
+                .collect();
+            let admit_outcome = admit_observation_keys_with_creation_times(
+                store,
+                &merged_active_keys,
+                &card_creation_times,
+                card_now,
+            )?;
+            let evicted_inactive = admit_outcome.evicted_inactive;
+            let admitted = admit_outcome.admitted;
+
+            // 3) Apply this card's observations at `card_now`.
             for admission in &prepared.admissions {
                 let observation = &batch_observations[admission.index];
                 if !admitted.contains(&observation.key) {
@@ -1517,135 +1662,86 @@ fn record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
                     .series
                     .binary_search_by(|series| series.key().cmp(&observation.key))
                     .map_err(|_| HistoryError::Serialize)?;
-                // Expire any stale or 56-day-idle empty rollover on this
-                // observed series at THIS card's own `prepared.now`
-                // (`r4867901142`) before checking staleness or applying
-                // rollover transitions.
-                {
-                    let effective_now = prepared.now.max(store.series[key_index].last_activity_at);
-                    if rollover_needs_expiry(&store.series[key_index], effective_now) {
-                        if !before_candidates.contains_key(&observation.key) {
-                            let snapshot = store.series[key_index].clone();
-                            if expire_rollover_if_needed(
-                                &mut store.series[key_index],
-                                effective_now,
-                            ) {
-                                before_candidates.insert(observation.key.clone(), snapshot);
-                            }
-                        } else {
-                            expire_rollover_if_needed(&mut store.series[key_index], effective_now);
-                        }
-                    }
-                }
-                let stale = is_stale_observation(
-                    &store.series[key_index],
-                    observation.reset_at.ok_or(HistoryError::Serialize)?,
-                    prepared.now,
-                );
-                let track_direct = !before_candidates.contains_key(&observation.key);
+                let reset_at = observation.reset_at.ok_or(HistoryError::Serialize)?;
+                let stale = is_stale_observation(&store.series[key_index], reset_at, card_now);
                 let outcome = if stale {
                     stale_outcome(admission.resolution)
                 } else {
                     let series = &mut store.series[key_index];
-                    let (outcome, applied_mutated) = match admission.resolution {
+                    let (outcome, _applied_mutated) = match admission.resolution {
                         DurationResolution::Ready {
                             duration_seconds,
                             source,
                         } => apply_known_duration(
                             series,
-                            observation.reset_at.ok_or(HistoryError::Serialize)?,
+                            reset_at,
                             duration_seconds,
                             source,
                             observation.used_percent,
-                            prepared.now,
+                            card_now,
                         ),
                         DurationResolution::LearningDuration => apply_observed_duration(
                             series,
-                            observation.reset_at.ok_or(HistoryError::Serialize)?,
+                            reset_at,
                             observation.used_percent,
-                            prepared.now,
+                            card_now,
                         )?,
                         DurationResolution::Unavailable(_) => return Err(HistoryError::Serialize),
                     };
-                    if track_direct {
-                        other_mutated |= applied_mutated;
-                    }
                     if !matches!(outcome, HistoryOutcome::Unavailable(_)) {
-                        let next_activity = series.last_activity_at.max(prepared.now);
-                        if next_activity != series.last_activity_at {
-                            series.last_activity_at = next_activity;
-                            if track_direct {
-                                other_mutated = true;
-                            }
-                        }
+                        series.last_activity_at = series.last_activity_at.max(card_now);
                     }
                     outcome
                 };
                 prepared.results[admission.index] = Some(Ok((outcome, None, 0)));
             }
 
-            // If a later card in this batch also targets the same `SeriesKey`,
-            // evaluate this card BEFORE the later card can overwrite a shared
-            // phase bucket with a newer timestamp (`r4867901162`).
-            for admission in &prepared.admissions {
-                let observation = &batch_observations[admission.index];
-                if last_batch_for_key.get(&observation.key) == Some(&prepared_idx) {
-                    continue;
-                }
-                let Some(Ok((outcome, _, _))) = prepared.results[admission.index].as_ref() else {
-                    continue;
-                };
-                let Some(reset_at) = observation.reset_at else {
-                    continue;
-                };
-                let (pace, complete_cycles) = duration_for_outcome(*outcome)
-                    .map(|duration| {
-                        let calculation = calculate_target(
-                            store,
-                            &observation.key,
-                            reset_at,
-                            duration,
-                            observation.used_percent,
-                            prepared.now,
-                        );
-                        (calculation.pace, calculation.complete_cycles)
-                    })
-                    .unwrap_or((None, 0));
-                prepared.results[admission.index] = Some(Ok((*outcome, pace, complete_cycles)));
-                prepared.evaluated[admission.index] = true;
-            }
-        }
-
-        if before_candidates.is_empty() {
-            let second_retention =
-                retain_store_detailed(store, max_batch_now, &merged_active_keys, &|_| true)?;
-            other_mutated |= second_retention.other_mutated;
-            flags.evicted_old_completed_samples |= second_retention.evicted_old_completed_samples;
-            flags.mutated = other_mutated;
-        } else {
-            let second_retention =
-                retain_store_detailed(store, max_batch_now, &merged_active_keys, &|key| {
-                    !before_candidates.contains_key(key)
-                })?;
-            other_mutated |= second_retention.other_mutated;
-            flags.evicted_old_completed_samples |= second_retention.evicted_old_completed_samples;
-            let repaired_candidate_changed = before_candidates.iter().any(|(key, before)| {
-                let after = store
+            // 4) Post-apply retain on this card's admitted series at `card_now`
+            //    BEFORE sample-cap checks and `calculate_target` (`body_1603`).
+            for key in &admitted {
+                if let Ok(index) = store
                     .series
                     .binary_search_by(|series| series.key().cmp(key))
-                    .ok()
-                    .map(|index| &store.series[index]);
-                Some(before) != after
-            });
-            flags.mutated = other_mutated || repaired_candidate_changed;
-        }
-
-        for prepared in &mut prepared_batches {
-            let batch_observations = &batches[prepared.batch_index].observations;
-            for admission in &prepared.admissions {
-                if prepared.evaluated[admission.index] {
-                    continue;
+                {
+                    retain_series(&mut store.series[index], card_now);
                 }
+            }
+
+            // 5) Enforce `MAX_SAMPLES` for this card: evict old completed samples if
+            //    possible, or roll back ONLY this card (including any inactive series
+            //    evicted during Step 2 and any Step 1 repair state) on `StoreCapacity`
+            //    (`r4868360166`).
+            if total_store_samples(store) > MAX_SAMPLES {
+                match evict_old_completed_samples_detailed(store, card_now, &|key| {
+                    !before_series.contains_key(key)
+                }) {
+                    Ok((evict_mutated, evicted_any)) => {
+                        other_mutated |= evict_mutated;
+                        flags.evicted_old_completed_samples |= evicted_any;
+                    }
+                    Err(HistoryError::StoreCapacity) => {
+                        restore_series_snapshot(store, card_rollback);
+                        for restored in evicted_inactive {
+                            let key = restored.key();
+                            let index = store
+                                .series
+                                .binary_search_by(|series| series.key().cmp(&key))
+                                .unwrap_or_else(|index| index);
+                            store.series.insert(index, restored);
+                        }
+                        for key in newly_repaired {
+                            repaired_keys.remove(&key);
+                        }
+                        prepared.card_error = Some(HistoryError::StoreCapacity);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            other_mutated |= !evicted_inactive.is_empty();
+
+            // 6) Immediately evaluate `calculate_target` for this card at `card_now`.
+            for admission in &prepared.admissions {
                 let Some(Ok((outcome, _, _))) = prepared.results[admission.index].as_ref() else {
                     continue;
                 };
@@ -1661,15 +1757,31 @@ fn record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
                             reset_at,
                             duration,
                             observation.used_percent,
-                            prepared.now,
+                            card_now,
                         );
                         (calculation.pace, calculation.complete_cycles)
                     })
                     .unwrap_or((None, 0));
                 prepared.results[admission.index] = Some(Ok((*outcome, pace, complete_cycles)));
-                prepared.evaluated[admission.index] = true;
             }
         }
+
+        // Final round-wide retention at `max_batch_now` before the single save.
+        let final_retention =
+            retain_store_detailed(store, max_batch_now, &merged_active_keys, &|key| {
+                !before_series.contains_key(key)
+            })?;
+        other_mutated |= final_retention.other_mutated;
+        flags.evicted_old_completed_samples |= final_retention.evicted_old_completed_samples;
+        let touched_changed = before_series.iter().any(|(key, before)| {
+            let after = store
+                .series
+                .binary_search_by(|series| series.key().cmp(key))
+                .ok()
+                .map(|index| &store.series[index]);
+            before.as_ref() != after
+        });
+        flags.mutated = other_mutated || touched_changed;
         Ok(())
     };
 
@@ -1687,6 +1799,10 @@ fn record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
     )?;
 
     for prepared in prepared_batches {
+        if let Some(error) = prepared.card_error {
+            final_results[prepared.batch_index] = Some(Err(error));
+            continue;
+        }
         let card_results = prepared
             .results
             .into_iter()
@@ -1982,16 +2098,21 @@ fn validate_batch_keys(
     Ok(active_keys)
 }
 
+struct AdmitOutcome {
+    admitted: BTreeSet<SeriesKey>,
+    evicted_inactive: Vec<SeriesState>,
+}
+
 fn admit_observation_keys_with_creation_times(
     store: &mut Store,
     active_keys: &BTreeSet<SeriesKey>,
     candidate_creation_times: &BTreeMap<SeriesKey, i64>,
     eviction_now: i64,
-) -> Result<(BTreeSet<SeriesKey>, bool), HistoryError> {
+) -> Result<AdmitOutcome, HistoryError> {
     if store.series.len() > MAX_SERIES {
         return Err(HistoryError::StoreCapacity);
     }
-    let mut mutated = false;
+    let mut evicted_inactive = Vec::new();
     let existing_candidates = candidate_creation_times
         .keys()
         .filter(|key| {
@@ -2026,8 +2147,7 @@ fn admit_observation_keys_with_creation_times(
                 .series
                 .binary_search_by(|series| series.key().cmp(&key))
             {
-                store.series.remove(index);
-                mutated = true;
+                evicted_inactive.push(store.series.remove(index));
             }
         }
     }
@@ -2041,23 +2161,12 @@ fn admit_observation_keys_with_creation_times(
         store
             .series
             .insert(index, SeriesState::new(&key, created_at));
-        mutated = true;
         admitted.insert(key);
     }
-    Ok((admitted, mutated))
-}
-
-fn admit_observation_keys(
-    store: &mut Store,
-    active_keys: &BTreeSet<SeriesKey>,
-    candidate_keys: &BTreeSet<SeriesKey>,
-    now: i64,
-) -> Result<(BTreeSet<SeriesKey>, bool), HistoryError> {
-    let creation_times = candidate_keys
-        .iter()
-        .map(|key| (key.clone(), now))
-        .collect::<BTreeMap<_, _>>();
-    admit_observation_keys_with_creation_times(store, active_keys, &creation_times, now)
+    Ok(AdmitOutcome {
+        admitted,
+        evicted_inactive,
+    })
 }
 
 fn unix_now() -> i64 {
@@ -2466,34 +2575,6 @@ fn repair_closed_cycles(store: &mut Store, now: i64) -> bool {
         mutated |= repair_series_closed_cycles_with_hook(series, now, &mut |_| {});
     }
     mutated
-}
-
-fn repair_closed_cycles_tracking_candidates(
-    store: &mut Store,
-    now: i64,
-    candidate_keys: &BTreeSet<SeriesKey>,
-    before_candidates: &mut BTreeMap<SeriesKey, SeriesState>,
-) -> bool {
-    let mut other_mutated = false;
-    for series in &mut store.series {
-        let key = series.key();
-        if candidate_keys.contains(&key) {
-            let mut snapshot: Option<SeriesState> = None;
-            let mut capture = |state: &SeriesState| {
-                if snapshot.is_none() {
-                    snapshot = Some(state.clone());
-                }
-            };
-            if repair_series_closed_cycles_with_hook(series, now, &mut capture) {
-                if let Some(before) = snapshot {
-                    before_candidates.entry(key).or_insert(before);
-                }
-            }
-        } else {
-            other_mutated |= repair_series_closed_cycles_with_hook(series, now, &mut |_| {});
-        }
-    }
-    other_mutated
 }
 
 fn apply_known_duration(
@@ -3509,8 +3590,8 @@ fn retention_limits(nominal_duration: i64) -> (usize, i64) {
     (retained, horizon)
 }
 
-fn rollover_is_stale(series: &SeriesState, now: i64) -> bool {
-    series
+fn clear_stale_rollover(series: &mut SeriesState, now: i64) -> bool {
+    let stale = series
         .rollover
         .as_ref()
         .is_some_and(|rollover| match rollover {
@@ -3523,31 +3604,8 @@ fn rollover_is_stale(series: &SeriesState, now: i64) -> bool {
             ObservedState::Ready { reset_at, .. } => reset_at
                 .checked_add(agent_quota_duration::ROLLOVER_GRACE_SECONDS)
                 .is_some_and(|deadline| now > deadline),
-        })
-}
-
-fn clear_stale_rollover(series: &mut SeriesState, now: i64) -> bool {
-    if rollover_is_stale(series, now) {
-        let changed = series.rollover.is_some() || series.active_reset_at.is_some();
-        series.rollover = None;
-        series.active_reset_at = None;
-        return changed;
-    }
-    false
-}
-
-fn idle_empty_rollover_is_expired(series: &SeriesState, now: i64) -> bool {
-    series.samples.is_empty()
-        && series.rollover.is_some()
-        && series.last_activity_at < now.saturating_sub(RETENTION_MIN_SECONDS)
-}
-
-fn rollover_needs_expiry(series: &SeriesState, now: i64) -> bool {
-    rollover_is_stale(series, now) || idle_empty_rollover_is_expired(series, now)
-}
-
-fn expire_rollover_if_needed(series: &mut SeriesState, now: i64) -> bool {
-    if rollover_needs_expiry(series, now) {
+        });
+    if stale {
         let changed = series.rollover.is_some() || series.active_reset_at.is_some();
         series.rollover = None;
         series.active_reset_at = None;
@@ -3557,20 +3615,8 @@ fn expire_rollover_if_needed(series: &mut SeriesState, now: i64) -> bool {
 }
 
 fn retain_series(series: &mut SeriesState, now: i64) -> bool {
-    retain_series_with_rollover_policy(series, now, true)
-}
-
-fn retain_series_with_rollover_policy(
-    series: &mut SeriesState,
-    now: i64,
-    allow_rollover_expiry: bool,
-) -> bool {
     let now = now.max(series.last_activity_at);
-    let mut mutated = if allow_rollover_expiry {
-        clear_stale_rollover(series, now)
-    } else {
-        false
-    };
+    let mut mutated = clear_stale_rollover(series, now);
     let nominal = series_nominal_duration(series, now);
     let (retained_cycles, horizon) = retention_limits(nominal);
     let cutoff = now.saturating_sub(horizon);
@@ -3624,7 +3670,10 @@ fn retain_series_with_rollover_policy(
     mutated |= series.samples.len() != before_len;
     mutated |= sort_samples_tracking_change(&mut series.samples);
 
-    if allow_rollover_expiry && idle_empty_rollover_is_expired(series, now) {
+    if series.samples.is_empty()
+        && series.rollover.is_some()
+        && series.last_activity_at < now.saturating_sub(RETENTION_MIN_SECONDS)
+    {
         series.rollover = None;
         series.active_reset_at = None;
         mutated = true;
@@ -3717,9 +3766,14 @@ fn evict_old_completed_samples_detailed(
     _now: i64,
     track_key: &impl Fn(&SeriesKey) -> bool,
 ) -> Result<(bool, bool), HistoryError> {
+    let total_samples = total_store_samples(store);
+    if total_samples <= MAX_SAMPLES {
+        return Ok((false, false));
+    }
     let mut mutated = false;
     let mut evicted_any = false;
     let mut candidates = Vec::new();
+    let mut evictable_samples: usize = 0;
     for series in &store.series {
         let active_reset = series.active_reset_at;
         for (reset_at, samples) in grouped_samples(&series.samples) {
@@ -3737,6 +3791,7 @@ fn evict_old_completed_samples_detailed(
             // reach `MAX_SAMPLES` holding nothing this loop is willing to
             // evict, and the `None` below turns a data-loss defect into a
             // `StoreCapacity` write failure instead of fixing it.
+            evictable_samples = evictable_samples.saturating_add(samples.len());
             candidates.push((
                 reset_at,
                 series.provider_id.clone(),
@@ -3745,14 +3800,13 @@ fn evict_old_completed_samples_detailed(
             ));
         }
     }
+    // Fail atomically before mutating any series when completed-cycle eviction
+    // cannot bring the store back within `MAX_SAMPLES` (`r4868360166`).
+    if evictable_samples < total_samples - MAX_SAMPLES {
+        return Err(HistoryError::StoreCapacity);
+    }
     candidates.sort();
-    while store
-        .series
-        .iter()
-        .map(|series| series.samples.len())
-        .sum::<usize>()
-        > MAX_SAMPLES
-    {
+    while total_store_samples(store) > MAX_SAMPLES {
         let Some((reset_at, provider_id, account_scope, window_key)) = candidates.first().cloned()
         else {
             return Err(HistoryError::StoreCapacity);
@@ -3801,20 +3855,10 @@ fn retain_store_detailed(
     active_keys: &BTreeSet<SeriesKey>,
     track_key: &impl Fn(&SeriesKey) -> bool,
 ) -> Result<RetainOutcome, HistoryError> {
-    retain_store_detailed_with_rollover_policy(store, now, active_keys, track_key, &|_| true)
-}
-
-fn retain_store_detailed_with_rollover_policy(
-    store: &mut Store,
-    now: i64,
-    active_keys: &BTreeSet<SeriesKey>,
-    track_key: &impl Fn(&SeriesKey) -> bool,
-    allow_rollover_expiry: &impl Fn(&SeriesKey) -> bool,
-) -> Result<RetainOutcome, HistoryError> {
     let mut other_mutated = false;
     for series in &mut store.series {
         let key = series.key();
-        let changed = retain_series_with_rollover_policy(series, now, allow_rollover_expiry(&key));
+        let changed = retain_series(series, now);
         if changed && track_key(&key) {
             other_mutated = true;
         }
@@ -4983,7 +5027,12 @@ fn with_locked_transaction_full<T>(
                                 let v3_fp = committed_v3_fp?;
                                 let max_activity = store_max_activity_at(store);
                                 if let Some(pending) = pending_codex_skip {
-                                    let candidate = CodexV2SkipRecord {
+                                    let series = codex_scope_series(store, &pending.history_scope)?;
+                                    let covered_v2_sample_keys = codex_covered_v2_sample_keys(
+                                        series,
+                                        &pending.candidate_sample_keys,
+                                    );
+                                    return Some(CodexV2SkipRecord {
                                         v3_fp,
                                         v2_fp: pending.v2_fp,
                                         accepted_account: pending.accepted_account,
@@ -4991,9 +5040,8 @@ fn with_locked_transaction_full<T>(
                                         evaluated_at_now: pending.evaluated_at_now,
                                         store_max_activity_at: max_activity,
                                         skipped_samples: pending.skipped_samples,
-                                    };
-                                    return codex_skip_series_still_present(store, &candidate)
-                                        .then_some(candidate);
+                                        covered_v2_sample_keys,
+                                    });
                                 }
                                 eligible_prior_skip.and_then(|mut skip| {
                                     if !codex_skip_series_still_present(store, &skip) {
@@ -15043,6 +15091,46 @@ mod tests {
         let query_now = max_activity;
         // `query_now` sits in bucket 191 (unused in `target_partial_key`, which has buckets 0..64),
         // pushing total active-only samples to MAX_SAMPLES + 1 with zero evictable completed cycles.
+        // At exact `MAX_SAMPLES`, per-card isolation rejects ONLY the growing card (`r4868360166`),
+        // and the single-card `record_observations_at_path_and_evaluate` wrapper surfaces
+        // `Err(StoreCapacity)` directly.
+        let per_card_cap = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![target_partial_key.clone()],
+                observations: vec![observation(
+                    target_partial_key.clone(),
+                    aligned_reset,
+                    95.0,
+                    duration,
+                )],
+                now: query_now,
+            }],
+            &max_s_path,
+            StorageMode::Generic,
+            || query_now,
+            &max_s_cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert_eq!(per_card_cap, vec![Err(HistoryError::StoreCapacity)]);
+
+        // Pre-over-capacity loaded store (`MAX_SAMPLES + 1` active-only samples already on disk)
+        // fails the whole transaction with `Err(StoreCapacity)` and leaves cache empty.
+        let mut over_cap_store = max_store.clone();
+        let extra_sample = sample_for_bucket(remainder);
+        let target_series = over_cap_store
+            .series
+            .iter_mut()
+            .find(|s| s.key() == target_partial_key)
+            .unwrap();
+        target_series.last_activity_at =
+            target_series.last_activity_at.max(extra_sample.sampled_at);
+        target_series.samples.push(extra_sample);
+        assert_eq!(total_store_samples(&over_cap_store), MAX_SAMPLES + 1);
+        assert!(validate_store_at(&over_cap_store, query_now));
+        save_store_atomic_with_mode(StorageMode::Generic, &max_s_path, &mut over_cap_store)
+            .unwrap();
         let store_cap_err = record_observation_batches_at_path_and_evaluate_with_cache(
             &[ObservationBatchEntry {
                 emitted_active_keys: vec![target_partial_key.clone()],
@@ -16606,5 +16694,655 @@ mod tests {
         );
 
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn r4868360146_earlier_card_sees_56d_boundary_cycle_before_final_pruning() {
+        let (directory, path) = temp_path("r4868360146-56d-boundary-cycle");
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let key_a = test_key("kiro", "acct-56d-a", "session.v1");
+        let key_b = test_key("claude", "acct-56d-b", "session.v1");
+        let duration = 5 * HOUR;
+        let t = 80_000_000_i64;
+        // Completed cycle right at Card A's exact 56-day retention boundary (`t - 56d`),
+        // which falls strictly past Card B's cutoff (`t + 10 - 56d`).
+        let boundary_reset = normalize_reset(
+            t - RETENTION_MIN_SECONDS + duration_quantum(duration),
+            duration,
+        );
+        let card_a_now = boundary_reset + RETENTION_MIN_SECONDS;
+        let card_b_now = card_a_now + 10;
+        let mut samples = complete_cycle(boundary_reset, duration, 80.0);
+        samples.sort_by(sample_order);
+        let mut store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: key_a.provider_id.clone(),
+                account_scope: key_a.account_scope.clone(),
+                window_key: key_a.window_key.clone(),
+                active_reset_at: None,
+                last_activity_at: samples.iter().map(|s| s.sampled_at).max().unwrap(),
+                rollover: None,
+                samples,
+            }],
+        };
+        assert!(validate_store_at(&store, card_a_now));
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut store).unwrap();
+
+        let results = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![key_a.clone()],
+                    observations: vec![observation(
+                        key_a.clone(),
+                        card_a_now + 3 * HOUR,
+                        25.0,
+                        duration,
+                    )],
+                    now: card_a_now,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![key_b.clone()],
+                    observations: vec![observation(
+                        key_b.clone(),
+                        card_b_now + 3 * HOUR,
+                        15.0,
+                        duration,
+                    )],
+                    now: card_b_now,
+                },
+            ],
+            &path,
+            StorageMode::Generic,
+            || card_b_now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+
+        let (outcome_a, pace_a, complete_cycles_a) =
+            results[0].as_ref().unwrap()[0].as_ref().unwrap();
+        assert!(matches!(
+            outcome_a,
+            HistoryOutcome::Ready { sampled: true, .. }
+        ));
+        assert_eq!(
+            *complete_cycles_a, 1,
+            "Card A at T must still see its cycle at T - 56d before final pruning at T + 10s"
+        );
+        assert!(pace_a.is_some());
+
+        // Final save pruned at `max_batch_now = T + 10s`, so the expired boundary cycle is gone on disk.
+        let stored_a = read_series_at_path(&key_a, &path, card_b_now)
+            .unwrap()
+            .unwrap();
+        assert!(
+            stored_a
+                .samples
+                .iter()
+                .all(|s| s.reset_at != boundary_reset),
+            "final round-wide retention at T + 10s must prune the expired boundary cycle"
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn r4868360153_expired_candidate_prunes_sparse_future_sample_before_reset_check() {
+        let (directory, path) = temp_path("r4868360153-expired-candidate-sparse-sample");
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let key_a = test_key("kiro", "acct-sparse", "session.v1");
+        let duration = 5 * HOUR;
+        let old_reset = 81_000_000_i64;
+        let new_reset = normalize_reset(old_reset + duration, duration);
+        let first_new_seen_at = old_reset + 60;
+        let query_now = old_reset + agent_quota_duration::ROLLOVER_GRACE_SECONDS + 1; // +901s
+
+        let mut store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: key_a.provider_id.clone(),
+                account_scope: key_a.account_scope.clone(),
+                window_key: key_a.window_key.clone(),
+                active_reset_at: Some(new_reset),
+                last_activity_at: first_new_seen_at,
+                rollover: Some(ObservedState::Candidate {
+                    old_reset_at: old_reset,
+                    old_seen_at: old_reset - 60,
+                    new_reset_at: new_reset,
+                    first_new_seen_at,
+                }),
+                samples: vec![QuotaSample {
+                    reset_at: new_reset,
+                    duration_seconds: duration,
+                    duration_source: DurationSource::Contract,
+                    used_percent: 5.0,
+                    sampled_at: first_new_seen_at,
+                    origin: SampleOrigin::LiveV3,
+                    plan: None,
+                }],
+            }],
+        };
+        assert!(validate_store_at(&store, query_now));
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut store).unwrap();
+
+        // Provider now reports a reset 1 hour earlier than the stale Candidate's `new_reset`
+        // with valid contract duration evidence.
+        let earlier_reset = new_reset - HOUR;
+        let results = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![key_a.clone()],
+                observations: vec![observation(key_a.clone(), earlier_reset, 20.0, duration)],
+                now: query_now,
+            }],
+            &path,
+            StorageMode::Generic,
+            || query_now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+
+        assert_eq!(
+            results[0].as_ref().unwrap()[0],
+            Ok((
+                HistoryOutcome::Ready {
+                    duration_seconds: duration,
+                    source: DurationSource::Provider,
+                    sampled: true,
+                },
+                None,
+                0,
+            )),
+            "sparse sample from expired Candidate must be pruned before reset check so earlier reset records"
+        );
+        let stored = read_series_at_path(&key_a, &path, query_now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.samples.len(), 1);
+        assert_eq!(stored.samples[0].sampled_at, query_now);
+        assert_eq!(stored.samples[0].used_percent, 20.0);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn r4868360166_max_samples_isolates_growing_card_while_size_neutral_sibling_persists() {
+        let (directory, path) = temp_path("r4868360166-max-samples-sibling-isolation");
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let duration = 7 * DAY; // 192 buckets per active cycle
+        let aligned_reset = normalize_reset(82_000_000_i64, duration);
+        let buckets_per_series = phase_bucket_count(duration);
+        let full_active_series_count = MAX_SAMPLES / buckets_per_series;
+        let remainder = MAX_SAMPLES % buckets_per_series;
+        let cycle_start = aligned_reset - duration;
+        let sample_for_bucket = |bucket: usize| {
+            let sampled_at =
+                cycle_start + ((bucket as i64) * duration / buckets_per_series as i64) + 100;
+            QuotaSample {
+                reset_at: aligned_reset,
+                duration_seconds: duration,
+                duration_source: DurationSource::Provider,
+                used_percent: ((bucket % 80) + 1) as f64,
+                sampled_at,
+                origin: SampleOrigin::LiveV3,
+                plan: None,
+            }
+        };
+
+        let mut series = Vec::with_capacity(full_active_series_count + 1);
+        let mut sibling_key = None;
+        for index in 0..full_active_series_count {
+            let k = test_key("codex", format!("full-sib-{index:04}"), "weekly.v1");
+            if index == 0 {
+                sibling_key = Some(k.clone());
+            }
+            let samples: Vec<QuotaSample> =
+                (0..buckets_per_series).map(sample_for_bucket).collect();
+            let last_activity_at = samples.iter().map(|s| s.sampled_at).max().unwrap();
+            series.push(SeriesState {
+                provider_id: k.provider_id,
+                account_scope: k.account_scope,
+                window_key: k.window_key,
+                active_reset_at: Some(aligned_reset),
+                last_activity_at,
+                rollover: None,
+                samples,
+            });
+        }
+        let sibling_key = sibling_key.unwrap();
+        let growing_key = test_key("codex", "partial-grow", "weekly.v1");
+        let partial_samples: Vec<QuotaSample> = (0..remainder).map(sample_for_bucket).collect();
+        let partial_last = partial_samples.iter().map(|s| s.sampled_at).max().unwrap();
+        series.push(SeriesState {
+            provider_id: growing_key.provider_id.clone(),
+            account_scope: growing_key.account_scope.clone(),
+            window_key: growing_key.window_key.clone(),
+            active_reset_at: Some(aligned_reset),
+            last_activity_at: partial_last,
+            rollover: None,
+            samples: partial_samples,
+        });
+        series.sort_by(series_order);
+        assert_eq!(
+            series.iter().map(|s| s.samples.len()).sum::<usize>(),
+            MAX_SAMPLES
+        );
+        let max_activity = series.iter().map(|s| s.last_activity_at).max().unwrap();
+        let mut store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series,
+        };
+        assert!(validate_store_at(&store, max_activity));
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut store).unwrap();
+
+        // Card A (`growing_key`) adds unused bucket 191 -> exceeds MAX_SAMPLES, rejected with StoreCapacity.
+        // Card B (`sibling_key`) replaces existing bucket 191 with +5.0% delta (size-neutral) -> succeeds & persists!
+        let query_now = max_activity + 10;
+        let sibling_new_used = ((191 % 80) + 1) as f64 + 5.0;
+        let results = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![growing_key.clone()],
+                    observations: vec![observation(
+                        growing_key.clone(),
+                        aligned_reset,
+                        95.0,
+                        duration,
+                    )],
+                    now: query_now,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![sibling_key.clone()],
+                    observations: vec![observation(
+                        sibling_key.clone(),
+                        aligned_reset,
+                        sibling_new_used,
+                        duration,
+                    )],
+                    now: query_now,
+                },
+            ],
+            &path,
+            StorageMode::Generic,
+            || query_now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+
+        assert_eq!(
+            results[0],
+            Err(HistoryError::StoreCapacity),
+            "Card A adding a new bucket at MAX_SAMPLES must fail with StoreCapacity"
+        );
+        assert!(
+            matches!(
+                results[1].as_ref().unwrap()[0],
+                Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _))
+            ),
+            "Card B's size-neutral replacement must succeed in the same batch"
+        );
+
+        let persisted_growing = read_series_at_path(&growing_key, &path, query_now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            persisted_growing.samples.len(),
+            remainder,
+            "Card A's rolled-back bucket must not persist"
+        );
+        let persisted_sibling = read_series_at_path(&sibling_key, &path, query_now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted_sibling.samples.len(), buckets_per_series);
+        assert_eq!(
+            persisted_sibling.samples.last().unwrap().used_percent,
+            sibling_new_used,
+            "Card B's size-neutral replacement must persist on disk"
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn r4868360166_store_capacity_rollback_restores_evicted_inactive_series_without_saving() {
+        let (directory, path) = temp_path("r4868360166-restore-evicted-inactive-series");
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let duration = 7 * DAY; // 192 buckets per cycle
+        let buckets_per_series = phase_bucket_count(duration);
+        let active_series_count = MAX_SERIES - 1; // 511
+        let active_samples_budget = MAX_SAMPLES - 1; // 65_535
+        let base_per_series = active_samples_budget / active_series_count; // 128
+        let extra_series_count = active_samples_budget % active_series_count; // 127
+        assert!(base_per_series + 1 < buckets_per_series);
+
+        let aligned_reset = normalize_reset(83_000_000_i64, duration);
+        let cycle_start = aligned_reset - duration;
+        let sample_for_bucket = |reset_at: i64, bucket: usize| {
+            let start = reset_at - duration;
+            let sampled_at = start + ((bucket as i64) * duration / buckets_per_series as i64) + 100;
+            QuotaSample {
+                reset_at,
+                duration_seconds: duration,
+                duration_source: DurationSource::Provider,
+                used_percent: ((bucket % 80) + 1) as f64,
+                sampled_at,
+                origin: SampleOrigin::LiveV3,
+                plan: None,
+            }
+        };
+
+        // Pick `query_now` in unused bucket 191 of `aligned_reset`, strictly after `inactive_reset + 900`.
+        let query_now = cycle_start + ((191_i64) * duration / buckets_per_series as i64) + 100;
+        let inactive_reset = normalize_reset(
+            query_now - agent_quota_duration::ROLLOVER_GRACE_SECONDS - 3_600,
+            duration,
+        );
+        assert!(inactive_reset < query_now - agent_quota_duration::ROLLOVER_GRACE_SECONDS);
+
+        let mut series = Vec::with_capacity(MAX_SERIES);
+        let mut existing_key = None;
+        for index in 0..active_series_count {
+            let k = test_key("codex", format!("act-511-{index:04}"), "weekly.v1");
+            if index == 0 {
+                existing_key = Some(k.clone());
+            }
+            let count = base_per_series + usize::from(index < extra_series_count);
+            let samples: Vec<QuotaSample> = (0..count)
+                .map(|bucket| sample_for_bucket(aligned_reset, bucket))
+                .collect();
+            let last_activity_at = samples.iter().map(|s| s.sampled_at).max().unwrap();
+            series.push(SeriesState {
+                provider_id: k.provider_id,
+                account_scope: k.account_scope,
+                window_key: k.window_key,
+                active_reset_at: Some(aligned_reset),
+                last_activity_at,
+                rollover: None,
+                samples,
+            });
+        }
+        let existing_key = existing_key.unwrap();
+
+        // 1 inactive series `I` holding 1 active-group sample for `inactive_reset < query_now - 900`:
+        // survives pre-loop `retain_series`, is inactive (`series_is_active == false`), so Step 2
+        // `admit` evicts `I` to make room for `new_key`.
+        let inactive_key = test_key("claude", "inactive-victim", "weekly.v1");
+        let inactive_sample = sample_for_bucket(inactive_reset, 10);
+        let inactive_state = SeriesState {
+            provider_id: inactive_key.provider_id.clone(),
+            account_scope: inactive_key.account_scope.clone(),
+            window_key: inactive_key.window_key.clone(),
+            active_reset_at: Some(inactive_reset),
+            last_activity_at: inactive_sample.sampled_at,
+            rollover: None,
+            samples: vec![inactive_sample],
+        };
+        series.push(inactive_state.clone());
+        series.sort_by(series_order);
+        assert_eq!(series.len(), MAX_SERIES);
+        assert_eq!(
+            series.iter().map(|s| s.samples.len()).sum::<usize>(),
+            MAX_SAMPLES
+        );
+        let mut store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series,
+        };
+        assert!(validate_store_at(&store, query_now));
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut store).unwrap();
+
+        // 2-window card (`new_key` + `existing_key` unused bucket 191):
+        // Step 2 evicts `inactive_key` (65_536 -> 65_535), Step 3 adds 2 samples (65_535 -> 65_537 > MAX_SAMPLES),
+        // Step 5 fails with `StoreCapacity` and MUST roll back BOTH `card_rollback` AND `inactive_key`
+        // so net store is unchanged, `save_call_count() == 0`, and `#[cfg(test)]` `mutated` shadow assert holds.
+        let new_key = test_key("kiro", "brand-new-513", "weekly.v1");
+        reset_save_call_count();
+        let results = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![new_key.clone(), existing_key.clone()],
+                observations: vec![
+                    observation(new_key.clone(), aligned_reset, 12.0, duration),
+                    observation(existing_key.clone(), aligned_reset, 95.0, duration),
+                ],
+                now: query_now,
+            }],
+            &path,
+            StorageMode::Generic,
+            || query_now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+
+        assert_eq!(
+            results,
+            vec![Err(HistoryError::StoreCapacity)],
+            "2-window card exceeding MAX_SAMPLES after evicting inactive series must return StoreCapacity"
+        );
+        assert_eq!(
+            save_call_count(),
+            0,
+            "rolled-back single-card StoreCapacity with no other mutations must skip disk save"
+        );
+        let persisted_inactive = read_series_at_path(&inactive_key, &path, query_now)
+            .unwrap()
+            .expect("evicted inactive series I must be restored intact on disk");
+        assert_eq!(persisted_inactive, inactive_state);
+        assert!(
+            read_series_at_path(&new_key, &path, query_now)
+                .unwrap()
+                .is_none(),
+            "rolled-back new_key must not exist on disk"
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn body_1603_shared_key_card_enforces_eight_cycle_cap_before_evaluating() {
+        let (directory, path) = temp_path("body-1603-shared-key-eight-cycle-cap");
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let shared_key = test_key("cursor", "shared-cap-8", "weekly.v1");
+        let duration = 7 * DAY;
+        let current_reset = normalize_reset(90_000_000_i64, duration);
+        let mut samples = Vec::new();
+        // Seed 8 completed weekly cycles (retention cap for 7d is 8).
+        for offset in 1..=8 {
+            samples.extend(complete_cycle(
+                current_reset - offset * duration,
+                duration,
+                70.0,
+            ));
+        }
+        // Plus a 9th coverage-complete window at `current_reset` that closes when
+        // Card 1 arrives past `current_reset` with `next_reset = current_reset + duration`.
+        samples.extend(complete_cycle(current_reset, duration, 75.0));
+        samples.sort_by(sample_order);
+        let last_activity = samples.iter().map(|s| s.sampled_at).max().unwrap();
+        let mut store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: shared_key.provider_id.clone(),
+                account_scope: shared_key.account_scope.clone(),
+                window_key: shared_key.window_key.clone(),
+                active_reset_at: Some(current_reset),
+                last_activity_at: last_activity,
+                rollover: None,
+                samples,
+            }],
+        };
+        assert!(validate_store_at(&store, current_reset));
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut store).unwrap();
+
+        let card1_now = current_reset + 120;
+        let card2_now = card1_now + 30;
+        let next_reset = current_reset + duration;
+        let results = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![shared_key.clone()],
+                    observations: vec![observation(shared_key.clone(), next_reset, 5.0, duration)],
+                    now: card1_now,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![shared_key.clone()],
+                    observations: vec![observation(shared_key.clone(), next_reset, 8.0, duration)],
+                    now: card2_now,
+                },
+            ],
+            &path,
+            StorageMode::Generic,
+            || card2_now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+
+        let (_, _, cycles_1) = results[0].as_ref().unwrap()[0].as_ref().unwrap();
+        let (_, _, cycles_2) = results[1].as_ref().unwrap()[0].as_ref().unwrap();
+        assert_eq!(
+            *cycles_1,
+            retention_limits(duration).0,
+            "Card 1 on a shared key must evaluate against the 8-cycle cap after post-apply retention, not 9"
+        );
+        assert_eq!(*cycles_2, retention_limits(duration).0);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn body_4973_codex_v2_skip_invalidates_after_weekly_group_restamp() {
+        let (directory, v3_path) = temp_path("body-4973-codex-v2-restamp-invalidation");
+        let v2_path = directory.join(LEGACY_V2_FILE_NAME);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let duration = 7 * DAY;
+        let start = 84_000_000_i64;
+        let old_reset = normalize_legacy_reset(start + duration);
+        let phases = [0.01_f64, 0.08, 0.16, 0.24, 0.32, 0.42];
+        let close_now = old_reset - duration + (0.42 * duration as f64) as i64 + 60;
+        let scope = HistoryScope::for_test("codex-body-4973");
+        let codex_key = SeriesKey::new("codex", &scope, "main.weekly.v1");
+
+        let v2_samples: Vec<serde_json::Value> = phases
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| {
+                let sampled_at = old_reset - duration + (*p * duration as f64) as i64;
+                serde_json::json!({
+                    "accountKey": "acct-a",
+                    "resetsAt": old_reset,
+                    "windowMinutes": 10080,
+                    "usedPercent": (p * 50.0).max(1.0) + idx as f64 * 0.1,
+                    "sampledAt": sampled_at
+                })
+            })
+            .collect();
+        fs::write(
+            &v2_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 2,
+                "samples": v2_samples
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Poll #1: migrate_codex_v2 imports the 6 in-progress weekly samples and caches `codex_v2_skip`.
+        let poll1 = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            close_now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || close_now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(poll1.imported_samples, 6);
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+
+        // Live write with goodwill early reset restamps the 6 imported samples from `old_reset`
+        // to `~live_now`, removing the original `(old_reset, bucket)` keys covered by `codex_v2_skip`.
+        let live_now = close_now + 60;
+        let new_reset = live_now + duration;
+        let _ = record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![codex_key.clone()],
+                observations: vec![observation(codex_key.clone(), new_reset, 0.0, duration)],
+                now: live_now,
+            }],
+            &v3_path,
+            StorageMode::Generic,
+            || live_now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s, verify_fp| {
+                save_store_atomic_with_mode_and_fingerprint(
+                    StorageMode::Generic,
+                    p,
+                    s,
+                    verify_fp,
+                    &verified_file_fingerprint,
+                )
+            },
+        )
+        .unwrap();
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_none(),
+            "restamping imported weekly samples to an earlier reset must invalidate codex_v2_skip"
+        );
+
+        // Snapshot v3 bytes for a cold-migration comparison.
+        let (cold_dir, cold_v3_path) = temp_path("body-4973-cold-comparison");
+        let cold_v2_path = cold_dir.join(LEGACY_V2_FILE_NAME);
+        fs::copy(&v2_path, &cold_v2_path).unwrap();
+        fs::copy(&v3_path, &cold_v3_path).unwrap();
+
+        // Poll #2 on warm cache must re-merge identically to a cold migration on the same files.
+        let poll2_now = live_now + 30;
+        reset_v2_parse_call_count();
+        let warm_poll2 = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            poll2_now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || poll2_now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(v2_parse_call_count(), 1);
+
+        let cold_cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let cold_poll2 = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            poll2_now,
+            &cold_v2_path,
+            &cold_v3_path,
+            StorageMode::Generic,
+            || poll2_now,
+            &cold_cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+
+        assert_eq!(warm_poll2, cold_poll2);
+        assert_eq!(read_store(&v3_path), read_store(&cold_v3_path));
+
+        fs::remove_dir_all(directory).unwrap();
+        fs::remove_dir_all(cold_dir).unwrap();
     }
 }
