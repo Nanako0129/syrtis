@@ -355,6 +355,7 @@ private struct DashboardSnapshot {
     private static var unionScanEvictionTask: Task<Void, Never>?
     private static var popoverClosedForUnionScan = false
     private static var unionScanEvictionDelay: TimeInterval = unionScanMaxAge
+    private static var activeUnionScanRefreshCount = 0
     private static var lastSnapshotOwner: ObjectIdentifier?
     /// Reopen cache for the expensive hourly fold. Multiple slices coexist so
     /// Daily/Monthly's Codex+Claude report cannot evict Hourly's all-client one.
@@ -1482,8 +1483,35 @@ private struct DashboardSnapshot {
         unionScanEvictionTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, Self.popoverClosedForUnionScan else { return }
+            guard Self.activeUnionScanRefreshCount == 0 else {
+                // Defer eviction while an all-agent or tab refresh is still
+                // running so already-scanned accounts stay available for
+                // `rebuildQuotaEquivalences()`; `refreshWindowUsage`'s `defer`
+                // reschedules eviction once all active refreshes finish.
+                Self.unionScanEvictionTask = nil
+                return
+            }
             Self.lastUnionScans.removeAll()
             Self.unionScanEvictionTask = nil
+        }
+    }
+
+    static func withActiveUnionScanRefreshForTesting<T>(
+        _ body: () async -> T
+    ) async -> T {
+        activeUnionScanRefreshCount += 1
+        defer { finishActiveUnionScanRefresh() }
+        return await body()
+    }
+
+    private static func finishActiveUnionScanRefresh() {
+        activeUnionScanRefreshCount = max(0, activeUnionScanRefreshCount - 1)
+        if activeUnionScanRefreshCount == 0,
+           popoverClosedForUnionScan,
+           !lastUnionScans.isEmpty,
+           unionScanEvictionTask == nil
+        {
+            scheduleUnionScanEvictionAfterPopoverClose(delay: unionScanEvictionDelay)
         }
     }
 
@@ -2338,6 +2366,8 @@ private struct DashboardSnapshot {
     /// Stage 2. One scan for the open agent tab, which every card for that
     /// client then filters from in memory.
     func refreshWindowUsage() async {
+        Self.activeUnionScanRefreshCount += 1
+        defer { Self.finishActiveUnionScanRefresh() }
         Self.windowScanToken &+= 1
         let scanToken = Self.windowScanToken
         let now = Int64(Date().timeIntervalSince1970 * 1000)

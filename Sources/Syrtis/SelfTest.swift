@@ -26237,8 +26237,21 @@ enum SelfTest {
                 try? await Task.sleep(for: .milliseconds(220))
                 let lateEvicted = DashboardModel.unionScanCacheCountForTesting == 0
 
+                // (e) An in-flight refresh defers eviction past close TTL, then evicts once settled.
+                DashboardModel.cancelUnionScanEviction()
+                DashboardModel.invalidateScanDerivedCaches()
+                DashboardModel.seedUnionScanForTesting(accountKey: nil)
+                let heldDuringRefresh = await DashboardModel.withActiveUnionScanRefreshForTesting {
+                    DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.10)
+                    try? await Task.sleep(for: .milliseconds(180))
+                    return DashboardModel.unionScanCacheCountForTesting == 1
+                }
+                try? await Task.sleep(for: .milliseconds(180))
+                let evictedAfterRefreshSettled = DashboardModel.unionScanCacheCountForTesting == 0
+
                 return keptImmediately && evictedAfterDelay && keptAfterCancel
                     && keptAfterModelInit && lateSeeded && lateEvicted
+                    && heldDuringRefresh && evictedAfterRefreshSettled
             }
             expect(
                 unionEvictOk == true,

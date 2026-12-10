@@ -504,6 +504,7 @@ private final class StatusItemRunnerLayer: CALayer {
         appliedTintColor = tintColor
         tintCountForTesting += 1
         frames = tinted
+        if frameTimer == nil { setSpeed(frameSpeed) }
         guard frames.indices.contains(frameIndex) else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -520,6 +521,7 @@ private final class StatusItemRunnerLayer: CALayer {
         guard !images.isEmpty else { return }
         sourceImages = images
         frameIndex = 0
+        frameSpeed = speed
         if let color { tintColor = color }
         let targetScale = max(1, scale ?? (rasterScale > 0 ? rasterScale : 2))
         rebuildFrames(scale: targetScale)
@@ -571,6 +573,8 @@ private final class StatusItemRunnerLayer: CALayer {
         let normalizedScale = max(1, contentsScale)
         if !sourceImages.isEmpty, abs(normalizedScale - rasterScale) > 0.01 {
             rebuildFrames(scale: normalizedScale)
+        } else if !frameMasks.isEmpty, appliedTintColor != tintColor {
+            applyTint()
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
