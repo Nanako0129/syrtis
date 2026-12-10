@@ -120,10 +120,63 @@ struct CachedHistoryStore {
     dropped_on_load: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CodexV2SkipRecord {
+    v3_fp: HistoryFileFingerprint,
+    v2_fp: HistoryFileFingerprint,
+    accepted_account: String,
+    history_scope: String,
+    evaluated_at_now: i64,
+    /// Maximum `SeriesState::last_activity_at` across the committed v3 store
+    /// (or `i64::MIN` for an empty store), so `store_clock_valid` holds even
+    /// when `HistoryProcessCache::store` is `None` after a mutating save.
+    store_max_activity_at: i64,
+    skipped_samples: usize,
+}
+
+#[derive(Debug, Clone)]
+struct PendingCodexV2Skip {
+    v2_fp: HistoryFileFingerprint,
+    accepted_account: String,
+    history_scope: String,
+    evaluated_at_now: i64,
+    skipped_samples: usize,
+}
+
+#[derive(Debug, Default)]
+struct HistoryProcessCache {
+    store: Option<CachedHistoryStore>,
+    codex_v2_skip: Option<CodexV2SkipRecord>,
+}
+
+impl HistoryProcessCache {
+    fn clear(&mut self) {
+        self.store = None;
+        self.codex_v2_skip = None;
+    }
+}
+
+#[derive(Debug, Default)]
+struct TransactionFlags {
+    mutated: bool,
+    evicted_old_completed_samples: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct RetainOutcome {
+    other_mutated: bool,
+    evicted_old_completed_samples: bool,
+}
+
 struct OpenedRegularFile {
     file: File,
     metadata: fs::Metadata,
     permissions_tightened: bool,
+}
+
+struct OpenedReadonlyRegularFile {
+    file: File,
+    metadata: fs::Metadata,
 }
 
 enum DiskLoadOutcome {
@@ -165,27 +218,45 @@ const OPEN_NOFOLLOW_NONBLOCK: i32 = {
     }
 };
 
-static HISTORY_PROCESS_LOCK: LazyLock<Mutex<Option<CachedHistoryStore>>> =
-    LazyLock::new(|| Mutex::new(None));
+static HISTORY_PROCESS_LOCK: LazyLock<Mutex<HistoryProcessCache>> =
+    LazyLock::new(|| Mutex::new(HistoryProcessCache::default()));
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 thread_local! {
     static SAVE_CALL_COUNT: Cell<u64> = const { Cell::new(0) };
     static PARSE_CALL_COUNT: Cell<u64> = const { Cell::new(0) };
+    static V2_PARSE_CALL_COUNT: Cell<u64> = const { Cell::new(0) };
 }
 
 fn lock_history_cache<'a>(
-    cache: &'a Mutex<Option<CachedHistoryStore>>,
-) -> std::sync::MutexGuard<'a, Option<CachedHistoryStore>> {
+    cache: &'a Mutex<HistoryProcessCache>,
+) -> std::sync::MutexGuard<'a, HistoryProcessCache> {
     match cache.lock() {
         Ok(guard) => guard,
         Err(poisoned) => {
             let mut guard = poisoned.into_inner();
-            *guard = None;
+            guard.clear();
             cache.clear_poison();
             guard
         }
     }
+}
+
+fn codex_skip_series_still_present(store: &Store, skip: &CodexV2SkipRecord) -> bool {
+    let key = SeriesKey::from_stored_parts("codex", &skip.history_scope, "main.weekly.v1");
+    store
+        .series
+        .binary_search_by(|series| series.key().cmp(&key))
+        .is_ok()
+}
+
+fn store_max_activity_at(store: &Store) -> i64 {
+    store
+        .series
+        .iter()
+        .map(|series| series.last_activity_at)
+        .max()
+        .unwrap_or(i64::MIN)
 }
 
 #[cfg(unix)]
@@ -526,6 +597,15 @@ pub(crate) type BatchObservationResult =
     Result<(HistoryOutcome, Option<HistoricalPace>, usize), HistoryError>;
 
 #[derive(Debug, Clone)]
+pub(crate) struct ObservationBatchEntry {
+    pub(crate) emitted_active_keys: Vec<SeriesKey>,
+    pub(crate) observations: Vec<QuotaObservation>,
+    pub(crate) now: i64,
+}
+
+pub(crate) type BatchEntryResult = Result<Vec<BatchObservationResult>, HistoryError>;
+
+#[derive(Debug, Clone)]
 enum PreparedObservation {
     Early(BatchObservationResult),
     Candidate(DurationResolution),
@@ -656,7 +736,7 @@ fn read_series_at_path_with_cache(
     key: &SeriesKey,
     path: &Path,
     now: i64,
-    cache: &Mutex<Option<CachedHistoryStore>>,
+    cache: &Mutex<HistoryProcessCache>,
     fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
 ) -> Result<Option<SeriesState>, HistoryError> {
     if !key.is_valid() {
@@ -672,11 +752,11 @@ fn read_series_at_path_with_cache(
         let opened = match open_existing_owner_only_with_meta_and_mode(mode, path) {
             Ok(Some(opened)) => opened,
             Ok(None) => {
-                *cache_guard = None;
+                cache_guard.clear();
                 return Ok(None);
             }
             Err(_) => {
-                *cache_guard = None;
+                cache_guard.clear();
                 return Err(HistoryError::Read);
             }
         };
@@ -684,9 +764,36 @@ fn read_series_at_path_with_cache(
         let probe_fp = (!opened.permissions_tightened)
             .then(|| fingerprint_fn(path, &opened.metadata))
             .flatten();
-        if let (Some(fp), Some(cached)) = (probe_fp.as_ref(), cache_guard.as_ref()) {
-            if cached.fingerprint == *fp {
-                return Ok(if store_clock_valid(&cached.store, now) {
+        if let Some(fp) = probe_fp.as_ref() {
+            let hit = cache_guard
+                .store
+                .as_ref()
+                .is_some_and(|cached| cached.fingerprint == *fp);
+            if hit {
+                let clock_valid = {
+                    let cached = cache_guard
+                        .store
+                        .as_ref()
+                        .expect("checked cached history store above");
+                    store_clock_valid(&cached.store, now)
+                };
+                let dropped_on_load = cache_guard
+                    .store
+                    .as_ref()
+                    .expect("checked cached history store above")
+                    .dropped_on_load;
+                if cache_guard
+                    .codex_v2_skip
+                    .as_ref()
+                    .is_some_and(|skip| skip.v3_fp != *fp || dropped_on_load || !clock_valid)
+                {
+                    cache_guard.codex_v2_skip = None;
+                }
+                let cached = cache_guard
+                    .store
+                    .as_ref()
+                    .expect("checked cached history store above");
+                return Ok(if clock_valid {
                     find_target_series(&cached.store, key).cloned()
                 } else {
                     let repaired = repair_store_at(cached.store.clone(), now, now);
@@ -695,8 +802,12 @@ fn read_series_at_path_with_cache(
             }
         }
 
-        // Cache miss: clear stale entry before loading or quarantining (`SEC-S1-3`).
-        *cache_guard = None;
+        // Cache miss: take `prior_skip` and clear `store` before loading or
+        // quarantining (`SEC-S1-3`, `SEC-S1b-4`). Only a clean reload of the
+        // exact same `v3` file preserves `codex_v2_skip`.
+        let prior_skip = cache_guard.codex_v2_skip.take();
+        cache_guard.store = None;
+        let permissions_tightened = opened.permissions_tightened;
         match load_from_opened_file(mode, path, opened, now, &fingerprint_fn)? {
             DiskLoadOutcome::Missing => Ok(None),
             DiskLoadOutcome::Quarantined => Err(HistoryError::Corrupt),
@@ -705,16 +816,24 @@ fn read_series_at_path_with_cache(
                 dropped_on_load,
                 fingerprint,
             } => {
+                let clock_valid = store_clock_valid(&store, now);
+                if !permissions_tightened && !dropped_on_load && clock_valid {
+                    if let (Some(fp), Some(skip)) = (fingerprint.as_ref(), prior_skip) {
+                        if skip.v3_fp == *fp {
+                            cache_guard.codex_v2_skip = Some(skip);
+                        }
+                    }
+                }
                 if let Some(fingerprint) = fingerprint.filter(|_| store_within_cache_bounds(&store))
                 {
-                    let clock_valid = store_clock_valid(&store, now);
                     shrink_store_for_cache(&mut store);
-                    *cache_guard = Some(CachedHistoryStore {
+                    cache_guard.store = Some(CachedHistoryStore {
                         fingerprint,
                         store,
                         dropped_on_load,
                     });
                     let cached = cache_guard
+                        .store
                         .as_ref()
                         .expect("just populated cached history store");
                     Ok(if clock_valid {
@@ -724,7 +843,7 @@ fn read_series_at_path_with_cache(
                         find_target_series(&repaired, key).cloned()
                     })
                 } else {
-                    let store = if store_clock_valid(&store, now) {
+                    let store = if clock_valid {
                         store
                     } else {
                         repair_store_at(store, now, now)
@@ -818,7 +937,7 @@ fn migrate_codex_v2_at_paths_with_cache(
     v3_path: &Path,
     mode: StorageMode,
     transaction_clock: impl FnOnce() -> i64,
-    cache: &Mutex<Option<CachedHistoryStore>>,
+    cache: &Mutex<HistoryProcessCache>,
     fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
 ) -> Result<MigrationOutcome, HistoryError> {
     let accepted_account = request_account_id.trim();
@@ -828,15 +947,111 @@ fn migrate_codex_v2_at_paths_with_cache(
             skipped_samples: 0,
         });
     }
-    let bytes = match read_legacy_v2_with_mode(mode, v2_path) {
-        Ok(Some(bytes)) => bytes,
+
+    // Peek `codex_v2_skip` and release `HISTORY_PROCESS_LOCK` BEFORE touching
+    // `v2` or `v3` on disk or entering a transaction (`SEC-S1b-4`).
+    let skip_candidate = {
+        let guard = lock_history_cache(cache);
+        guard.codex_v2_skip.as_ref().and_then(|skip| {
+            let store_ok = guard.store.as_ref().is_none_or(|cached| {
+                cached.fingerprint == skip.v3_fp
+                    && !cached.dropped_on_load
+                    && store_clock_valid(&cached.store, now)
+            });
+            (store_ok
+                && skip.accepted_account == accepted_account
+                && skip.history_scope == history_scope.as_str()
+                && now >= skip.evaluated_at_now
+                && now >= skip.store_max_activity_at)
+                .then(|| skip.clone())
+        })
+    };
+
+    let clear_skip = || {
+        lock_history_cache(cache).codex_v2_skip = None;
+    };
+
+    // Single-fd readonly open of `v2` without mutating permissions (`SEC-S1b-3`).
+    let mut opened_v2 = match open_existing_regular_file_readonly(v2_path) {
+        Ok(Some(opened)) => opened,
         Ok(None) | Err(_) => {
+            clear_skip();
             return Ok(MigrationOutcome {
                 imported_samples: 0,
                 skipped_samples: 0,
-            })
+            });
         }
     };
+    let before_v2_fp = fingerprint_fn(v2_path, &opened_v2.metadata);
+
+    if let Some(skip) = skip_candidate.as_ref() {
+        if before_v2_fp.as_ref() == Some(&skip.v2_fp) {
+            let v3_live_ok = match open_existing_owner_only_with_meta_and_mode(mode, v3_path) {
+                Ok(Some(opened_v3)) if !opened_v3.permissions_tightened => {
+                    fingerprint_fn(v3_path, &opened_v3.metadata).as_ref() == Some(&skip.v3_fp)
+                }
+                _ => false,
+            };
+            let v2_still_ok = v3_live_ok
+                && verify_open_regular_file(v2_path, &opened_v2.file)
+                    .ok()
+                    .and_then(|meta| fingerprint_fn(v2_path, &meta))
+                    .as_ref()
+                    == Some(&skip.v2_fp);
+            if v2_still_ok {
+                let cache_still_valid = {
+                    let guard = lock_history_cache(cache);
+                    guard.codex_v2_skip.as_ref() == Some(skip)
+                        && guard.store.as_ref().is_none_or(|cached| {
+                            cached.fingerprint == skip.v3_fp
+                                && !cached.dropped_on_load
+                                && store_clock_valid(&cached.store, now)
+                        })
+                };
+                if cache_still_valid {
+                    return Ok(MigrationOutcome {
+                        imported_samples: 0,
+                        skipped_samples: skip.skipped_samples,
+                    });
+                }
+            }
+        }
+    }
+
+    // Skip miss: clear any stale skip record and read `v2` from the SAME fd (`SEC-S1b-3`).
+    clear_skip();
+    let cap = usize::try_from(opened_v2.metadata.len())
+        .unwrap_or(0)
+        .min(MAX_PREALLOC_READ_BYTES)
+        .saturating_add(1);
+    let mut bytes = Vec::with_capacity(cap);
+    let limit = (MAX_PREALLOC_READ_BYTES as u64).saturating_add(1);
+    if (&mut opened_v2.file)
+        .take(limit)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() > MAX_PREALLOC_READ_BYTES
+    {
+        return Ok(MigrationOutcome {
+            imported_samples: 0,
+            skipped_samples: 0,
+        });
+    }
+    let Ok(post_v2_meta) = verify_open_regular_file(v2_path, &opened_v2.file) else {
+        return Ok(MigrationOutcome {
+            imported_samples: 0,
+            skipped_samples: 0,
+        });
+    };
+    let after_v2_fp = fingerprint_fn(v2_path, &post_v2_meta);
+    let verified_v2_fp = match (before_v2_fp, after_v2_fp) {
+        (Some(before), Some(after)) if before == after => Some(after),
+        _ => None,
+    };
+    drop(opened_v2);
+
+    #[cfg(test)]
+    V2_PARSE_CALL_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     let legacy = match serde_json::from_slice::<LegacyV2Store>(&bytes) {
         Ok(store) if store.schema_version == 2 => store,
         _ => {
@@ -851,10 +1066,10 @@ fn migrate_codex_v2_at_paths_with_cache(
 
     let mut candidates = Vec::new();
     let mut skipped = 0;
+    let mut future_skipped = 0usize;
     for sample in legacy.samples {
         let account_matches = sample.account_key.trim() == accepted_account;
-        let valid = sample.window_minutes == 10_080
-            && sample.sampled_at <= now
+        let valid_non_time = sample.window_minutes == 10_080
             && sample.used_percent.is_finite()
             && (0.0 < sample.used_percent && sample.used_percent <= 100.0);
         let normalized_reset = normalize_legacy_reset(sample.resets_at);
@@ -863,7 +1078,14 @@ fn migrate_codex_v2_at_paths_with_cache(
             .is_some_and(|start| {
                 start <= sample.sampled_at && sample.sampled_at <= normalized_reset
             });
-        if !account_matches || !valid || !in_bounds {
+        if sample.sampled_at > now {
+            skipped += 1;
+            if account_matches && valid_non_time && in_bounds {
+                future_skipped += 1;
+            }
+            continue;
+        }
+        if !account_matches || !valid_non_time || !in_bounds {
             skipped += 1;
             continue;
         }
@@ -888,7 +1110,17 @@ fn migrate_codex_v2_at_paths_with_cache(
     if !key.is_valid() {
         return Err(HistoryError::InvalidSeriesKey);
     }
-    let transaction = |store: &mut Store, mutated: &mut bool| {
+    let pending_skip = (future_skipped == 0)
+        .then_some(verified_v2_fp)
+        .flatten()
+        .map(|v2_fp| PendingCodexV2Skip {
+            v2_fp,
+            accepted_account: accepted_account.to_string(),
+            history_scope: history_scope.as_str().to_string(),
+            evaluated_at_now: now,
+            skipped_samples: skipped,
+        });
+    let transaction = |store: &mut Store, flags: &mut TransactionFlags| {
         let before_target = store
             .series
             .binary_search_by(|series| series.key().cmp(&key))
@@ -923,29 +1155,33 @@ fn migrate_codex_v2_at_paths_with_cache(
                 .binary_search_by(|series| series.key().cmp(&key))
                 .ok()
                 .map(|index| &store.series[index]);
-            *mutated = before_target.as_ref() != after_target;
+            flags.mutated = before_target.as_ref() != after_target;
             return Ok(0);
         }
         let active_keys = BTreeSet::from([key.clone()]);
-        let other_mutated = retain_store_tracking_other(store, now, &active_keys, &|series_key| {
-            series_key != &key
-        })?;
+        let retention =
+            retain_store_detailed(store, now, &active_keys, &|series_key| series_key != &key)?;
+        flags.evicted_old_completed_samples |= retention.evicted_old_completed_samples;
         let after_target = store
             .series
             .binary_search_by(|series| series.key().cmp(&key))
             .ok()
             .map(|index| &store.series[index]);
-        *mutated = other_mutated || before_target.as_ref() != after_target;
+        flags.mutated = retention.other_mutated || before_target.as_ref() != after_target;
         Ok(merge.imported_samples)
     };
-    let imported = with_locked_transaction_with_cache(
+    let imported = with_locked_transaction_full(
         mode,
         v3_path,
         now,
+        now,
         transaction_clock,
         cache,
-        fingerprint_fn,
-        |path, store| save_store_atomic_with_mode(mode, path, store),
+        &fingerprint_fn,
+        pending_skip,
+        |path, store| {
+            save_store_atomic_with_mode_and_fingerprint(mode, path, store, &fingerprint_fn)
+        },
         transaction,
     )?;
     Ok(MigrationOutcome {
@@ -1019,6 +1255,301 @@ fn choose_sample(existing: QuotaSample, candidate: QuotaSample) -> QuotaSample {
     } else {
         existing
     }
+}
+
+/// Record multiple provider snapshots from one poll round in a single locked
+/// transaction while preserving each card's own `now` timestamp and per-card
+/// key-validation isolation (`SEC-S1b-1`, `SEC-S1b-2`, `SEC-S1b-6`).
+pub(crate) fn record_observation_batches_and_evaluate(
+    batches: &[ObservationBatchEntry],
+) -> Result<Vec<BatchEntryResult>, HistoryError> {
+    if batches.is_empty() {
+        return Ok(Vec::new());
+    }
+    let path = production_history_path().ok_or(HistoryError::StorageUnavailable)?;
+    record_observation_batches_at_path_and_evaluate_with_clock_and_mode(
+        batches,
+        &path,
+        StorageMode::System,
+        unix_now,
+    )
+}
+
+/// Testable path-injected multi-card batch variant.
+pub(crate) fn record_observation_batches_at_path_and_evaluate(
+    batches: &[ObservationBatchEntry],
+    path: &Path,
+) -> Result<Vec<BatchEntryResult>, HistoryError> {
+    record_observation_batches_at_path_and_evaluate_with_clock_and_mode(
+        batches,
+        path,
+        StorageMode::Generic,
+        unix_now,
+    )
+}
+
+fn record_observation_batches_at_path_and_evaluate_with_clock_and_mode(
+    batches: &[ObservationBatchEntry],
+    path: &Path,
+    mode: StorageMode,
+    transaction_clock: impl FnOnce() -> i64,
+) -> Result<Vec<BatchEntryResult>, HistoryError> {
+    record_observation_batches_at_path_and_evaluate_with_cache(
+        batches,
+        path,
+        mode,
+        transaction_clock,
+        &HISTORY_PROCESS_LOCK,
+        verified_file_fingerprint,
+        |path, store| save_store_atomic_with_mode(mode, path, store),
+    )
+}
+
+struct PreparedBatchEntry {
+    batch_index: usize,
+    now: i64,
+    admissions: Vec<ObservationAdmission>,
+    results: Vec<Option<BatchObservationResult>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_observation_batches_at_path_and_evaluate_with_cache(
+    batches: &[ObservationBatchEntry],
+    path: &Path,
+    mode: StorageMode,
+    transaction_clock: impl FnOnce() -> i64,
+    cache: &Mutex<HistoryProcessCache>,
+    fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
+    save: impl FnOnce(&Path, &mut Store) -> io::Result<Option<HistoryFileFingerprint>>,
+) -> Result<Vec<BatchEntryResult>, HistoryError> {
+    if batches.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut final_results: Vec<Option<BatchEntryResult>> = vec![None; batches.len()];
+    let mut prepared_batches: Vec<PreparedBatchEntry> = Vec::with_capacity(batches.len());
+    let mut merged_active_keys: BTreeSet<SeriesKey> = BTreeSet::new();
+    let mut candidate_earliest_now: BTreeMap<SeriesKey, i64> = BTreeMap::new();
+
+    for (batch_index, batch) in batches.iter().enumerate() {
+        let card_active_keys =
+            match validate_batch_keys(&batch.emitted_active_keys, &batch.observations) {
+                Ok(keys) => keys,
+                Err(error) => {
+                    // Per-card key-validation isolation (`SEC-S1b-2`): an invalid or
+                    // duplicate key on one card fails only that card and contributes
+                    // zero keys / observations to the shared transaction.
+                    final_results[batch_index] = Some(Err(error));
+                    continue;
+                }
+            };
+        merged_active_keys.extend(card_active_keys);
+        let mut results = vec![None; batch.observations.len()];
+        let mut admissions = Vec::new();
+        for (index, observation) in batch.observations.iter().enumerate() {
+            match prepare_observation(observation, batch.now) {
+                PreparedObservation::Early(result) => results[index] = Some(result),
+                PreparedObservation::Candidate(resolution) => {
+                    admissions.push(ObservationAdmission { index, resolution });
+                    candidate_earliest_now
+                        .entry(observation.key.clone())
+                        .and_modify(|earliest| *earliest = (*earliest).min(batch.now))
+                        .or_insert(batch.now);
+                }
+            }
+        }
+        prepared_batches.push(PreparedBatchEntry {
+            batch_index,
+            now: batch.now,
+            admissions,
+            results,
+        });
+    }
+
+    if prepared_batches.is_empty() {
+        return final_results
+            .into_iter()
+            .map(|result| result.ok_or(HistoryError::Serialize))
+            .collect();
+    }
+
+    let min_batch_now = prepared_batches
+        .iter()
+        .map(|batch| batch.now)
+        .min()
+        .expect("non-empty participating batches");
+    let max_batch_now = prepared_batches
+        .iter()
+        .map(|batch| batch.now)
+        .max()
+        .expect("non-empty participating batches");
+    let candidate_keys: BTreeSet<SeriesKey> = candidate_earliest_now.keys().cloned().collect();
+
+    let transaction = |store: &mut Store, flags: &mut TransactionFlags| {
+        let mut before_candidates: BTreeMap<SeriesKey, SeriesState> = BTreeMap::new();
+        let mut other_mutated = repair_closed_cycles_tracking_candidates(
+            store,
+            max_batch_now,
+            &candidate_keys,
+            &mut before_candidates,
+        );
+        let first_retention = if before_candidates.is_empty() {
+            retain_store_detailed(store, max_batch_now, &merged_active_keys, &|_| true)?
+        } else {
+            retain_store_detailed(store, max_batch_now, &merged_active_keys, &|key| {
+                !before_candidates.contains_key(key)
+            })?
+        };
+        other_mutated |= first_retention.other_mutated;
+        flags.evicted_old_completed_samples |= first_retention.evicted_old_completed_samples;
+
+        let (admitted, admitted_mutated) = admit_observation_keys_with_creation_times(
+            store,
+            &merged_active_keys,
+            &candidate_earliest_now,
+            max_batch_now,
+        )?;
+        other_mutated |= admitted_mutated;
+
+        for prepared in &mut prepared_batches {
+            let batch_observations = &batches[prepared.batch_index].observations;
+            for admission in &prepared.admissions {
+                let observation = &batch_observations[admission.index];
+                if !admitted.contains(&observation.key) {
+                    prepared.results[admission.index] = Some(Err(HistoryError::StoreCapacity));
+                    continue;
+                }
+                let key_index = store
+                    .series
+                    .binary_search_by(|series| series.key().cmp(&observation.key))
+                    .map_err(|_| HistoryError::Serialize)?;
+                let stale = is_stale_observation(
+                    &store.series[key_index],
+                    observation.reset_at.ok_or(HistoryError::Serialize)?,
+                    prepared.now,
+                );
+                let track_direct = !before_candidates.contains_key(&observation.key);
+                let outcome = if stale {
+                    stale_outcome(admission.resolution)
+                } else {
+                    let series = &mut store.series[key_index];
+                    let (outcome, applied_mutated) = match admission.resolution {
+                        DurationResolution::Ready {
+                            duration_seconds,
+                            source,
+                        } => apply_known_duration(
+                            series,
+                            observation.reset_at.ok_or(HistoryError::Serialize)?,
+                            duration_seconds,
+                            source,
+                            observation.used_percent,
+                            prepared.now,
+                        ),
+                        DurationResolution::LearningDuration => apply_observed_duration(
+                            series,
+                            observation.reset_at.ok_or(HistoryError::Serialize)?,
+                            observation.used_percent,
+                            prepared.now,
+                        )?,
+                        DurationResolution::Unavailable(_) => return Err(HistoryError::Serialize),
+                    };
+                    if track_direct {
+                        other_mutated |= applied_mutated;
+                    }
+                    if !matches!(outcome, HistoryOutcome::Unavailable(_)) {
+                        let next_activity = series.last_activity_at.max(prepared.now);
+                        if next_activity != series.last_activity_at {
+                            series.last_activity_at = next_activity;
+                            if track_direct {
+                                other_mutated = true;
+                            }
+                        }
+                    }
+                    outcome
+                };
+                prepared.results[admission.index] = Some(Ok((outcome, None, 0)));
+            }
+        }
+
+        if before_candidates.is_empty() {
+            let second_retention =
+                retain_store_detailed(store, max_batch_now, &merged_active_keys, &|_| true)?;
+            other_mutated |= second_retention.other_mutated;
+            flags.evicted_old_completed_samples |= second_retention.evicted_old_completed_samples;
+            flags.mutated = other_mutated;
+        } else {
+            let second_retention =
+                retain_store_detailed(store, max_batch_now, &merged_active_keys, &|key| {
+                    !before_candidates.contains_key(key)
+                })?;
+            other_mutated |= second_retention.other_mutated;
+            flags.evicted_old_completed_samples |= second_retention.evicted_old_completed_samples;
+            let repaired_candidate_changed = before_candidates.iter().any(|(key, before)| {
+                let after = store
+                    .series
+                    .binary_search_by(|series| series.key().cmp(key))
+                    .ok()
+                    .map(|index| &store.series[index]);
+                Some(before) != after
+            });
+            flags.mutated = other_mutated || repaired_candidate_changed;
+        }
+
+        for prepared in &mut prepared_batches {
+            let batch_observations = &batches[prepared.batch_index].observations;
+            for admission in &prepared.admissions {
+                let Some(Ok((outcome, _, _))) = prepared.results[admission.index].as_ref() else {
+                    continue;
+                };
+                let observation = &batch_observations[admission.index];
+                let Some(reset_at) = observation.reset_at else {
+                    continue;
+                };
+                let (pace, complete_cycles) = duration_for_outcome(*outcome)
+                    .map(|duration| {
+                        let calculation = calculate_target(
+                            store,
+                            &observation.key,
+                            reset_at,
+                            duration,
+                            observation.used_percent,
+                            prepared.now,
+                        );
+                        (calculation.pace, calculation.complete_cycles)
+                    })
+                    .unwrap_or((None, 0));
+                prepared.results[admission.index] = Some(Ok((*outcome, pace, complete_cycles)));
+            }
+        }
+        Ok(())
+    };
+
+    with_locked_transaction_full(
+        mode,
+        path,
+        max_batch_now,
+        min_batch_now,
+        transaction_clock,
+        cache,
+        &fingerprint_fn,
+        None,
+        save,
+        transaction,
+    )?;
+
+    for prepared in prepared_batches {
+        let card_results = prepared
+            .results
+            .into_iter()
+            .map(|result| result.ok_or(HistoryError::Serialize))
+            .collect::<Result<Vec<_>, _>>()?;
+        final_results[prepared.batch_index] = Some(Ok(card_results));
+    }
+
+    final_results
+        .into_iter()
+        .map(|result| result.ok_or(HistoryError::Serialize))
+        .collect()
 }
 
 /// Record a complete provider snapshot in one locked transaction. The active
@@ -1237,7 +1768,7 @@ fn record_observations_at_path_and_evaluate_with_clock_and_mode_and_save(
         transaction_clock,
         &HISTORY_PROCESS_LOCK,
         verified_file_fingerprint,
-        save,
+        |path, store| save(path, store).map(|()| None),
     )
 }
 
@@ -1249,155 +1780,25 @@ fn record_observations_at_path_and_evaluate_with_cache(
     path: &Path,
     mode: StorageMode,
     transaction_clock: impl FnOnce() -> i64,
-    cache: &Mutex<Option<CachedHistoryStore>>,
+    cache: &Mutex<HistoryProcessCache>,
     fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
-    save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
+    save: impl FnOnce(&Path, &mut Store) -> io::Result<Option<HistoryFileFingerprint>>,
 ) -> Result<Vec<BatchObservationResult>, HistoryError> {
-    let active_keys = validate_batch_keys(emitted_active_keys, observations)?;
-    let mut results = vec![None; observations.len()];
-    let mut admissions = Vec::new();
-    let mut candidate_keys = BTreeSet::new();
-    for (index, observation) in observations.iter().enumerate() {
-        match prepare_observation(observation, now) {
-            PreparedObservation::Early(result) => results[index] = Some(result),
-            PreparedObservation::Candidate(resolution) => {
-                admissions.push(ObservationAdmission { index, resolution });
-                candidate_keys.insert(observation.key.clone());
-            }
-        }
-    }
-
-    let transaction = |store: &mut Store, mutated: &mut bool| {
-        let mut before_candidates: BTreeMap<SeriesKey, SeriesState> = BTreeMap::new();
-        let mut other_mutated = repair_closed_cycles_tracking_candidates(
-            store,
-            now,
-            &candidate_keys,
-            &mut before_candidates,
-        );
-        if before_candidates.is_empty() {
-            other_mutated |= retain_store(store, now, &active_keys)?;
-        } else {
-            other_mutated |= retain_store_tracking_other(store, now, &active_keys, &|key| {
-                !before_candidates.contains_key(key)
-            })?;
-        }
-        let (admitted, admitted_mutated) =
-            admit_observation_keys(store, &active_keys, &candidate_keys, now)?;
-        other_mutated |= admitted_mutated;
-        for admission in &admissions {
-            let observation = &observations[admission.index];
-            if !admitted.contains(&observation.key) {
-                results[admission.index] = Some(Err(HistoryError::StoreCapacity));
-                continue;
-            }
-            let key_index = store
-                .series
-                .binary_search_by(|series| series.key().cmp(&observation.key))
-                .map_err(|_| HistoryError::Serialize)?;
-            let stale = is_stale_observation(
-                &store.series[key_index],
-                observation.reset_at.ok_or(HistoryError::Serialize)?,
-                now,
-            );
-            let track_direct = !before_candidates.contains_key(&observation.key);
-            let outcome = if stale {
-                stale_outcome(admission.resolution)
-            } else {
-                let series = &mut store.series[key_index];
-                let (outcome, applied_mutated) = match admission.resolution {
-                    DurationResolution::Ready {
-                        duration_seconds,
-                        source,
-                    } => apply_known_duration(
-                        series,
-                        observation.reset_at.ok_or(HistoryError::Serialize)?,
-                        duration_seconds,
-                        source,
-                        observation.used_percent,
-                        now,
-                    ),
-                    DurationResolution::LearningDuration => apply_observed_duration(
-                        series,
-                        observation.reset_at.ok_or(HistoryError::Serialize)?,
-                        observation.used_percent,
-                        now,
-                    )?,
-                    DurationResolution::Unavailable(_) => return Err(HistoryError::Serialize),
-                };
-                if track_direct {
-                    other_mutated |= applied_mutated;
-                }
-                if !matches!(outcome, HistoryOutcome::Unavailable(_)) {
-                    let next_activity = series.last_activity_at.max(now);
-                    if next_activity != series.last_activity_at {
-                        series.last_activity_at = next_activity;
-                        if track_direct {
-                            other_mutated = true;
-                        }
-                    }
-                }
-                outcome
-            };
-            results[admission.index] = Some(Ok((outcome, None, 0)));
-        }
-        if before_candidates.is_empty() {
-            other_mutated |= retain_store(store, now, &active_keys)?;
-            *mutated = other_mutated;
-        } else {
-            other_mutated |= retain_store_tracking_other(store, now, &active_keys, &|key| {
-                !before_candidates.contains_key(key)
-            })?;
-            let repaired_candidate_changed = before_candidates.iter().any(|(key, before)| {
-                let after = store
-                    .series
-                    .binary_search_by(|series| series.key().cmp(key))
-                    .ok()
-                    .map(|index| &store.series[index]);
-                Some(before) != after
-            });
-            *mutated = other_mutated || repaired_candidate_changed;
-        }
-        for admission in &admissions {
-            let Some(Ok((outcome, _, _))) = results[admission.index].as_ref() else {
-                continue;
-            };
-            let observation = &observations[admission.index];
-            let Some(reset_at) = observation.reset_at else {
-                continue;
-            };
-            let (pace, complete_cycles) = duration_for_outcome(*outcome)
-                .map(|duration| {
-                    let calculation = calculate_target(
-                        store,
-                        &observation.key,
-                        reset_at,
-                        duration,
-                        observation.used_percent,
-                        now,
-                    );
-                    (calculation.pace, calculation.complete_cycles)
-                })
-                .unwrap_or((None, 0));
-            results[admission.index] = Some(Ok((*outcome, pace, complete_cycles)));
-        }
-        Ok(())
-    };
-    with_locked_transaction_with_cache(
-        mode,
-        path,
+    let batch = ObservationBatchEntry {
+        emitted_active_keys: emitted_active_keys.to_vec(),
+        observations: observations.to_vec(),
         now,
+    };
+    let mut results = record_observation_batches_at_path_and_evaluate_with_cache(
+        std::slice::from_ref(&batch),
+        path,
+        mode,
         transaction_clock,
         cache,
         fingerprint_fn,
         save,
-        transaction,
     )?;
-
-    results
-        .into_iter()
-        .map(|result| result.ok_or(HistoryError::Serialize))
-        .collect()
+    results.pop().ok_or(HistoryError::Serialize)?
 }
 
 fn validate_batch_keys(
@@ -1420,18 +1821,18 @@ fn validate_batch_keys(
     Ok(active_keys)
 }
 
-fn admit_observation_keys(
+fn admit_observation_keys_with_creation_times(
     store: &mut Store,
     active_keys: &BTreeSet<SeriesKey>,
-    candidate_keys: &BTreeSet<SeriesKey>,
-    now: i64,
+    candidate_creation_times: &BTreeMap<SeriesKey, i64>,
+    eviction_now: i64,
 ) -> Result<(BTreeSet<SeriesKey>, bool), HistoryError> {
     if store.series.len() > MAX_SERIES {
         return Err(HistoryError::StoreCapacity);
     }
     let mut mutated = false;
-    let existing_candidates = candidate_keys
-        .iter()
+    let existing_candidates = candidate_creation_times
+        .keys()
         .filter(|key| {
             store
                 .series
@@ -1440,9 +1841,10 @@ fn admit_observation_keys(
         })
         .cloned()
         .collect::<BTreeSet<_>>();
-    let new_candidates = candidate_keys
-        .difference(&existing_candidates)
-        .cloned()
+    let new_candidates = candidate_creation_times
+        .iter()
+        .filter(|(key, _)| !existing_candidates.contains(*key))
+        .map(|(key, created_at)| (key.clone(), *created_at))
         .collect::<Vec<_>>();
     let available = MAX_SERIES.saturating_sub(store.series.len());
     let needed_evictions = new_candidates.len().saturating_sub(available);
@@ -1452,7 +1854,7 @@ fn admit_observation_keys(
             .iter()
             .filter(|series| {
                 let key = series.key();
-                !series_is_active(series, &key, active_keys, now)
+                !series_is_active(series, &key, active_keys, eviction_now)
                     && !existing_candidates.contains(&key)
             })
             .map(|series| (series.last_activity_at, series.key()))
@@ -1470,16 +1872,31 @@ fn admit_observation_keys(
     }
     let mut admitted = existing_candidates;
     let available = MAX_SERIES.saturating_sub(store.series.len());
-    for key in new_candidates.into_iter().take(available) {
+    for (key, created_at) in new_candidates.into_iter().take(available) {
         let index = store
             .series
             .binary_search_by(|series| series.key().cmp(&key))
             .unwrap_or_else(|index| index);
-        store.series.insert(index, SeriesState::new(&key, now));
+        store
+            .series
+            .insert(index, SeriesState::new(&key, created_at));
         mutated = true;
         admitted.insert(key);
     }
     Ok((admitted, mutated))
+}
+
+fn admit_observation_keys(
+    store: &mut Store,
+    active_keys: &BTreeSet<SeriesKey>,
+    candidate_keys: &BTreeSet<SeriesKey>,
+    now: i64,
+) -> Result<(BTreeSet<SeriesKey>, bool), HistoryError> {
+    let creation_times = candidate_keys
+        .iter()
+        .map(|key| (key.clone(), now))
+        .collect::<BTreeMap<_, _>>();
+    admit_observation_keys_with_creation_times(store, active_keys, &creation_times, now)
 }
 
 fn unix_now() -> i64 {
@@ -3091,15 +3508,24 @@ fn evict_inactive_series_tracking_other(
 }
 
 fn evict_old_completed_samples(store: &mut Store, now: i64) -> Result<bool, HistoryError> {
-    evict_old_completed_samples_tracking_other(store, now, &|_| true)
+    evict_old_completed_samples_detailed(store, now, &|_| true).map(|(mutated, _)| mutated)
 }
 
 fn evict_old_completed_samples_tracking_other(
     store: &mut Store,
-    _now: i64,
+    now: i64,
     track_key: &impl Fn(&SeriesKey) -> bool,
 ) -> Result<bool, HistoryError> {
+    evict_old_completed_samples_detailed(store, now, track_key).map(|(mutated, _)| mutated)
+}
+
+fn evict_old_completed_samples_detailed(
+    store: &mut Store,
+    _now: i64,
+    track_key: &impl Fn(&SeriesKey) -> bool,
+) -> Result<(bool, bool), HistoryError> {
     let mut mutated = false;
+    let mut evicted_any = false;
     let mut candidates = Vec::new();
     for series in &store.series {
         let active_reset = series.active_reset_at;
@@ -3148,12 +3574,15 @@ fn evict_old_completed_samples_tracking_other(
             series.samples.retain(|sample| {
                 normalize_reset(sample.reset_at, sample.duration_seconds) != reset_at
             });
-            if series.samples.len() != before_len && track_key(&series.key()) {
-                mutated = true;
+            if series.samples.len() != before_len {
+                evicted_any = true;
+                if track_key(&series.key()) {
+                    mutated = true;
+                }
             }
         }
     }
-    Ok(mutated)
+    Ok((mutated, evicted_any))
 }
 
 fn retain_store(
@@ -3161,7 +3590,7 @@ fn retain_store(
     now: i64,
     active_keys: &BTreeSet<SeriesKey>,
 ) -> Result<bool, HistoryError> {
-    retain_store_tracking_other(store, now, active_keys, &|_| true)
+    retain_store_detailed(store, now, active_keys, &|_| true).map(|outcome| outcome.other_mutated)
 }
 
 fn retain_store_tracking_other(
@@ -3170,6 +3599,15 @@ fn retain_store_tracking_other(
     active_keys: &BTreeSet<SeriesKey>,
     track_key: &impl Fn(&SeriesKey) -> bool,
 ) -> Result<bool, HistoryError> {
+    retain_store_detailed(store, now, active_keys, track_key).map(|outcome| outcome.other_mutated)
+}
+
+fn retain_store_detailed(
+    store: &mut Store,
+    now: i64,
+    active_keys: &BTreeSet<SeriesKey>,
+    track_key: &impl Fn(&SeriesKey) -> bool,
+) -> Result<RetainOutcome, HistoryError> {
     let mut other_mutated = false;
     for series in &mut store.series {
         let changed = retain_series(series, now);
@@ -3188,7 +3626,9 @@ fn retain_store_tracking_other(
     });
     other_mutated |= sort_series_tracking_change(&mut store.series);
     other_mutated |= evict_inactive_series_tracking_other(store, active_keys, now, track_key)?;
-    other_mutated |= evict_old_completed_samples_tracking_other(store, now, track_key)?;
+    let (evict_mutated, evicted_old_completed_samples) =
+        evict_old_completed_samples_detailed(store, now, track_key)?;
+    other_mutated |= evict_mutated;
     store.series.retain(|series| {
         let keep = !series.samples.is_empty()
             || series.rollover.is_some()
@@ -3199,7 +3639,10 @@ fn retain_store_tracking_other(
         keep
     });
     other_mutated |= sort_series_tracking_change(&mut store.series);
-    Ok(other_mutated)
+    Ok(RetainOutcome {
+        other_mutated,
+        evicted_old_completed_samples,
+    })
 }
 
 fn interpolate_curve(curve: &[f64], phase: f64) -> f64 {
@@ -4043,7 +4486,7 @@ fn with_locked_transaction_with_save_and_mode<T>(
         transaction_clock,
         &HISTORY_PROCESS_LOCK,
         verified_file_fingerprint,
-        save,
+        |path, store| save(path, store).map(|()| None),
         body,
     )
 }
@@ -4054,11 +4497,51 @@ fn with_locked_transaction_with_cache<T>(
     path: &Path,
     observation_now: i64,
     transaction_clock: impl FnOnce() -> i64,
-    cache: &Mutex<Option<CachedHistoryStore>>,
+    cache: &Mutex<HistoryProcessCache>,
     fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
-    save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
+    save: impl FnOnce(&Path, &mut Store) -> io::Result<Option<HistoryFileFingerprint>>,
     body: impl FnOnce(&mut Store, &mut bool) -> Result<T, HistoryError>,
 ) -> Result<T, HistoryError> {
+    with_locked_transaction_full(
+        mode,
+        path,
+        observation_now,
+        observation_now,
+        transaction_clock,
+        cache,
+        &fingerprint_fn,
+        None,
+        save,
+        |store, flags| body(store, &mut flags.mutated),
+    )
+}
+
+struct TransactionLoad {
+    loaded: LoadedStore,
+    loaded_fingerprint: Option<HistoryFileFingerprint>,
+    loaded_from_disk: bool,
+    dropped_on_load: bool,
+    clock_repaired: bool,
+    permissions_tightened: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn with_locked_transaction_full<T>(
+    mode: StorageMode,
+    path: &Path,
+    validation_now: i64,
+    repair_clamp_now: i64,
+    transaction_clock: impl FnOnce() -> i64,
+    cache: &Mutex<HistoryProcessCache>,
+    fingerprint_fn: &impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
+    pending_codex_skip: Option<PendingCodexV2Skip>,
+    save: impl FnOnce(&Path, &mut Store) -> io::Result<Option<HistoryFileFingerprint>>,
+    body: impl FnOnce(&mut Store, &mut TransactionFlags) -> Result<T, HistoryError>,
+) -> Result<T, HistoryError> {
+    debug_assert!(
+        repair_clamp_now <= validation_now,
+        "with_locked_transaction_full requires repair_clamp_now <= validation_now"
+    );
     let directory = path.parent().ok_or(HistoryError::StorageUnavailable)?;
     ensure_real_directory_with_mode(mode, directory)
         .map_err(|_| HistoryError::StorageUnavailable)?;
@@ -4066,140 +4549,172 @@ fn with_locked_transaction_with_cache<T>(
     let mut cache_guard = lock_history_cache(cache);
     let lock_file = open_history_lock(mode, &directory.join(HISTORY_LOCK_FILE_NAME))?;
     let lock_time = transaction_clock();
-    let upper_bound = observation_now.max(lock_time);
+    let upper_bound = validation_now.max(lock_time);
 
-    let loaded: Result<(LoadedStore, Option<HistoryFileFingerprint>, bool), HistoryError> =
-        (|| {
-            let opened = match open_existing_owner_only_with_meta_and_mode(mode, path) {
-                Ok(Some(opened)) => opened,
-                Ok(None) => {
-                    *cache_guard = None;
-                    return Ok((
-                        LoadedStore {
-                            store: Store::default(),
-                            quarantined: false,
-                            repaired: false,
-                        },
-                        None,
-                        false,
-                    ));
-                }
-                Err(_) => {
-                    *cache_guard = None;
-                    return Err(HistoryError::Read);
-                }
+    // Take `prior_skip` BEFORE loading or mutating so any error, panic,
+    // NotFound, quarantine, or chmod invalidation leaves it cleared (`SEC-S1b-4`).
+    let prior_skip = cache_guard.codex_v2_skip.take();
+
+    let loaded: Result<TransactionLoad, HistoryError> = (|| {
+        let opened = match open_existing_owner_only_with_meta_and_mode(mode, path) {
+            Ok(Some(opened)) => opened,
+            Ok(None) => {
+                cache_guard.store = None;
+                return Ok(TransactionLoad {
+                    loaded: LoadedStore {
+                        store: Store::default(),
+                        quarantined: false,
+                        repaired: false,
+                    },
+                    loaded_fingerprint: None,
+                    loaded_from_disk: false,
+                    dropped_on_load: false,
+                    clock_repaired: false,
+                    permissions_tightened: false,
+                });
+            }
+            Err(_) => {
+                cache_guard.store = None;
+                return Err(HistoryError::Read);
+            }
+        };
+
+        let probe_fp = (!opened.permissions_tightened)
+            .then(|| fingerprint_fn(path, &opened.metadata))
+            .flatten();
+        if probe_fp.as_ref().is_some_and(|fp| {
+            cache_guard
+                .store
+                .as_ref()
+                .is_some_and(|cached| cached.fingerprint == *fp)
+        }) {
+            // Take the cached store out of the lock BEFORE any in-place mutation (`SEC-S1-2`).
+            let cached = cache_guard
+                .store
+                .take()
+                .expect("checked cached history entry above");
+            let clock_repaired = !store_clock_valid(&cached.store, upper_bound);
+            let store = if clock_repaired {
+                repair_store_at(cached.store, upper_bound, repair_clamp_now)
+            } else {
+                cached.store
             };
+            return Ok(TransactionLoad {
+                loaded: LoadedStore {
+                    store,
+                    quarantined: false,
+                    repaired: cached.dropped_on_load || clock_repaired,
+                },
+                loaded_fingerprint: Some(cached.fingerprint),
+                loaded_from_disk: false,
+                dropped_on_load: cached.dropped_on_load,
+                clock_repaired,
+                permissions_tightened: false,
+            });
+        }
 
-            let probe_fp = (!opened.permissions_tightened)
-                .then(|| fingerprint_fn(path, &opened.metadata))
-                .flatten();
-            if probe_fp.as_ref().is_some_and(|fp| {
-                cache_guard
-                    .as_ref()
-                    .is_some_and(|cached| cached.fingerprint == *fp)
-            }) {
-                // Take the cached store out of the lock BEFORE any in-place mutation (`SEC-S1-2`).
-                let cached = cache_guard
-                    .take()
-                    .expect("checked cached history entry above");
-                let clock_repaired = !store_clock_valid(&cached.store, upper_bound);
+        // Cache miss: clear stale entry before loading or quarantining (`SEC-S1-3`).
+        cache_guard.store = None;
+        let permissions_tightened = opened.permissions_tightened;
+        match load_from_opened_file(mode, path, opened, validation_now, fingerprint_fn)? {
+            DiskLoadOutcome::Missing => Ok(TransactionLoad {
+                loaded: LoadedStore {
+                    store: Store::default(),
+                    quarantined: false,
+                    repaired: false,
+                },
+                loaded_fingerprint: None,
+                loaded_from_disk: false,
+                dropped_on_load: false,
+                clock_repaired: false,
+                permissions_tightened,
+            }),
+            DiskLoadOutcome::Quarantined => Ok(TransactionLoad {
+                loaded: LoadedStore {
+                    store: Store::default(),
+                    quarantined: true,
+                    repaired: false,
+                },
+                loaded_fingerprint: None,
+                loaded_from_disk: false,
+                dropped_on_load: false,
+                clock_repaired: false,
+                permissions_tightened,
+            }),
+            DiskLoadOutcome::Loaded {
+                store,
+                dropped_on_load,
+                fingerprint,
+            } => {
+                let clock_repaired = !store_clock_valid(&store, upper_bound);
                 let store = if clock_repaired {
-                    repair_store_at(cached.store, upper_bound, observation_now)
+                    repair_store_at(store, upper_bound, repair_clamp_now)
                 } else {
-                    cached.store
+                    store
                 };
-                return Ok((
-                    LoadedStore {
+                Ok(TransactionLoad {
+                    loaded: LoadedStore {
                         store,
                         quarantined: false,
-                        repaired: cached.dropped_on_load || clock_repaired,
+                        repaired: dropped_on_load || clock_repaired,
                     },
-                    Some(cached.fingerprint),
-                    false,
-                ));
-            }
-
-            // Cache miss: clear stale entry before loading or quarantining (`SEC-S1-3`).
-            *cache_guard = None;
-            match load_from_opened_file(mode, path, opened, observation_now, &fingerprint_fn)? {
-                DiskLoadOutcome::Missing => Ok((
-                    LoadedStore {
-                        store: Store::default(),
-                        quarantined: false,
-                        repaired: false,
-                    },
-                    None,
-                    false,
-                )),
-                DiskLoadOutcome::Quarantined => Ok((
-                    LoadedStore {
-                        store: Store::default(),
-                        quarantined: true,
-                        repaired: false,
-                    },
-                    None,
-                    false,
-                )),
-                DiskLoadOutcome::Loaded {
-                    store,
+                    loaded_fingerprint: fingerprint,
+                    loaded_from_disk: true,
                     dropped_on_load,
-                    fingerprint,
-                } => {
-                    let clock_repaired = !store_clock_valid(&store, upper_bound);
-                    let store = if clock_repaired {
-                        repair_store_at(store, upper_bound, observation_now)
-                    } else {
-                        store
-                    };
-                    Ok((
-                        LoadedStore {
-                            store,
-                            quarantined: false,
-                            repaired: dropped_on_load || clock_repaired,
-                        },
-                        fingerprint,
-                        true,
-                    ))
-                }
+                    clock_repaired,
+                    permissions_tightened,
+                })
             }
-        })();
+        }
+    })();
 
     let result = match loaded {
-        Ok((mut loaded, loaded_fingerprint, loaded_from_disk)) => {
+        Ok(TransactionLoad {
+            mut loaded,
+            loaded_fingerprint,
+            loaded_from_disk,
+            dropped_on_load,
+            clock_repaired,
+            permissions_tightened,
+        }) => {
+            // `prior_skip` can only carry forward when the loaded v3 file is
+            // the exact unchanged, clean file it was recorded against (whether
+            // hit in `cache.store` or reloaded after `#617` left `store = None`).
+            let eligible_prior_skip = prior_skip.filter(|skip| {
+                !loaded.quarantined
+                    && !permissions_tightened
+                    && !dropped_on_load
+                    && !clock_repaired
+                    && loaded_fingerprint.as_ref() == Some(&skip.v3_fp)
+            });
+
             #[cfg(test)]
             let before_snapshot = loaded.store.clone();
-            let mut body_mutated = false;
-            let result = body(&mut loaded.store, &mut body_mutated);
+            let mut flags = TransactionFlags::default();
+            let result = body(&mut loaded.store, &mut flags);
             match result {
                 Ok(value) => {
                     #[cfg(test)]
                     assert_eq!(
-                        body_mutated,
+                        flags.mutated,
                         loaded.store != before_snapshot,
                         "transaction body mutated flag diverged from actual store equality"
                     );
 
-                    // Repair before refusing. The body can leave a store the
-                    // validator rejects without the recorded sample being at
-                    // fault -- see `repair_invalid_series` -- and refusing here
-                    // writes nothing, so the same failure repeats on every
-                    // poll for ever while the card reports "history
-                    // unavailable" for every provider (#370). A bounded repair
-                    // that makes the store valid is worth a handful of samples;
-                    // an unbounded one is not, and above the bound this refuses
-                    // exactly as it did before.
                     // Sort canonically BEFORE validation/repair so any mixed-duration
                     // cap violation exposed by canonical ordering is repaired before
                     // saving and caching (guaranteeing cached & persisted stores always
                     // satisfy `validate_store`).
-                    let mut store_mutated = body_mutated;
+                    let mut store_mutated = flags.mutated;
                     if store_mutated || loaded.repaired {
                         store_mutated |= sort_store_in_place(&mut loaded.store);
                     }
+                    let mut repaired_invalid_series = false;
                     let repair_ok = if !validate_store_at(&loaded.store, upper_bound) {
                         match repair_invalid_series(&mut loaded.store, upper_bound) {
                             Some(_dropped) => {
                                 store_mutated = true;
+                                repaired_invalid_series = true;
                                 true
                             }
                             None => false,
@@ -4214,7 +4729,7 @@ fn with_locked_transaction_with_cache<T>(
                         // housekeeping: skip the write, leave cache empty, and preserve
                         // the body's result instead of turning a read-like poll into
                         // `HistoryError::Serialize`.
-                        if !body_mutated {
+                        if !flags.mutated {
                             Ok(value)
                         } else {
                             Err(HistoryError::Serialize)
@@ -4227,16 +4742,60 @@ fn with_locked_transaction_with_cache<T>(
                             "post-repair mutated flag diverged from actual store equality"
                         );
 
+                        let compute_next_skip =
+                            |committed_v3_fp: Option<HistoryFileFingerprint>,
+                             store: &Store|
+                             -> Option<CodexV2SkipRecord> {
+                                if loaded.quarantined
+                                    || permissions_tightened
+                                    || dropped_on_load
+                                    || clock_repaired
+                                    || repaired_invalid_series
+                                    || flags.evicted_old_completed_samples
+                                    || !store_within_cache_bounds(store)
+                                {
+                                    return None;
+                                }
+                                let v3_fp = committed_v3_fp?;
+                                let max_activity = store_max_activity_at(store);
+                                if let Some(pending) = pending_codex_skip {
+                                    let candidate = CodexV2SkipRecord {
+                                        v3_fp,
+                                        v2_fp: pending.v2_fp,
+                                        accepted_account: pending.accepted_account,
+                                        history_scope: pending.history_scope,
+                                        evaluated_at_now: pending.evaluated_at_now,
+                                        store_max_activity_at: max_activity,
+                                        skipped_samples: pending.skipped_samples,
+                                    };
+                                    return codex_skip_series_still_present(store, &candidate)
+                                        .then_some(candidate);
+                                }
+                                eligible_prior_skip.and_then(|mut skip| {
+                                    if !codex_skip_series_still_present(store, &skip) {
+                                        return None;
+                                    }
+                                    skip.v3_fp = v3_fp;
+                                    skip.store_max_activity_at = max_activity;
+                                    Some(skip)
+                                })
+                            };
+
                         if !store_mutated && !loaded.repaired {
                             // Clean no-op: disk was not rewritten and `loaded.store` is still the
                             // untouched pre-clock-repair store with `dropped_on_load == false`.
+                            let committed_v3_fp = (!permissions_tightened)
+                                .then(|| loaded_fingerprint.clone())
+                                .flatten();
+                            cache_guard.codex_v2_skip =
+                                compute_next_skip(committed_v3_fp, &loaded.store);
                             if let Some(fingerprint) = loaded_fingerprint
                                 .filter(|_| store_within_cache_bounds(&loaded.store))
                             {
                                 if loaded_from_disk {
                                     shrink_store_for_cache(&mut loaded.store);
                                 }
-                                *cache_guard = Some(CachedHistoryStore {
+                                cache_guard.store = Some(CachedHistoryStore {
                                     fingerprint,
                                     store: loaded.store,
                                     dropped_on_load: false,
@@ -4253,18 +4812,21 @@ fn with_locked_transaction_with_cache<T>(
                                     // memory. Failing here would turn a full disk into "history
                                     // unavailable" for every provider on every poll. Cache
                                     // remains empty (`SEC-S1-2`).
-                                    if !body_mutated {
+                                    if !flags.mutated {
                                         Ok(value)
                                     } else {
                                         Err(HistoryError::AtomicSave)
                                     }
                                 }
-                                Ok(()) => {
-                                    // Leave `*cache_guard` empty (`None`) after a mutating save
-                                    // until the next verified disk load populates it: every
-                                    // cached `Store` then originates from a verified disk parse
-                                    // so warm and cold paths observe identical `serde_json`
-                                    // `f64` values with zero post-save reopen TOCTOU.
+                                Ok(saved_v3_fp) => {
+                                    // Preserve `#617` Round 5: `cache_guard.store` MUST stay
+                                    // `None` after a mutating save until the next verified disk
+                                    // load populates it so warm and cold paths observe identical
+                                    // `serde_json` `f64` round-trip values. Only the O(1)
+                                    // fingerprint-verified `codex_v2_skip` record (which holds
+                                    // no `Store` or `f64`) is recorded or carried forward here.
+                                    cache_guard.codex_v2_skip =
+                                        compute_next_skip(saved_v3_fp, &loaded.store);
                                     Ok(value)
                                 }
                             }
@@ -4281,14 +4843,6 @@ fn with_locked_transaction_with_cache<T>(
         (Err(error), _) => Err(error),
         (Ok(_value), Err(error)) => Err(error),
         (Ok(value), Ok(())) => Ok(value),
-    }
-}
-
-fn read_legacy_v2_with_mode(_mode: StorageMode, path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
     }
 }
 
@@ -4553,14 +5107,24 @@ fn save_store_atomic_with_mode(
     mode: StorageMode,
     path: &Path,
     store: &mut Store,
-) -> io::Result<()> {
+) -> io::Result<Option<HistoryFileFingerprint>> {
+    save_store_atomic_with_mode_and_fingerprint(mode, path, store, &verified_file_fingerprint)
+}
+
+fn save_store_atomic_with_mode_and_fingerprint(
+    mode: StorageMode,
+    path: &Path,
+    store: &mut Store,
+    fingerprint_fn: &impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
+) -> io::Result<Option<HistoryFileFingerprint>> {
     #[cfg(test)]
     SAVE_CALL_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-    save_store_atomic_with_sync(
+    save_store_atomic_with_sync_and_fingerprint(
         path,
         store,
         tokscale_core::fs_atomic::replace_file,
         |directory| sync_directory_with_mode(mode, directory),
+        fingerprint_fn,
     )
 }
 
@@ -4584,11 +5148,31 @@ fn reset_parse_call_count() {
     PARSE_CALL_COUNT.with(|count| count.set(0));
 }
 
-fn save_store_atomic_with<F>(path: &Path, store: &mut Store, replace: F) -> io::Result<()>
+#[cfg(test)]
+fn v2_parse_call_count() -> u64 {
+    V2_PARSE_CALL_COUNT.with(Cell::get)
+}
+
+#[cfg(test)]
+fn reset_v2_parse_call_count() {
+    V2_PARSE_CALL_COUNT.with(|count| count.set(0));
+}
+
+fn save_store_atomic_with<F>(
+    path: &Path,
+    store: &mut Store,
+    replace: F,
+) -> io::Result<Option<HistoryFileFingerprint>>
 where
     F: Fn(&Path, &Path) -> io::Result<()>,
 {
-    save_store_atomic_with_sync(path, store, replace, sync_directory)
+    save_store_atomic_with_sync_and_fingerprint(
+        path,
+        store,
+        replace,
+        sync_directory,
+        &verified_file_fingerprint,
+    )
 }
 
 fn sort_store_in_place(store: &mut Store) -> bool {
@@ -4599,12 +5183,57 @@ fn sort_store_in_place(store: &mut Store) -> bool {
     changed
 }
 
+#[cfg(unix)]
+fn verify_post_rename_fingerprint(
+    path: &Path,
+    written_file: &File,
+    fingerprint_fn: &impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
+) -> Option<HistoryFileFingerprint> {
+    let written_meta = written_file.metadata().ok()?;
+    let opened = open_existing_owner_only_with_meta(path).ok()??;
+    if opened.permissions_tightened || !same_file(&written_meta, &opened.metadata) {
+        return None;
+    }
+    let written_fp = fingerprint_fn(path, &written_meta)?;
+    let opened_fp = fingerprint_fn(path, &opened.metadata)?;
+    (written_fp == opened_fp).then_some(opened_fp)
+}
+
+#[cfg(not(unix))]
+fn verify_post_rename_fingerprint(
+    _path: &Path,
+    _written_file: &File,
+    _fingerprint_fn: &impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
+) -> Option<HistoryFileFingerprint> {
+    None
+}
+
 fn save_store_atomic_with_sync<F, S>(
     path: &Path,
     store: &mut Store,
     replace: F,
     sync: S,
-) -> io::Result<()>
+) -> io::Result<Option<HistoryFileFingerprint>>
+where
+    F: Fn(&Path, &Path) -> io::Result<()>,
+    S: Fn(&Path) -> io::Result<()>,
+{
+    save_store_atomic_with_sync_and_fingerprint(
+        path,
+        store,
+        replace,
+        sync,
+        &verified_file_fingerprint,
+    )
+}
+
+fn save_store_atomic_with_sync_and_fingerprint<F, S>(
+    path: &Path,
+    store: &mut Store,
+    replace: F,
+    sync: S,
+    fingerprint_fn: &impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
+) -> io::Result<Option<HistoryFileFingerprint>>
 where
     F: Fn(&Path, &Path) -> io::Result<()>,
     S: Fn(&Path) -> io::Result<()>,
@@ -4619,7 +5248,7 @@ where
         .unwrap_or(HISTORY_FILE_NAME);
     let temp_path = directory.join(format!(".{file_name}.tmp-{}-{counter}", std::process::id()));
 
-    let result = (|| {
+    let result = (|| -> io::Result<Option<File>> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -4636,19 +5265,36 @@ where
                 .map_err(io::IntoInnerError::into_error)?;
         }
         file.sync_all()?;
-        drop(file);
-        replace(&temp_path, path)?;
-        Ok::<(), io::Error>(())
+        #[cfg(unix)]
+        {
+            // Keep the written fd open across rename so we can fstat it AFTER
+            // rename and verify `(dev, ino)` + fingerprint against `&path`
+            // with zero TOCTOU.
+            replace(&temp_path, path)?;
+            Ok(Some(file))
+        }
+        #[cfg(not(unix))]
+        {
+            drop(file);
+            replace(&temp_path, path)?;
+            Ok(None)
+        }
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
-        return result;
-    }
+    let written_file = match result {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = fs::remove_file(&temp_path);
+            return Err(error);
+        }
+    };
 
     // replace is the commit point; directory sync is best-effort because it
     // cannot restore the previous file after the rename has succeeded.
     let _ = sync(directory);
-    Ok(())
+    let saved_fp = written_file
+        .as_ref()
+        .and_then(|file| verify_post_rename_fingerprint(path, file, fingerprint_fn));
+    Ok(saved_fp)
 }
 
 fn sync_directory_with_mode(_mode: StorageMode, directory: &Path) -> io::Result<()> {
@@ -4739,6 +5385,36 @@ fn open_existing_owner_only_with_meta_and_mode(
 
 fn open_existing_owner_only(path: &Path) -> io::Result<Option<File>> {
     open_existing_owner_only_with_meta(path).map(|opened| opened.map(|entry| entry.file))
+}
+
+/// Open an existing regular file strictly read-only without modifying its
+/// permissions (`SEC-S1b-3`). Rejects symlinks, FIFOs, directories, and
+/// non-regular files via `symlink_metadata`, Unix `O_NOFOLLOW | O_NONBLOCK`,
+/// and post-open `verify_open_regular_file`.
+fn open_existing_regular_file_readonly(
+    path: &Path,
+) -> io::Result<Option<OpenedReadonlyRegularFile>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "legacy history artifact is not a regular file",
+            ))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(OPEN_NOFOLLOW_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let metadata = verify_open_regular_file(path, &file)?;
+    Ok(Some(OpenedReadonlyRegularFile { file, metadata }))
 }
 
 fn open_existing_owner_only_with_meta(path: &Path) -> io::Result<Option<OpenedRegularFile>> {
@@ -5346,7 +6022,7 @@ mod recovery {
             .map(SeriesState::key)
             .collect();
         let query_keys: Vec<SeriesKey> = (0..10).map(|i| keys[i % keys.len()].clone()).collect();
-        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
 
         // 1. Uncached baseline: 10 consecutive read_series calls (`fingerprint == None`).
         reset_parse_call_count();
@@ -5367,7 +6043,7 @@ mod recovery {
         let uncached_parses = parse_call_count();
 
         // 2a. Cold + 9 warm (10 consecutive calls from cold cache).
-        *cache.lock().unwrap() = None;
+        cache.lock().unwrap().clear();
         reset_parse_call_count();
         let cold_total_start = std::time::Instant::now();
         let cold_first_start = std::time::Instant::now();
@@ -11774,7 +12450,7 @@ mod tests {
     #[test]
     fn cache_read_series_ten_consecutive_calls_parse_once() {
         let (directory, path) = temp_path("cache-ten-reads");
-        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         let now = 50_000_000;
         let reset = now + 7 * DAY;
         let key_a = key("acct-a");
@@ -11799,7 +12475,7 @@ mod tests {
         .unwrap();
         assert_eq!(results.len(), 2);
         assert!(
-            cache.lock().unwrap().is_none(),
+            cache.lock().unwrap().store.is_none(),
             "mutating save must leave cache empty until the next verified disk load"
         );
 
@@ -11834,7 +12510,7 @@ mod tests {
     #[test]
     fn cache_hit_clock_rollback_repairs_without_serialize_error_or_overwriting_base() {
         let (directory, path) = temp_path("cache-clock-rollback");
-        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         let t1 = 51_000_000;
         let t2 = t1 + 4 * HOUR;
         let reset = t2 + 5 * DAY;
@@ -11957,7 +12633,7 @@ mod tests {
     #[test]
     fn cache_hit_preserves_dropped_on_load_for_subsequent_noop_write_back() {
         let (directory, path) = temp_path("cache-dropped-on-load");
-        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         let now = 52_000_000;
         let reset = now + 3 * HOUR;
         let duration_seconds = 5 * HOUR;
@@ -12024,7 +12700,7 @@ mod tests {
         );
         assert_eq!(read_store(&path).series[0].samples, vec![second]);
         assert!(
-            cache.lock().unwrap().is_none(),
+            cache.lock().unwrap().store.is_none(),
             "housekeeping write-back must leave cache empty until the next verified disk load"
         );
 
@@ -12070,7 +12746,7 @@ mod tests {
     #[test]
     fn cache_clears_on_body_err_failed_save_noop_custom_save_and_panic_poison_recovery() {
         let (directory, path) = temp_path("cache-tx-errors-and-poison");
-        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         let now = 53_000_000;
         let reset = now + 7 * DAY;
         let target_key = key("tx-safety");
@@ -12089,7 +12765,7 @@ mod tests {
         .unwrap();
 
         // Warm cache from disk cleanly.
-        *cache.lock().unwrap() = None;
+        cache.lock().unwrap().clear();
         reset_parse_call_count();
         let initial = read_series_at_path_with_cache(
             StorageMode::Generic,
@@ -12120,7 +12796,7 @@ mod tests {
             },
         );
         assert_eq!(body_err, Err(HistoryError::StoreCapacity));
-        assert!(cache.lock().unwrap().is_none());
+        assert!(cache.lock().unwrap().store.is_none());
         let after_err = read_series_at_path_with_cache(
             StorageMode::Generic,
             &target_key,
@@ -12150,7 +12826,7 @@ mod tests {
             },
         );
         assert_eq!(save_err, Err(HistoryError::AtomicSave));
-        assert!(cache.lock().unwrap().is_none());
+        assert!(cache.lock().unwrap().store.is_none());
         let after_save_err = read_series_at_path_with_cache(
             StorageMode::Generic,
             &target_key,
@@ -12172,7 +12848,7 @@ mod tests {
             || now,
             &cache,
             verified_file_fingerprint,
-            |_, _| Ok(()),
+            |_, _| Ok(None),
             |store, mutated| {
                 store.series[0].samples[0].used_percent = 77.0;
                 *mutated = true;
@@ -12180,7 +12856,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(cache.lock().unwrap().is_none());
+        assert!(cache.lock().unwrap().store.is_none());
         let after_noop_save = read_series_at_path_with_cache(
             StorageMode::Generic,
             &target_key,
@@ -12262,7 +12938,7 @@ mod tests {
         use std::os::unix::fs::{symlink, MetadataExt as _, PermissionsExt as _};
 
         let (directory, path) = temp_path("cache-security-invalidation");
-        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         let now = 54_000_000;
         let reset = now + 7 * DAY;
         let target_key = key("sec-invalidation");
@@ -12419,7 +13095,7 @@ mod tests {
         );
         assert_eq!(symlink_err, Err(HistoryError::Read));
         assert!(
-            cache.lock().unwrap().is_none(),
+            cache.lock().unwrap().store.is_none(),
             "symlink rejection must clear cached entry"
         );
 
@@ -12451,7 +13127,7 @@ mod tests {
         .unwrap();
         assert_eq!(missing, None);
         assert!(
-            cache.lock().unwrap().is_none(),
+            cache.lock().unwrap().store.is_none(),
             "NotFound must clear cached entry"
         );
 
@@ -12461,7 +13137,7 @@ mod tests {
     #[test]
     fn compact_json_bidirectional_compatibility_and_uncached_fingerprint_none_fallback() {
         let (directory, path) = temp_path("compact-and-uncached-fallback");
-        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         let now = 55_000_000;
         let reset = now + 5 * DAY;
         let target_key = key("compact-compat");
@@ -12533,7 +13209,7 @@ mod tests {
 
         // Directly exercise the shared `fingerprint == None` (uncached fallback, matching
         // `#[cfg(not(unix))]`) control flow for both reads and write transactions.
-        let uncached_slot: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let uncached_slot: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         reset_parse_call_count();
         for expected_parses in 1..=3_u64 {
             let state = read_series_at_path_with_cache(
@@ -12549,7 +13225,7 @@ mod tests {
             assert_eq!(state.samples.len(), 2);
             assert_eq!(parse_call_count(), expected_parses);
             assert!(
-                uncached_slot.lock().unwrap().is_none(),
+                uncached_slot.lock().unwrap().store.is_none(),
                 "fingerprint == None path must never populate cache"
             );
         }
@@ -12567,7 +13243,7 @@ mod tests {
             |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
         )
         .unwrap();
-        assert!(uncached_slot.lock().unwrap().is_none());
+        assert!(uncached_slot.lock().unwrap().store.is_none());
         let after_uncached_write = read_series_at_path_with_cache(
             StorageMode::Generic,
             &target_key,
@@ -12579,7 +13255,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(after_uncached_write.samples.len(), 3);
-        assert!(uncached_slot.lock().unwrap().is_none());
+        assert!(uncached_slot.lock().unwrap().store.is_none());
 
         fs::remove_dir_all(directory).unwrap();
     }
@@ -12676,7 +13352,7 @@ mod tests {
     fn migration_skips_save_when_retention_undoes_old_v2_import_and_saves_when_effective() {
         let (directory, v3_path) = temp_path("migration-retention-undo-noop");
         let v2_path = directory.join(LEGACY_V2_FILE_NAME);
-        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         let now = 60_000_000_i64;
         let duration = 10_080 * 60;
         let scope = HistoryScope::for_test("codex-scope");
@@ -12798,7 +13474,7 @@ mod tests {
             &mut store_with_expired_sibling,
         )
         .unwrap();
-        *cache.lock().unwrap() = None;
+        cache.lock().unwrap().clear();
 
         reset_save_call_count();
         let outcome = migrate_codex_v2_at_paths_with_cache(
@@ -12878,7 +13554,7 @@ mod tests {
     #[test]
     fn cache_skips_over_capacity_store_without_changing_read_result() {
         let (directory, path) = temp_path("cache-over-capacity-bounds");
-        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         let now = 61_000_000_i64;
 
         // Build a valid, sorted store with MAX_SERIES + 1 series (exceeds cache bound).
@@ -12912,7 +13588,7 @@ mod tests {
             .unwrap();
             assert_eq!(state.key(), target_key);
             assert!(
-                cache.lock().unwrap().is_none(),
+                cache.lock().unwrap().store.is_none(),
                 "over-capacity store must not be retained in the process cache"
             );
             assert_eq!(parse_call_count(), expected_parses);
@@ -12949,7 +13625,7 @@ mod tests {
     #[test]
     fn transaction_sorts_canonically_before_validation_and_repair_for_mixed_duration_group() {
         let (directory, path) = temp_path("sort-before-validate-mixed-duration");
-        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         // R is a multiple of 900 so both 1-day (quantum 300, cap 48) and 7-day
         // (quantum 300, cap 192) normalize R and R - 20 to R.
         const R: i64 = 1_789_933_500;
@@ -13059,7 +13735,7 @@ mod tests {
         // Post-save cache stays empty; first read parses once and populates the canonical cache,
         // second read hits cache without reparsing, and warm agrees with cold reload.
         assert!(
-            cache.lock().unwrap().is_none(),
+            cache.lock().unwrap().store.is_none(),
             "mutating save must leave cache empty until the next verified disk load"
         );
         let persisted = read_store(&path);
@@ -13100,7 +13776,7 @@ mod tests {
         );
         assert_eq!(warm, first_read);
 
-        *cache.lock().unwrap() = None;
+        cache.lock().unwrap().clear();
         let cold = read_series_at_path_with_cache(
             StorageMode::Generic,
             &target_key,
@@ -13124,7 +13800,7 @@ mod tests {
     fn record_observations_skips_save_when_repair_closed_cycles_and_same_second_replay_cancel_out()
     {
         let (directory, path) = temp_path("repair-closed-cycles-replay-cancel");
-        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         let duration = 5 * HOUR;
         let now = 62_000_000_i64;
         let active_reset = now + 2 * HOUR;
@@ -13250,7 +13926,7 @@ mod tests {
     #[test]
     fn loader_only_canonical_repair_save_failure_is_best_effort_unlike_body_mutation() {
         let (directory, path) = temp_path("loader-only-canonical-repair-save-failure");
-        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         const R: i64 = 1_789_933_500;
         let upper_bound = R + 60;
         let observation_now = R + 60;
@@ -13326,7 +14002,7 @@ mod tests {
             "loader-only housekeeping repair (including canonical sort repair) must stay best-effort on save failure"
         );
         assert!(
-            cache.lock().unwrap().is_none(),
+            cache.lock().unwrap().store.is_none(),
             "failed housekeeping save must leave cache empty"
         );
 
@@ -13350,7 +14026,7 @@ mod tests {
             Err(HistoryError::AtomicSave),
             "body mutation must return AtomicSave on save failure"
         );
-        assert!(cache.lock().unwrap().is_none());
+        assert!(cache.lock().unwrap().store.is_none());
 
         fs::remove_dir_all(directory).unwrap();
     }
@@ -13358,7 +14034,7 @@ mod tests {
     #[test]
     fn loader_only_unrepairable_canonical_violation_returns_ok_without_writing_or_caching() {
         let (directory, path) = temp_path("loader-only-unrepairable-canonical");
-        let cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         const R: i64 = 1_789_933_500;
         let upper_bound = R + 60;
         let observation_now = R + 60;
@@ -13438,7 +14114,7 @@ mod tests {
             "unrepairable canonicalization on a loader-only no-op must preserve body result"
         );
         assert_eq!(save_call_count(), 0);
-        assert!(cache.lock().unwrap().is_none());
+        assert!(cache.lock().unwrap().store.is_none());
         assert_eq!(fs::read(&path).unwrap(), original_bytes);
 
         // 2) Body mutation (`body_mutated == true`): must still fail closed with Serialize,
@@ -13460,7 +14136,7 @@ mod tests {
         );
         assert_eq!(body_mutated_result, Err(HistoryError::Serialize));
         assert_eq!(save_call_count(), 0);
-        assert!(cache.lock().unwrap().is_none());
+        assert!(cache.lock().unwrap().store.is_none());
         assert_eq!(fs::read(&path).unwrap(), original_bytes);
 
         fs::remove_dir_all(directory).unwrap();
@@ -13470,8 +14146,8 @@ mod tests {
     fn post_save_leaves_cache_empty_so_warm_and_cold_match_serde_json_float_roundtrip() {
         let (warm_dir, warm_path) = temp_path("float-roundtrip-warm");
         let (cold_dir, cold_path) = temp_path("float-roundtrip-cold");
-        let warm_cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
-        let cold_cache: Mutex<Option<CachedHistoryStore>> = Mutex::new(None);
+        let warm_cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let cold_cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
         let now = 64_000_000_i64;
         let reset = now + 5 * DAY;
         let target_key = key("float-roundtrip");
@@ -13509,7 +14185,7 @@ mod tests {
             Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _))
         ));
         assert!(
-            warm_cache.lock().unwrap().is_none(),
+            warm_cache.lock().unwrap().store.is_none(),
             "mutating save must leave cache empty so the next load parses disk bytes"
         );
 
@@ -13534,7 +14210,7 @@ mod tests {
         .unwrap();
         assert_eq!(warmed.samples[0].used_percent, roundtripped_first);
         #[cfg(unix)]
-        assert!(warm_cache.lock().unwrap().is_some());
+        assert!(warm_cache.lock().unwrap().store.is_some());
 
         // Same-bucket second poll on warm cache vs uncached cold load must behave identically.
         let warm_second = record_observations_at_path_and_evaluate_with_cache(
@@ -13574,5 +14250,1332 @@ mod tests {
 
         fs::remove_dir_all(warm_dir).unwrap();
         fs::remove_dir_all(cold_dir).unwrap();
+    }
+
+    #[test]
+    fn s1b_1_batch_multi_card_clock_span_creation_upper_bound_and_rollback() {
+        let (directory, path) = temp_path("s1b-1-clock-span-and-rollback");
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let key_a = test_key("codex", "acct-a", "session.v1");
+        let key_b = test_key("claude", "acct-b", "session.v1");
+
+        // 0) Empty batch slice skips transaction completely without touching disk.
+        reset_save_call_count();
+        reset_parse_call_count();
+        let empty = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[],
+            &path,
+            StorageMode::Generic,
+            || 1_000_000,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(save_call_count(), 0);
+        assert_eq!(parse_call_count(), 0);
+        assert!(!path.exists());
+
+        // 1) Multi-card time span: Card A new series at T=1000, Card B at T=1025,
+        //    transaction_clock = 1010 < 1025 -> no Serialize error, 1 atomic save,
+        //    Card A gets sampled == true and sampled_at == 1000 (not rejected as stale).
+        let t_base = 70_000_000_i64;
+        let t_a = t_base + 1_000;
+        let t_b = t_base + 1_025;
+        let lock_time = t_base + 1_010;
+        let reset_a = t_a + 5 * HOUR;
+        let reset_b = t_b + 5 * HOUR;
+
+        reset_save_call_count();
+        let results = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![key_a.clone()],
+                    observations: vec![observation(key_a.clone(), reset_a, 12.0, 5 * HOUR)],
+                    now: t_a,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![key_b.clone()],
+                    observations: vec![observation(key_b.clone(), reset_b, 34.0, 5 * HOUR)],
+                    now: t_b,
+                },
+            ],
+            &path,
+            StorageMode::Generic,
+            || lock_time,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .expect(
+            "transaction_clock < max_batch_now must use upper_bound = max_batch_now.max(lock_time)",
+        );
+
+        assert_eq!(save_call_count(), 1);
+        assert_eq!(results.len(), 2);
+        let res_a = results[0].as_ref().expect("card A batch ok");
+        let res_b = results[1].as_ref().expect("card B batch ok");
+        assert!(matches!(
+            res_a[0],
+            Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _))
+        ));
+        assert!(matches!(
+            res_b[0],
+            Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _))
+        ));
+        let on_disk = read_store(&path);
+        let series_a = find_target_series(&on_disk, &key_a).unwrap();
+        let series_b = find_target_series(&on_disk, &key_b).unwrap();
+        assert_eq!(series_a.samples.len(), 1);
+        assert_eq!(series_a.samples[0].sampled_at, t_a);
+        assert_eq!(series_b.samples.len(), 1);
+        assert_eq!(series_b.samples[0].sampled_at, t_b);
+
+        // 2) Disk clock rollback: store on disk sits at T=2000; batch arrives at
+        //    T=1000 and T=1025 (lock_time=1010) -> repair_store_at clamps to
+        //    min_batch_now (1000), so neither card is rejected as stale.
+        let t_future = t_base + 2_000;
+        let t_early = t_base + 500;
+        let mut rolled_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![
+                SeriesState {
+                    provider_id: key_a.provider_id.clone(),
+                    account_scope: key_a.account_scope.clone(),
+                    window_key: key_a.window_key.clone(),
+                    active_reset_at: Some(reset_a),
+                    last_activity_at: t_future,
+                    rollover: None,
+                    samples: vec![
+                        QuotaSample {
+                            reset_at: normalize_sample_reset(reset_a, 5 * HOUR, t_early),
+                            duration_seconds: 5 * HOUR,
+                            duration_source: DurationSource::Provider,
+                            used_percent: 5.0,
+                            sampled_at: t_early,
+                            origin: SampleOrigin::LiveV3,
+                            plan: None,
+                        },
+                        QuotaSample {
+                            reset_at: normalize_sample_reset(reset_a, 5 * HOUR, t_future),
+                            duration_seconds: 5 * HOUR,
+                            duration_source: DurationSource::Provider,
+                            used_percent: 50.0,
+                            sampled_at: t_future,
+                            origin: SampleOrigin::LiveV3,
+                            plan: None,
+                        },
+                    ],
+                },
+                SeriesState {
+                    provider_id: key_b.provider_id.clone(),
+                    account_scope: key_b.account_scope.clone(),
+                    window_key: key_b.window_key.clone(),
+                    active_reset_at: Some(reset_b),
+                    last_activity_at: t_future,
+                    rollover: None,
+                    samples: vec![QuotaSample {
+                        reset_at: normalize_sample_reset(reset_b, 5 * HOUR, t_future),
+                        duration_seconds: 5 * HOUR,
+                        duration_source: DurationSource::Provider,
+                        used_percent: 60.0,
+                        sampled_at: t_future,
+                        origin: SampleOrigin::LiveV3,
+                        plan: None,
+                    }],
+                },
+            ],
+        };
+        rolled_store.series.sort_by(series_order);
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut rolled_store).unwrap();
+        cache.lock().unwrap().clear();
+
+        reset_save_call_count();
+        let rollback_results = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![key_a.clone()],
+                    observations: vec![observation(key_a.clone(), reset_a, 20.0, 5 * HOUR)],
+                    now: t_a,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![key_b.clone()],
+                    observations: vec![observation(key_b.clone(), reset_b, 40.0, 5 * HOUR)],
+                    now: t_b,
+                },
+            ],
+            &path,
+            StorageMode::Generic,
+            || lock_time,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .expect("clock rollback across multi-card batch must repair cleanly");
+
+        assert_eq!(save_call_count(), 1);
+        assert!(matches!(
+            rollback_results[0].as_ref().unwrap()[0],
+            Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _))
+        ));
+        assert!(matches!(
+            rollback_results[1].as_ref().unwrap()[0],
+            Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _))
+        ));
+        let repaired = read_store(&path);
+        assert!(validate_store_at(&repaired, t_b));
+        assert!(find_target_series(&repaired, &key_a)
+            .unwrap()
+            .samples
+            .iter()
+            .any(|s| s.sampled_at == t_a && s.used_percent == 20.0));
+        assert!(find_target_series(&repaired, &key_b)
+            .unwrap()
+            .samples
+            .iter()
+            .any(|s| s.sampled_at == t_b && s.used_percent == 40.0));
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn s1b_2_and_6_shared_key_isolation_capacity_and_store_errors() {
+        let (directory, path) = temp_path("s1b-2-6-batch-isolation-and-capacity");
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let now = 71_000_000_i64;
+        let reset = now + 7 * DAY;
+
+        // 1) Multi-profile Cursor cards sharing the SAME SeriesKey + another provider
+        //    succeed in one single atomic save.
+        let shared_cursor = test_key("cursor", "shared-user", "weekly.v1");
+        let claude_key = test_key("claude", "acct-c", "session.v1");
+        reset_save_call_count();
+        let shared_res = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![shared_cursor.clone()],
+                    observations: vec![observation(shared_cursor.clone(), reset, 10.0, 7 * DAY)],
+                    now,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![shared_cursor.clone()],
+                    observations: vec![observation(shared_cursor.clone(), reset, 25.0, 7 * DAY)],
+                    now: now + 20,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![claude_key.clone()],
+                    observations: vec![observation(
+                        claude_key.clone(),
+                        now + 5 * HOUR,
+                        15.0,
+                        5 * HOUR,
+                    )],
+                    now: now + 10,
+                },
+            ],
+            &path,
+            StorageMode::Generic,
+            || now + 20,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert_eq!(save_call_count(), 1);
+        assert!(shared_res.iter().all(Result::is_ok));
+        let disk = read_store(&path);
+        assert_eq!(disk.series.len(), 2);
+        assert_eq!(
+            find_target_series(&disk, &shared_cursor)
+                .unwrap()
+                .samples
+                .last()
+                .unwrap()
+                .used_percent,
+            25.0
+        );
+
+        // 2) Per-card key validation isolation: invalid key & duplicate key fail ONLY
+        //    those cards while the healthy card still records and saves.
+        let bad_key = SeriesKey {
+            provider_id: "   ".to_string(),
+            account_scope: "s".to_string(),
+            window_key: "w".to_string(),
+        };
+        let dup_key = test_key("grok", "acct-g", "billing.weekly.v1");
+        let good_key = test_key("kiro", "acct-k", "session.v1");
+        reset_save_call_count();
+        let isolated = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![bad_key.clone()],
+                    observations: vec![observation(bad_key.clone(), reset, 10.0, 7 * DAY)],
+                    now: now + 60,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![dup_key.clone(), dup_key.clone()],
+                    observations: vec![observation(dup_key.clone(), reset, 20.0, 7 * DAY)],
+                    now: now + 60,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![good_key.clone()],
+                    observations: vec![observation(
+                        good_key.clone(),
+                        now + 5 * HOUR,
+                        33.0,
+                        5 * HOUR,
+                    )],
+                    now: now + 60,
+                },
+            ],
+            &path,
+            StorageMode::Generic,
+            || now + 60,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert_eq!(save_call_count(), 1);
+        assert_eq!(isolated[0], Err(HistoryError::InvalidSeriesKey));
+        assert_eq!(isolated[1], Err(HistoryError::InvalidSeriesKey));
+        assert!(matches!(
+            isolated[2].as_ref().unwrap()[0],
+            Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _))
+        ));
+
+        // 2b) All-invalid batch skips transaction completely (0 saves, 0 parses).
+        reset_save_call_count();
+        reset_parse_call_count();
+        let all_bad = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![bad_key.clone()],
+                observations: vec![observation(bad_key, reset, 10.0, 7 * DAY)],
+                now: now + 120,
+            }],
+            &path,
+            StorageMode::Generic,
+            || now + 120,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert_eq!(all_bad, vec![Err(HistoryError::InvalidSeriesKey)]);
+        assert_eq!(save_call_count(), 0);
+        assert_eq!(parse_call_count(), 0);
+
+        // 3) MAX_SERIES full with active series: existing key succeeds while new key
+        //    gets per-observation Err(StoreCapacity).
+        let (cap_dir, cap_path) = temp_path("s1b-2-max-series");
+        let cap_cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let mut full_series = Vec::with_capacity(MAX_SERIES);
+        for index in 0..MAX_SERIES {
+            let k = test_key("copilot", format!("active-{index:04}"), "window.v1");
+            full_series.push(SeriesState {
+                provider_id: k.provider_id,
+                account_scope: k.account_scope,
+                window_key: k.window_key,
+                active_reset_at: Some(reset),
+                last_activity_at: now,
+                rollover: None,
+                samples: vec![QuotaSample {
+                    reset_at: normalize_sample_reset(reset, 7 * DAY, now),
+                    duration_seconds: 7 * DAY,
+                    duration_source: DurationSource::Provider,
+                    used_percent: 10.0,
+                    sampled_at: now,
+                    origin: SampleOrigin::LiveV3,
+                    plan: None,
+                }],
+            });
+        }
+        full_series.sort_by(series_order);
+        let existing_key = full_series[0].key();
+        let overflow_key = test_key("copilot", "brand-new-overflow", "window.v1");
+        let mut full_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: full_series,
+        };
+        save_store_atomic_with_mode(StorageMode::Generic, &cap_path, &mut full_store).unwrap();
+
+        let cap_res = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![existing_key.clone()],
+                    observations: vec![observation(existing_key.clone(), reset, 30.0, 7 * DAY)],
+                    now: now + 60,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![overflow_key.clone()],
+                    observations: vec![observation(overflow_key.clone(), reset, 40.0, 7 * DAY)],
+                    now: now + 60,
+                },
+            ],
+            &cap_path,
+            StorageMode::Generic,
+            || now + 60,
+            &cap_cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert!(matches!(
+            cap_res[0].as_ref().unwrap()[0],
+            Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _))
+        ));
+        assert_eq!(
+            cap_res[1].as_ref().unwrap()[0],
+            Err(HistoryError::StoreCapacity)
+        );
+
+        // 4) Failed save returns Err(AtomicSave) and leaves cache empty.
+        let save_fail = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![existing_key.clone()],
+                observations: vec![observation(existing_key.clone(), reset, 55.0, 7 * DAY)],
+                now: now + 120,
+            }],
+            &cap_path,
+            StorageMode::Generic,
+            || now + 120,
+            &cap_cache,
+            verified_file_fingerprint,
+            |_, _| Err(io::Error::other("disk full")),
+        );
+        assert_eq!(save_fail, Err(HistoryError::AtomicSave));
+        assert!(cap_cache.lock().unwrap().store.is_none());
+        assert!(cap_cache.lock().unwrap().codex_v2_skip.is_none());
+
+        // 5) SEC-S1b-6: Store-level MAX_SAMPLES exhaustion with zero completed cycles
+        //    returns Err(StoreCapacity) and leaves cache empty.
+        let (max_s_dir, max_s_path) = temp_path("s1b-6-max-samples-active-only");
+        let max_s_cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let duration = 7 * DAY; // 192 buckets per active cycle
+        let aligned_reset = normalize_reset(reset, duration);
+        let buckets_per_series = phase_bucket_count(duration);
+        let full_active_series_count = MAX_SAMPLES / buckets_per_series; // 341 * 192 = 65472
+        let remainder = MAX_SAMPLES % buckets_per_series; // 64
+        let cycle_start = aligned_reset - duration;
+        let sample_for_bucket = |bucket: usize| {
+            let sampled_at =
+                cycle_start + ((bucket as i64) * duration / buckets_per_series as i64) + 100;
+            QuotaSample {
+                reset_at: aligned_reset,
+                duration_seconds: duration,
+                duration_source: DurationSource::Provider,
+                used_percent: ((bucket % 90) + 1) as f64,
+                sampled_at,
+                origin: SampleOrigin::LiveV3,
+                plan: None,
+            }
+        };
+        let mut active_only_series = Vec::with_capacity(full_active_series_count + 1);
+        for index in 0..full_active_series_count {
+            let k = test_key("codex", format!("full-{index:04}"), "weekly.v1");
+            let samples: Vec<QuotaSample> =
+                (0..buckets_per_series).map(sample_for_bucket).collect();
+            let last_activity_at = samples.iter().map(|s| s.sampled_at).max().unwrap();
+            active_only_series.push(SeriesState {
+                provider_id: k.provider_id,
+                account_scope: k.account_scope,
+                window_key: k.window_key,
+                active_reset_at: Some(aligned_reset),
+                last_activity_at,
+                rollover: None,
+                samples,
+            });
+        }
+        let target_partial_key = test_key("codex", "partial-final", "weekly.v1");
+        let partial_samples: Vec<QuotaSample> = (0..remainder).map(sample_for_bucket).collect();
+        let partial_last = partial_samples.iter().map(|s| s.sampled_at).max().unwrap();
+        active_only_series.push(SeriesState {
+            provider_id: target_partial_key.provider_id.clone(),
+            account_scope: target_partial_key.account_scope.clone(),
+            window_key: target_partial_key.window_key.clone(),
+            active_reset_at: Some(aligned_reset),
+            last_activity_at: partial_last,
+            rollover: None,
+            samples: partial_samples,
+        });
+        active_only_series.sort_by(series_order);
+        let total_samples: usize = active_only_series.iter().map(|s| s.samples.len()).sum();
+        assert_eq!(total_samples, MAX_SAMPLES);
+        let max_activity = active_only_series
+            .iter()
+            .map(|s| s.last_activity_at)
+            .max()
+            .unwrap();
+        let mut max_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: active_only_series,
+        };
+        assert!(validate_store_at(&max_store, max_activity));
+        save_store_atomic_with_mode(StorageMode::Generic, &max_s_path, &mut max_store).unwrap();
+
+        let query_now = max_activity;
+        // `query_now` sits in bucket 191 (unused in `target_partial_key`, which has buckets 0..64),
+        // pushing total active-only samples to MAX_SAMPLES + 1 with zero evictable completed cycles.
+        let store_cap_err = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![target_partial_key.clone()],
+                observations: vec![observation(
+                    target_partial_key.clone(),
+                    aligned_reset,
+                    95.0,
+                    duration,
+                )],
+                now: query_now,
+            }],
+            &max_s_path,
+            StorageMode::Generic,
+            || query_now,
+            &max_s_cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        );
+        assert_eq!(store_cap_err, Err(HistoryError::StoreCapacity));
+        assert!(max_s_cache.lock().unwrap().store.is_none());
+        assert!(max_s_cache.lock().unwrap().codex_v2_skip.is_none());
+
+        fs::remove_dir_all(directory).unwrap();
+        fs::remove_dir_all(cap_dir).unwrap();
+        fs::remove_dir_all(max_s_dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn s1b_3_codex_v2_readonly_open_rejects_symlink_fifo_preserves_mode_and_uncached() {
+        use std::os::unix::fs::{symlink, PermissionsExt as _};
+
+        let (directory, v3_path) = temp_path("s1b-3-v2-readonly-security");
+        let v2_path = directory.join(LEGACY_V2_FILE_NAME);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let now = 72_000_000_i64;
+        let duration = 10_080 * 60;
+        let scope = HistoryScope::for_test("codex-s1b-3");
+        let recent_reset = normalize_legacy_reset(now - 7 * DAY);
+        let v2_payload = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 2,
+            "samples": [
+                {
+                    "accountKey": "acct-1",
+                    "resetsAt": recent_reset,
+                    "windowMinutes": 10080,
+                    "usedPercent": 18.0,
+                    "sampledAt": recent_reset - 6 * DAY
+                },
+                {
+                    "accountKey": "other-acct",
+                    "resetsAt": recent_reset,
+                    "windowMinutes": 10080,
+                    "usedPercent": 22.0,
+                    "sampledAt": recent_reset - 5 * DAY
+                }
+            ]
+        }))
+        .unwrap();
+
+        // 1) Legacy v2 with mode 0o644 and 0o444 must NOT be chmodded.
+        fs::write(&v2_path, &v2_payload).unwrap();
+        fs::set_permissions(&v2_path, fs::Permissions::from_mode(0o644)).unwrap();
+        let outcome = migrate_codex_v2_at_paths_with_cache(
+            "acct-1",
+            &scope,
+            now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(outcome.imported_samples, 1);
+        assert_eq!(outcome.skipped_samples, 1);
+        assert_eq!(
+            unix_mode(&v2_path),
+            0o644,
+            "v2 mode 0o644 must not be altered"
+        );
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+
+        fs::set_permissions(&v2_path, fs::Permissions::from_mode(0o444)).unwrap();
+        let _ = migrate_codex_v2_at_paths_with_cache(
+            "acct-1",
+            &scope,
+            now + 60,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 60,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(
+            unix_mode(&v2_path),
+            0o444,
+            "v2 mode 0o444 must not be altered"
+        );
+
+        // 2) v2 replaced with symlink -> silent fail-closed (0, 0) and clears codex_v2_skip.
+        let real_v2 = directory.join("real-v2.json");
+        fs::set_permissions(&v2_path, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::rename(&v2_path, &real_v2).unwrap();
+        symlink(&real_v2, &v2_path).unwrap();
+        let sym_outcome = migrate_codex_v2_at_paths_with_cache(
+            "acct-1",
+            &scope,
+            now + 120,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 120,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(
+            sym_outcome,
+            MigrationOutcome {
+                imported_samples: 0,
+                skipped_samples: 0,
+            }
+        );
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_none(),
+            "v2 symlink rejection must clear codex_v2_skip"
+        );
+
+        // 3) v2 replaced with a FIFO -> returns immediately without blocking and clears skip.
+        fs::remove_file(&v2_path).unwrap();
+        let status = std::process::Command::new("mkfifo")
+            .arg(&v2_path)
+            .status()
+            .expect("mkfifo must be available on Unix");
+        assert!(status.success());
+        let fifo_start = std::time::Instant::now();
+        let fifo_outcome = migrate_codex_v2_at_paths_with_cache(
+            "acct-1",
+            &scope,
+            now + 180,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 180,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert!(
+            fifo_start.elapsed() < std::time::Duration::from_secs(2),
+            "FIFO must fail closed immediately without blocking"
+        );
+        assert_eq!(
+            fifo_outcome,
+            MigrationOutcome {
+                imported_samples: 0,
+                skipped_samples: 0,
+            }
+        );
+        assert!(cache.lock().unwrap().codex_v2_skip.is_none());
+
+        // 4) Uncached fallback (`fingerprint == None`) never caches skip and re-parses v2.
+        fs::remove_file(&v2_path).unwrap();
+        fs::rename(&real_v2, &v2_path).unwrap();
+        let uncached: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        reset_v2_parse_call_count();
+        for expected in 1..=2_u64 {
+            let res = migrate_codex_v2_at_paths_with_cache(
+                "acct-1",
+                &scope,
+                now + 240,
+                &v2_path,
+                &v3_path,
+                StorageMode::Generic,
+                || now + 240,
+                &uncached,
+                |_, _| None,
+            )
+            .unwrap();
+            assert_eq!(res.skipped_samples, 1);
+            assert_eq!(v2_parse_call_count(), expected);
+            assert!(uncached.lock().unwrap().codex_v2_skip.is_none());
+            assert!(uncached.lock().unwrap().store.is_none());
+        }
+        let _ = duration;
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn s1b_4_codex_v2_skip_cache_survives_live_batch_save_and_invalidates_every_hazard() {
+        use std::os::unix::fs::{symlink, MetadataExt as _, PermissionsExt as _};
+
+        let (directory, v3_path) = temp_path("s1b-4-codex-v2-skip-lifecycle");
+        let v2_path = directory.join(LEGACY_V2_FILE_NAME);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let now = 73_000_000_i64;
+        let duration = 10_080 * 60;
+        let scope = HistoryScope::for_test("codex-s1b-4");
+        let codex_key = SeriesKey::new("codex", &scope, "main.weekly.v1");
+        let claude_key = test_key("claude", "acct-c", "session.v1");
+        let recent_reset = normalize_legacy_reset(now - 7 * DAY);
+
+        // Complete 8-sample v2 cycle so retention always keeps it, plus 1 wrong-account sample.
+        let make_v2_bytes = |used_offset: f64, extra_future_at: Option<i64>| {
+            let mut samples = [0.01, 0.10, 0.25, 0.40, 0.60, 0.75, 0.90, 0.99]
+                .into_iter()
+                .enumerate()
+                .map(|(idx, p)| {
+                    let sampled_at = recent_reset - duration + (p * duration as f64) as i64;
+                    serde_json::json!({
+                        "accountKey": "acct-a",
+                        "resetsAt": recent_reset,
+                        "windowMinutes": 10080,
+                        "usedPercent": (p * 60.0).max(1.0) + idx as f64 * 0.1 + used_offset,
+                        "sampledAt": sampled_at
+                    })
+                })
+                .collect::<Vec<_>>();
+            samples.push(serde_json::json!({
+                "accountKey": "other-acct",
+                "resetsAt": recent_reset,
+                "windowMinutes": 10080,
+                "usedPercent": 15.0,
+                "sampledAt": recent_reset - 2 * DAY
+            }));
+            if let Some(future_ts) = extra_future_at {
+                let future_reset = normalize_legacy_reset(future_ts + 2 * DAY);
+                samples.push(serde_json::json!({
+                    "accountKey": "acct-a",
+                    "resetsAt": future_reset,
+                    "windowMinutes": 10080,
+                    "usedPercent": 42.0,
+                    "sampledAt": future_ts
+                }));
+            }
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 2,
+                "samples": samples
+            }))
+            .unwrap()
+        };
+
+        let v2_bytes = make_v2_bytes(0.0, None);
+        fs::write(&v2_path, &v2_bytes).unwrap();
+
+        // 1) Poll #1: migrate_codex_v2 imports 8 samples, skips 1, leaves cache.store == None
+        //    (preserving #617 Round 5), and populates codex_v2_skip.
+        reset_v2_parse_call_count();
+        reset_save_call_count();
+        let poll1_mig = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(
+            poll1_mig,
+            MigrationOutcome {
+                imported_samples: 8,
+                skipped_samples: 1,
+            }
+        );
+        assert_eq!(v2_parse_call_count(), 1);
+        assert_eq!(save_call_count(), 1);
+        assert!(
+            cache.lock().unwrap().store.is_none(),
+            "#617 Round 5 invariant: mutating save must keep cache.store == None"
+        );
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+
+        // 2) Poll #1 live batch save (2 providers, 1 atomic save) rotates v3 inode:
+        //    cache.store stays None (#617 Round 5), AND codex_v2_skip carries forward
+        //    with updated verified v3_fp!
+        let live_reset = now + 5 * DAY;
+        let first_float = 200.0_f64 / 1300.0_f64 * 100.0_f64;
+        reset_save_call_count();
+        let batch_res = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![codex_key.clone()],
+                    observations: vec![observation(
+                        codex_key.clone(),
+                        live_reset,
+                        first_float,
+                        duration,
+                    )],
+                    now: now + 5,
+                },
+                ObservationBatchEntry {
+                    emitted_active_keys: vec![claude_key.clone()],
+                    observations: vec![observation(
+                        claude_key.clone(),
+                        now + 5 * HOUR,
+                        20.0,
+                        5 * HOUR,
+                    )],
+                    now: now + 10,
+                },
+            ],
+            &v3_path,
+            StorageMode::Generic,
+            || now + 10,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert_eq!(save_call_count(), 1);
+        assert!(batch_res.iter().all(Result::is_ok));
+        assert!(
+            cache.lock().unwrap().store.is_none(),
+            "#617 Round 5 invariant: live batch save must keep cache.store == None"
+        );
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_some(),
+            "clean live batch save must carry codex_v2_skip with updated v3_fp"
+        );
+
+        // 3) Poll #2 migrate_codex_v2 hits codex_v2_skip: 0 v2 parses, 0 v3 parses, 0 saves,
+        //    and exact skipped_samples == 1!
+        reset_v2_parse_call_count();
+        reset_parse_call_count();
+        reset_save_call_count();
+        let poll2_mig = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 60,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 60,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(
+            poll2_mig,
+            MigrationOutcome {
+                imported_samples: 0,
+                skipped_samples: 1,
+            }
+        );
+        assert_eq!(v2_parse_call_count(), 0);
+        assert_eq!(parse_call_count(), 0);
+        assert_eq!(save_call_count(), 0);
+
+        // 3b) Interleaved clean read_series populates cache.store (matching serde_json float
+        //     roundtrip) AND preserves codex_v2_skip -> next migrate still hits skip!
+        let read_clean = read_series_at_path_with_cache(
+            StorageMode::Generic,
+            &codex_key,
+            &v3_path,
+            now + 60,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap()
+        .unwrap();
+        let roundtripped_first: f64 =
+            serde_json::from_slice(&serde_json::to_vec(&first_float).unwrap()).unwrap();
+        assert!(read_clean
+            .samples
+            .iter()
+            .any(|s| s.used_percent == roundtripped_first));
+        assert!(cache.lock().unwrap().store.is_some());
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+
+        reset_v2_parse_call_count();
+        reset_save_call_count();
+        let after_clean_read = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 65,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 65,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(after_clean_read.skipped_samples, 1);
+        assert_eq!(v2_parse_call_count(), 0);
+        assert_eq!(save_call_count(), 0);
+
+        // 4) INTERLEAVED read_series INVALIDATION (subcase A: external v3 replacement):
+        //    External actor replaces v3 with a store missing the imported Codex v2 samples,
+        //    then read_series reloads & repopulates cache.store (MUST clear codex_v2_skip),
+        //    then Poll #2 migrate_codex_v2 MUST miss skip and re-import the 8 lost samples!
+        let mut stripped_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![find_target_series(&read_store(&v3_path), &claude_key)
+                .unwrap()
+                .clone()],
+        };
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        save_store_atomic_with_mode(StorageMode::Generic, &v3_path, &mut stripped_store).unwrap();
+        let _ = read_series_at_path_with_cache(
+            StorageMode::Generic,
+            &claude_key,
+            &v3_path,
+            now + 70,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(cache.lock().unwrap().store.is_some());
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_none(),
+            "interleaved read_series reloading externally replaced v3 MUST clear codex_v2_skip"
+        );
+        reset_v2_parse_call_count();
+        reset_save_call_count();
+        let reimported = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 75,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 75,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(reimported.imported_samples, 8);
+        assert_eq!(v2_parse_call_count(), 1);
+        assert_eq!(save_call_count(), 1);
+        assert_eq!(
+            find_target_series(&read_store(&v3_path), &codex_key)
+                .unwrap()
+                .samples
+                .len(),
+            8
+        );
+
+        // 5) INTERLEAVED read_series INVALIDATION (subcase B: external chmod 0o644 + rewrite):
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        fs::write(&v3_path, serde_json::to_vec(&stripped_store).unwrap()).unwrap();
+        fs::set_permissions(&v3_path, fs::Permissions::from_mode(0o644)).unwrap();
+        let _ = read_series_at_path_with_cache(
+            StorageMode::Generic,
+            &claude_key,
+            &v3_path,
+            now + 80,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(unix_mode(&v3_path), 0o600);
+        assert!(cache.lock().unwrap().store.is_some());
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_none(),
+            "interleaved read_series after chmod 0o644 + rewrite MUST clear codex_v2_skip"
+        );
+        reset_v2_parse_call_count();
+        let reimported_b = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 85,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 85,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(reimported_b.imported_samples, 8);
+        assert_eq!(v2_parse_call_count(), 1);
+
+        // 6) External v3 chmod 0o644 directly before migrate -> misses skip & tightens to 0o600.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        fs::set_permissions(&v3_path, fs::Permissions::from_mode(0o644)).unwrap();
+        reset_v2_parse_call_count();
+        let after_chmod = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 90,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 90,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(unix_mode(&v3_path), 0o600);
+        assert_eq!(v2_parse_call_count(), 1);
+        assert_eq!(after_chmod.imported_samples, 0);
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+
+        // 7) External v3 deletion -> misses skip & re-imports.
+        fs::remove_file(&v3_path).unwrap();
+        reset_v2_parse_call_count();
+        let after_del = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 95,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 95,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(after_del.imported_samples, 8);
+        assert_eq!(v2_parse_call_count(), 1);
+
+        // 8) External v3 corruption (quarantine) -> misses skip, re-imports, does NOT cache skip.
+        fs::write(&v3_path, b"{not valid json").unwrap();
+        reset_v2_parse_call_count();
+        let after_corrupt = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 100,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 100,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(after_corrupt.imported_samples, 8);
+        assert_eq!(v2_parse_call_count(), 1);
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_none(),
+            "quarantined v3 transaction must not populate codex_v2_skip"
+        );
+        // Re-establish clean skip record for subsequent checks.
+        let _ = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 105,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 105,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+
+        // 9) External v3 symlink replacement -> fails closed with Read and clears skip + store.
+        let real_v3 = directory.join("real-v3.json");
+        fs::rename(&v3_path, &real_v3).unwrap();
+        symlink(&real_v3, &v3_path).unwrap();
+        let sym_err = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 110,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 110,
+            &cache,
+            verified_file_fingerprint,
+        );
+        assert_eq!(sym_err, Err(HistoryError::Read));
+        assert!(cache.lock().unwrap().store.is_none());
+        assert!(cache.lock().unwrap().codex_v2_skip.is_none());
+        fs::remove_file(&v3_path).unwrap();
+        fs::rename(&real_v3, &v3_path).unwrap();
+
+        // Re-warm skip record.
+        let _ = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 115,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 115,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+
+        // 10) Equal-length in-place overwrite + utimensat on v2 (same dev/ino/len/mtime,
+        //     bumped ctime_ns) -> misses skip and re-parses v2.
+        let v2_bytes_alt = make_v2_bytes(1.0, None);
+        assert_eq!(v2_bytes.len(), v2_bytes_alt.len());
+        let orig_v2_meta = fs::metadata(&v2_path).unwrap();
+        let orig_v2_mtime = orig_v2_meta.modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        {
+            let mut file = OpenOptions::new().write(true).open(&v2_path).unwrap();
+            file.write_all(&v2_bytes_alt).unwrap();
+            file.sync_all().unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(orig_v2_mtime))
+                .unwrap();
+        }
+        let after_v2_meta = fs::metadata(&v2_path).unwrap();
+        assert_eq!(after_v2_meta.ino(), orig_v2_meta.ino());
+        assert_eq!(after_v2_meta.len(), orig_v2_meta.len());
+        assert_eq!(after_v2_meta.mtime(), orig_v2_meta.mtime());
+        assert_ne!(
+            (after_v2_meta.ctime(), after_v2_meta.ctime_nsec()),
+            (orig_v2_meta.ctime(), orig_v2_meta.ctime_nsec())
+        );
+        reset_v2_parse_call_count();
+        let _ = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 120,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 120,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(
+            v2_parse_call_count(),
+            1,
+            "equal-length utimensat overwrite on v2 must invalidate skip cache via ctime_ns"
+        );
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+
+        // 11) Account switch & clock rollback (now < evaluated_at_now) both miss skip.
+        reset_v2_parse_call_count();
+        let _ = migrate_codex_v2_at_paths_with_cache(
+            "other-acct",
+            &scope,
+            now + 125,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 125,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(v2_parse_call_count(), 1, "account switch must miss skip");
+
+        // Re-warm for acct-a at now + 200, then roll clock back to now + 150.
+        let _ = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 200,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 200,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+        reset_v2_parse_call_count();
+        let _ = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 150,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 150,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(v2_parse_call_count(), 1, "clock rollback must miss skip");
+
+        // 11b) Rollback where `evaluated_at_now <= now < store_max_activity_at` after a later
+        //      live save (while `cache.store` is `None`) must ALSO miss skip.
+        let _ = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 210,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 210,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+        let _ = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![claude_key.clone()],
+                observations: vec![observation(
+                    claude_key.clone(),
+                    now + 250 + 5 * HOUR,
+                    45.0,
+                    5 * HOUR,
+                )],
+                now: now + 250,
+            }],
+            &v3_path,
+            StorageMode::Generic,
+            || now + 250,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+        assert!(cache.lock().unwrap().store.is_none());
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+        reset_v2_parse_call_count();
+        let _ = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 220, // >= evaluated_at_now (now + 210), but < store_max_activity_at (now + 250)
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 220,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(
+            v2_parse_call_count(),
+            1,
+            "clock rollback below store_max_activity_at while store cache is empty must miss skip"
+        );
+
+        // 11c) Removing codex main.weekly.v1 during a transaction clears codex_v2_skip.
+        let _ = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 260,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 260,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+        with_locked_transaction_with_cache(
+            StorageMode::Generic,
+            &v3_path,
+            now + 265,
+            || now + 265,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+            |store, mutated| {
+                let before = store.series.len();
+                store.series.retain(|s| s.key() != codex_key);
+                *mutated = store.series.len() != before;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_none(),
+            "dropping codex main.weekly.v1 in a transaction must clear codex_v2_skip"
+        );
+
+        // 12) future_skipped > 0 prevents caching skip so time advancing imports the sample.
+        let future_ts = now + 500;
+        fs::write(&v2_path, make_v2_bytes(0.0, Some(future_ts))).unwrap();
+        let fut1 = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now + 300,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now + 300,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(fut1.skipped_samples, 2); // 1 wrong-account + 1 future
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_none(),
+            "future_skipped > 0 must not populate codex_v2_skip"
+        );
+        reset_v2_parse_call_count();
+        let fut2 = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            future_ts + 10,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || future_ts + 10,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(v2_parse_call_count(), 1);
+        assert_eq!(fut2.imported_samples, 1);
+        assert_eq!(fut2.skipped_samples, 1);
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+
+        // 13) Poison recovery clears BOTH store AND codex_v2_skip and calls clear_poison().
+        let _ = read_series_at_path_with_cache(
+            StorageMode::Generic,
+            &codex_key,
+            &v3_path,
+            future_ts + 10,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert!(cache.lock().unwrap().store.is_some());
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = with_locked_transaction_with_cache(
+                StorageMode::Generic,
+                &v3_path,
+                future_ts + 10,
+                || future_ts + 10,
+                &cache,
+                verified_file_fingerprint,
+                |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+                |_store, _mutated| -> Result<(), HistoryError> {
+                    panic!("simulated poison with codex_v2_skip populated");
+                },
+            );
+        }));
+        assert!(panicked.is_err());
+        assert!(cache.is_poisoned());
+        reset_v2_parse_call_count();
+        let after_poison = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            future_ts + 20,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || future_ts + 20,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert!(!cache.is_poisoned(), "poison recovery must clear_poison()");
+        assert_eq!(
+            v2_parse_call_count(),
+            1,
+            "poison recovery must clear codex_v2_skip and force re-read"
+        );
+        assert_eq!(after_poison.skipped_samples, 1);
+
+        fs::remove_dir_all(directory).unwrap();
     }
 }

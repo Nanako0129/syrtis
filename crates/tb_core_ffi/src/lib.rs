@@ -692,26 +692,29 @@ struct QuotaCurvePayload {
 }
 
 fn quota_curve_payload(
-    series: &agent_quota_history::SeriesState,
+    mut series: agent_quota_history::SeriesState,
     generation: u64,
 ) -> Result<serde_json::Value, String> {
-    let mut samples = series.samples.clone();
-    samples.sort_by(|left, right| {
+    let active_reset_at = series.active_reset_at;
+    series.samples.sort_by(|left, right| {
         left.sampled_at
             .cmp(&right.sampled_at)
             .then(left.reset_at.cmp(&right.reset_at))
             .then(left.duration_seconds.cmp(&right.duration_seconds))
             .then(left.used_percent.total_cmp(&right.used_percent))
     });
-    let oldest_sampled_at = samples
+    let oldest_sampled_at = series
+        .samples
         .first()
         .map(|sample| sample.sampled_at)
         .ok_or_else(|| "quota pace history is absent".to_string())?;
-    let newest_sampled_at = samples
+    let newest_sampled_at = series
+        .samples
         .last()
         .map(|sample| sample.sampled_at)
         .ok_or_else(|| "quota pace history is absent".to_string())?;
-    let points = samples
+    let points = series
+        .samples
         .into_iter()
         .map(|sample| QuotaCurvePoint {
             sampled_at: sample.sampled_at,
@@ -723,9 +726,8 @@ fn quota_curve_payload(
             // The store's own predicate, not a re-derivation: it normalizes
             // both sides with the sample's own duration, which is the only
             // comparison that identifies the group correctly.
-            is_active_group: series.active_reset_at.is_some_and(|active| {
-                agent_quota_history::is_active_group_sample(active, &sample)
-            }),
+            is_active_group: active_reset_at
+                .is_some_and(|active| agent_quota_history::is_active_group_sample(active, &sample)),
         })
         .collect::<Vec<_>>();
     serde_json::to_value(QuotaCurvePayload {
@@ -735,7 +737,7 @@ fn quota_curve_payload(
             sample_count: points.len(),
         },
         points,
-        active_reset_at: series.active_reset_at,
+        active_reset_at,
         generation,
     })
     .map_err(|error| format!("serialize quota curve: {error}"))
@@ -835,7 +837,7 @@ where
     if series.samples.is_empty() {
         return Ok(serde_json::Value::Null);
     }
-    quota_curve_payload(&series, generation)
+    quota_curve_payload(series, generation)
 }
 
 fn quota_curve_result(
@@ -3473,7 +3475,7 @@ mod tests {
             ],
         };
 
-        let value = quota_curve_payload(&series, 7).expect("serialize curve payload");
+        let value = quota_curve_payload(series, 7).expect("serialize curve payload");
         let object = value.as_object().expect("curve payload object");
         // The running group is marked on the POINT. `active_reset_at` here is
         // 1_000_500 and the third sample's stored `reset_at` is exactly that, so
@@ -3598,7 +3600,7 @@ mod tests {
             series.active_reset_at.unwrap(),
             "the fixture must actually be off-quantum"
         );
-        let value = quota_curve_payload(&series, 7).expect("serialize curve payload");
+        let value = quota_curve_payload(series, 7).expect("serialize curve payload");
         assert_eq!(value["points"][0]["isActiveGroup"], true);
     }
 
