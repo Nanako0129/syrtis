@@ -27,19 +27,54 @@ import QuartzCore
 
 @MainActor
 final class StatusItemAnimationSurface {
+    struct PauseReason: OptionSet {
+        let rawValue: Int
+        static let itemHidden = PauseReason(rawValue: 1 << 0)
+        static let screenAsleep = PauseReason(rawValue: 1 << 1)
+        static let sessionInactive = PauseReason(rawValue: 1 << 2)
+    }
+
     private weak var button: NSStatusBarButton?
     private let cutoutLayer = StatusItemStaticCutoutLayer()
     private let runnerLayer = StatusItemRunnerLayer()
+    private let workspaceNotificationCenter: NotificationCenter
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var layoutTask: Task<Void, Never>?
     private var appearanceObservation: NSKeyValueObservation?
     private var backingObserver: NSObjectProtocol?
     private weak var backingWindow: NSWindow?
     private var layoutGeneration = 0
     private var isAnimated = false
-    private var isPaused = false
+    private var pauseReasons: PauseReason = []
     private var tornDown = false
 
     var onAppearanceChange: (() -> Void)?
+
+    var isTickingForTesting: Bool { runnerLayer.isTicking }
+
+    /// Verifies that seeding frames at the display's backing scale followed by
+    /// the matching layout pass rasterizes and tints once instead of 1x -> 2x,
+    /// while a real scale change (2x -> 1x) still triggers a rebuild.
+    nonisolated static func singlePassRetinaMetricsForTesting(
+        _ frame: NSImage
+    ) -> (initialRebuilds: Int, initialTints: Int, afterSameScaleRebuilds: Int, afterScaleChangeRebuilds: Int, finalScale: CGFloat) {
+        let layer = StatusItemRunnerLayer()
+        defer { layer.stop() }
+        layer.setFrames([frame, frame], speed: 1, scale: 2, color: NSColor.white.cgColor)
+        let initialRebuilds = layer.rebuildCountForTesting
+        let initialTints = layer.tintCountForTesting
+        layer.setColor(NSColor.white.cgColor)
+        layer.update(frame: CGRect(x: 0, y: 0, width: 18, height: 18), contentsScale: 2)
+        let afterSameScaleRebuilds = layer.rebuildCountForTesting
+        layer.update(frame: CGRect(x: 0, y: 0, width: 18, height: 18), contentsScale: 1)
+        return (
+            initialRebuilds,
+            initialTints,
+            afterSameScaleRebuilds,
+            layer.rebuildCountForTesting,
+            layer.rasterScaleForTesting
+        )
+    }
 
 #if DEBUG
     nonisolated static func rasterizedFrameMetricsForTesting(
@@ -91,8 +126,12 @@ final class StatusItemAnimationSurface {
     }
 #endif
 
-    init(button: NSStatusBarButton) {
+    init(
+        button: NSStatusBarButton,
+        workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter
+    ) {
         self.button = button
+        self.workspaceNotificationCenter = workspaceNotificationCenter
         button.wantsLayer = true
         button.layerUsesCoreImageFilters = true
         cutoutLayer.isHidden = true
@@ -106,7 +145,35 @@ final class StatusItemAnimationSurface {
                 self?.buttonAppearanceDidChange(button)
             }
         }
+        let sleepWakeBindings: [(Notification.Name, Bool, PauseReason)] = [
+            (NSWorkspace.screensDidSleepNotification, true, .screenAsleep),
+            (NSWorkspace.screensDidWakeNotification, false, .screenAsleep),
+            (NSWorkspace.sessionDidResignActiveNotification, true, .sessionInactive),
+            (NSWorkspace.sessionDidBecomeActiveNotification, false, .sessionInactive),
+        ]
+        workspaceObservers = sleepWakeBindings.map { name, paused, reason in
+            workspaceNotificationCenter.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.setPaused(paused, reason: reason)
+                }
+            }
+        }
         updateAppearance(button.effectiveAppearance)
+    }
+
+    private func resolvedBackingScale(for button: NSStatusBarButton) -> CGFloat {
+        max(1, button.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+    }
+
+    private func resolvedTintColor(for appearance: NSAppearance?) -> CGColor {
+        let appearance = appearance ?? button?.effectiveAppearance ?? NSApp.effectiveAppearance
+        var tint = NSColor.textColor.cgColor
+        appearance.performAsCurrentDrawingAppearance {
+            tint = NSColor.textColor.cgColor
+        }
+        return tint
     }
 
     func showAnimated(frames: [NSImage], speed: Float) {
@@ -130,8 +197,9 @@ final class StatusItemAnimationSurface {
             image.isTemplate = false
             return image
         }
-        runnerLayer.setFrames(animationFrames, speed: speed)
-        updateAppearance(button.effectiveAppearance)
+        let scale = resolvedBackingScale(for: button)
+        let tint = resolvedTintColor(for: button.effectiveAppearance)
+        runnerLayer.setFrames(animationFrames, speed: speed, scale: scale, color: tint)
         isAnimated = true
         scheduleLayout()
     }
@@ -144,12 +212,23 @@ final class StatusItemAnimationSurface {
     /// Stops the frame timer while the item is hidden, keeping frames and
     /// speed so showing the item resumes the same animation.
     func setPaused(_ paused: Bool) {
-        guard !tornDown, paused != isPaused else { return }
-        isPaused = paused
-        runnerLayer.setPaused(paused)
-        // Frames swapped in while hidden wait for a layout pass, which a
-        // hidden button may not have had.
-        if !paused { scheduleLayout() }
+        setPaused(paused, reason: .itemHidden)
+    }
+
+    func setPaused(_ paused: Bool, reason: PauseReason) {
+        guard !tornDown else { return }
+        let wasPaused = !pauseReasons.isEmpty
+        if paused {
+            pauseReasons.insert(reason)
+        } else {
+            pauseReasons.remove(reason)
+        }
+        let nowPaused = !pauseReasons.isEmpty
+        guard nowPaused != wasPaused else { return }
+        runnerLayer.setPaused(nowPaused)
+        // Frames swapped in while hidden or asleep wait for a layout pass,
+        // which an off-screen button may not have had.
+        if !nowPaused { scheduleLayout() }
     }
 
     func showStatic(_ image: NSImage, isTemplate: Bool) {
@@ -215,8 +294,7 @@ final class StatusItemAnimationSurface {
             guard let rect = button.cell?.imageRect(forBounds: button.bounds),
                   rect.width > 0, rect.height > 0
             else { return }
-            let scale = button.window?.backingScaleFactor
-                ?? NSScreen.main?.backingScaleFactor ?? 2
+            let scale = self.resolvedBackingScale(for: button)
             self.cutoutLayer.update(frame: rect, contentsScale: scale)
             self.runnerLayer.update(frame: rect, contentsScale: scale)
             self.cutoutLayer.isHidden = false
@@ -226,12 +304,7 @@ final class StatusItemAnimationSurface {
 
     func updateAppearance(_ appearance: NSAppearance? = nil) {
         guard !tornDown else { return }
-        let appearance = appearance ?? button?.effectiveAppearance ?? NSApp.effectiveAppearance
-        var tint = NSColor.textColor.cgColor
-        appearance.performAsCurrentDrawingAppearance {
-            tint = NSColor.textColor.cgColor
-        }
-        runnerLayer.setColor(tint)
+        runnerLayer.setColor(resolvedTintColor(for: appearance))
     }
 
     func tearDown() {
@@ -243,6 +316,10 @@ final class StatusItemAnimationSurface {
         onAppearanceChange = nil
         appearanceObservation?.invalidate()
         appearanceObservation = nil
+        for observer in workspaceObservers {
+            workspaceNotificationCenter.removeObserver(observer)
+        }
+        workspaceObservers.removeAll()
         if let backingObserver {
             NotificationCenter.default.removeObserver(backingObserver)
         }
@@ -294,20 +371,24 @@ private final class StatusItemRunnerLayer: CALayer {
     private var frameMasks: [CGImage] = []
     private var frames: [CGImage] = []
     private var frameIndex = 0
-    private var rasterScale: CGFloat = 1
+    private var rasterScale: CGFloat = 0
+    private(set) var rebuildCountForTesting = 0
+    private(set) var tintCountForTesting = 0
     private var frameTimer: DispatchSourceTimer?
     private var frameInterval = 0.5
     private var frameSpeed: Float = 1
     private var isPaused = false
     private var tintColor = NSColor.textColor.cgColor
+    private var appliedTintColor: CGColor?
 
     var isTicking: Bool { frameTimer != nil }
+    var rasterScaleForTesting: CGFloat { rasterScale }
 
     override init() {
         super.init()
         contentsGravity = .left
         masksToBounds = true
-        contentsScale = 1
+        contentsScale = 2
     }
 
     required init?(coder: NSCoder) {
@@ -403,8 +484,10 @@ private final class StatusItemRunnerLayer: CALayer {
             Self.rasterizedFrame($0, scale: normalizedScale)
         }
         guard masks.count == sourceImages.count else { return }
+        rebuildCountForTesting += 1
         rasterScale = normalizedScale
         frameMasks = masks
+        appliedTintColor = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         contentsScale = normalizedScale
@@ -413,11 +496,15 @@ private final class StatusItemRunnerLayer: CALayer {
     }
 
     private func applyTint() {
+        guard !frameMasks.isEmpty else { return }
         let tinted = frameMasks.compactMap {
             Self.tintedFrame($0, color: tintColor)
         }
         guard tinted.count == frameMasks.count else { return }
+        appliedTintColor = tintColor
+        tintCountForTesting += 1
         frames = tinted
+        if frameTimer == nil { setSpeed(frameSpeed) }
         guard frames.indices.contains(frameIndex) else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -425,11 +512,19 @@ private final class StatusItemRunnerLayer: CALayer {
         CATransaction.commit()
     }
 
-    func setFrames(_ images: [NSImage], speed: Float) {
+    func setFrames(
+        _ images: [NSImage],
+        speed: Float,
+        scale: CGFloat? = nil,
+        color: CGColor? = nil
+    ) {
         guard !images.isEmpty else { return }
         sourceImages = images
         frameIndex = 0
-        rebuildFrames(scale: rasterScale)
+        frameSpeed = speed
+        if let color { tintColor = color }
+        let targetScale = max(1, scale ?? (rasterScale > 0 ? rasterScale : 2))
+        rebuildFrames(scale: targetScale)
         setSpeed(speed)
     }
 
@@ -470,17 +565,21 @@ private final class StatusItemRunnerLayer: CALayer {
 
     func setColor(_ color: CGColor) {
         tintColor = color
+        guard !frameMasks.isEmpty, appliedTintColor != color else { return }
         applyTint()
     }
 
     func update(frame: CGRect, contentsScale: CGFloat) {
-        if abs(contentsScale - rasterScale) > 0.01 {
-            rebuildFrames(scale: contentsScale)
+        let normalizedScale = max(1, contentsScale)
+        if !sourceImages.isEmpty, abs(normalizedScale - rasterScale) > 0.01 {
+            rebuildFrames(scale: normalizedScale)
+        } else if !frameMasks.isEmpty, appliedTintColor != tintColor {
+            applyTint()
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         self.frame = frame
-        self.contentsScale = rasterScale
+        self.contentsScale = rasterScale > 0 ? rasterScale : normalizedScale
         CATransaction.commit()
     }
 
@@ -491,6 +590,7 @@ private final class StatusItemRunnerLayer: CALayer {
         frameMasks = []
         frames = []
         frameIndex = 0
+        appliedTintColor = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         contents = nil

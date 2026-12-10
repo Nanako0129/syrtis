@@ -565,6 +565,9 @@ private final class WindowScanCountingSource: UsageDataSource, @unchecked Sendab
     /// Account slots ("" = primary) whose window-usage scan throws, so a case
     /// can fail one account's scan while another's succeeds.
     var failScanAccounts: Set<String> = []
+    /// Optional hook invoked during `windowUsage(...)` so tests can hold one
+    /// account's scan across an async timer without test-only production hooks.
+    var onWindowUsageScan: (@Sendable (String?, Int) async -> Void)?
     /// Which clients throw, as opposed to `failCurveRead` making every client
     /// throw at once. #359 is a defect that only exists when ONE provider fails
     /// permanently while others answer: `antigravity` returns "quota curve
@@ -640,6 +643,9 @@ private final class WindowScanCountingSource: UsageDataSource, @unchecked Sendab
         scans += 1
         scannedAccounts.append(accountKey)
         if failScanAccounts.contains(accountKey ?? "") { throw QuotaUnavailable() }
+        if let onWindowUsageScan {
+            await onWindowUsageScan(accountKey, scans)
+        }
         return WindowUsage(
             messages: messagesByAccount[accountKey ?? ""] ?? [],
             undatedCount: 0, processingTimeMs: 0)
@@ -26044,6 +26050,284 @@ enum SelfTest {
                     && satDerived == satExpected
                     && halfFiltered == 0.0,
                 "derivedTokensPerMin matches tb_tokens_per_min Float rounding on cross-bucket .5 boundary and saturating large counts")
+        }
+
+        // S3a: Swift tray idle & cache hygiene (MEM-7 + CPU-5).
+        do {
+            // 1. Unchanged updateTitle skips redundant scheduleLayout() and imagePosition writes.
+            let titleOk = MainActor.assumeIsolated { () -> Bool in
+                let button = NSStatusBarButton(frame: NSRect(x: 0, y: 0, width: 48, height: 22))
+                button.imagePosition = .imageLeft
+                var lastKey = ""
+                var layoutCalls = 0
+                let runUpdate = { (title: String, stale: Bool, dark: Bool) in
+                    StatusItemController.applyTitleUpdate(
+                        title,
+                        color: nil,
+                        quotaRemaining: title.isEmpty ? nil : 85.0,
+                        stale: stale,
+                        dark: dark,
+                        lastTitleKey: &lastKey,
+                        on: button,
+                        scheduleLayout: { layoutCalls += 1 })
+                }
+                // Initial empty title switches .imageLeft -> .imageOnly and schedules once.
+                runUpdate("", false, true)
+                let afterInitialEmpty = layoutCalls == 1 && button.imagePosition == .imageOnly
+                // Repeated identical empty title must NOT schedule layout again.
+                runUpdate("", false, true)
+                let afterUnchangedEmpty = layoutCalls == 1 && button.imagePosition == .imageOnly
+                // Non-empty title switches .imageOnly -> .imageLeft and schedules once.
+                runUpdate("85%", false, true)
+                let afterFirstText = layoutCalls == 2 && button.imagePosition == .imageLeft
+                // Repeated identical non-empty title must NOT schedule layout again.
+                runUpdate("85%", false, true)
+                let afterUnchangedText = layoutCalls == 2
+                // Stale transition changes color key and schedules layout; repeat does not.
+                runUpdate("85%", true, true)
+                let afterStaleOn = layoutCalls == 3
+                runUpdate("85%", true, true)
+                let afterStaleRepeat = layoutCalls == 3
+                // Appearance flip while stale changes stale grey color and schedules layout.
+                runUpdate("85%", true, false)
+                let afterStaleDarkFlip = layoutCalls == 4
+                // External imagePosition drift still triggers repair + layout even with same key.
+                button.imagePosition = .imageOnly
+                runUpdate("85%", true, false)
+                let afterPositionRepair = layoutCalls == 5 && button.imagePosition == .imageLeft
+                return afterInitialEmpty && afterUnchangedEmpty && afterFirstText
+                    && afterUnchangedText && afterStaleOn && afterStaleRepeat
+                    && afterStaleDarkFlip && afterPositionRepair
+            }
+            expect(
+                titleOk,
+                "S3a: StatusItemController.applyTitleUpdate skips scheduleLayout when title and imagePosition are unchanged")
+
+            // 2. Retina single-pass rasterization (no 1x -> 2x double raster on launch) +
+            //    screen sleep/wake & session-inactive pause composition.
+            let trayFrameURL = Bundle.tokenBarResources.url(
+                forResource: "frame-00",
+                withExtension: "png",
+                subdirectory: "anim-cat2")
+            let trayFrame = trayFrameURL.flatMap(NSImage.init(contentsOf:))
+            trayFrame?.size = NSSize(width: 18, height: 18)
+
+            let retinaMetrics = trayFrame.map(StatusItemAnimationSurface.singlePassRetinaMetricsForTesting)
+            expect(
+                retinaMetrics?.initialRebuilds == 1
+                    && retinaMetrics?.initialTints == 1
+                    && retinaMetrics?.afterSameScaleRebuilds == 1
+                    && retinaMetrics?.afterScaleChangeRebuilds == 2
+                    && retinaMetrics?.finalScale == 1,
+                "S3a: StatusItemRunnerLayer rasterizes and tints once at display scale without 1x->2x double pass")
+
+            let sleepWakeOk = MainActor.assumeIsolated { () -> Bool in
+                guard let frame = trayFrame else { return false }
+                let button = NSStatusBarButton(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
+                let center = NotificationCenter()
+                let surface = StatusItemAnimationSurface(
+                    button: button,
+                    workspaceNotificationCenter: center)
+                surface.showAnimated(frames: [frame, frame], speed: 2)
+                let initiallyTicking = surface.isTickingForTesting
+
+                // Screen sleep pauses timer.
+                center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+                let pausedOnSleep = !surface.isTickingForTesting
+
+                // Hiding item while asleep keeps timer paused even after screen wakes.
+                surface.setPaused(true)
+                center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+                let staysPausedWhileHidden = !surface.isTickingForTesting
+
+                // Showing item resumes timer once screen is awake.
+                surface.setPaused(false)
+                let resumesWhenShown = surface.isTickingForTesting
+
+                // Reconcile (setPaused(false)) while asleep must NOT wake timer prematurely.
+                center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+                surface.setPaused(false)
+                let staysPausedWhileAsleep = !surface.isTickingForTesting
+                center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+                let resumesOnWake = surface.isTickingForTesting
+
+                // Fast-user-switch session inactive/active pauses and resumes cleanly.
+                center.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+                let pausedOnSessionResign = !surface.isTickingForTesting
+                center.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+                let resumesOnSessionActive = surface.isTickingForTesting
+
+                // Tear down removes observers and keeps timer stopped.
+                surface.tearDown()
+                center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+                center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+                let stoppedAfterTeardown = !surface.isTickingForTesting
+
+                return initiallyTicking && pausedOnSleep && staysPausedWhileHidden
+                    && resumesWhenShown && staysPausedWhileAsleep && resumesOnWake
+                    && pausedOnSessionResign && resumesOnSessionActive && stoppedAfterTeardown
+            }
+            expect(
+                sleepWakeOk,
+                "S3a: StatusItemAnimationSurface pauses on screen sleep / session resign and composes with hidden state")
+
+            // 3. TrayAnimator evicts stale frame sets on appearance/style/gauge switch and stop.
+            let framesEvictOk = MainActor.assumeIsolated { () -> Bool in
+                let animator = TrayAnimator(controller: nil, source: DemoUsageDataSource())
+                defer { animator.stop() }
+                let catDark = animator.resolveFramesForTesting(style: "cat", dark: true)
+                let keysAfterCatDark = animator.cachedFrameKeysForTesting
+                let catLight = animator.resolveFramesForTesting(style: "cat", dark: false)
+                let keysAfterCatLight = animator.cachedFrameKeysForTesting
+                let parrotLight = animator.resolveFramesForTesting(style: "parrot", dark: false)
+                let keysAfterParrot = animator.cachedFrameKeysForTesting
+                let sandDark = animator.resolveFramesForTesting(style: "sand", dark: true)
+                let keysAfterSand = animator.cachedFrameKeysForTesting
+                animator.renderGaugeIconForTesting(style: "ring")
+                let keysAfterGauge = animator.cachedFrameKeysForTesting
+                _ = animator.resolveFramesForTesting(style: "cat", dark: true)
+                animator.stop()
+                let keysAfterStop = animator.cachedFrameKeysForTesting
+                return catDark.count > 0 && keysAfterCatDark == ["cat|dark"]
+                    && catLight.count > 0 && keysAfterCatLight == ["cat|light"]
+                    && parrotLight.count > 0 && keysAfterParrot == ["parrot|light"]
+                    && sandDark.count > 0 && keysAfterSand == ["sand0|dark"]
+                    && keysAfterGauge.isEmpty
+                    && keysAfterStop.isEmpty
+            }
+            expect(
+                framesEvictOk,
+                "S3a: TrayAnimator retains only the active frame set and clears frames on gauge switch and stop")
+
+            // 4. DashboardModel releases lastUnionScans after popover stays closed past TTL,
+            //    retains it when reopened within TTL, and evicts late-landing scans while closed.
+            let unionEvictOk = awaitMainActorValue {
+                defer {
+                    DashboardModel.cancelUnionScanEviction()
+                    DashboardModel.invalidateScanDerivedCaches()
+                }
+                DashboardModel.cancelUnionScanEviction()
+                DashboardModel.invalidateScanDerivedCaches()
+
+                @MainActor func waitUntil(
+                    timeoutMs: Int = 2_000,
+                    _ predicate: @MainActor () -> Bool
+                ) async -> Bool {
+                    let stepMs = 10
+                    let steps = max(1, timeoutMs / stepMs)
+                    for _ in 0..<steps {
+                        if predicate() { return true }
+                        try? await Task.sleep(for: .milliseconds(stepMs))
+                    }
+                    return predicate()
+                }
+
+                // (a) Popover closes and stays closed past delay -> evicted.
+                DashboardModel.seedUnionScanForTesting(accountKey: nil)
+                DashboardModel.seedUnionScanForTesting(accountKey: "/tmp/s3a-extra-claude")
+                DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.04)
+                let keptImmediately = DashboardModel.unionScanCacheCountForTesting == 2
+                let evictedAfterDelay = await waitUntil {
+                    DashboardModel.unionScanCacheCountForTesting == 0
+                }
+
+                // (b) Reopen (cancelUnionScanEviction) cancels the scheduled task before yielding and retains the scan.
+                DashboardModel.seedUnionScanForTesting(accountKey: nil)
+                DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 5.0)
+                let cancelTask = DashboardModel.unionScanEvictionTaskForTesting
+                DashboardModel.cancelUnionScanEviction()
+                await cancelTask?.value
+                let keptAfterCancel = cancelTask != nil
+                    && DashboardModel.unionScanEvictionTaskForTesting == nil
+                    && DashboardModel.unionScanCacheCountForTesting == 1
+
+                // (c) Reopen via DashboardModel(cachesSnapshot: true) cancels eviction before yielding too.
+                DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 5.0)
+                let initTask = DashboardModel.unionScanEvictionTaskForTesting
+                _ = DashboardModel(
+                    cachesSnapshot: true,
+                    source: DemoUsageDataSource(),
+                    initialYear: nil,
+                    buildIdentity: nil)
+                await initTask?.value
+                let keptAfterModelInit = initTask != nil
+                    && DashboardModel.unionScanEvictionTaskForTesting == nil
+                    && DashboardModel.unionScanCacheCountForTesting == 1
+
+                // (d) Late scan finishing while popover is already closed still gets evicted.
+                DashboardModel.invalidateScanDerivedCaches()
+                DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.04)
+                DashboardModel.seedUnionScanForTesting(accountKey: nil)
+                let lateSeeded = DashboardModel.unionScanCacheCountForTesting == 1
+                let lateEvicted = await waitUntil {
+                    DashboardModel.unionScanCacheCountForTesting == 0
+                }
+
+                // (e) A real multi-account `refreshWindowUsage()` defers close eviction
+                // while a later account's scan is held until the eviction task hits the
+                // active-refresh guard, keeps the earlier account's scan for
+                // `rebuildQuotaEquivalences()`, and evicts once the refresh settles.
+                AgentUsagePublicationCoordinator.resetForTesting()
+                defer { AgentUsagePublicationCoordinator.resetForTesting() }
+                DashboardModel.cancelUnionScanEviction()
+                DashboardModel.invalidateScanDerivedCaches()
+                let src = WindowScanCountingSource(payload: m3fPayload)
+                src.curveByAccount = [
+                    nil: m3qCurve(accountUsed: [40, 45, 50]),
+                    m3ExtraKey: m3qCurve(accountUsed: [40, 45, 50]),
+                ]
+                src.messagesByAccount = [
+                    "": m3qPrimaryRows,
+                    m3ExtraKey: m3qExtraRows,
+                ]
+                let m = DashboardModel(source: src, initialYear: nil)
+                m.windowCardClients = ["claude"]
+                let poll = Task { await m.pollAgentUsage() }
+                var spins = 0
+                while !m.agentUsageAttempted, spins < 2_000 {
+                    try? await Task.sleep(nanoseconds: 1_000_000)
+                    spins += 1
+                }
+                poll.cancel()
+                _ = await poll.value
+                m.windowUsageClient = nil
+                m.quotaLensAllAgents = true
+                DashboardModel.cancelUnionScanEviction()
+                DashboardModel.invalidateScanDerivedCaches()
+                src.scans = 0
+                src.scannedAccounts = []
+                let deferBefore = DashboardModel.unionScanEvictionDeferCountForTesting
+                src.onWindowUsageScan = { _, scanIndex in
+                    guard scanIndex == 2 else { return }
+                    await MainActor.run {
+                        DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.02)
+                    }
+                    for _ in 0..<200 {
+                        let deferred = await MainActor.run {
+                            DashboardModel.unionScanEvictionDeferCountForTesting > deferBefore
+                        }
+                        if deferred { break }
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                }
+                await m.refreshWindowUsage()
+                let heldDuringRefresh =
+                    DashboardModel.unionScanEvictionDeferCountForTesting > deferBefore
+                    && src.scans == 2
+                    && m3qCost(m.quotaEquivalences["claude|session.v1"]) != nil
+                    && m3qCost(m.quotaEquivalences["claude|\(m3ExtraKey)|session.v1"]) != nil
+                    && DashboardModel.unionScanCacheCountForTesting == 2
+                let evictedAfterRefreshSettled = await waitUntil {
+                    DashboardModel.unionScanCacheCountForTesting == 0
+                }
+
+                return keptImmediately && evictedAfterDelay && keptAfterCancel
+                    && keptAfterModelInit && lateSeeded && lateEvicted
+                    && heldDuringRefresh && evictedAfterRefreshSettled
+            }
+            expect(
+                unionEvictOk == true,
+                "S3a: DashboardModel evicts lastUnionScans after popover close TTL, retains on reopen, and evicts late writes")
         }
 
         accountsDefaults.restore()

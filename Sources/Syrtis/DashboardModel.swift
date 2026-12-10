@@ -352,6 +352,10 @@ private struct DashboardSnapshot {
     /// each scan to its account's roots, so selecting the right entry here is
     /// the whole of the Swift side's job.
     private static var lastUnionScans: [String: UnionScan] = [:]
+    private static var unionScanEvictionTask: Task<Void, Never>?
+    private static var popoverClosedForUnionScan = false
+    private static var unionScanEvictionDelay: TimeInterval = unionScanMaxAge
+    private static var activeUnionScanRefreshCount = 0
     private static var lastSnapshotOwner: ObjectIdentifier?
     /// Reopen cache for the expensive hourly fold. Multiple slices coexist so
     /// Daily/Monthly's Codex+Claude report cannot evict Hourly's all-client one.
@@ -381,6 +385,8 @@ private struct DashboardSnapshot {
         // guard drop it — the guard already existed, it was simply never told
         // that a root change also overtakes a scan.
         windowScanToken &+= 1
+        unionScanEvictionTask?.cancel()
+        unionScanEvictionTask = nil
         lastUnionScans.removeAll()
         lastSnapshot = nil
         lastSnapshotOwner = nil
@@ -571,6 +577,7 @@ private struct DashboardSnapshot {
             phase = .loading
         }
         if cachesSnapshot {
+            Self.cancelUnionScanEviction()
             // A restore with no quota (disk branch, or an in-memory snapshot
             // dropped by `invalidateScanDerivedCaches`) would open the quota
             // area empty until a full provider round. The tray keeps the
@@ -1449,8 +1456,80 @@ private struct DashboardSnapshot {
         Self.lastUnionScans[Self.scanSlot(accountKey)]
     }
 
+    private static func storeUnionScan(_ scan: UnionScan?, for accountKey: String?) {
+        lastUnionScans[scanSlot(accountKey)] = scan
+        if scan != nil, popoverClosedForUnionScan {
+            scheduleUnionScanEvictionAfterPopoverClose(delay: unionScanEvictionDelay)
+        }
+    }
+
     private func setUnionScan(_ scan: UnionScan?, for accountKey: String?) {
-        Self.lastUnionScans[Self.scanSlot(accountKey)] = scan
+        Self.storeUnionScan(scan, for: accountKey)
+    }
+
+    /// Schedules eviction of `lastUnionScans` once the popover has remained
+    /// closed for `delay` seconds (default: `unionScanMaxAge`, 30s). A cached
+    /// union scan older than `unionScanMaxAge` is never reused on reopen, so
+    /// retaining its `[WindowMessage]` buffer indefinitely while closed only
+    /// pins memory.
+    static func scheduleUnionScanEvictionAfterPopoverClose(
+        delay: TimeInterval = unionScanMaxAge
+    ) {
+        popoverClosedForUnionScan = true
+        unionScanEvictionDelay = delay
+        unionScanEvictionTask?.cancel()
+        unionScanEvictionTask = nil
+        guard !lastUnionScans.isEmpty else { return }
+        unionScanEvictionTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, Self.popoverClosedForUnionScan else { return }
+            guard Self.activeUnionScanRefreshCount == 0 else {
+                // Defer eviction while an all-agent or tab refresh is still
+                // running so already-scanned accounts stay available for
+                // `rebuildQuotaEquivalences()`; `refreshWindowUsage`'s `defer`
+                // reschedules eviction once all active refreshes finish.
+                Self.unionScanEvictionDeferCountForTesting &+= 1
+                Self.unionScanEvictionTask = nil
+                return
+            }
+            Self.lastUnionScans.removeAll()
+            Self.unionScanEvictionTask = nil
+        }
+    }
+
+    private static func finishActiveUnionScanRefresh() {
+        activeUnionScanRefreshCount = max(0, activeUnionScanRefreshCount - 1)
+        if activeUnionScanRefreshCount == 0,
+           popoverClosedForUnionScan,
+           !lastUnionScans.isEmpty,
+           unionScanEvictionTask == nil
+        {
+            scheduleUnionScanEvictionAfterPopoverClose(delay: unionScanEvictionDelay)
+        }
+    }
+
+    /// Cancels any pending popover-close union-scan eviction when the popover
+    /// reopens or tears down.
+    static func cancelUnionScanEviction() {
+        popoverClosedForUnionScan = false
+        unionScanEvictionDelay = unionScanMaxAge
+        unionScanEvictionTask?.cancel()
+        unionScanEvictionTask = nil
+    }
+
+    static var unionScanCacheCountForTesting: Int { lastUnionScans.count }
+    static var unionScanEvictionTaskForTesting: Task<Void, Never>? { unionScanEvictionTask }
+    private(set) static var unionScanEvictionDeferCountForTesting = 0
+
+    static func seedUnionScanForTesting(
+        accountKey: String? = nil,
+        capturedAt: Date = Date()
+    ) {
+        storeUnionScan(
+            UnionScan(
+                fromMs: 0, untilMs: 1_000, capturedAt: capturedAt,
+                messages: [], undatedCount: 0),
+            for: accountKey)
     }
 
     /// Dictionary key for an account. The empty string is the primary, which no
@@ -2282,6 +2361,8 @@ private struct DashboardSnapshot {
     /// Stage 2. One scan for the open agent tab, which every card for that
     /// client then filters from in memory.
     func refreshWindowUsage() async {
+        Self.activeUnionScanRefreshCount += 1
+        defer { Self.finishActiveUnionScanRefresh() }
         Self.windowScanToken &+= 1
         let scanToken = Self.windowScanToken
         let now = Int64(Date().timeIntervalSince1970 * 1000)
