@@ -1553,7 +1553,7 @@ fn lock_last_good(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn apply_provider_outcome_with<F>(
     cache: &Mutex<ProviderLastGoodCache>,
     client_id: ProviderId,
@@ -1566,91 +1566,16 @@ fn apply_provider_outcome_with<F>(
 where
     F: FnMut(&mut AgentUsageSnapshot),
 {
-    // `None` is the primary account. Every provider but Claude has only that
-    // one; an extra Claude account passes its config directory, and every
-    // read, replace and clear below is then scoped to its own slot rather
-    // than overwriting the primary's entry on each refresh.
-    let slot = account_slot(client_id, account);
-    match outcome {
-        ProviderFetchOutcome::Absent => {
-            lock_last_good(cache).clear(&slot);
-            None
-        }
-        ProviderFetchOutcome::Success {
-            mut snapshot,
-            cache_binding,
-        } => {
-            // The id the caller was handed by its table entry wins over
-            // whatever the fetch wrote while building the snapshot, so a card
-            // cannot leave here under another provider's name.
-            snapshot.client_id = client_id;
-            match snapshot.account_scope.as_ref() {
-                Ok(_) | Err(AccountScopeError::NoTrustedEvidence) => {}
-                Err(_) => {
-                    lock_last_good(cache).clear(&slot);
-                    let source = snapshot.source.clone();
-                    return Some(empty_error_snapshot(
-                        client_id,
-                        account,
-                        &source,
-                        now,
-                        format!(
-                            "{} account identity could not be verified.",
-                            clean_plan(client_id.as_str())
-                        ),
-                        None,
-                    ));
-                }
-            }
-
-            enrich(&mut snapshot);
-            let cacheable = snapshot.account_scope.is_ok()
-                && snapshot.error.is_none()
-                && snapshot.transport_diagnostic.is_none()
-                && usable_success(&snapshot);
-            let mut cache = lock_last_good(cache);
-            match (cacheable, cache_binding) {
-                (true, Some(binding)) => cache.replace(&slot, binding, snapshot.clone()),
-                _ => cache.clear(&slot),
-            }
-            Some(snapshot)
-        }
-        ProviderFetchOutcome::Failure(ProviderFetchFailure::Terminal { display }) => {
-            lock_last_good(cache).clear(&slot);
-            Some(empty_error_snapshot(
-                client_id,
-                account,
-                failure_source,
-                now,
-                display,
-                None,
-            ))
-        }
-        ProviderFetchOutcome::Failure(ProviderFetchFailure::Transient {
-            display,
-            attempt_binding,
-            transport_diagnostic,
-        }) => {
-            let fallback = attempt_binding
-                .as_ref()
-                .and_then(|binding| lock_last_good(cache).clean_for(&slot, binding));
-            let Some(mut snapshot) = fallback else {
-                lock_last_good(cache).clear(&slot);
-                return Some(empty_error_snapshot(
-                    client_id,
-                    account,
-                    failure_source,
-                    now,
-                    display,
-                    Some(transport_diagnostic),
-                ));
-            };
-            snapshot.account_scope = Err(AccountScopeError::NoTrustedEvidence);
-            snapshot.error = Some(display);
-            snapshot.transport_diagnostic = Some(transport_diagnostic);
-            Some(snapshot)
-        }
-    }
+    let prepared = prepare_pending_outcome(
+        client_id,
+        account.map(str::to_string),
+        failure_source,
+        now,
+        outcome,
+        None,
+        |snapshot| enrich(snapshot),
+    );
+    publish_prepared_outcome(cache, prepared, |_, ()| {})
 }
 
 /// Takes no `now`: it reads the clock itself, and the outcome it is handed is
@@ -1678,6 +1603,7 @@ where
 /// so a pre-request timestamp cannot be handed back in.
 /// `apply_provider_outcome_with` still takes one, because a test needs to
 /// state the instant it is asserting about.
+#[cfg(test)]
 #[allow(dead_code)]
 fn apply_provider_outcome(
     client_id: ProviderId,
@@ -1865,7 +1791,7 @@ async fn fetch_in_order<T>(fetches: Vec<Pin<Box<dyn Future<Output = Vec<T>>>>>) 
         .collect()
 }
 
-enum PreparedPendingOutcome {
+enum PreparedPendingOutcome<'a, E> {
     Absent {
         slot: AccountSlot,
         purge_revision: Option<u64>,
@@ -1880,7 +1806,7 @@ enum PreparedPendingOutcome {
         purge_revision: Option<u64>,
         snapshot: AgentUsageSnapshot,
         cache_binding: Option<ProviderCacheBinding>,
-        enrichment: Option<(usize, Vec<usize>)>,
+        enrichment: E,
     },
     Terminal {
         slot: AccountSlot,
@@ -1892,12 +1818,212 @@ enum PreparedPendingOutcome {
         purge_revision: Option<u64>,
         client_id: ProviderId,
         account: Option<String>,
-        failure_source: &'static str,
+        failure_source: &'a str,
         now: DateTime<Utc>,
         display: String,
         attempt_binding: Option<ProviderCacheBinding>,
         transport_diagnostic: SafeTransportDiagnostic,
     },
+}
+
+/// Phase 1 (lock-free) preparation shared by both the production batched
+/// finalizer and test single-outcome harnesses: stamps the table's `client_id`,
+/// rejects untrusted `account_scope`, and runs caller-supplied enrichment prep.
+fn prepare_pending_outcome<'a, E>(
+    client_id: ProviderId,
+    account: Option<String>,
+    failure_source: &'a str,
+    now: DateTime<Utc>,
+    outcome: ProviderFetchOutcome,
+    purge_revision: Option<u64>,
+    prepare_enrichment: impl FnOnce(&mut AgentUsageSnapshot) -> E,
+) -> PreparedPendingOutcome<'a, E> {
+    let slot = account_slot(client_id, account.as_deref());
+    match outcome {
+        ProviderFetchOutcome::Absent => PreparedPendingOutcome::Absent {
+            slot,
+            purge_revision,
+        },
+        ProviderFetchOutcome::Success {
+            mut snapshot,
+            cache_binding,
+        } => {
+            // Stamp the table entry's id FIRST, before any scope check,
+            // `SeriesKey` construction, or `usable_success` check.
+            snapshot.client_id = client_id;
+            match snapshot.account_scope.as_ref() {
+                Ok(_) | Err(AccountScopeError::NoTrustedEvidence) => {}
+                Err(_) => {
+                    let source = snapshot.source.clone();
+                    let snapshot = empty_error_snapshot(
+                        client_id,
+                        account.as_deref(),
+                        &source,
+                        now,
+                        format!(
+                            "{} account identity could not be verified.",
+                            clean_plan(client_id.as_str())
+                        ),
+                        None,
+                    );
+                    return PreparedPendingOutcome::RejectedAccountScope {
+                        slot,
+                        purge_revision,
+                        snapshot,
+                    };
+                }
+            }
+            let enrichment = prepare_enrichment(&mut snapshot);
+            PreparedPendingOutcome::Success {
+                slot,
+                purge_revision,
+                snapshot,
+                cache_binding,
+                enrichment,
+            }
+        }
+        ProviderFetchOutcome::Failure(ProviderFetchFailure::Terminal { display }) => {
+            let snapshot = empty_error_snapshot(
+                client_id,
+                account.as_deref(),
+                failure_source,
+                now,
+                display,
+                None,
+            );
+            PreparedPendingOutcome::Terminal {
+                slot,
+                purge_revision,
+                snapshot,
+            }
+        }
+        ProviderFetchOutcome::Failure(ProviderFetchFailure::Transient {
+            display,
+            attempt_binding,
+            transport_diagnostic,
+        }) => PreparedPendingOutcome::Transient {
+            slot,
+            purge_revision,
+            client_id,
+            account,
+            failure_source,
+            now,
+            display,
+            attempt_binding,
+            transport_diagnostic,
+        },
+    }
+}
+
+/// Phase 3 (`PROVIDER_LAST_GOOD` lock only) publication shared by both the
+/// production batched finalizer and test single-outcome harnesses.
+fn publish_prepared_outcome<E>(
+    cache: &Mutex<ProviderLastGoodCache>,
+    item: PreparedPendingOutcome<'_, E>,
+    finish_enrichment: impl FnOnce(&mut AgentUsageSnapshot, E),
+) -> Option<AgentUsageSnapshot> {
+    match item {
+        PreparedPendingOutcome::Absent {
+            slot,
+            purge_revision,
+        } => {
+            let mut guard = lock_last_good(cache);
+            if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                guard.clear(&slot);
+            }
+            None
+        }
+        PreparedPendingOutcome::RejectedAccountScope {
+            slot,
+            purge_revision,
+            snapshot,
+        } => {
+            let mut guard = lock_last_good(cache);
+            if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                guard.clear(&slot);
+            }
+            Some(snapshot)
+        }
+        PreparedPendingOutcome::Success {
+            slot,
+            purge_revision,
+            mut snapshot,
+            cache_binding,
+            enrichment,
+        } => {
+            finish_enrichment(&mut snapshot, enrichment);
+            let cacheable = snapshot.account_scope.is_ok()
+                && snapshot.error.is_none()
+                && snapshot.transport_diagnostic.is_none()
+                && usable_success(&snapshot);
+            {
+                let mut guard = lock_last_good(cache);
+                if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                    match (cacheable, cache_binding) {
+                        (true, Some(binding)) => {
+                            guard.replace(&slot, binding, snapshot.clone());
+                        }
+                        _ => guard.clear(&slot),
+                    }
+                }
+            }
+            Some(snapshot)
+        }
+        PreparedPendingOutcome::Terminal {
+            slot,
+            purge_revision,
+            snapshot,
+        } => {
+            let mut guard = lock_last_good(cache);
+            if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                guard.clear(&slot);
+            }
+            Some(snapshot)
+        }
+        PreparedPendingOutcome::Transient {
+            slot,
+            purge_revision,
+            client_id,
+            account,
+            failure_source,
+            now,
+            display,
+            attempt_binding,
+            transport_diagnostic,
+        } => {
+            let fallback = {
+                let mut guard = lock_last_good(cache);
+                if guard.is_stale_after_claude_purge(&slot, purge_revision) {
+                    None
+                } else {
+                    let fallback = attempt_binding
+                        .as_ref()
+                        .and_then(|binding| guard.clean_for(&slot, binding));
+                    if fallback.is_none() {
+                        guard.clear(&slot);
+                    }
+                    fallback
+                }
+            };
+            let snapshot = match fallback {
+                Some(mut snapshot) => {
+                    snapshot.account_scope = Err(AccountScopeError::NoTrustedEvidence);
+                    snapshot.error = Some(display);
+                    snapshot.transport_diagnostic = Some(transport_diagnostic);
+                    snapshot
+                }
+                None => empty_error_snapshot(
+                    client_id,
+                    account.as_deref(),
+                    failure_source,
+                    now,
+                    display,
+                    Some(transport_diagnostic),
+                ),
+            };
+            Some(snapshot)
+        }
+    }
 }
 
 /// Strict three-phase finalization (`SEC-S1b-5`):
@@ -1925,96 +2051,26 @@ where
     let mut prepared_outcomes = Vec::with_capacity(pending.len());
     let mut batches: Vec<ObservationBatchEntry> = Vec::new();
     for item in pending {
-        let slot = account_slot(item.client_id, item.account.as_deref());
-        let purge_revision = item.purge_revision;
-        match item.outcome {
-            ProviderFetchOutcome::Absent => {
-                prepared_outcomes.push(PreparedPendingOutcome::Absent {
-                    slot,
-                    purge_revision,
-                });
-            }
-            ProviderFetchOutcome::Success {
-                mut snapshot,
-                cache_binding,
-            } => {
-                // Stamp the table entry's id FIRST, before any scope check,
-                // `SeriesKey` construction, or `usable_success` check.
-                snapshot.client_id = item.client_id;
-                match snapshot.account_scope.as_ref() {
-                    Ok(_) | Err(AccountScopeError::NoTrustedEvidence) => {}
-                    Err(_) => {
-                        let source = snapshot.source.clone();
-                        let snapshot = empty_error_snapshot(
-                            item.client_id,
-                            item.account.as_deref(),
-                            &source,
-                            item.now,
-                            format!(
-                                "{} account identity could not be verified.",
-                                clean_plan(item.client_id.as_str())
-                            ),
-                            None,
-                        );
-                        prepared_outcomes.push(PreparedPendingOutcome::RejectedAccountScope {
-                            slot,
-                            purge_revision,
-                            snapshot,
-                        });
-                        continue;
-                    }
-                }
-                let enrichment = prepare_snapshot_enrichment(&mut snapshot, item.now.timestamp())
-                    .map(|prepared| {
-                        let batch_index = batches.len();
-                        batches.push(ObservationBatchEntry {
-                            emitted_active_keys: prepared.active_keys,
-                            observations: prepared.observations,
-                            now: item.now.timestamp(),
-                        });
-                        (batch_index, prepared.mapped_indices)
+        let now_ts = item.now.timestamp();
+        prepared_outcomes.push(prepare_pending_outcome(
+            item.client_id,
+            item.account,
+            item.failure_source,
+            item.now,
+            item.outcome,
+            item.purge_revision,
+            |snapshot| {
+                prepare_snapshot_enrichment(snapshot, now_ts).map(|prepared| {
+                    let batch_index = batches.len();
+                    batches.push(ObservationBatchEntry {
+                        emitted_active_keys: prepared.active_keys,
+                        observations: prepared.observations,
+                        now: now_ts,
                     });
-                prepared_outcomes.push(PreparedPendingOutcome::Success {
-                    slot,
-                    purge_revision,
-                    snapshot,
-                    cache_binding,
-                    enrichment,
-                });
-            }
-            ProviderFetchOutcome::Failure(ProviderFetchFailure::Terminal { display }) => {
-                let snapshot = empty_error_snapshot(
-                    item.client_id,
-                    item.account.as_deref(),
-                    item.failure_source,
-                    item.now,
-                    display,
-                    None,
-                );
-                prepared_outcomes.push(PreparedPendingOutcome::Terminal {
-                    slot,
-                    purge_revision,
-                    snapshot,
-                });
-            }
-            ProviderFetchOutcome::Failure(ProviderFetchFailure::Transient {
-                display,
-                attempt_binding,
-                transport_diagnostic,
-            }) => {
-                prepared_outcomes.push(PreparedPendingOutcome::Transient {
-                    slot,
-                    purge_revision,
-                    client_id: item.client_id,
-                    account: item.account,
-                    failure_source: item.failure_source,
-                    now: item.now,
-                    display,
-                    attempt_binding,
-                    transport_diagnostic,
-                });
-            }
-        }
+                    (batch_index, prepared.mapped_indices)
+                })
+            },
+        ));
     }
 
     // Phase 2: single locked history transaction (no `PROVIDER_LAST_GOOD` held).
@@ -2029,115 +2085,19 @@ where
     // (no `HISTORY_PROCESS_LOCK` held).
     let mut snapshots = Vec::with_capacity(prepared_outcomes.len());
     for item in prepared_outcomes {
-        match item {
-            PreparedPendingOutcome::Absent {
-                slot,
-                purge_revision,
-            } => {
-                let mut guard = lock_last_good(cache);
-                if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
-                    guard.clear(&slot);
-                }
-            }
-            PreparedPendingOutcome::RejectedAccountScope {
-                slot,
-                purge_revision,
-                snapshot,
-            } => {
-                let mut guard = lock_last_good(cache);
-                if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
-                    guard.clear(&slot);
-                }
-                snapshots.push(snapshot);
-            }
-            PreparedPendingOutcome::Success {
-                slot,
-                purge_revision,
-                mut snapshot,
-                cache_binding,
-                enrichment,
-            } => {
-                if let Some((batch_index, mapped_indices)) = enrichment {
-                    let card_result = match &mut per_batch_results {
-                        Ok(slots) => slots
-                            .get_mut(batch_index)
-                            .and_then(Option::take)
-                            .unwrap_or(Err(HistoryError::Serialize)),
-                        Err(store_error) => Err(*store_error),
-                    };
-                    apply_snapshot_enrichment_result(&mut snapshot, mapped_indices, card_result);
-                }
-                let cacheable = snapshot.account_scope.is_ok()
-                    && snapshot.error.is_none()
-                    && snapshot.transport_diagnostic.is_none()
-                    && usable_success(&snapshot);
-                {
-                    let mut guard = lock_last_good(cache);
-                    if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
-                        match (cacheable, cache_binding) {
-                            (true, Some(binding)) => {
-                                guard.replace(&slot, binding, snapshot.clone());
-                            }
-                            _ => guard.clear(&slot),
-                        }
-                    }
-                }
-                snapshots.push(snapshot);
-            }
-            PreparedPendingOutcome::Terminal {
-                slot,
-                purge_revision,
-                snapshot,
-            } => {
-                let mut guard = lock_last_good(cache);
-                if !guard.is_stale_after_claude_purge(&slot, purge_revision) {
-                    guard.clear(&slot);
-                }
-                snapshots.push(snapshot);
-            }
-            PreparedPendingOutcome::Transient {
-                slot,
-                purge_revision,
-                client_id,
-                account,
-                failure_source,
-                now,
-                display,
-                attempt_binding,
-                transport_diagnostic,
-            } => {
-                let fallback = {
-                    let mut guard = lock_last_good(cache);
-                    if guard.is_stale_after_claude_purge(&slot, purge_revision) {
-                        None
-                    } else {
-                        let fallback = attempt_binding
-                            .as_ref()
-                            .and_then(|binding| guard.clean_for(&slot, binding));
-                        if fallback.is_none() {
-                            guard.clear(&slot);
-                        }
-                        fallback
-                    }
+        if let Some(snapshot) = publish_prepared_outcome(cache, item, |snapshot, enrichment| {
+            if let Some((batch_index, mapped_indices)) = enrichment {
+                let card_result = match &mut per_batch_results {
+                    Ok(slots) => slots
+                        .get_mut(batch_index)
+                        .and_then(Option::take)
+                        .unwrap_or(Err(HistoryError::Serialize)),
+                    Err(store_error) => Err(*store_error),
                 };
-                let snapshot = match fallback {
-                    Some(mut snapshot) => {
-                        snapshot.account_scope = Err(AccountScopeError::NoTrustedEvidence);
-                        snapshot.error = Some(display);
-                        snapshot.transport_diagnostic = Some(transport_diagnostic);
-                        snapshot
-                    }
-                    None => empty_error_snapshot(
-                        client_id,
-                        account.as_deref(),
-                        failure_source,
-                        now,
-                        display,
-                        Some(transport_diagnostic),
-                    ),
-                };
-                snapshots.push(snapshot);
+                apply_snapshot_enrichment_result(snapshot, mapped_indices, card_result);
             }
+        }) {
+            snapshots.push(snapshot);
         }
     }
     snapshots
@@ -2218,7 +2178,7 @@ async fn fetch_cursor_accounts(id: ProviderId) -> Vec<PendingOutcome> {
 /// One Cursor account's card. The account key comes with the result, so a
 /// failed fetch stays on its own row (and its own last-good slot) rather
 /// than landing on the primary's.
-#[allow(dead_code)]
+#[cfg(test)]
 fn cursor_snapshot(
     cache: &Mutex<ProviderLastGoodCache>,
     id: ProviderId,
@@ -2719,7 +2679,7 @@ async fn fetch_antigravity_bound(
 
 /// Condition 4: the RAW result decides the offer, before
 /// `apply_provider_outcome_with` can turn a failure into a last-good stand-in.
-#[allow(dead_code)]
+#[cfg(test)]
 fn captured_card_and_offer<F>(
     cache: &Mutex<ProviderLastGoodCache>,
     id: ProviderId,
