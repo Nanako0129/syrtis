@@ -1488,6 +1488,7 @@ private struct DashboardSnapshot {
                 // running so already-scanned accounts stay available for
                 // `rebuildQuotaEquivalences()`; `refreshWindowUsage`'s `defer`
                 // reschedules eviction once all active refreshes finish.
+                Self.unionScanEvictionDeferCountForTesting &+= 1
                 Self.unionScanEvictionTask = nil
                 return
             }
@@ -1517,6 +1518,7 @@ private struct DashboardSnapshot {
     }
 
     static var unionScanCacheCountForTesting: Int { lastUnionScans.count }
+    private(set) static var unionScanEvictionDeferCountForTesting = 0
 
     static func seedUnionScanForTesting(
         accountKey: String? = nil,

@@ -26209,13 +26209,27 @@ enum SelfTest {
                 DashboardModel.cancelUnionScanEviction()
                 DashboardModel.invalidateScanDerivedCaches()
 
+                @MainActor func waitUntil(
+                    timeoutMs: Int = 2_000,
+                    _ predicate: @MainActor () -> Bool
+                ) async -> Bool {
+                    let stepMs = 10
+                    let steps = max(1, timeoutMs / stepMs)
+                    for _ in 0..<steps {
+                        if predicate() { return true }
+                        try? await Task.sleep(for: .milliseconds(stepMs))
+                    }
+                    return predicate()
+                }
+
                 // (a) Popover closes and stays closed past delay -> evicted.
                 DashboardModel.seedUnionScanForTesting(accountKey: nil)
                 DashboardModel.seedUnionScanForTesting(accountKey: "/tmp/s3a-extra-claude")
-                DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.12)
+                DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.04)
                 let keptImmediately = DashboardModel.unionScanCacheCountForTesting == 2
-                try? await Task.sleep(for: .milliseconds(220))
-                let evictedAfterDelay = DashboardModel.unionScanCacheCountForTesting == 0
+                let evictedAfterDelay = await waitUntil {
+                    DashboardModel.unionScanCacheCountForTesting == 0
+                }
 
                 // (b) Reopen (cancelUnionScanEviction) within delay -> preserved past delay.
                 DashboardModel.seedUnionScanForTesting(accountKey: nil)
@@ -26237,16 +26251,17 @@ enum SelfTest {
 
                 // (d) Late scan finishing while popover is already closed still gets evicted.
                 DashboardModel.invalidateScanDerivedCaches()
-                DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.12)
+                DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.04)
                 DashboardModel.seedUnionScanForTesting(accountKey: nil)
                 let lateSeeded = DashboardModel.unionScanCacheCountForTesting == 1
-                try? await Task.sleep(for: .milliseconds(220))
-                let lateEvicted = DashboardModel.unionScanCacheCountForTesting == 0
+                let lateEvicted = await waitUntil {
+                    DashboardModel.unionScanCacheCountForTesting == 0
+                }
 
                 // (e) A real multi-account `refreshWindowUsage()` defers close eviction
-                // while a later account's scan is held past the eviction delay, keeps the
-                // earlier account's scan for `rebuildQuotaEquivalences()`, and evicts once
-                // the refresh settles.
+                // while a later account's scan is held until the eviction task hits the
+                // active-refresh guard, keeps the earlier account's scan for
+                // `rebuildQuotaEquivalences()`, and evicts once the refresh settles.
                 AgentUsagePublicationCoordinator.resetForTesting()
                 defer { AgentUsagePublicationCoordinator.resetForTesting() }
                 DashboardModel.cancelUnionScanEviction()
@@ -26276,20 +26291,30 @@ enum SelfTest {
                 DashboardModel.invalidateScanDerivedCaches()
                 src.scans = 0
                 src.scannedAccounts = []
+                let deferBefore = DashboardModel.unionScanEvictionDeferCountForTesting
                 src.onWindowUsageScan = { _, scanIndex in
                     guard scanIndex == 2 else { return }
                     await MainActor.run {
-                        DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.08)
+                        DashboardModel.scheduleUnionScanEvictionAfterPopoverClose(delay: 0.02)
                     }
-                    try? await Task.sleep(for: .milliseconds(180))
+                    for _ in 0..<200 {
+                        let deferred = await MainActor.run {
+                            DashboardModel.unionScanEvictionDeferCountForTesting > deferBefore
+                        }
+                        if deferred { break }
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
                 }
                 await m.refreshWindowUsage()
-                let heldDuringRefresh = src.scans == 2
+                let heldDuringRefresh =
+                    DashboardModel.unionScanEvictionDeferCountForTesting > deferBefore
+                    && src.scans == 2
                     && m3qCost(m.quotaEquivalences["claude|session.v1"]) != nil
                     && m3qCost(m.quotaEquivalences["claude|\(m3ExtraKey)|session.v1"]) != nil
                     && DashboardModel.unionScanCacheCountForTesting == 2
-                try? await Task.sleep(for: .milliseconds(200))
-                let evictedAfterRefreshSettled = DashboardModel.unionScanCacheCountForTesting == 0
+                let evictedAfterRefreshSettled = await waitUntil {
+                    DashboardModel.unionScanCacheCountForTesting == 0
+                }
 
                 return keptImmediately && evictedAfterDelay && keptAfterCancel
                     && keptAfterModelInit && lateSeeded && lateEvicted
