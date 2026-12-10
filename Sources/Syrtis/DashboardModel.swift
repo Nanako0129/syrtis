@@ -1455,11 +1455,15 @@ private struct DashboardSnapshot {
         Self.lastUnionScans[Self.scanSlot(accountKey)]
     }
 
-    private func setUnionScan(_ scan: UnionScan?, for accountKey: String?) {
-        Self.lastUnionScans[Self.scanSlot(accountKey)] = scan
-        if scan != nil, Self.popoverClosedForUnionScan {
-            Self.scheduleUnionScanEvictionAfterPopoverClose(delay: Self.unionScanEvictionDelay)
+    private static func storeUnionScan(_ scan: UnionScan?, for accountKey: String?) {
+        lastUnionScans[scanSlot(accountKey)] = scan
+        if scan != nil, popoverClosedForUnionScan {
+            scheduleUnionScanEvictionAfterPopoverClose(delay: unionScanEvictionDelay)
         }
+    }
+
+    private func setUnionScan(_ scan: UnionScan?, for accountKey: String?) {
+        Self.storeUnionScan(scan, for: accountKey)
     }
 
     /// Schedules eviction of `lastUnionScans` once the popover has remained
@@ -1498,12 +1502,11 @@ private struct DashboardSnapshot {
         accountKey: String? = nil,
         capturedAt: Date = Date()
     ) {
-        lastUnionScans[scanSlot(accountKey)] = UnionScan(
-            fromMs: 0, untilMs: 1_000, capturedAt: capturedAt,
-            messages: [], undatedCount: 0)
-        if popoverClosedForUnionScan {
-            scheduleUnionScanEvictionAfterPopoverClose(delay: unionScanEvictionDelay)
-        }
+        storeUnionScan(
+            UnionScan(
+                fromMs: 0, untilMs: 1_000, capturedAt: capturedAt,
+                messages: [], undatedCount: 0),
+            for: accountKey)
     }
 
     /// Dictionary key for an account. The empty string is the primary, which no

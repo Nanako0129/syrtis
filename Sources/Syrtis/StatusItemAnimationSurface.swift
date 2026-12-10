@@ -379,6 +379,7 @@ private final class StatusItemRunnerLayer: CALayer {
     private var frameSpeed: Float = 1
     private var isPaused = false
     private var tintColor = NSColor.textColor.cgColor
+    private var appliedTintColor: CGColor?
 
     var isTicking: Bool { frameTimer != nil }
     var rasterScaleForTesting: CGFloat { rasterScale }
@@ -486,6 +487,7 @@ private final class StatusItemRunnerLayer: CALayer {
         rebuildCountForTesting += 1
         rasterScale = normalizedScale
         frameMasks = masks
+        appliedTintColor = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         contentsScale = normalizedScale
@@ -499,6 +501,7 @@ private final class StatusItemRunnerLayer: CALayer {
             Self.tintedFrame($0, color: tintColor)
         }
         guard tinted.count == frameMasks.count else { return }
+        appliedTintColor = tintColor
         tintCountForTesting += 1
         frames = tinted
         guard frames.indices.contains(frameIndex) else { return }
@@ -559,9 +562,8 @@ private final class StatusItemRunnerLayer: CALayer {
     }
 
     func setColor(_ color: CGColor) {
-        guard tintColor != color else { return }
         tintColor = color
-        guard !frameMasks.isEmpty else { return }
+        guard !frameMasks.isEmpty, appliedTintColor != color else { return }
         applyTint()
     }
 
@@ -584,6 +586,7 @@ private final class StatusItemRunnerLayer: CALayer {
         frameMasks = []
         frames = []
         frameIndex = 0
+        appliedTintColor = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         contents = nil
