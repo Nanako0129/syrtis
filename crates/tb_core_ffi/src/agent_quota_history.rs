@@ -121,7 +121,7 @@ struct CachedHistoryStore {
     dropped_on_load: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct CodexV2SkipRecord {
     v3_fp: HistoryFileFingerprint,
     v2_fp: HistoryFileFingerprint,
@@ -133,12 +133,12 @@ struct CodexV2SkipRecord {
     /// when `HistoryProcessCache::store` is `None` after a mutating save.
     store_max_activity_at: i64,
     skipped_samples: usize,
-    /// Sorted unique `(reset_at, bucket_index)` keys of `v2` candidate samples
-    /// present in `codex/<history_scope>/main.weekly.v1` when this skip was
-    /// recorded. If a later live write restamps or drops any covered key,
-    /// `codex_skip_series_still_present` invalidates the skip so the next poll
-    /// re-merges identically to a cold migration.
-    covered_v2_sample_keys: Vec<(i64, u32)>,
+    /// Exact surviving `QuotaSample` entries in `codex/<history_scope>/main.weekly.v1`
+    /// covering every valid `v2` candidate key when this skip was recorded. Any
+    /// live write that drops, restamps, or mutates any field of a covered sample
+    /// (including `duration_seconds` or tie-breaker fields) invalidates the skip
+    /// so the next poll re-merges identically to a cold migration (`r4869061135`).
+    covered_v2_samples: Vec<QuotaSample>,
 }
 
 #[derive(Debug, Clone)]
@@ -269,15 +269,16 @@ fn codex_scope_series_present(store: &Store, history_scope: &str) -> bool {
     codex_scope_series(store, history_scope).is_some()
 }
 
-fn codex_covered_v2_sample_keys(
+fn codex_covered_v2_samples(
     series: &SeriesState,
     candidate_sample_keys: &[(i64, u32)],
-) -> Vec<(i64, u32)> {
-    let present: BTreeSet<(i64, u32)> = series.samples.iter().map(sample_key_u32).collect();
-    candidate_sample_keys
+) -> Vec<QuotaSample> {
+    let wanted: BTreeSet<(i64, u32)> = candidate_sample_keys.iter().copied().collect();
+    series
+        .samples
         .iter()
-        .copied()
-        .filter(|key| present.contains(key))
+        .filter(|sample| wanted.contains(&sample_key_u32(sample)))
+        .cloned()
         .collect()
 }
 
@@ -285,13 +286,17 @@ fn codex_skip_series_still_present(store: &Store, skip: &CodexV2SkipRecord) -> b
     let Some(series) = codex_scope_series(store, &skip.history_scope) else {
         return false;
     };
-    if skip.covered_v2_sample_keys.is_empty() {
+    if skip.covered_v2_samples.is_empty() {
         return true;
     }
-    let present: BTreeSet<(i64, u32)> = series.samples.iter().map(sample_key_u32).collect();
-    skip.covered_v2_sample_keys
+    let present: BTreeMap<(i64, u32), &QuotaSample> = series
+        .samples
         .iter()
-        .all(|key| present.contains(key))
+        .map(|sample| (sample_key_u32(sample), sample))
+        .collect();
+    skip.covered_v2_samples
+        .iter()
+        .all(|expected| present.get(&sample_key_u32(expected)).copied() == Some(expected))
 }
 
 #[cfg(unix)]
@@ -1581,10 +1586,34 @@ fn record_observation_batches_at_path_and_evaluate_with_cache_and_verify(
             &|_| true,
         )?;
         if total_store_samples(store) > MAX_SAMPLES {
-            let (evict_mutated, evicted_any) =
-                evict_old_completed_samples_detailed(store, min_batch_now, &|_| true)?;
-            other_mutated |= evict_mutated;
-            flags.evicted_old_completed_samples |= evicted_any;
+            // Before rejecting an oversized restored store, run pre-apply
+            // repair + retention on observed candidate series at each key's
+            // earliest `batch.now` so expired rollover / sparse samples are
+            // reclaimed just like in a standalone transaction (`r4869061122`).
+            for (key, earliest_now) in &candidate_earliest_now {
+                if let Ok(index) = store
+                    .series
+                    .binary_search_by(|series| series.key().cmp(key))
+                {
+                    snapshot_series_before_mutation(store, key, &mut before_series);
+                    if repaired_keys.insert(key.clone()) {
+                        repair_series_closed_cycles_with_hook(
+                            &mut store.series[index],
+                            *earliest_now,
+                            &mut |_| {},
+                        );
+                    }
+                    retain_series(&mut store.series[index], *earliest_now);
+                }
+            }
+            if total_store_samples(store) > MAX_SAMPLES {
+                let (evict_mutated, evicted_any) =
+                    evict_old_completed_samples_detailed(store, max_batch_now, &|key| {
+                        !before_series.contains_key(key)
+                    })?;
+                other_mutated |= evict_mutated;
+                flags.evicted_old_completed_samples |= evicted_any;
+            }
         }
 
         // Process each valid participating card sequentially in deterministic table order,
@@ -5033,7 +5062,7 @@ fn with_locked_transaction_full<T>(
                                 let max_activity = store_max_activity_at(store);
                                 if let Some(pending) = pending_codex_skip {
                                     let series = codex_scope_series(store, &pending.history_scope)?;
-                                    let covered_v2_sample_keys = codex_covered_v2_sample_keys(
+                                    let covered_v2_samples = codex_covered_v2_samples(
                                         series,
                                         &pending.candidate_sample_keys,
                                     );
@@ -5045,7 +5074,7 @@ fn with_locked_transaction_full<T>(
                                         evaluated_at_now: pending.evaluated_at_now,
                                         store_max_activity_at: max_activity,
                                         skipped_samples: pending.skipped_samples,
-                                        covered_v2_sample_keys,
+                                        covered_v2_samples,
                                     });
                                 }
                                 eligible_prior_skip.and_then(|mut skip| {
@@ -17861,6 +17890,297 @@ mod tests {
         )
         .unwrap();
 
+        assert_eq!(warm_poll2, cold_poll2);
+        assert_eq!(read_store(&v3_path), read_store(&cold_v3_path));
+
+        fs::remove_dir_all(directory).unwrap();
+        fs::remove_dir_all(cold_dir).unwrap();
+    }
+
+    #[test]
+    fn r4869061122_oversized_restored_store_recovers_after_candidate_expired_watching_retention() {
+        let (directory, path) = temp_path("r4869061122-oversized-expired-watching-recovery");
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let duration = 7 * DAY; // 192 buckets per cycle
+        let buckets_per_series = phase_bucket_count(duration);
+        let aligned_reset = normalize_reset(88_000_000_i64, duration);
+        let sample_for_bucket = |reset_at: i64, bucket: usize| {
+            let start = reset_at - duration;
+            let sampled_at = start + ((bucket as i64) * duration / buckets_per_series as i64) + 100;
+            QuotaSample {
+                reset_at,
+                duration_seconds: duration,
+                duration_source: DurationSource::Provider,
+                used_percent: ((bucket % 80) + 1) as f64,
+                sampled_at,
+                origin: SampleOrigin::LiveV3,
+                plan: None,
+            }
+        };
+
+        // Build 341 full active series (65,472 samples) + 1 partial active series with 63 samples
+        // = 65,535 active samples (`MAX_SAMPLES - 1`), zero completed cycles.
+        let full_count = MAX_SAMPLES / buckets_per_series; // 341 * 192 = 65_472
+        let partial_count = MAX_SAMPLES - full_count * buckets_per_series - 1; // 63
+        let mut series = Vec::with_capacity(full_count + 2);
+        for index in 0..full_count {
+            let k = test_key("codex", format!("oversized-full-{index:04}"), "weekly.v1");
+            let samples: Vec<QuotaSample> = (0..buckets_per_series)
+                .map(|b| sample_for_bucket(aligned_reset, b))
+                .collect();
+            let last_activity_at = samples.iter().map(|s| s.sampled_at).max().unwrap();
+            series.push(SeriesState {
+                provider_id: k.provider_id,
+                account_scope: k.account_scope,
+                window_key: k.window_key,
+                active_reset_at: Some(aligned_reset),
+                last_activity_at,
+                rollover: None,
+                samples,
+            });
+        }
+        let partial_key = test_key("codex", "oversized-partial", "weekly.v1");
+        let partial_samples: Vec<QuotaSample> = (0..partial_count)
+            .map(|b| sample_for_bucket(aligned_reset, b))
+            .collect();
+        let partial_last = partial_samples.iter().map(|s| s.sampled_at).max().unwrap();
+        series.push(SeriesState {
+            provider_id: partial_key.provider_id,
+            account_scope: partial_key.account_scope,
+            window_key: partial_key.window_key,
+            active_reset_at: Some(aligned_reset),
+            last_activity_at: partial_last,
+            rollover: None,
+            samples: partial_samples,
+        });
+
+        // Plus 1 observed candidate series holding 2 sparse samples protected by an expired
+        // `Watching` rollover -> total restored samples = 65,535 + 2 = `MAX_SAMPLES + 1`.
+        let max_active_ts = series.iter().map(|s| s.last_activity_at).max().unwrap();
+        let query_now = max_active_ts + 10;
+        let expired_reset = normalize_reset(
+            query_now - agent_quota_duration::ROLLOVER_GRACE_SECONDS - 600,
+            duration,
+        );
+        assert!(expired_reset + agent_quota_duration::ROLLOVER_GRACE_SECONDS < query_now);
+        let candidate_key = test_key("kiro", "oversized-expired-watching", "weekly.v1");
+        let sparse_samples = vec![
+            sample_for_bucket(expired_reset, 1),
+            sample_for_bucket(expired_reset, 2),
+        ];
+        let sparse_last = sparse_samples.iter().map(|s| s.sampled_at).max().unwrap();
+        series.push(SeriesState {
+            provider_id: candidate_key.provider_id.clone(),
+            account_scope: candidate_key.account_scope.clone(),
+            window_key: candidate_key.window_key.clone(),
+            active_reset_at: Some(expired_reset),
+            last_activity_at: sparse_last,
+            rollover: Some(ObservedState::Watching {
+                reset_at: expired_reset,
+                first_seen_at: sparse_samples[0].sampled_at,
+                last_seen_at: sparse_last,
+                consecutive_count: 2,
+            }),
+            samples: sparse_samples,
+        });
+        series.sort_by(series_order);
+        assert_eq!(
+            series.iter().map(|s| s.samples.len()).sum::<usize>(),
+            MAX_SAMPLES + 1
+        );
+
+        let mut store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series,
+        };
+        assert!(validate_store_at(&store, query_now));
+        save_store_atomic_with_mode(StorageMode::Generic, &path, &mut store).unwrap();
+
+        // Batch observes `candidate_key` with a fresh weekly reset: pre-loop candidate
+        // retention clears the expired `Watching` rollover + drops its 2 sparse samples
+        // (65,537 -> 65,535), then records the fresh sample (65,536 == MAX_SAMPLES)!
+        let fresh_reset = query_now + duration / 2;
+        let results = record_observation_batches_at_path_and_evaluate_with_cache(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![candidate_key.clone()],
+                observations: vec![observation(
+                    candidate_key.clone(),
+                    fresh_reset,
+                    18.0,
+                    duration,
+                )],
+                now: query_now,
+            }],
+            &path,
+            StorageMode::Generic,
+            || query_now,
+            &cache,
+            verified_file_fingerprint,
+            |p, s| save_store_atomic_with_mode(StorageMode::Generic, p, s),
+        )
+        .unwrap();
+
+        assert_eq!(
+            results[0].as_ref().unwrap()[0],
+            Ok((
+                HistoryOutcome::Ready {
+                    duration_seconds: duration,
+                    source: DurationSource::Provider,
+                    sampled: true,
+                },
+                None,
+                0,
+            )),
+            "oversized restored store must recover after candidate expired-Watching retention"
+        );
+        let persisted = read_series_at_path(&candidate_key, &path, query_now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.samples.len(), 1);
+        assert_eq!(persisted.samples[0].sampled_at, query_now);
+        assert_eq!(persisted.samples[0].used_percent, 18.0);
+        assert_eq!(total_store_samples(&read_store(&path)), MAX_SAMPLES);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r4869061135_codex_v2_skip_invalidates_when_covered_sample_duration_changes() {
+        let (directory, v3_path) = temp_path("r4869061135-codex-v2-duration-change-invalidation");
+        let v2_path = directory.join(LEGACY_V2_FILE_NAME);
+        let cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let duration = 7 * DAY; // 604_800s
+        let now = 89_000_000_i64;
+        let recent_reset = normalize_legacy_reset(now - 7 * DAY);
+        let scope = HistoryScope::for_test("codex-r4869061135");
+        let codex_key = SeriesKey::new("codex", &scope, "main.weekly.v1");
+
+        let v2_samples: Vec<serde_json::Value> =
+            [0.01_f64, 0.10, 0.25, 0.40, 0.60, 0.75, 0.90, 0.99]
+                .into_iter()
+                .enumerate()
+                .map(|(idx, p)| {
+                    let sampled_at = recent_reset - duration + (p * duration as f64) as i64;
+                    serde_json::json!({
+                        "accountKey": "acct-a",
+                        "resetsAt": recent_reset,
+                        "windowMinutes": 10080,
+                        "usedPercent": (p * 60.0).max(1.0) + idx as f64 * 0.1,
+                        "sampledAt": sampled_at
+                    })
+                })
+                .collect();
+        fs::write(
+            &v2_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 2,
+                "samples": v2_samples
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Poll #1: migrate 604,800s legacy samples and cache `codex_v2_skip`.
+        let poll1 = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(poll1.imported_samples, 8);
+        assert!(cache.lock().unwrap().codex_v2_skip.is_some());
+
+        // Simulate a same-key restamp inside a locked transaction that keeps the exact
+        // same `(reset_at, bucket_index)` on every sample while changing `duration_seconds`
+        // from `604_800` to `604_860` (a tie-breaker field in `choose_sample`).
+        let live_now = now + 60;
+        with_locked_transaction_full(
+            StorageMode::Generic,
+            &v3_path,
+            live_now,
+            live_now,
+            || live_now,
+            &cache,
+            &verified_file_fingerprint,
+            None,
+            |p, s, verify_fp| {
+                save_store_atomic_with_mode_and_fingerprint(
+                    StorageMode::Generic,
+                    p,
+                    s,
+                    verify_fp,
+                    &verified_file_fingerprint,
+                )
+            },
+            |store, flags| {
+                let target = store
+                    .series
+                    .iter_mut()
+                    .find(|s| s.key() == codex_key)
+                    .expect("codex weekly series present");
+                for sample in &mut target.samples {
+                    let before_key = sample_key(sample);
+                    sample.duration_seconds = duration + 60; // 604_860s
+                    assert_eq!(
+                        sample_key(sample),
+                        before_key,
+                        "same-key restamp preserves (reset_at, bucket_index)"
+                    );
+                }
+                flags.mutated = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert!(
+            cache.lock().unwrap().codex_v2_skip.is_none(),
+            "mutating duration_seconds on a covered sample with identical (reset_at, bucket_index) must invalidate codex_v2_skip"
+        );
+
+        // Snapshot v3 for cold comparison before Poll #2.
+        let (cold_dir, cold_v3_path) = temp_path("r4869061135-cold-comparison");
+        let cold_v2_path = cold_dir.join(LEGACY_V2_FILE_NAME);
+        fs::copy(&v2_path, &cold_v2_path).unwrap();
+        fs::copy(&v3_path, &cold_v3_path).unwrap();
+
+        // Poll #2 on warm cache must re-parse v2 and match cold migration identically.
+        let poll2_now = live_now + 30;
+        reset_v2_parse_call_count();
+        let warm_poll2 = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            poll2_now,
+            &v2_path,
+            &v3_path,
+            StorageMode::Generic,
+            || poll2_now,
+            &cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
+        assert_eq!(v2_parse_call_count(), 1);
+
+        let cold_cache: Mutex<HistoryProcessCache> = Mutex::new(HistoryProcessCache::default());
+        let cold_poll2 = migrate_codex_v2_at_paths_with_cache(
+            "acct-a",
+            &scope,
+            poll2_now,
+            &cold_v2_path,
+            &cold_v3_path,
+            StorageMode::Generic,
+            || poll2_now,
+            &cold_cache,
+            verified_file_fingerprint,
+        )
+        .unwrap();
         assert_eq!(warm_poll2, cold_poll2);
         assert_eq!(read_store(&v3_path), read_store(&cold_v3_path));
 
