@@ -3,6 +3,12 @@ import Foundation
 // Payloads of the `tb_remote_*` entry points (ctb.h). Field names are the
 // Rust JSON keys; times are Unix milliseconds unless named otherwise.
 
+/// `tb_remote_needs_autostart`: read-only launch preflight deciding whether
+/// the embedded agent must start automatically.
+public struct RemoteNeedsAutostart: Decodable, Equatable, Sendable {
+    public let needsAutostart: Bool
+}
+
 /// `tb_remote_status`, `tb_remote_start`, `tb_remote_listen_configure`.
 /// Only `running` is present while the agent is stopped.
 public struct RemoteAgentStatus: Decodable, Equatable, Sendable {

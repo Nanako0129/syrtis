@@ -412,6 +412,17 @@ char *tb_cursor_sync(int32_t user_initiated);
 // caused by the inputs leaves no agent running; an error from reading the
 // status leaves a running agent as it was. Data: the status object below.
 char *tb_remote_start(const char *home_override);
+// Read-only launch preflight for the embedded remote agent. home_override NULL
+// inspects the directory-service home and frozen root (returns homeRequired in
+// test builds); otherwise that absolute directory with the short root `a`.
+// Creates no directories, writes no files and acquires no lock.
+// Data: {"needsAutostart": true|false}. Returns false only when the state root
+// does not exist or when state.json (if present) and peers.json (if present)
+// pass strict secure-root and canonical decoding with sharingEnabled false, no
+// bindHost, and empty grants, offers, pending, terminal and peers. Every other
+// condition (unsafe root, bad permissions/ACL/symlink, read or decode failure,
+// any non-empty state) fails safe to true.
+char *tb_remote_needs_autostart(const char *home_override);
 // Data {"running":false}.
 char *tb_remote_stop(void);
 // {"running":false}, or {running, sharingEnabled, scopeApproved, listening,

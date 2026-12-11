@@ -2448,6 +2448,23 @@ mod remote_ffi {
         })
     }
 
+    /// Read-only launch preflight deciding whether the embedded agent needs to
+    /// start automatically. Creates no directories, writes no files and
+    /// acquires no lock. Data `{"needsAutostart": true|false}`.
+    ///
+    /// # Safety
+    /// `home_override` must be NULL or a valid NUL-terminated UTF-8 string.
+    #[no_mangle]
+    pub unsafe extern "C" fn tb_remote_needs_autostart(
+        home_override: *const c_char,
+    ) -> *mut c_char {
+        run("tb_remote_needs_autostart", || {
+            let home = unsafe { optional_text(home_override) }?.map(PathBuf::from);
+            let needs = crate::remote_agent::needs_autostart(home.as_deref())?;
+            Ok(serde_json::json!({"needsAutostart": needs}))
+        })
+    }
+
     /// Stop the agent. Data `{"running":false}`.
     #[no_mangle]
     pub extern "C" fn tb_remote_stop() -> *mut c_char {

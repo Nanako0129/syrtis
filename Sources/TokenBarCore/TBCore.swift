@@ -736,6 +736,15 @@ public enum TBCore {
         try unwrap(withOptionalCString(homeOverride) { tb_remote_start($0) })
     }
 
+    /// Read-only launch preflight deciding whether the embedded agent needs to
+    /// start automatically. Creates no directories/files and acquires no lock.
+    /// Throws on bridge errors; callers should fail safe to `true`.
+    public static func remoteNeedsAutostart(homeOverride: String?) throws -> Bool {
+        let result: RemoteNeedsAutostart = try unwrap(
+            withOptionalCString(homeOverride) { tb_remote_needs_autostart($0) })
+        return result.needsAutostart
+    }
+
     @discardableResult
     public static func remoteStop() throws -> RemoteAgentStatus {
         try unwrap(tb_remote_stop())

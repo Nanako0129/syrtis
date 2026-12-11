@@ -38,7 +38,7 @@ protocol DevicesRemoteClient: Sendable {
 struct LiveDevicesClient: DevicesRemoteClient {
     /// The app's own start path and root (`RemoteAgentLaunch`).
     func start() throws -> RemoteAgentStatus {
-        try RemoteAgentLaunch.start(home: RemoteAgentLaunch.homeOverride())
+        try RemoteAgentLaunch.startAndNotify(home: RemoteAgentLaunch.homeOverride())
     }
     func status() throws -> RemoteAgentStatus { try TBCore.remoteStatus() }
     func setSharing(_ enabled: Bool) throws { try TBCore.remoteSetSharing(enabled) }
@@ -359,9 +359,15 @@ final class DevicesModel: ObservableObject, CustomStringConvertible, CustomDebug
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             await self?.loadDisclosure()
+            guard !Task.isCancelled else { return }
+            await self?.refresh()
+            if !Task.isCancelled, let self, !self.running, self.startFailure == nil {
+                await self.retryStart()
+            }
             while !Task.isCancelled {
-                await self?.refresh()
                 try? await Task.sleep(for: Self.refreshInterval)
+                guard !Task.isCancelled else { return }
+                await self?.refresh()
             }
         }
     }

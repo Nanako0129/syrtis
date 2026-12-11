@@ -50,44 +50,245 @@ enum RemoteAgentLaunch {
         return name.isEmpty || name == "." || name == ".." ? "bare" : name
     }
 
+    /// Unified lifecycle state machine for lazy/on-demand agent start, input
+    /// restarts, and stop invalidation. Extracted with injectable dependencies
+    /// so `SelfTest` exercises every branch and concurrency race without
+    /// touching real roots or spawning agents.
+    final class Controller: @unchecked Sendable {
+        struct Dependencies: Sendable {
+            var homeOverride: @Sendable () -> String?
+            var sshNeedsAutostart: @Sendable () -> Bool
+            var coreNeedsAutostart: @Sendable (String?) throws -> Bool
+            var startCore: @Sendable (String?) throws -> RemoteAgentStatus
+            var stopCore: @Sendable () -> Void
+            var reapStale: @Sendable () -> Void
+            var agentStarted: @Sendable () -> Void
+            var logStartFailure: @Sendable (Error) -> Void
+            var scheduleBackground: @Sendable (@escaping @Sendable () -> Void) -> Void
+
+            static let live = Dependencies(
+                homeOverride: { RemoteAgentLaunch.homeOverride() },
+                sshNeedsAutostart: { SSHRemoteRuntime.shared.store.needsAgentAutostart() },
+                coreNeedsAutostart: { try TBCore.remoteNeedsAutostart(homeOverride: $0) },
+                startCore: { try RemoteAgentLaunch.start(home: $0) },
+                stopCore: { _ = try? TBCore.remoteStop() },
+                reapStale: { SSHRemoteRuntime.shared.reapStaleOnLaunch() },
+                agentStarted: { SSHRemoteRuntime.shared.agentStarted() },
+                logStartFailure: { RemoteAgentLaunch.logStartFailure($0) },
+                scheduleBackground: { work in
+                    Task.detached(priority: .utility) { work() }
+                }
+            )
+        }
+
+        struct StateSnapshot: Equatable, Sendable {
+            let started: Bool
+            let inFlightStarts: Int
+            let needsRestart: Bool
+            let generation: UInt64
+        }
+
+        private let deps: Dependencies
+        private let lock = NSLock()
+        private var started = false
+        private var inFlightStarts = 0
+        private var needsRestart = false
+        private var generation: UInt64 = 0
+
+        init(deps: Dependencies = .live) {
+            self.deps = deps
+        }
+
+        func snapshot() -> StateSnapshot {
+            lock.lock()
+            defer { lock.unlock() }
+            return StateSnapshot(
+                started: started,
+                inFlightStarts: inFlightStarts,
+                needsRestart: needsRestart,
+                generation: generation
+            )
+        }
+
+        /// Starts the embedded agent through the unified state machine and
+        /// notifies `agentStarted` on success, unless `stop()` advanced
+        /// `generation` while the start was in flight. Blocking.
+        @discardableResult
+        func startAndNotify(home: String?) throws -> RemoteAgentStatus {
+            try runStart(home: home, expectedGeneration: nil)!
+        }
+
+        /// Launch-time entry point (off-main-thread). Unconditionally runs
+        /// `reapStale`; if the agent is already active or starting (e.g., an
+        /// early on-demand start raced `ExtraScanRoots.apply`), schedules or
+        /// queues a restart so the newly installed scan roots are absorbed.
+        /// Otherwise starts only when SSH machines or the Rust read-only
+        /// preflight require autostart (or on preflight error, fail-safe).
+        func launch() {
+            lock.lock()
+            let launchGeneration = generation
+            if inFlightStarts > 0 {
+                needsRestart = true
+                lock.unlock()
+                deps.scheduleBackground { [deps] in
+                    deps.reapStale()
+                }
+                return
+            }
+            if started {
+                lock.unlock()
+                deps.scheduleBackground { [self] in
+                    deps.reapStale()
+                    runBackgroundStart(home: deps.homeOverride(), expectedGeneration: launchGeneration)
+                }
+                return
+            }
+            lock.unlock()
+
+            deps.scheduleBackground { [self] in
+                deps.reapStale()
+                let home = deps.homeOverride()
+                let needsStart: Bool
+                if deps.sshNeedsAutostart() {
+                    needsStart = true
+                } else {
+                    needsStart = (try? deps.coreNeedsAutostart(home)) ?? true
+                }
+                guard needsStart else { return }
+                runBackgroundStart(home: home, expectedGeneration: launchGeneration)
+            }
+        }
+
+        /// Called after an owner-input setter succeeds. No-op while idle;
+        /// queues a follow-up restart if a start is in flight, or schedules
+        /// one immediately if the agent is already started.
+        func inputsChanged() {
+            lock.lock()
+            if inFlightStarts > 0 {
+                needsRestart = true
+                lock.unlock()
+                return
+            }
+            guard started else {
+                lock.unlock()
+                return
+            }
+            let currentGeneration = generation
+            lock.unlock()
+            scheduleRestart(expectedGeneration: currentGeneration)
+        }
+
+        /// Invalidates any in-flight start completions and stops the agent.
+        func stop() {
+            lock.lock()
+            generation &+= 1
+            started = false
+            inFlightStarts = 0
+            needsRestart = false
+            lock.unlock()
+            deps.stopCore()
+        }
+
+        private func scheduleRestart(expectedGeneration: UInt64) {
+            deps.scheduleBackground { [self] in
+                runBackgroundStart(home: deps.homeOverride(), expectedGeneration: expectedGeneration)
+            }
+        }
+
+        private func runBackgroundStart(home: String?, expectedGeneration: UInt64) {
+            do {
+                _ = try runStart(home: home, expectedGeneration: expectedGeneration)
+            } catch {
+                deps.logStartFailure(error)
+            }
+        }
+
+        private func runStart(home: String?, expectedGeneration: UInt64?) throws -> RemoteAgentStatus? {
+            lock.lock()
+            if let expectedGeneration, generation != expectedGeneration {
+                lock.unlock()
+                return nil
+            }
+            inFlightStarts += 1
+            let startGeneration = generation
+            lock.unlock()
+
+            let result: Result<RemoteAgentStatus, Error>
+            do {
+                result = .success(try deps.startCore(home))
+            } catch {
+                result = .failure(error)
+            }
+
+            lock.lock()
+            let stale = (generation != startGeneration)
+            var shouldNotify = false
+            var shouldFollowUpRestart = false
+            if !stale {
+                inFlightStarts -= 1
+                switch result {
+                case .success:
+                    started = true
+                    shouldNotify = true
+                    if needsRestart {
+                        needsRestart = false
+                        shouldFollowUpRestart = true
+                    }
+                case .failure:
+                    if started && needsRestart {
+                        needsRestart = false
+                        shouldFollowUpRestart = true
+                    } else if inFlightStarts == 0 {
+                        needsRestart = false
+                    }
+                }
+            }
+            lock.unlock()
+
+            if shouldNotify {
+                deps.agentStarted()
+            }
+            if shouldFollowUpRestart {
+                scheduleRestart(expectedGeneration: startGeneration)
+            }
+
+            return try result.get()
+        }
+    }
+
+    private static let controller = Controller(deps: .live)
+
     /// The one start path the app and the selftest share. Blocking.
     @discardableResult
     nonisolated static func start(home: String?) throws -> RemoteAgentStatus {
         try TBCore.remoteStart(homeOverride: home)
     }
 
+    /// Starts the embedded agent via the unified state machine and notifies
+    /// `SSHRemoteRuntime.shared.agentStarted()` on success (unless invalidated
+    /// by a concurrent `stop()`). Blocking.
+    @discardableResult
+    nonisolated static func startAndNotify(home: String?) throws -> RemoteAgentStatus {
+        try controller.startAndNotify(home: home)
+    }
+
     /// Blocking; the app calls it while terminating.
     nonisolated static func stop() {
-        _ = try? TBCore.remoteStop()
+        controller.stop()
     }
 
-    @MainActor private static var launched = false
-
-    /// The launch-time start, off the main thread. A failure (another process
-    /// holds the agent root, an unsafe root) leaves the app as it was.
+    /// The launch-time entry point, off the main thread. Unconditionally reaps
+    /// stale SSH tunnels; starts the agent only when SSH machines or the Rust
+    /// read-only preflight require autostart (or on preflight error, fail-safe),
+    /// or triggers a restart if an early on-demand start already activated it.
     @MainActor static func launch() {
-        launched = true
-        restartIfNeeded()
+        controller.launch()
     }
 
-    /// After an owner-input setter succeeded. Before `launch` this does
-    /// nothing: the launch start reads the inputs itself.
+    /// After an owner-input setter succeeded. Does nothing while the agent is
+    /// idle; triggers (or queues) a background restart once the agent is active.
     nonisolated static func inputsChanged() {
-        Task { @MainActor in
-            if launched { restartIfNeeded() }
-        }
-    }
-
-    @MainActor private static func restartIfNeeded() {
-        Task.detached(priority: .utility) {
-            do {
-                try start(home: homeOverride())
-                // The SSH machines' tunnels start once the agent is up.
-                SSHRemoteRuntime.shared.agentStarted()
-            } catch {
-                logStartFailure(error)
-            }
-        }
+        controller.inputsChanged()
     }
 
     /// The Rust side answers every `tb_remote_*` failure with a fixed class
