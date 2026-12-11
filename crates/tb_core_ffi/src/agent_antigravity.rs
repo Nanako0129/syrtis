@@ -3930,7 +3930,10 @@ impl CaptureError {
 /// another account is `AccountMismatch`; one with no usable `id_token`
 /// (absent, not a JWT, no `sub`) says nothing about the account, so it is
 /// `InvalidCredentialFormat` and nothing is written either way.
-async fn capture_with<I: CapturedIo>(io: &I) -> Result<CapturedAccount, CaptureError> {
+async fn capture_with<I: CapturedIo>(
+    io: &I,
+    cache: &CapturedTokenCache,
+) -> Result<CapturedAccount, CaptureError> {
     let agy_item = io
         .security(
             SecurityCall {
@@ -3949,6 +3952,9 @@ async fn capture_with<I: CapturedIo>(io: &I) -> Result<CapturedAccount, CaptureE
     let verified = verified_identity(&json, &login, &client)?;
     let key = captured_key(&verified.sub);
     write_captured(io, &key, &login, client, &json).await?;
+    // Drop any cached access token from a previous capture so the next poll
+    // refreshes from the newly written credential instead of reusing the old one.
+    lock_tokens(cache).remove(&key);
     Ok(CapturedAccount {
         key,
         label: verified.label(&login),
@@ -4114,6 +4120,7 @@ pub(crate) enum AutoCaptured {
 ///    with a stored `id_token` also no request (step 2).
 async fn auto_capture_with<I: CapturedIo>(
     io: &I,
+    cache: &CapturedTokenCache,
     removed_keys: &[String],
 ) -> Result<AutoCaptured, CaptureError> {
     let agy_item = match io
@@ -4173,6 +4180,9 @@ async fn auto_capture_with<I: CapturedIo>(
         return Ok(AutoCaptured::SkippedRemoved);
     }
     write_captured(io, &key, &login, client, &json).await?;
+    // Drop any cached access token from a previous capture so the next poll
+    // refreshes from the newly written credential instead of reusing the old one.
+    lock_tokens(cache).remove(&key);
     Ok(AutoCaptured::Captured(CapturedAccount {
         key,
         label: verified.label(&login),
@@ -4294,14 +4304,14 @@ pub(crate) async fn capture() -> Result<CapturedAccount, CaptureError> {
     if !captured_accounts_allowed() {
         return Err(CaptureError::Disabled);
     }
-    capture_with(&SystemCapturedIo).await
+    capture_with(&SystemCapturedIo, &CAPTURED_TOKENS).await
 }
 
 pub(crate) async fn auto_capture(removed_keys: &[String]) -> Result<AutoCaptured, CaptureError> {
     if !captured_accounts_allowed() {
         return Err(CaptureError::Disabled);
     }
-    auto_capture_with(&SystemCapturedIo, removed_keys).await
+    auto_capture_with(&SystemCapturedIo, &CAPTURED_TOKENS, removed_keys).await
 }
 
 pub(crate) async fn login_marker() -> Option<String> {
@@ -7415,7 +7425,7 @@ mod captured_account_tests {
             io.agy_item = Some(agy_item("1//rt-a", claims));
             io.artifacts = artifacts_where_positional_pick_differs();
             assert_eq!(
-                capture_with(&io).await.err(),
+                capture_with(&io, &new_token_cache()).await.err(),
                 Some(CaptureError::AgyLoginMissingIdentity)
             );
             assert_eq!(
@@ -7458,7 +7468,7 @@ mod captured_account_tests {
                 Ok((401, r#"{"error":"invalid_client"}"#.to_string()))
             }
         });
-        let account = capture_with(&io).await.unwrap();
+        let account = capture_with(&io, &new_token_cache()).await.unwrap();
         assert_eq!(account.key, captured_key("sub-a"));
         assert_eq!(account.label, "a@example.com");
         assert_eq!(
@@ -7494,7 +7504,7 @@ mod captured_account_tests {
                 Ok((401, r#"{"error":"unauthorized_client"}"#.to_string()))
             }
         });
-        let account = capture_with(&io).await.unwrap();
+        let account = capture_with(&io, &new_token_cache()).await.unwrap();
         assert_eq!(io.token_calls.borrow().len(), 2);
         assert_eq!(
             decode_value(&io.items.borrow()[&account.key]).2,
@@ -7509,7 +7519,7 @@ mod captured_account_tests {
         io.artifacts = vec![artifact];
         io.token = Box::new(|_, _| Ok((400, r#"{"error":"invalid_grant"}"#.to_string())));
         assert_eq!(
-            capture_with(&io).await.err(),
+            capture_with(&io, &new_token_cache()).await.err(),
             Some(CaptureError::RefreshRejected)
         );
         assert_eq!(io.token_calls.borrow().len(), 1, "any other error stops");
@@ -7540,7 +7550,7 @@ mod captured_account_tests {
             io.token = Box::new(move |_, _| {
                 Ok(token_ok("ya29.a", json!({ "id_token": id_token.clone() })))
             });
-            assert_eq!(capture_with(&io).await.err(), Some(expected));
+            assert_eq!(capture_with(&io, &new_token_cache()).await.err(), Some(expected));
             assert!(io.writes().is_empty());
         }
     }
@@ -7560,7 +7570,7 @@ mod captured_account_tests {
             ));
             io.artifacts = artifacts_where_positional_pick_differs();
             io.token = Box::new(move |_, _| Ok(token_ok("ya29.a", extra.clone())));
-            let outcome = capture_with(&io).await;
+            let outcome = capture_with(&io, &new_token_cache()).await;
             let writes = io.writes().len();
             let items = io.items.borrow().len();
             (outcome, writes, items)
@@ -7676,7 +7686,7 @@ mod captured_account_tests {
                 json!({ "id_token": jwt(json!({ "sub": "sub-a", "aud": AUD })) }),
             ))
         });
-        let account = capture_with(&io).await.unwrap();
+        let account = capture_with(&io, &new_token_cache()).await.unwrap();
         let value = io.items.borrow()[&account.key].clone();
         for call in io.security_calls.borrow().iter() {
             for arg in &call.argv {
@@ -8045,7 +8055,7 @@ mod captured_account_tests {
 
         let mut codes = Vec::new();
         for io in &cases {
-            let error = capture_with(io).await.expect_err("every case fails");
+            let error = capture_with(io, &new_token_cache()).await.expect_err("every case fails");
             let ffi = json!({ "ok": false, "err": error.code() }).to_string();
             let debug = format!("{error:?}");
             for sentinel in SENTINELS {
@@ -8160,7 +8170,7 @@ mod captured_account_tests {
         let io = auto_io("auto-captured");
         let key = captured_key("sub-a");
         assert_eq!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Captured(CapturedAccount {
                 key: key.clone(),
                 label: "fresh@example.com".to_string(),
@@ -8174,8 +8184,61 @@ mod captured_account_tests {
 
         // The manual path keeps the unthrottled lookup.
         let manual = auto_io("manual-unthrottled");
-        capture_with(&manual).await.unwrap();
+        capture_with(&manual, &new_token_cache()).await.unwrap();
         assert_eq!(*manual.artifact_throttles.borrow(), vec![false]);
+    }
+
+    #[tokio::test]
+    async fn recapture_clears_cached_access_token_for_that_key() {
+        let key = captured_key("sub-a");
+        let other = captured_key("sub-b");
+        let seed = |cache: &CapturedTokenCache| {
+            let mut guard = lock_tokens(cache);
+            guard.insert(
+                key.clone(),
+                CachedToken {
+                    access_token: "ya29.stale".to_string(),
+                    expires_at: now() + chrono::Duration::hours(1),
+                },
+            );
+            guard.insert(
+                other.clone(),
+                CachedToken {
+                    access_token: "ya29.other".to_string(),
+                    expires_at: now() + chrono::Duration::hours(1),
+                },
+            );
+        };
+
+        let cache = new_token_cache();
+        seed(&cache);
+        let io = auto_io("recapture-manual");
+        let account = capture_with(&io, &cache).await.unwrap();
+        assert_eq!(account.key, key);
+        assert!(
+            !lock_tokens(&cache).contains_key(&key),
+            "manual capture must evict the stale cached access token"
+        );
+        assert!(
+            lock_tokens(&cache).contains_key(&other),
+            "other accounts' cached tokens stay intact"
+        );
+
+        let cache = new_token_cache();
+        seed(&cache);
+        let io = auto_io("recapture-auto");
+        assert!(matches!(
+            auto_capture_with(&io, &cache, &[]).await,
+            Ok(AutoCaptured::Captured(_))
+        ));
+        assert!(
+            !lock_tokens(&cache).contains_key(&key),
+            "automatic capture must evict the stale cached access token"
+        );
+        assert!(
+            lock_tokens(&cache).contains_key(&other),
+            "other accounts' cached tokens stay intact"
+        );
     }
 
     #[tokio::test]
@@ -8184,7 +8247,7 @@ mod captured_account_tests {
         let other = captured_key("sub-b");
         let io = auto_io("auto-removed");
         assert_eq!(
-            auto_capture_with(&io, &[other.clone(), key.clone()]).await,
+            auto_capture_with(&io, &new_token_cache(), &[other.clone(), key.clone()]).await,
             Ok(AutoCaptured::SkippedRemoved)
         );
         assert_eq!(io.network_calls(), 0);
@@ -8195,7 +8258,7 @@ mod captured_account_tests {
         // Control: another account's removal does not skip this one.
         let io = auto_io("auto-removed-control");
         assert!(matches!(
-            auto_capture_with(&io, &[other]).await,
+            auto_capture_with(&io, &new_token_cache(), &[other]).await,
             Ok(AutoCaptured::Captured(_))
         ));
         assert_eq!(io.writes().len(), 1);
@@ -8209,7 +8272,7 @@ mod captured_account_tests {
             .borrow_mut()
             .insert(key.clone(), stored_value("1//rt-a", AUD, &secret('a')));
         assert_eq!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Unchanged(CapturedAccount {
                 key: key.clone(),
                 label: "stored@example.com".to_string(),
@@ -8225,7 +8288,7 @@ mod captured_account_tests {
             .borrow_mut()
             .insert(key.clone(), stored_value("1//rt-old", AUD, &secret('a')));
         assert!(matches!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Captured(_))
         ));
         assert_eq!(io.writes().len(), 1);
@@ -8253,7 +8316,7 @@ mod captured_account_tests {
             let mut io = auto_io(tag);
             let extra = extra.clone();
             io.token = Box::new(move |_, _| Ok(token_ok("ya29.a", extra.clone())));
-            assert_eq!(auto_capture_with(&io, &[]).await, Err(expected), "{tag}");
+            assert_eq!(auto_capture_with(&io, &new_token_cache(), &[]).await, Err(expected), "{tag}");
             assert!(io.writes().is_empty(), "{tag}");
             assert!(io.items.borrow().is_empty(), "{tag}");
         }
@@ -8262,7 +8325,7 @@ mod captured_account_tests {
         let mut io = auto_io("manual-no-id-token");
         io.token = Box::new(|_, _| Ok(token_ok("ya29.a", json!({}))));
         assert_eq!(
-            capture_with(&io).await.err(),
+            capture_with(&io, &new_token_cache()).await.err(),
             Some(CaptureError::InvalidCredentialFormat)
         );
         assert!(io.writes().is_empty());
@@ -8274,7 +8337,7 @@ mod captured_account_tests {
             let mut io = auto_io("auto-paused");
             io.agy_read_exit = Some(code);
             assert_eq!(
-                auto_capture_with(&io, &[]).await,
+                auto_capture_with(&io, &new_token_cache(), &[]).await,
                 Err(CaptureError::Paused),
                 "{code:?}"
             );
@@ -8284,7 +8347,7 @@ mod captured_account_tests {
         let mut io = auto_io("auto-not-signed-in");
         io.agy_read_exit = Some(Some(SECURITY_ITEM_NOT_FOUND));
         assert_eq!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Err(CaptureError::NotSignedIn)
         );
         assert_eq!(io.security_calls.borrow().len(), 1);
@@ -8367,7 +8430,7 @@ mod captured_account_tests {
     async fn agy14_capture_keys_by_googles_sub_and_labels_with_googles_email() {
         let io = agy14_io("agy14-capture");
         assert_eq!(
-            capture_with(&io).await,
+            capture_with(&io, &new_token_cache()).await,
             Ok(CapturedAccount {
                 key: captured_key("g-sub"),
                 label: GOOGLE_EMAIL.to_string(),
@@ -8407,7 +8470,7 @@ mod captured_account_tests {
             io.token =
                 Box::new(move |client, _| Ok(google_answer("g-sub", &client.id, google_email)));
             let writes_expected = usize::from(expected.is_ok());
-            assert_eq!(capture_with(&io).await, expected, "{google_email:?}");
+            assert_eq!(capture_with(&io, &new_token_cache()).await, expected, "{google_email:?}");
             assert_eq!(io.writes().len(), writes_expected, "{google_email:?}");
             assert_eq!(io.items.borrow().len(), writes_expected, "{google_email:?}");
         }
@@ -8450,7 +8513,7 @@ mod captured_account_tests {
                     oauth_error(401, "invalid_client")
                 })
             });
-            let outcome = capture_with(&io).await;
+            let outcome = capture_with(&io, &new_token_cache()).await;
             assert_eq!(outcome.as_ref().err().copied(), expected_err, "{tag}");
             let writes = usize::from(expected_err.is_none());
             assert_eq!(io.writes().len(), writes, "{tag}");
@@ -8488,7 +8551,7 @@ mod captured_account_tests {
                     }
                     Ok(token_ok("ya29.a", json!({ "id_token": jwt(claims) })))
                 });
-                let outcome = capture_with(&io).await;
+                let outcome = capture_with(&io, &new_token_cache()).await;
                 assert_eq!(
                     outcome.as_ref().err().copied(),
                     expected_err,
@@ -8516,7 +8579,7 @@ mod captured_account_tests {
                     oauth_error(400, first)
                 })
             });
-            let account = capture_with(&io).await;
+            let account = capture_with(&io, &new_token_cache()).await;
             assert_eq!(
                 account.as_ref().map(|account| account.key.clone()),
                 Ok(captured_key("g-sub")),
@@ -8573,7 +8636,7 @@ mod captured_account_tests {
             io.token = Box::new(move |client, _| {
                 Ok(oauth_error(400, answers[usize::from(client.id == AUD)]))
             });
-            assert_eq!(capture_with(&io).await.err(), Some(expected), "{tag}");
+            assert_eq!(capture_with(&io, &new_token_cache()).await.err(), Some(expected), "{tag}");
             assert_eq!(io.token_calls.borrow().len(), calls, "{tag}");
             assert!(io.writes().is_empty(), "{tag}");
             assert!(io.items.borrow().is_empty(), "{tag}");
@@ -8589,7 +8652,7 @@ mod captured_account_tests {
         let mut io = agy14_io("agy14-auto-removed");
         io.token = Box::new(|client, _| Ok(google_answer("g-sub", &client.id, Some(LOCAL_EMAIL))));
         assert_eq!(
-            auto_capture_with(&io, std::slice::from_ref(&key)).await,
+            auto_capture_with(&io, &new_token_cache(), std::slice::from_ref(&key)).await,
             Ok(AutoCaptured::SkippedRemoved)
         );
         assert_eq!(io.token_calls.borrow().len(), 1, "exactly one refresh");
@@ -8599,7 +8662,7 @@ mod captured_account_tests {
         let mut io = agy14_io("agy14-auto-removed-control");
         io.token = Box::new(|client, _| Ok(google_answer("g-sub", &client.id, Some(LOCAL_EMAIL))));
         assert_eq!(
-            auto_capture_with(&io, &[captured_key("sub-other")]).await,
+            auto_capture_with(&io, &new_token_cache(), &[captured_key("sub-other")]).await,
             Ok(AutoCaptured::Captured(CapturedAccount {
                 key: key.clone(),
                 label: LOCAL_EMAIL.to_string(),
@@ -8640,7 +8703,7 @@ mod captured_account_tests {
         let mut io = agy14_io("agy14-auto-unchanged");
         register(&mut io, "1//rt-n");
         assert_eq!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Unchanged(CapturedAccount {
                 key: key.clone(),
                 label: LOCAL_EMAIL.to_string(),
@@ -8658,7 +8721,7 @@ mod captured_account_tests {
         let mut io = agy14_io("agy14-auto-unchanged-control");
         register(&mut io, "1//rt-old");
         assert!(matches!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Captured(_))
         ));
         assert_eq!(
@@ -8672,7 +8735,7 @@ mod captured_account_tests {
         let mut io = agy14_io("agy14-auto-unchanged-removed");
         register(&mut io, "1//rt-n");
         assert_eq!(
-            auto_capture_with(&io, std::slice::from_ref(&key)).await,
+            auto_capture_with(&io, &new_token_cache(), std::slice::from_ref(&key)).await,
             Ok(AutoCaptured::SkippedRemoved)
         );
         assert_eq!(
@@ -8696,7 +8759,7 @@ mod captured_account_tests {
         io.agy_item = Some(go_keyring(both));
         io.token = Box::new(|client, _| Ok(google_answer("sub-a", &client.id, None)));
         assert_eq!(
-            capture_with(&io).await,
+            capture_with(&io, &new_token_cache()).await,
             Ok(CapturedAccount {
                 key: captured_key("sub-a"),
                 label: "a@example.com".to_string(),
@@ -8729,9 +8792,9 @@ mod captured_account_tests {
                 let mut io = agy14_io(&format!("agy14-malformed-{tag}"));
                 io.agy_item = Some(go_keyring(login.clone()));
                 let error = if auto {
-                    auto_capture_with(&io, &[]).await.err()
+                    auto_capture_with(&io, &new_token_cache(), &[]).await.err()
                 } else {
-                    capture_with(&io).await.err()
+                    capture_with(&io, &new_token_cache()).await.err()
                 };
                 assert_eq!(
                     error,
