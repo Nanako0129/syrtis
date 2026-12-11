@@ -311,6 +311,7 @@ final class DevicesModel: ObservableObject, CustomStringConvertible, CustomDebug
     /// Claims whose wait the user cancelled; a later success is removed.
     private var cancelledHandles: Set<Int64> = []
     private var refreshTask: Task<Void, Never>?
+    private var activeStarts = 0
     /// Bumped by every create and by `pageDisappeared`: a create publishes
     /// only if it is still the latest.
     private var offerGeneration = 0
@@ -428,8 +429,12 @@ final class DevicesModel: ObservableObject, CustomStringConvertible, CustomDebug
     }
 
     func retryStart() async {
+        activeStarts += 1
         working = true
-        defer { working = false }
+        defer {
+            activeStarts -= 1
+            working = activeStarts > 0
+        }
         if case .failure(let error) = await call({ try $0.start() }) {
             startFailure = DevicesCopy.startFailure(error.reason)
         } else {
