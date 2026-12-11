@@ -20,6 +20,21 @@ final class SSHMachines: @unchecked Sendable {
         return (try? loadMachines()) ?? []
     }
 
+    /// Fail-safe preflight for lazy remote-agent autostart: returns `false`
+    /// only when `machinesKey` is absent (`nil`) or its stored `Data` strictly
+    /// decodes as an empty JSON array `[]` with zero dropped/corrupt elements.
+    /// Any wrong type, corrupt JSON, or non-empty list fails safe to `true`.
+    func needsAgentAutostart() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let raw = defaults.object(forKey: Self.machinesKey) else { return false }
+        guard let data = raw as? Data else { return true }
+        guard let decoded = try? JSONDecoder().decode([SSHMachine].self, from: data) else {
+            return true
+        }
+        return !decoded.isEmpty
+    }
+
     func machine(id: UUID) -> SSHMachine? { all().first { $0.id == id } }
 
     /// Fails when the same user, host and ssh port are already saved, or the

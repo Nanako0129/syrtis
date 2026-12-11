@@ -41,16 +41,18 @@ use syrtis_agent::{
     control::{self, Client, Command, ControlError},
     noise::StaticKey,
     pairing::{ClaimAttempts, Claimed, ClientError, Clock, GrantStatus, PairingClient, PeerCode},
-    peer_store::{PeerRecord, PeerState},
+    peer_store::{decode_peers, PeerRecord, PeerState, PEERS_FILE, PEERS_FILE_MAX_BYTES},
     report_peer::{FetchError, Fetched, ReportQuery},
     runtime::{Options, PullError, RuntimeError},
-    secure_fs::StorageError,
+    secure_fs::{SecureRoot, StorageError},
     security::{
         clock_status, decode_fixed_hex, hex_encode, pair_url, parse_pair_url, GrantState,
         MemoryLedger, SecurityError,
     },
     source::owner_inputs_sha256,
-    state_store::{Secret32, StoredState, NODE_LABEL_MAX_BYTES},
+    state_store::{
+        decode_state, Secret32, StoredState, NODE_LABEL_MAX_BYTES, STATE_FILE, STATE_FILE_MAX_BYTES,
+    },
 };
 
 pub(crate) type Reply = Result<Value, String>;
@@ -1269,6 +1271,130 @@ fn product_roots() -> Result<Roots, String> {
 #[cfg(test)]
 fn product_roots() -> Result<Roots, String> {
     Err("homeRequired".into())
+}
+
+/// RAII buffer wrapper that zeroes its bytes with volatile writes and a
+/// compiler fence on drop, so transient `state.json` bytes (which contain
+/// private identity key and control token material) do not linger in memory
+/// along any exit path.
+struct ZeroizingBytes<B: AsMut<[u8]> = Vec<u8>>(B);
+
+impl<B: AsMut<[u8]>> ZeroizingBytes<B> {
+    fn as_slice(&self) -> &[u8]
+    where
+        B: AsRef<[u8]>,
+    {
+        self.0.as_ref()
+    }
+}
+
+impl<B: AsMut<[u8]>> Drop for ZeroizingBytes<B> {
+    fn drop(&mut self) {
+        for byte in self.0.as_mut() {
+            // SAFETY: `byte` is a valid, initialized mutable reference within `self.0`.
+            unsafe { core::ptr::write_volatile(byte, 0) };
+        }
+        std::sync::atomic::compiler_fence(Ordering::SeqCst);
+    }
+}
+
+/// Read-only launch preflight deciding whether the embedded agent needs to
+/// start automatically. Creates no directories, writes no files, and acquires
+/// no locks.
+///
+/// Returns `Ok(false)` ONLY when:
+/// - the override home or state root does not exist, OR
+/// - `state.json` (if present) and `peers.json` (if present) pass strict
+///   `SecureRoot::open_read_only` + canonical decoding and satisfy ALL of:
+///   `sharing_enabled == false`, `bind_host.is_none()`, `grants.is_empty()`,
+///   `offers.is_empty()`, `pending.is_empty()`, `terminal.is_empty()`, and
+///   `peers.is_empty()`.
+///
+/// Every other condition (relative/non-directory/symlink/foreign-owned
+/// override home, unsafe root, permission/ACL/symlink error, read error,
+/// decode error, or any non-empty field) fails safe to `Ok(true)`.
+///
+/// In `#[cfg(test)]`, `home_override == None` still returns
+/// `Err("homeRequired")` via `product_roots()` so tests never touch the real
+/// user agent root.
+pub(crate) fn needs_autostart(home_override: Option<&Path>) -> Result<bool, String> {
+    let (home, state_suffix) = match home_override {
+        Some(home) => {
+            if !home.is_absolute() {
+                return Ok(true);
+            }
+            let meta = match fs::symlink_metadata(home) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(_) => return Ok(true),
+            };
+            let uid = crate::cursor_desktop::current_uid();
+            // `SecureRoot::open_read_only` opens `home` without `O_NOFOLLOW`,
+            // so reject symlinks (dangling or pointing to a valid 0700 dir),
+            // non-directories, foreign owners, and untrusted parents first.
+            if !meta.is_dir() || meta.uid() != uid {
+                return Ok(true);
+            }
+            let Some(parent) = home.parent() else {
+                return Ok(true);
+            };
+            let Ok(parent_meta) = fs::metadata(parent) else {
+                return Ok(true);
+            };
+            if !parent_meta.is_dir() || (parent_meta.uid() != uid && parent_meta.uid() != 0) {
+                return Ok(true);
+            }
+            (home.to_path_buf(), OVERRIDE_SUFFIX)
+        }
+        None => match product_roots() {
+            Ok(roots) => roots,
+            #[cfg(test)]
+            Err(error) => return Err(error),
+            #[cfg(not(test))]
+            Err(_) => return Ok(true),
+        },
+    };
+
+    let root = match SecureRoot::open_read_only(&home, state_suffix) {
+        Ok(Some(root)) => root,
+        Ok(None) => return Ok(false),
+        Err(_) => return Ok(true),
+    };
+
+    match root.read_file(STATE_FILE, STATE_FILE_MAX_BYTES) {
+        Ok(Some(bytes)) => {
+            let bytes = ZeroizingBytes(bytes);
+            let Ok(state) = decode_state(bytes.as_slice()) else {
+                return Ok(true);
+            };
+            if state.reference.sharing_enabled
+                || state.config.bind_host.is_some()
+                || !state.reference.grants.is_empty()
+                || !state.reference.offers.is_empty()
+                || !state.reference.pending.is_empty()
+                || !state.reference.terminal.is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(None) => {}
+        Err(_) => return Ok(true),
+    }
+
+    match root.read_file(PEERS_FILE, PEERS_FILE_MAX_BYTES) {
+        Ok(Some(bytes)) => {
+            let Ok(peers) = decode_peers(&bytes) else {
+                return Ok(true);
+            };
+            if !peers.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(None) => {}
+        Err(_) => return Ok(true),
+    }
+
+    Ok(false)
 }
 
 // ------------------------------------------------------- override home ---
@@ -2655,6 +2781,320 @@ mod tests {
             receiver.peers(),
             Ok(json!([])),
             "the second home got the grant"
+        );
+    }
+
+    // ----------------------------------------- S3b lazy-start preflight ---
+
+    /// Writes `bytes` to `path` with exact `0600` permissions.
+    fn write_private_file(path: &Path, bytes: &[u8]) {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap();
+        file.write_all(bytes).unwrap();
+    }
+
+    /// Creates `home/a` with `0700` permissions and returns its path.
+    fn make_secure_root_dir(home: &Path) -> PathBuf {
+        let root = home.join("a");
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700)
+            .create(&root)
+            .unwrap();
+        root
+    }
+
+    /// Starts an agent briefly on a fresh `TempHome`, stops it, and returns
+    /// its decoded initial `StoredState` (clean: sharing off, no bind_host,
+    /// empty grants/offers/pending/terminal).
+    fn fresh_clean_state(home: &TempHome) -> StoredState {
+        let clock = TestClock::new();
+        let agent = Arc::new(RemoteAgent::default());
+        start(&agent, home, &clock, ScannerSettings::default());
+        let state = agent
+            .with_agent(|a| a.runtime().store().state().unwrap())
+            .unwrap();
+        agent.stop().unwrap();
+        state
+    }
+
+    #[test]
+    fn needs_autostart_none_returns_home_required_in_tests() {
+        assert_eq!(needs_autostart(None), Err("homeRequired".into()));
+        assert_eq!(
+            take(unsafe { crate::remote_ffi::tb_remote_needs_autostart(std::ptr::null()) }),
+            json!({"ok": false, "err": "homeRequired"})
+        );
+    }
+
+    #[test]
+    fn needs_autostart_absent_or_clean_homes_return_false_without_creating_anything() {
+        // (b) Absent override home: Ok(false) and zero directories/files created.
+        let base = TempHome::new();
+        let absent = base.0.join("does-not-exist");
+        assert!(fs::symlink_metadata(&absent).is_err());
+        assert_eq!(needs_autostart(Some(&absent)), Ok(false));
+        assert!(
+            fs::symlink_metadata(&absent).is_err(),
+            "absent override home must not be created"
+        );
+        let absent_c = c(absent.to_str().unwrap());
+        assert_eq!(
+            take(unsafe { crate::remote_ffi::tb_remote_needs_autostart(absent_c.as_ptr()) }),
+            json!({"ok": true, "data": {"needsAutostart": false}})
+        );
+        assert!(fs::symlink_metadata(&absent).is_err());
+
+        // (c) Existing clean home with no `a/` directory: Ok(false) and no `a/` created.
+        let clean_no_root = TempHome::new();
+        assert_eq!(needs_autostart(Some(&clean_no_root.0)), Ok(false));
+        assert!(
+            fs::symlink_metadata(clean_no_root.0.join("a")).is_err(),
+            "missing state root `a/` must not be created"
+        );
+
+        // Existing `0700` `a/` directory with neither state.json nor peers.json: Ok(false).
+        let empty_root_home = TempHome::new();
+        let empty_root = make_secure_root_dir(&empty_root_home.0);
+        assert_eq!(needs_autostart(Some(&empty_root_home.0)), Ok(false));
+        assert!(fs::read_dir(&empty_root).unwrap().next().is_none());
+
+        // (d) Clean decoded state.json (all fields clean/empty), with and without empty peers.json.
+        let clean_state_home = TempHome::new();
+        let state = fresh_clean_state(&clean_state_home);
+        assert!(!state.reference.sharing_enabled);
+        assert!(state.config.bind_host.is_none());
+        assert!(state.reference.grants.is_empty());
+        assert!(state.reference.offers.is_empty());
+        assert!(state.reference.pending.is_empty());
+        assert!(state.reference.terminal.is_empty());
+        assert_eq!(needs_autostart(Some(&clean_state_home.0)), Ok(false));
+
+        // Add an explicitly empty canonical peers.json: still Ok(false).
+        let empty_peers = syrtis_agent::peer_store::encode_peers(&[]).unwrap();
+        write_private_file(&clean_state_home.0.join("a").join(PEERS_FILE), &empty_peers);
+        assert_eq!(needs_autostart(Some(&clean_state_home.0)), Ok(false));
+        let clean_c = c(clean_state_home.0.to_str().unwrap());
+        assert_eq!(
+            take(unsafe { crate::remote_ffi::tb_remote_needs_autostart(clean_c.as_ptr()) }),
+            json!({"ok": true, "data": {"needsAutostart": false}})
+        );
+    }
+
+    #[test]
+    fn needs_autostart_returns_true_for_every_non_empty_state_or_peers_field_in_isolation() {
+        let seed_home = TempHome::new();
+        let base_state = fresh_clean_state(&seed_home);
+
+        // Helper: write a modified StoredState into a fresh 0700 home/a/state.json and verify
+        // it decodes cleanly via syrtis_agent::state_store::decode_state (so `Ok(true)` comes
+        // from the field check, not a corrupt-state fallback!).
+        let check_state = |label: &str, mutate: fn(&mut StoredState)| {
+            let home = TempHome::new();
+            let root = make_secure_root_dir(&home.0);
+            let mut state = base_state.clone();
+            mutate(&mut state);
+            let encoded = syrtis_agent::state_store::encode_state(&state).unwrap();
+            assert!(
+                decode_state(&encoded).is_ok(),
+                "{label}: fixture must decode cleanly"
+            );
+            write_private_file(&root.join(STATE_FILE), &encoded);
+            assert_eq!(
+                needs_autostart(Some(&home.0)),
+                Ok(true),
+                "{label}: must require autostart"
+            );
+            let home_c = c(home.0.to_str().unwrap());
+            assert_eq!(
+                take(unsafe { crate::remote_ffi::tb_remote_needs_autostart(home_c.as_ptr()) }),
+                json!({"ok": true, "data": {"needsAutostart": true}}),
+                "{label}: FFI must return needsAutostart=true"
+            );
+        };
+
+        // 1. sharing_enabled == true alone
+        check_state("sharing_enabled", |s| {
+            s.reference.sharing_enabled = true;
+        });
+
+        // 2. bind_host.is_some() alone
+        check_state("bind_host", |s| {
+            s.config.bind_host = Some("127.0.0.1".into());
+        });
+
+        // 3. offers non-empty alone
+        check_state("offers", |s| {
+            s.reference.offers.push(syrtis_agent::security::Offer {
+                offer_id: [1; 16],
+                secret_hash: [2; 32],
+                created_at_ms: 1_700_000_000_000,
+                expires_at_ms: 4_102_444_800_000,
+                state: syrtis_agent::security::OfferState::Active,
+            });
+        });
+
+        // 4. pending non-empty alone
+        check_state("pending", |s| {
+            s.reference.pending.push(syrtis_agent::security::Pending {
+                pending_id: [3; 16],
+                offer_id: [1; 16],
+                initiator_static: [4; 32],
+                sas_generation: 1,
+                sas_code: "1234-5678".into(),
+                created_at_ms: 1_700_000_000_000,
+                expires_at_ms: 4_102_444_800_000,
+                state: syrtis_agent::security::PendingState::AwaitingApproval,
+            });
+        });
+
+        // 5. grants non-empty alone (including Revoked — needed for Grant status: revoked delivery)
+        check_state("grants", |s| {
+            let responder_static = s.identity_public().unwrap();
+            s.reference.next_auth_epoch = 2;
+            s.reference.grants.push(syrtis_agent::security::Grant {
+                grant_id: [5; 16],
+                initiator_static: [6; 32],
+                responder_static,
+                scope: syrtis_agent::security::CONSENT_SCOPE,
+                endpoints: [1, 2, 3, 4],
+                auth_epoch: 1,
+                source_scope_generation: 0,
+                created_at_ms: 1_700_000_000_000,
+                expires_at_ms: 4_102_444_800_000,
+                state: GrantState::Revoked,
+            });
+        });
+
+        // 6. terminal non-empty alone (needed for SEC-SPLIT-02 housekeeping)
+        check_state("terminal", |s| {
+            s.reference.terminal.push(syrtis_agent::security::Terminal {
+                record_id: [7; 16],
+                kind: syrtis_agent::security::TerminalKind::Reset,
+                auth_epoch: 1,
+                terminal_at_ms: 1_700_000_000_000,
+                cleanup_complete: false,
+            });
+        });
+
+        // 7. peers non-empty alone (with clean state.json)
+        let peers_home = TempHome::new();
+        let peers_root = make_secure_root_dir(&peers_home.0);
+        let clean_state_bytes = syrtis_agent::state_store::encode_state(&base_state).unwrap();
+        write_private_file(&peers_root.join(STATE_FILE), &clean_state_bytes);
+        let peers_bytes = syrtis_agent::peer_store::encode_peers(&[PeerRecord {
+            auth_epoch: 1,
+            created_at_ms: 1_700_000_000_000,
+            expires_at_ms: 4_102_444_800_000,
+            grant_id: [8; 16],
+            host: "127.0.0.1".into(),
+            initiator_static: base_state.identity_public().unwrap(),
+            node_label: None,
+            pending_id: [9; 16],
+            port: 47_123,
+            responder_static: [10; 32],
+            source_scope_generation: 1,
+            state: PeerState::Active,
+        }])
+        .unwrap();
+        assert!(decode_peers(&peers_bytes).is_ok());
+        write_private_file(&peers_root.join(PEERS_FILE), &peers_bytes);
+        assert_eq!(needs_autostart(Some(&peers_home.0)), Ok(true));
+    }
+
+    #[test]
+    fn needs_autostart_fails_safe_on_unsafe_or_corrupt_inputs_with_zero_writes() {
+        use std::os::unix::fs::symlink;
+
+        // 1. Relative path -> Ok(true), nothing created.
+        let rel = Path::new("sa3b-relative-never-created");
+        assert!(!rel.exists());
+        assert_eq!(needs_autostart(Some(rel)), Ok(true));
+        assert!(!rel.exists());
+        assert_eq!(needs_autostart(Some(Path::new(""))), Ok(true));
+
+        // 2. Dangling symlink home -> Ok(true), target not created.
+        let base = TempHome::new();
+        let dangling_target = base.0.join("dangling-target");
+        let dangling_link = base.0.join("dangling-link");
+        symlink(&dangling_target, &dangling_link).unwrap();
+        assert_eq!(needs_autostart(Some(&dangling_link)), Ok(true));
+        assert!(
+            fs::symlink_metadata(&dangling_target).is_err(),
+            "dangling symlink target must not be created"
+        );
+
+        // 3. Symlink pointing to an existing valid 0700 empty directory -> Ok(true),
+        //    no `a/` created inside target.
+        let valid_target = TempHome::new();
+        let link_to_valid = base.0.join("link-to-valid");
+        symlink(&valid_target.0, &link_to_valid).unwrap();
+        assert_eq!(needs_autostart(Some(&link_to_valid)), Ok(true));
+        assert!(
+            fs::symlink_metadata(valid_target.0.join("a")).is_err(),
+            "symlinked valid directory must not be traversed or mutated"
+        );
+
+        // 4. Non-directory regular file home -> Ok(true).
+        let file_home = base.0.join("regular-file");
+        fs::write(&file_home, b"not a dir").unwrap();
+        assert_eq!(needs_autostart(Some(&file_home)), Ok(true));
+
+        // 5. 0777 permissions on root `a/` -> Ok(true).
+        let world_root_home = TempHome::new();
+        let world_root = world_root_home.0.join("a");
+        fs::create_dir(&world_root).unwrap();
+        fs::set_permissions(&world_root, fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(needs_autostart(Some(&world_root_home.0)), Ok(true));
+
+        // 6. 0777 permissions on home itself -> Ok(true).
+        let world_home = TempHome::new();
+        let _ = make_secure_root_dir(&world_home.0);
+        fs::set_permissions(&world_home.0, fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(needs_autostart(Some(&world_home.0)), Ok(true));
+        // Restore mode so TempHome Drop can remove it cleanly if needed.
+        fs::set_permissions(&world_home.0, fs::Permissions::from_mode(0o700)).unwrap();
+
+        // 7. 0644 permissions on state.json -> Ok(true).
+        let bad_mode_home = TempHome::new();
+        let clean_state = fresh_clean_state(&bad_mode_home);
+        let state_path = bad_mode_home.0.join("a").join(STATE_FILE);
+        assert_eq!(
+            needs_autostart(Some(&bad_mode_home.0)),
+            Ok(false),
+            "control"
+        );
+        fs::set_permissions(&state_path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(needs_autostart(Some(&bad_mode_home.0)), Ok(true));
+
+        // 8. Corrupt JSON in state.json -> Ok(true).
+        let corrupt_state_home = TempHome::new();
+        let corrupt_root = make_secure_root_dir(&corrupt_state_home.0);
+        write_private_file(&corrupt_root.join(STATE_FILE), b"{not valid json");
+        assert_eq!(needs_autostart(Some(&corrupt_state_home.0)), Ok(true));
+
+        // 9. Corrupt JSON in peers.json (beside clean state.json) -> Ok(true).
+        let corrupt_peers_home = TempHome::new();
+        let corrupt_peers_root = make_secure_root_dir(&corrupt_peers_home.0);
+        let clean_bytes = syrtis_agent::state_store::encode_state(&clean_state).unwrap();
+        write_private_file(&corrupt_peers_root.join(STATE_FILE), &clean_bytes);
+        write_private_file(&corrupt_peers_root.join(PEERS_FILE), b"corrupt-peers");
+        assert_eq!(needs_autostart(Some(&corrupt_peers_home.0)), Ok(true));
+    }
+
+    #[test]
+    fn zeroizing_bytes_zeroes_buffer_on_drop() {
+        let mut backing = b"sensitive-private-key-and-control-token".to_vec();
+        {
+            let guard = ZeroizingBytes(&mut backing[..]);
+            assert_eq!(guard.0, b"sensitive-private-key-and-control-token");
+        }
+        assert!(
+            backing.iter().all(|&byte| byte == 0),
+            "ZeroizingBytes must zero every byte on drop"
         );
     }
 }

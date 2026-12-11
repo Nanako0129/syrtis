@@ -38,7 +38,7 @@ protocol DevicesRemoteClient: Sendable {
 struct LiveDevicesClient: DevicesRemoteClient {
     /// The app's own start path and root (`RemoteAgentLaunch`).
     func start() throws -> RemoteAgentStatus {
-        try RemoteAgentLaunch.start(home: RemoteAgentLaunch.homeOverride())
+        try RemoteAgentLaunch.startAndNotify(home: RemoteAgentLaunch.homeOverride())
     }
     func status() throws -> RemoteAgentStatus { try TBCore.remoteStatus() }
     func setSharing(_ enabled: Bool) throws { try TBCore.remoteSetSharing(enabled) }
@@ -311,6 +311,7 @@ final class DevicesModel: ObservableObject, CustomStringConvertible, CustomDebug
     /// Claims whose wait the user cancelled; a later success is removed.
     private var cancelledHandles: Set<Int64> = []
     private var refreshTask: Task<Void, Never>?
+    private var activeStarts = 0
     /// Bumped by every create and by `pageDisappeared`: a create publishes
     /// only if it is still the latest.
     private var offerGeneration = 0
@@ -359,9 +360,15 @@ final class DevicesModel: ObservableObject, CustomStringConvertible, CustomDebug
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             await self?.loadDisclosure()
+            guard !Task.isCancelled else { return }
+            await self?.refresh()
+            if !Task.isCancelled, let self, !self.running, self.startFailure == nil {
+                await self.retryStart()
+            }
             while !Task.isCancelled {
-                await self?.refresh()
                 try? await Task.sleep(for: Self.refreshInterval)
+                guard !Task.isCancelled else { return }
+                await self?.refresh()
             }
         }
     }
@@ -422,13 +429,18 @@ final class DevicesModel: ObservableObject, CustomStringConvertible, CustomDebug
     }
 
     func retryStart() async {
+        activeStarts += 1
         working = true
-        defer { working = false }
+        defer {
+            activeStarts -= 1
+            working = activeStarts > 0
+        }
         if case .failure(let error) = await call({ try $0.start() }) {
             startFailure = DevicesCopy.startFailure(error.reason)
         } else {
             startFailure = nil
         }
+        guard !Task.isCancelled else { return }
         await refresh()
     }
 

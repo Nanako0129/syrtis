@@ -12,14 +12,24 @@ final class SSHRemoteRuntime: @unchecked Sendable {
     let coordinator: SSHMachineCoordinator
     let pricing: SSHPricingPush
 
-    private let lock = NSLock()
-    private var launched = false
+    private let reapLock = NSLock()
+    private var reaped = false
+    private var stopped = false
+    private let reapHandler: (@Sendable () -> Void)?
+    private let startMachineHandler: (@Sendable (SSHMachine) -> Void)?
+    private let onReapEnter: (@Sendable () -> Void)?
 
     init(
         store: SSHMachines = SSHMachines(), resources: URL? = Bundle.main.resourceURL,
-        stateDirectory: URL = SSHRemoteRuntime.defaultStateDirectory()
+        stateDirectory: URL = SSHRemoteRuntime.defaultStateDirectory(),
+        reapHandler: (@Sendable () -> Void)? = nil,
+        startMachineHandler: (@Sendable (SSHMachine) -> Void)? = nil,
+        onReapEnter: (@Sendable () -> Void)? = nil
     ) {
         self.store = store
+        self.reapHandler = reapHandler
+        self.startMachineHandler = startMachineHandler
+        self.onReapEnter = onReapEnter
         supervisor = SSHTunnelSupervisor(options: .init(stateDirectory: stateDirectory))
         let tunnels = supervisor
         pricing = SSHPricingPush(store: store)
@@ -42,25 +52,55 @@ final class SSHRemoteRuntime: @unchecked Sendable {
         return support.appendingPathComponent("com.nyanako.syrtis.ssh-tunnels", isDirectory: true)
     }
 
-    /// After the embedded agent started (also after each restart over changed
-    /// inputs). The first call ends what an earlier run left; every call makes
-    /// sure each enabled machine has its forward (a running one is kept).
-    func agentStarted() {
-        lock.lock()
-        let first = !launched
-        launched = true
-        lock.unlock()
-        if first {
-            supervisor.reapStale()
-        }
-        for machine in store.all() where machine.enabled { supervisor.start(machine) }
+    /// Ends stale ssh tunnel processes left by an earlier run, at most once.
+    /// Serialized to completion under `reapLock` so a concurrent
+    /// `agentStarted()` waits until reaping finishes before starting any new
+    /// tunnel, and no-ops once `stop()` has been called.
+    func reapStaleOnLaunch() {
+        onReapEnter?()
+        reapLock.lock()
+        defer { reapLock.unlock() }
+        reapStaleLocked()
     }
 
-    /// Blocking, bounded: the tunnels and their ssh children end.
+    /// After the embedded agent started (also after each restart over changed
+    /// inputs). Serialized under `reapLock` with `reapStaleOnLaunch()` and
+    /// `stop()`: no-ops once `stop()` has been called, ensures stale tunnels
+    /// are reaped to completion first, then makes sure each enabled machine
+    /// has its forward (a running one is kept).
+    func agentStarted() {
+        onReapEnter?()
+        reapLock.lock()
+        defer { reapLock.unlock() }
+        guard !stopped else { return }
+        reapStaleLocked()
+        for machine in store.all() where machine.enabled {
+            if let startMachineHandler {
+                startMachineHandler(machine)
+            } else {
+                supervisor.start(machine)
+            }
+        }
+    }
+
+    /// Blocking, bounded: permanently marks this runtime stopped under
+    /// `reapLock` so no later `agentStarted()` or `reapStaleOnLaunch()` can
+    /// spawn new tunnels, then ends all running tunnels and their ssh children.
     func stop() {
-        lock.lock()
-        launched = false
-        lock.unlock()
+        reapLock.lock()
+        defer { reapLock.unlock() }
+        stopped = true
+        reaped = false
         supervisor.stopAll()
+    }
+
+    private func reapStaleLocked() {
+        guard !stopped, !reaped else { return }
+        if let reapHandler {
+            reapHandler()
+        } else {
+            supervisor.reapStale()
+        }
+        reaped = true
     }
 }

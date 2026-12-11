@@ -24096,6 +24096,540 @@ enum SelfTest {
             expect(peer?.host == "192.0.2.10" && peer?.port == 47_001
                        && peer.map(DevicesSettingsView.address) == "192.0.2.10:47001",
                    "SA3C a peers row decodes host and port and shows host:port")
+
+            // S3B: lazy-start remote-agent preflight, unified launch state machine,
+            // serialized SSH reap, and Devices page on-demand start.
+            do {
+                // (2a) SSHMachines.needsAgentAutostart() fail-safe cases.
+                let sshSuiteName = "com.nyanako.tokenbar.selftest.s3b-ssh.\(getpid())"
+                let sshDefaults = UserDefaults(suiteName: sshSuiteName)!
+                sshDefaults.removePersistentDomain(forName: sshSuiteName)
+                defer { sshDefaults.removePersistentDomain(forName: sshSuiteName) }
+                let sshStore = SSHMachines(defaults: sshDefaults)
+                expect(!sshStore.needsAgentAutostart(),
+                       "S3B SSHMachines.needsAgentAutostart is false when key is nil")
+                sshDefaults.set(Data("[]".utf8), forKey: SSHMachines.machinesKey)
+                expect(!sshStore.needsAgentAutostart(),
+                       "S3B SSHMachines.needsAgentAutostart is false for an empty JSON array []")
+                let validMachine = SSHMachine(
+                    id: UUID(), label: "lab", user: "me", host: "box.example",
+                    sshPort: 22, remotePort: 47_000, localPort: 47_201,
+                    producerStatic: nil, fingerprint: nil, grantId: nil, enabled: true)
+                try? sshStore.add(validMachine)
+                expect(sshStore.needsAgentAutostart(),
+                       "S3B SSHMachines.needsAgentAutostart is true for a non-empty machine list")
+                sshDefaults.set(Data("{broken".utf8), forKey: SSHMachines.machinesKey)
+                expect(sshStore.needsAgentAutostart(),
+                       "S3B SSHMachines.needsAgentAutostart fails safe to true for corrupt JSON")
+                sshDefaults.set(Data(), forKey: SSHMachines.machinesKey)
+                expect(sshStore.needsAgentAutostart(),
+                       "S3B SSHMachines.needsAgentAutostart fails safe to true for empty Data")
+                sshDefaults.set("[]", forKey: SSHMachines.machinesKey)
+                expect(sshStore.needsAgentAutostart(),
+                       "S3B SSHMachines.needsAgentAutostart fails safe to true for non-Data String value")
+                sshDefaults.set(123, forKey: SSHMachines.machinesKey)
+                expect(sshStore.needsAgentAutostart(),
+                       "S3B SSHMachines.needsAgentAutostart fails safe to true for non-Data Int value")
+                // A corrupt element that `Lossy` drops (so `all()` is `[]`) must STILL fail safe to `true`.
+                sshDefaults.set(
+                    Data(#"[{"id":"bad","localPort":"47201"}]"#.utf8),
+                    forKey: SSHMachines.machinesKey)
+                expect(sshStore.all().isEmpty && sshStore.needsAgentAutostart(),
+                       "S3B SSHMachines.needsAgentAutostart fails safe to true when array has Lossy-dropped corrupt elements")
+
+                // Cross-language FFI smoke for tb_remote_needs_autostart on an absent temp home.
+                let absentHome = "/tmp/s3b-selftest-absent-\(getpid())-\(UUID().uuidString)"
+                let absentNeeds = try? TBCore.remoteNeedsAutostart(homeOverride: absentHome)
+                expect(absentNeeds == false && !FileManager.default.fileExists(atPath: absentHome),
+                       "S3B TBCore.remoteNeedsAutostart returns false for absent override home without creating it")
+
+                final class LaunchProbe: @unchecked Sendable {
+                    static let runningStatus = try! JSONDecoder().decode(
+                        RemoteAgentStatus.self, from: Data(#"{"running":true}"#.utf8))
+                    private let lock = NSLock()
+                    var reapCount = 0
+                    var startCount = 0
+                    var stopCount = 0
+                    var agentStartedCount = 0
+                    var failedCount = 0
+                    var coreNeedsResult: Result<Bool, Error> = .success(false)
+                    var sshNeeds = false
+                    var holdFirstStart = false
+                    let firstStartEntered = DispatchSemaphore(value: 0)
+                    let firstStartRelease = DispatchSemaphore(value: 0)
+                    private var heldOnce = false
+
+                    func snapshot() -> (reap: Int, start: Int, stop: Int, notify: Int, failed: Int) {
+                        lock.withLock { (reapCount, startCount, stopCount, agentStartedCount, failedCount) }
+                    }
+
+                    func makeController() -> RemoteAgentLaunch.Controller {
+                        RemoteAgentLaunch.Controller(deps: .init(
+                            homeOverride: { "/tmp/s3b-fake-home" },
+                            sshNeedsAutostart: { self.lock.withLock { self.sshNeeds } },
+                            coreNeedsAutostart: { _ in
+                                try self.lock.withLock { self.coreNeedsResult }.get()
+                            },
+                            startCore: { _ in
+                                let shouldHold = self.lock.withLock { () -> Bool in
+                                    self.startCount += 1
+                                    if self.holdFirstStart && !self.heldOnce {
+                                        self.heldOnce = true
+                                        return true
+                                    }
+                                    return false
+                                }
+                                if shouldHold {
+                                    self.firstStartEntered.signal()
+                                    self.firstStartRelease.wait()
+                                }
+                                return Self.runningStatus
+                            },
+                            stopCore: { self.lock.withLock { self.stopCount += 1 } },
+                            reapStale: { self.lock.withLock { self.reapCount += 1 } },
+                            agentStarted: { self.lock.withLock { self.agentStartedCount += 1 } },
+                            logStartFailure: { _ in self.lock.withLock { self.failedCount += 1 } },
+                            scheduleBackground: { work in
+                                Task.detached(priority: .utility) { work() }
+                            }
+                        ))
+                    }
+                }
+
+                // (2b.1) Preflight false skips start, runs reapStale, and inputsChanged() stays idle.
+                do {
+                    let probe = LaunchProbe()
+                    let ctrl = probe.makeController()
+                    ctrl.launch()
+                    let reaped = pumpUntil { probe.snapshot().reap == 1 }
+                    pumpFor(0.15)
+                    ctrl.inputsChanged()
+                    pumpFor(0.15)
+                    let s = probe.snapshot()
+                    expect(reaped && s.start == 0 && s.notify == 0 && !ctrl.snapshot().started,
+                           "S3B launch with preflight false skips start, runs reapStale once, and inputsChanged does not start idle agent")
+
+                    // On-demand startAndNotify activates the agent; subsequent inputsChanged restarts it.
+                    let status = try? ctrl.startAndNotify(home: "/tmp/s3b-fake-home")
+                    let afterStart = probe.snapshot()
+                    ctrl.inputsChanged()
+                    let restarted = pumpUntil { probe.snapshot().start == 2 && probe.snapshot().notify == 2 }
+                    expect(status?.running == true && afterStart.start == 1 && afterStart.notify == 1
+                               && ctrl.snapshot().started && restarted,
+                           "S3B on-demand startAndNotify notifies agentStarted and makes subsequent inputsChanged restart")
+                }
+
+                // (2b.2) Preflight error (throw) and sshNeedsAutostart == true both fail safe and start.
+                do {
+                    let errProbe = LaunchProbe()
+                    errProbe.coreNeedsResult = .failure(TBCoreError.bridge("unsafeState"))
+                    let errCtrl = errProbe.makeController()
+                    errCtrl.launch()
+                    let startedOnError = pumpUntil {
+                        let s = errProbe.snapshot()
+                        return s.reap == 1 && s.start == 1 && s.notify == 1
+                    }
+                    expect(startedOnError && errCtrl.snapshot().started,
+                           "S3B launch fails safe and starts when coreNeedsAutostart throws")
+
+                    let sshProbe = LaunchProbe()
+                    sshProbe.sshNeeds = true
+                    let sshCtrl = sshProbe.makeController()
+                    sshCtrl.launch()
+                    let startedOnSSH = pumpUntil {
+                        let s = sshProbe.snapshot()
+                        return s.reap == 1 && s.start == 1 && s.notify == 1
+                    }
+                    expect(startedOnSSH && sshCtrl.snapshot().started,
+                           "S3B launch starts when sshNeedsAutostart is true")
+                }
+
+                // (2b.3) Concurrency race (i): inputsChanged() during in-flight startAndNotify
+                // sets needsRestart and triggers one follow-up restart after the first completes.
+                do {
+                    let probe = LaunchProbe()
+                    probe.holdFirstStart = true
+                    let ctrl = probe.makeController()
+                    let firstDone = DispatchSemaphore(value: 0)
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = try? ctrl.startAndNotify(home: "/tmp/s3b-fake-home")
+                        firstDone.signal()
+                    }
+                    let entered = probe.firstStartEntered.wait(timeout: .now() + 5) == .success
+                    ctrl.inputsChanged()
+                    let queued = ctrl.snapshot().inFlightStarts == 1 && ctrl.snapshot().needsRestart
+                    probe.firstStartRelease.signal()
+                    let finished = firstDone.wait(timeout: .now() + 5) == .success
+                    let followUpRan = pumpUntil { probe.snapshot().start == 2 && probe.snapshot().notify == 2 }
+                    let finalSnap = ctrl.snapshot()
+                    expect(entered && queued && finished && followUpRan
+                               && finalSnap.started && finalSnap.inFlightStarts == 0 && !finalSnap.needsRestart,
+                           "S3B race (i): inputsChanged during in-flight startAndNotify queues one follow-up restart")
+                }
+
+                // (2b.4) Concurrency race (ii): early on-demand startAndNotify in flight when
+                // launch() arrives (even with preflight == false) triggers a follow-up restart
+                // to absorb newly applied scan roots and still runs reapStale.
+                do {
+                    let probe = LaunchProbe()
+                    probe.holdFirstStart = true
+                    probe.sshNeeds = false
+                    probe.coreNeedsResult = .success(false)
+                    let ctrl = probe.makeController()
+                    let firstDone = DispatchSemaphore(value: 0)
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = try? ctrl.startAndNotify(home: "/tmp/s3b-fake-home")
+                        firstDone.signal()
+                    }
+                    let entered = probe.firstStartEntered.wait(timeout: .now() + 5) == .success
+                    ctrl.launch()
+                    let queued = ctrl.snapshot().inFlightStarts == 1 && ctrl.snapshot().needsRestart
+                    probe.firstStartRelease.signal()
+                    let finished = firstDone.wait(timeout: .now() + 5) == .success
+                    let followUpRan = pumpUntil {
+                        let s = probe.snapshot()
+                        return s.reap == 1 && s.start == 2 && s.notify == 2
+                    }
+                    let finalSnap = ctrl.snapshot()
+                    expect(entered && queued && finished && followUpRan
+                               && finalSnap.started && finalSnap.inFlightStarts == 0 && !finalSnap.needsRestart,
+                           "S3B race (ii): launch during early in-flight startAndNotify triggers follow-up restart even when preflight is false")
+                }
+
+                // (2b.5) Concurrency race (iii): stop() during in-flight startAndNotify bumps
+                // generation so the stale completion never sets started or calls agentStarted.
+                do {
+                    let probe = LaunchProbe()
+                    probe.holdFirstStart = true
+                    let ctrl = probe.makeController()
+                    let firstDone = DispatchSemaphore(value: 0)
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = try? ctrl.startAndNotify(home: "/tmp/s3b-fake-home")
+                        firstDone.signal()
+                    }
+                    let entered = probe.firstStartEntered.wait(timeout: .now() + 5) == .success
+                    ctrl.stop()
+                    let stoppedSnap = ctrl.snapshot()
+                    probe.firstStartRelease.signal()
+                    let finished = firstDone.wait(timeout: .now() + 5) == .success
+                    pumpFor(0.15)
+                    ctrl.inputsChanged()
+                    pumpFor(0.15)
+                    let afterSnap = ctrl.snapshot()
+                    let s = probe.snapshot()
+                    expect(entered && finished && stoppedSnap.generation == 1
+                               && !afterSnap.started && afterSnap.inFlightStarts == 0 && !afterSnap.needsRestart
+                               && s.start == 1 && s.stop == 1 && s.notify == 0,
+                           "S3B race (iii): stop during in-flight startAndNotify discards stale completion without setting started or calling agentStarted")
+                }
+
+                // (2b.5b) Concurrency race (iv): stop() racing the window between startCore
+                // returning and agentStarted() notification is serialized by notifyLock:
+                // (1) stop() winning before notifyLock skips agentStarted(); (2) stop() arriving
+                // during agentStarted() waits until agentStarted() exits before calling stopCore().
+                do {
+                    final class NotifyRaceProbe: @unchecked Sendable {
+                        private let lock = NSLock()
+                        var notifyCount = 0
+                        var stopCount = 0
+                        var order: [String] = []
+                        let beforeEntered = DispatchSemaphore(value: 0)
+                        let beforeRelease = DispatchSemaphore(value: 0)
+                        let inNotifyEntered = DispatchSemaphore(value: 0)
+                        let inNotifyRelease = DispatchSemaphore(value: 0)
+                        func incNotify() { lock.withLock { notifyCount += 1 } }
+                        func incStop() { lock.withLock { stopCount += 1 } }
+                        func record(_ event: String) { lock.withLock { order.append(event) } }
+                        func counts() -> (notify: Int, stop: Int) { lock.withLock { (notifyCount, stopCount) } }
+                        func events() -> [String] { lock.withLock { order } }
+                    }
+
+                    let probe1 = NotifyRaceProbe()
+                    let ctrl1 = RemoteAgentLaunch.Controller(deps: .init(
+                        homeOverride: { "/tmp/s3b-fake-home" },
+                        sshNeedsAutostart: { false },
+                        coreNeedsAutostart: { _ in false },
+                        startCore: { _ in LaunchProbe.runningStatus },
+                        stopCore: { probe1.incStop() },
+                        reapStale: {},
+                        agentStarted: { probe1.incNotify() },
+                        logStartFailure: { _ in },
+                        scheduleBackground: { work in Task.detached(priority: .utility) { work() } },
+                        beforeNotify: {
+                            probe1.beforeEntered.signal()
+                            probe1.beforeRelease.wait()
+                        }
+                    ))
+                    let startDone1 = DispatchSemaphore(value: 0)
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = try? ctrl1.startAndNotify(home: "/tmp/s3b-fake-home")
+                        startDone1.signal()
+                    }
+                    let hitWindow = probe1.beforeEntered.wait(timeout: .now() + 5) == .success
+                    ctrl1.stop()
+                    probe1.beforeRelease.signal()
+                    let done1 = startDone1.wait(timeout: .now() + 5) == .success
+                    let c1 = probe1.counts()
+                    expect(hitWindow && done1 && !ctrl1.snapshot().started
+                               && c1.stop == 1 && c1.notify == 0,
+                           "S3B race (iv-a): stop() racing between startCore return and agentStarted skips agentStarted")
+
+                    let probe2 = NotifyRaceProbe()
+                    let ctrl2 = RemoteAgentLaunch.Controller(deps: .init(
+                        homeOverride: { "/tmp/s3b-fake-home" },
+                        sshNeedsAutostart: { false },
+                        coreNeedsAutostart: { _ in false },
+                        startCore: { _ in LaunchProbe.runningStatus },
+                        stopCore: { probe2.record("stopCore") },
+                        reapStale: {},
+                        agentStarted: {
+                            probe2.record("agentStarted-enter")
+                            probe2.inNotifyEntered.signal()
+                            probe2.inNotifyRelease.wait()
+                            probe2.record("agentStarted-exit")
+                        },
+                        logStartFailure: { _ in },
+                        scheduleBackground: { work in Task.detached(priority: .utility) { work() } }
+                    ))
+                    let startDone2 = DispatchSemaphore(value: 0)
+                    let stopDone2 = DispatchSemaphore(value: 0)
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = try? ctrl2.startAndNotify(home: "/tmp/s3b-fake-home")
+                        startDone2.signal()
+                    }
+                    let enteredNotify = probe2.inNotifyEntered.wait(timeout: .now() + 5) == .success
+                    DispatchQueue.global(qos: .utility).async {
+                        ctrl2.stop()
+                        stopDone2.signal()
+                    }
+                    // Wait until stop() has bumped generation under `lock` (so it is now
+                    // queued on `notifyLock` waiting for `agentStarted` to exit).
+                    let stopQueued = pumpUntil { ctrl2.snapshot().generation == 1 }
+                    probe2.inNotifyRelease.signal()
+                    let bothFinished2 = startDone2.wait(timeout: .now() + 5) == .success
+                        && stopDone2.wait(timeout: .now() + 5) == .success
+                    expect(enteredNotify && stopQueued && bothFinished2
+                               && probe2.events() == ["agentStarted-enter", "agentStarted-exit", "stopCore"],
+                           "S3B race (iv-b): stop() waits for in-flight agentStarted() before running stopCore()")
+                }
+
+                // (2b.5c) Transient status error after agent start: startCore throws while
+                // isCoreRunning() returns true (mirroring tb_remote_start failing in status_of
+                // after ensure + spawn_monitor succeeded). startAndNotify still rethrows, sets
+                // started = true, notifies agentStarted(), and drains a concurrent inputsChanged().
+                do {
+                    final class RunningOnErrorProbe: @unchecked Sendable {
+                        private let lock = NSLock()
+                        var startCalls = 0
+                        var notifyCalls = 0
+                        var threwOriginalError = false
+                        let firstEntered = DispatchSemaphore(value: 0)
+                        let firstRelease = DispatchSemaphore(value: 0)
+                        func nextStart() -> Int { lock.withLock { startCalls += 1; return startCalls } }
+                        func incNotify() { lock.withLock { notifyCalls += 1 } }
+                        func markThrew() { lock.withLock { threwOriginalError = true } }
+                        func snapshot() -> (starts: Int, notifies: Int, threw: Bool) {
+                            lock.withLock { (startCalls, notifyCalls, threwOriginalError) }
+                        }
+                    }
+
+                    let probe = RunningOnErrorProbe()
+                    let ctrl = RemoteAgentLaunch.Controller(deps: .init(
+                        homeOverride: { "/tmp/s3b-fake-home" },
+                        sshNeedsAutostart: { false },
+                        coreNeedsAutostart: { _ in false },
+                        startCore: { _ in
+                            let n = probe.nextStart()
+                            if n == 1 {
+                                probe.firstEntered.signal()
+                                probe.firstRelease.wait()
+                                throw TBCoreError.bridge("control")
+                            }
+                            return LaunchProbe.runningStatus
+                        },
+                        stopCore: {},
+                        reapStale: {},
+                        agentStarted: { probe.incNotify() },
+                        logStartFailure: { _ in },
+                        scheduleBackground: { work in Task.detached(priority: .utility) { work() } },
+                        isCoreRunning: { true }
+                    ))
+                    let done = DispatchSemaphore(value: 0)
+                    DispatchQueue.global(qos: .utility).async {
+                        do {
+                            _ = try ctrl.startAndNotify(home: "/tmp/s3b-fake-home")
+                        } catch TBCoreError.bridge("control") {
+                            probe.markThrew()
+                        } catch {}
+                        done.signal()
+                    }
+                    let entered = probe.firstEntered.wait(timeout: .now() + 5) == .success
+                    ctrl.inputsChanged()
+                    probe.firstRelease.signal()
+                    let firstDone = done.wait(timeout: .now() + 5) == .success
+                    let followUpRan = pumpUntil {
+                        let s = probe.snapshot()
+                        return s.starts == 2 && s.notifies == 2
+                    }
+                    let snap = ctrl.snapshot()
+                    let s = probe.snapshot()
+                    expect(entered && firstDone && s.threw && followUpRan
+                               && snap.started && snap.inFlightStarts == 0 && !snap.needsRestart,
+                           "S3B startCore failure with running core rethrows, sets started, notifies agentStarted, and runs queued follow-up restart")
+                }
+
+                // (2b.6) SSHRemoteRuntime.reapStaleOnLaunch() serializes reapStale to completion
+                // before concurrent agentStarted() starts tunnels, reaps only once, and stop()
+                // permanently prevents any subsequent tunnel starts or reaps.
+                do {
+                    let rtSuiteName = "com.nyanako.tokenbar.selftest.s3b-rt.\(getpid())"
+                    let rtDefaults = UserDefaults(suiteName: rtSuiteName)!
+                    rtDefaults.removePersistentDomain(forName: rtSuiteName)
+                    defer { rtDefaults.removePersistentDomain(forName: rtSuiteName) }
+                    let rtStore = SSHMachines(defaults: rtDefaults)
+                    try? rtStore.add(validMachine)
+
+                    final class ReapOrderProbe: @unchecked Sendable {
+                        private let lock = NSLock()
+                        var events: [String] = []
+                        var reapCalls = 0
+                        var enterCalls = 0
+                        let entered = DispatchSemaphore(value: 0)
+                        let release = DispatchSemaphore(value: 0)
+                        let secondEntering = DispatchSemaphore(value: 0)
+                        func record(_ event: String) { lock.withLock { events.append(event) } }
+                        func snapshot() -> (events: [String], reaps: Int) {
+                            lock.withLock { (events, reapCalls) }
+                        }
+                        func incReap() -> Int { lock.withLock { reapCalls += 1; return reapCalls } }
+                        func incEnter() -> Int { lock.withLock { enterCalls += 1; return enterCalls } }
+                    }
+
+                    let reapProbe = ReapOrderProbe()
+                    let rtTmp = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("s3b-rt-\(getpid())-\(UUID().uuidString)", isDirectory: true)
+                    let runtime = SSHRemoteRuntime(
+                        store: rtStore, resources: rtTmp, stateDirectory: rtTmp,
+                        reapHandler: {
+                            let n = reapProbe.incReap()
+                            reapProbe.record("reap-start-\(n)")
+                            if n == 1 {
+                                reapProbe.entered.signal()
+                                reapProbe.release.wait()
+                            }
+                            reapProbe.record("reap-end-\(n)")
+                        },
+                        startMachineHandler: { machine in
+                            reapProbe.record("start-\(machine.id.uuidString)")
+                        },
+                        onReapEnter: {
+                            if reapProbe.incEnter() == 2 {
+                                reapProbe.secondEntering.signal()
+                            }
+                        }
+                    )
+                    let reapDone = DispatchSemaphore(value: 0)
+                    let agentDone = DispatchSemaphore(value: 0)
+                    DispatchQueue.global(qos: .utility).async {
+                        runtime.reapStaleOnLaunch()
+                        reapDone.signal()
+                    }
+                    let reapEntered = reapProbe.entered.wait(timeout: .now() + 5) == .success
+                    DispatchQueue.global(qos: .utility).async {
+                        runtime.agentStarted()
+                        agentDone.signal()
+                    }
+                    // Deterministic checkpoint: wait until the competing agentStarted() thread
+                    // reaches the reapLock entry before releasing the first reap (no sleep).
+                    let competingEntered = reapProbe.secondEntering.wait(timeout: .now() + 5) == .success
+                    let midEvents = reapProbe.snapshot().events
+                    reapProbe.release.signal()
+                    let bothDone = reapDone.wait(timeout: .now() + 5) == .success
+                        && agentDone.wait(timeout: .now() + 5) == .success
+                    // Second agentStarted() must not reap again.
+                    runtime.agentStarted()
+                    let afterSecond = reapProbe.snapshot()
+                    // stop() permanently blocks any subsequent reap or tunnel start.
+                    runtime.stop()
+                    runtime.reapStaleOnLaunch()
+                    runtime.agentStarted()
+                    let afterStop = reapProbe.snapshot()
+                    let startTag = "start-\(validMachine.id.uuidString)"
+                    expect(reapEntered && competingEntered && bothDone
+                               && midEvents == ["reap-start-1"]
+                               && afterSecond.reaps == 1
+                               && afterSecond.events == ["reap-start-1", "reap-end-1", startTag, startTag]
+                               && afterStop.reaps == 1
+                               && afterStop.events == afterSecond.events,
+                           "S3B SSHRemoteRuntime.reapStaleOnLaunch serializes to completion before concurrent agentStarted starts tunnels, reaps once, and stop blocks later starts")
+
+                    // A fresh runtime stopped before any start must start 0 tunnels on agentStarted().
+                    let stoppedProbe = ReapOrderProbe()
+                    let stoppedRuntime = SSHRemoteRuntime(
+                        store: rtStore, resources: rtTmp, stateDirectory: rtTmp,
+                        reapHandler: { _ = stoppedProbe.incReap() },
+                        startMachineHandler: { machine in stoppedProbe.record(machine.id.uuidString) }
+                    )
+                    stoppedRuntime.stop()
+                    stoppedRuntime.reapStaleOnLaunch()
+                    stoppedRuntime.agentStarted()
+                    let stoppedSnap = stoppedProbe.snapshot()
+                    expect(stoppedSnap.reaps == 0 && stoppedSnap.events.isEmpty,
+                           "S3B SSHRemoteRuntime.agentStarted after stop starts 0 tunnels and performs 0 reaps")
+                }
+
+                // (2c) DevicesModel.pageAppeared() auto-starts once when initially not running,
+                // while refresh() alone still does not auto-start, and cancelling retryStart()
+                // mid-start clears working and skips post-cancel refresh().
+                do {
+                    let lazyFake = SA3CFakeClient()
+                    lazyFake.set {
+                        $0.running = false
+                        $0.startActivatesRunning = true
+                    }
+                    let lazyModel = DevicesModel(client: lazyFake, pasteboard: SA3CFakePasteboard())
+                    run { await lazyModel.refresh() }
+                    let refreshDidNotStart = !lazyModel.running && lazyFake.get(\.startCalls) == 0
+                    lazyModel.pageAppeared()
+                    let autoStarted = pumpUntil { lazyModel.running && lazyModel.disclosure != nil }
+                    lazyModel.pageDisappeared()
+                    expect(refreshDidNotStart && autoStarted
+                               && lazyFake.get(\.startCalls) == 1 && !lazyModel.showsRetry
+                               && lazyModel.startFailure == nil,
+                           "S3B DevicesModel.pageAppeared auto-starts once when initially not running, while refresh alone does not")
+
+                    // When on-demand start fails, pageAppeared surfaces the error and does not loop-spam start.
+                    let failFake = SA3CFakeClient()
+                    failFake.set {
+                        $0.running = false
+                        $0.startError = "busy"
+                    }
+                    let failModel = DevicesModel(client: failFake, pasteboard: SA3CFakePasteboard())
+                    failModel.pageAppeared()
+                    let failedOnce = pumpUntil { failModel.startFailure == DevicesCopy.startBusy }
+                    failModel.pageDisappeared()
+                    expect(failedOnce && failFake.get(\.startCalls) == 1 && failModel.showsRetry,
+                           "S3B DevicesModel.pageAppeared surfaces startFailure on failed on-demand start")
+
+                    // Cancelling a task running retryStart() while start() is held clears working
+                    // and skips the post-start refresh() (no status() call after cancel).
+                    let cancelFake = SA3CFakeClient()
+                    cancelFake.set {
+                        $0.running = false
+                        $0.holdStart = true
+                        $0.startActivatesRunning = true
+                    }
+                    let cancelModel = DevicesModel(client: cancelFake, pasteboard: SA3CFakePasteboard())
+                    let cancelTask = Task { await cancelModel.retryStart() }
+                    let startEntered = pumpUntil { cancelFake.get(\.startEntered) && cancelModel.working }
+                    cancelTask.cancel()
+                    cancelFake.releaseStart()
+                    run { await cancelTask.value }
+                    let statusCallsAfterCancel = cancelFake.get(\.calls).filter { $0 == "status" }.count
+                    expect(startEntered && !cancelModel.working && statusCallsAfterCancel == 0,
+                           "S3B cancelling retryStart() while start() is held clears working and skips post-cancel refresh()")
+                }
+            }
         }
 
         // SA-3d: device selection on the dashboard. A fake source records the
@@ -26564,6 +27098,11 @@ final class SA3CFakeClient: DevicesRemoteClient, @unchecked Sendable {
     struct State {
         var running = true
         var startError: String?
+        var startCalls = 0
+        var startActivatesRunning = false
+        /// While set, `start` blocks until `releaseStart`.
+        var holdStart = false
+        var startEntered = false
         var sharing = false
         var sharingError: String?
         var approved = false
@@ -26600,9 +27139,15 @@ final class SA3CFakeClient: DevicesRemoteClient, @unchecked Sendable {
     private let lock = NSLock()
     private var state = State()
     private let pollGate = DispatchSemaphore(value: 0)
+    private let startGate = DispatchSemaphore(value: 0)
     private let statusGate = DispatchSemaphore(value: 0)
     private let offerGate = DispatchSemaphore(value: 0)
     private let destinationGate = DispatchSemaphore(value: 0)
+
+    func releaseStart() {
+        set { $0.holdStart = false }
+        startGate.signal()
+    }
 
     func releaseDestination() {
         set { $0.holdDestination = false }
@@ -26641,8 +27186,17 @@ final class SA3CFakeClient: DevicesRemoteClient, @unchecked Sendable {
     }
 
     func start() throws -> RemoteAgentStatus {
+        let hold = lock.withLock {
+            state.startCalls += 1
+            if state.holdStart { state.startEntered = true }
+            return state.holdStart
+        }
+        if hold { startGate.wait() }
         try fail(get(\.startError))
-        return try status()
+        if get(\.startActivatesRunning) {
+            set { $0.running = true }
+        }
+        return try statusSnapshot()
     }
 
     func status() throws -> RemoteAgentStatus {
@@ -26652,6 +27206,10 @@ final class SA3CFakeClient: DevicesRemoteClient, @unchecked Sendable {
             return state.holdStatus
         }
         if hold { statusGate.wait() }
+        return try statusSnapshot()
+    }
+
+    private func statusSnapshot() throws -> RemoteAgentStatus {
         let s = lock.withLock { state }
         guard s.running else { return Self.decode(#"{"running":false}"#) }
         let object: [String: Any] = [
