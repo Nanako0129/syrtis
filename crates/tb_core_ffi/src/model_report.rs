@@ -4,9 +4,10 @@
 //! token breakdown, message count, cost, and throughput (ms/1K), sorted by
 //! cost on the frontend.
 //!
-//! Like `usage_graph`, this drives the async core on a short-lived
-//! current-thread runtime (callers run it inside `spawn_blocking`) and maps the
-//! result onto a camelCase JSON shape the frontend consumes directly.
+//! Like `usage_graph`, this drives the async core on the crate's shared
+//! Tokio runtime (`crate::block_on_shared_runtime`, with callers typically
+//! running inside `spawn_blocking`) and maps the result onto a camelCase JSON
+//! shape the frontend consumes directly.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -73,8 +74,13 @@ fn model_report_options(
     options
 }
 
-/// Build the per-model report for `year` (empty string = all time).
-pub(crate) fn run(context: &crate::LocalSourceContext, year: &str) -> Result<Value, String> {
+/// Build the typed per-model report for `year` (empty string = all time).
+/// Direct callers (`tb_model_report`) serialize this struct straight into the
+/// FFI envelope without an intermediate `serde_json::Value` DOM tree.
+pub(crate) fn run_data(
+    context: &crate::LocalSourceContext,
+    year: &str,
+) -> Result<ModelReportData, String> {
     let report = compute(context, year)?;
 
     // Read-only, no network: `get_model_report` has already refreshed and
@@ -83,7 +89,13 @@ pub(crate) fn run(context: &crate::LocalSourceContext, year: &str) -> Result<Val
     // reporting on a table that isn't there.
     let pricing = tokscale_core::pricing::PricingService::load_cached_any_age();
 
-    let data = map_report(report, pricing.as_ref());
+    Ok(map_report(report, pricing.as_ref()))
+}
+
+/// Build the per-model report as a `Value` for `year` (used by `remote_pages`
+/// and tests that inspect the JSON DOM).
+pub(crate) fn run(context: &crate::LocalSourceContext, year: &str) -> Result<Value, String> {
+    let data = run_data(context, year)?;
     serde_json::to_value(data).map_err(|e| format!("serialize model report: {}", e))
 }
 
@@ -97,11 +109,7 @@ pub(crate) fn compute(
     let options = model_report_options(context, year);
 
     crate::run_with_allocator_relief(|| {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("build runtime: {}", e))?;
-        runtime.block_on(tokscale_core::get_model_report(options))
+        crate::block_on_shared_runtime(tokscale_core::get_model_report(options))?
     })
 }
 

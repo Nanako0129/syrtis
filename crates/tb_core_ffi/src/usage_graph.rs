@@ -104,11 +104,10 @@ struct TokenContributionData {
 
 /// Build the contribution-graph payload for `year` (empty string = all time).
 ///
-/// Invoked from `lib.rs` inside `spawn_blocking`, so the calling thread has no
-/// Tokio reactor — we spin up a short-lived current-thread runtime to drive
-/// the async `generate_local_graph_report`. That entry point uses cached
-/// pricing with a graceful offline fallback, and `PricingService` is a process
-/// -wide `OnceCell`, so the network fetch happens at most once per launch.
+/// Drives the async `generate_local_graph_report` on the shared `crate::RUNTIME`.
+/// That entry point uses cached pricing with a graceful offline fallback, and
+/// `PricingService` is a process-wide `OnceCell`, so the network fetch happens
+/// at most once per launch.
 pub(crate) fn run(context: &crate::LocalSourceContext, year: &str) -> Result<Value, String> {
     to_payload(compute(context, year)?)
 }
@@ -123,18 +122,150 @@ pub(crate) fn compute(
     let options = context.report_options(year, None);
 
     crate::run_with_allocator_relief(|| {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("build runtime: {}", e))?;
-        runtime.block_on(tokscale_core::generate_local_graph_report(options))
+        crate::block_on_shared_runtime(tokscale_core::generate_local_graph_report(options))?
     })
 }
 
-/// The payload of an engine graph: [`map_graph`], serialized.
+/// The payload of an engine graph: [`map_graph`], serialized as `Value` (used by
+/// `remote_pages` when overlaying remote device records).
 pub(crate) fn to_payload(graph: tokscale_core::GraphResult) -> Result<Value, String> {
     let payload = map_graph(graph);
     serde_json::to_value(payload).map_err(|e| format!("serialize usage graph: {}", e))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientContributionRef<'a> {
+    client: &'a str,
+    model_id: &'a str,
+    provider_id: &'a str,
+    tokens: TokenBreakdown,
+    cost: f64,
+    messages: i32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DailyContributionRef<'a> {
+    date: &'a str,
+    totals: DailyTotals,
+    intensity: u8,
+    token_breakdown: TokenBreakdown,
+    clients: Vec<ClientContributionRef<'a>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    turns_by_client: &'a BTreeMap<String, i64>,
+}
+
+#[derive(Serialize)]
+struct DateRangeRef<'a> {
+    start: &'a str,
+    end: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct YearSummaryRef<'a> {
+    year: &'a str,
+    total_tokens: i64,
+    total_cost: f64,
+    range: DateRangeRef<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DataSummaryRef<'a> {
+    total_tokens: i64,
+    total_cost: f64,
+    total_days: i32,
+    active_days: i32,
+    average_per_day: f64,
+    max_cost_in_single_day: f64,
+    clients: &'a [String],
+    models: &'a [String],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportMetaRef<'a> {
+    generated_at: &'a str,
+    version: &'static str,
+    date_range: DateRangeRef<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TokenContributionDataRef<'a> {
+    meta: ExportMetaRef<'a>,
+    summary: DataSummaryRef<'a>,
+    years: Vec<YearSummaryRef<'a>>,
+    contributions: Vec<DailyContributionRef<'a>>,
+}
+
+/// Serialize an engine graph directly into the wire envelope JSON
+/// (`{"data":...,"ok":true}`) without cloning `GraphResult` or building an
+/// intermediate `serde_json::Value` DOM tree.
+pub(crate) fn to_envelope_json(graph: &tokscale_core::GraphResult) -> Result<String, String> {
+    let payload = TokenContributionDataRef {
+        meta: ExportMetaRef {
+            generated_at: &graph.meta.generated_at,
+            version: VERSION,
+            date_range: DateRangeRef {
+                start: &graph.meta.date_range_start,
+                end: &graph.meta.date_range_end,
+            },
+        },
+        summary: DataSummaryRef {
+            total_tokens: graph.summary.total_tokens,
+            total_cost: graph.summary.total_cost,
+            total_days: graph.summary.total_days,
+            active_days: graph.summary.active_days,
+            average_per_day: graph.summary.average_per_day,
+            max_cost_in_single_day: graph.summary.max_cost_in_single_day,
+            clients: &graph.summary.clients,
+            models: &graph.summary.models,
+        },
+        years: graph
+            .years
+            .iter()
+            .map(|y| YearSummaryRef {
+                year: &y.year,
+                total_tokens: y.total_tokens,
+                total_cost: y.total_cost,
+                range: DateRangeRef {
+                    start: &y.range_start,
+                    end: &y.range_end,
+                },
+            })
+            .collect(),
+        contributions: graph
+            .contributions
+            .iter()
+            .map(|day| DailyContributionRef {
+                date: &day.date,
+                totals: DailyTotals {
+                    tokens: day.totals.tokens,
+                    cost: day.totals.cost,
+                    messages: day.totals.messages,
+                },
+                intensity: day.intensity,
+                token_breakdown: map_breakdown(&day.token_breakdown),
+                clients: day
+                    .clients
+                    .iter()
+                    .map(|c| ClientContributionRef {
+                        client: &c.client,
+                        model_id: &c.model_id,
+                        provider_id: &c.provider_id,
+                        tokens: map_breakdown(&c.tokens),
+                        cost: c.cost,
+                        messages: c.messages,
+                    })
+                    .collect(),
+                turns_by_client: &day.turns_by_client,
+            })
+            .collect(),
+    };
+    crate::serialize_ok_envelope(&payload)
 }
 
 pub(crate) fn normalize_year(year: &str) -> Result<Option<String>, String> {

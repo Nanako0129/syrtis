@@ -273,8 +273,9 @@ const ONESHOT_MAX_AGE_SECS: u64 = 30;
 /// and serve cached state in between.
 const TAIL_TICK_SECS: u64 = 10;
 
-/// Multi-thread runtime for the async/network entry points (`tb_agent_usage`).
-/// Lazily initialized on first use; lives for the process lifetime.
+/// Multi-thread runtime for the async/network entry points (`tb_agent_usage`)
+/// and local engine report computes. Lazily initialized on first use; lives
+/// for the process lifetime.
 static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -282,6 +283,26 @@ static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
         .build()
         .expect("build tokio runtime for tb_core_ffi")
 });
+
+/// Drive an async engine future on the shared `RUNTIME` without building a
+/// per-call Tokio runtime and reactor. If called from inside an active Tokio
+/// runtime context, hops onto a scoped thread so nested `block_on` never panics.
+pub(crate) fn block_on_shared_runtime<F>(future: F) -> Result<F::Output, String>
+where
+    F: std::future::Future + Send,
+    F::Output: Send,
+{
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || RUNTIME.block_on(future))
+                .join()
+                .map_err(|_| "shared runtime worker panicked".to_string())
+        })
+    } else {
+        Ok(RUNTIME.block_on(future))
+    }
+}
 
 #[derive(Default)]
 struct PublicationGate {
@@ -520,12 +541,11 @@ fn run_on_caller_pool(name: &str, body: impl FnOnce() -> *mut c_char) -> *mut c_
     body()
 }
 
-/// year → (computed-at, source token, mapped graph payload). Same role as
-/// the Tauri AppState cache, plus a change token: when the cache entry ages
-/// past the oneshot window but the topology-sensitive token still matches,
-/// the entry is re-stamped and served — an idle machine never pays for a full
-/// re-aggregation just because time passed.
-type GraphCacheEntry = (Instant, u64, serde_json::Value);
+/// year → (computed-at, source token, pre-serialized `{"data":...,"ok":true}`
+/// envelope JSON). Storing a pre-serialized `Arc<String>` avoids keeping a
+/// `serde_json::Value` DOM tree resident and eliminates deep-cloning /
+/// re-serializing on every cache hit.
+type GraphCacheEntry = (Instant, u64, Arc<String>);
 static GRAPH_CACHE: LazyLock<Mutex<HashMap<String, GraphCacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 /// The graph computes in progress, by year. See `shared_compute`.
@@ -608,20 +628,67 @@ fn run_with_relief_hook<T, R: FnOnce()>(f: impl FnOnce() -> T, relief: R) -> T {
     f()
 }
 
+#[derive(serde::Serialize)]
+struct OkEnvelope<T: serde::Serialize> {
+    data: T,
+    ok: bool,
+}
+
+#[derive(serde::Serialize)]
+struct ErrEnvelope<'a> {
+    err: &'a str,
+    ok: bool,
+}
+
+pub(crate) fn serialize_ok_envelope<T: serde::Serialize>(data: &T) -> Result<String, String> {
+    serde_json::to_string(&OkEnvelope { data, ok: true })
+        .map_err(|e| format!("serialize envelope: {}", e))
+}
+
+fn serialize_err_envelope(err: &str) -> String {
+    serde_json::to_string(&ErrEnvelope { err, ok: false })
+        .unwrap_or_else(|_| r#"{"err":"serialize error","ok":false}"#.to_string())
+}
+
 fn into_raw_json(json: String) -> *mut c_char {
     // A JSON payload should never contain interior NULs; fall back to an
     // error object instead of returning a dangling/null pointer.
     CString::new(json)
-        .unwrap_or_else(|_| CString::new(r#"{"ok":false,"err":"interior NUL"}"#).unwrap())
+        .unwrap_or_else(|_| CString::new(r#"{"err":"interior NUL","ok":false}"#).unwrap())
         .into_raw()
 }
 
+fn into_raw_json_bytes(json: &[u8]) -> *mut c_char {
+    CString::new(json)
+        .unwrap_or_else(|_| CString::new(r#"{"err":"interior NUL","ok":false}"#).unwrap())
+        .into_raw()
+}
+
+fn envelope_typed<T: serde::Serialize>(result: Result<T, String>) -> *mut c_char {
+    match result.and_then(|data| serialize_ok_envelope(&data)) {
+        Ok(json) => into_raw_json(json),
+        Err(err) => into_raw_json(serialize_err_envelope(&err)),
+    }
+}
+
 fn envelope(result: Result<serde_json::Value, String>) -> *mut c_char {
-    let json = match result {
-        Ok(data) => serde_json::json!({"ok": true, "data": data}).to_string(),
-        Err(err) => serde_json::json!({"ok": false, "err": err}).to_string(),
-    };
-    into_raw_json(json)
+    envelope_typed(result)
+}
+
+fn envelope_preserialized(result: Result<Arc<String>, String>) -> *mut c_char {
+    match result {
+        Ok(json) => into_raw_json_bytes(json.as_bytes()),
+        Err(err) => into_raw_json(serialize_err_envelope(&err)),
+    }
+}
+
+fn parse_envelope_data(envelope_json: &str) -> Result<serde_json::Value, String> {
+    let mut parsed: serde_json::Value = serde_json::from_str(envelope_json)
+        .map_err(|e| format!("parse cached envelope: {}", e))?;
+    parsed
+        .get_mut("data")
+        .map(serde_json::Value::take)
+        .ok_or_else(|| "cached envelope missing data".to_string())
 }
 
 /// Run an FFI entry-point body, converting any panic into an error envelope
@@ -935,7 +1002,7 @@ unsafe fn clients_from(clients: *const c_char) -> Result<Option<Vec<String>>, St
     Ok(if list.is_empty() { None } else { Some(list) })
 }
 
-fn graph_cached(year: &str, max_age: Duration) -> Option<serde_json::Value> {
+fn graph_cached_envelope(year: &str, max_age: Duration) -> Option<Arc<String>> {
     // Read the entry and release the lock before any filesystem I/O — never hold
     // GRAPH_CACHE across the source-state probe below (mirrors graph_compute,
     // which probes outside the lock too), so concurrent tb_graph callers don't
@@ -943,7 +1010,7 @@ fn graph_cached(year: &str, max_age: Duration) -> Option<serde_json::Value> {
     let (fresh_enough, token, data) = {
         let cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
         let (at, token, data) = cache.get(year)?;
-        (at.elapsed() <= max_age, *token, data.clone())
+        (at.elapsed() <= max_age, *token, Arc::clone(data))
     };
     if fresh_enough {
         return Some(data);
@@ -964,6 +1031,13 @@ fn graph_cached(year: &str, max_age: Duration) -> Option<serde_json::Value> {
         return Some(data);
     }
     None
+}
+
+/// Decoded `Value` view of [`graph_cached_envelope`] for `remote_pages` (which
+/// injects device metadata onto a `Value` object).
+fn graph_cached(year: &str, max_age: Duration) -> Option<serde_json::Value> {
+    let cached = graph_cached_envelope(year, max_age)?;
+    parse_envelope_data(&cached).ok()
 }
 
 /// One engine graph, before mapping, with the facts its freshness is judged by.
@@ -1074,20 +1148,20 @@ fn publish_raw_graph(key: RawGraphKey, entry: RawGraph) -> bool {
     true
 }
 
-fn graph_compute(year: &str, force: bool) -> Result<serde_json::Value, String> {
+fn graph_compute(year: &str, force: bool) -> Result<Arc<String>, String> {
     let reuse = if force {
         RawGraphReuse::Never
     } else {
         RawGraphReuse::Unchanged
     };
     let raw = raw_graph(&LocalSourceContext::current(), year, reuse)?;
-    let data = usage_graph::to_payload((*raw.graph).clone())?;
+    let data = Arc::new(usage_graph::to_envelope_json(&raw.graph)?);
     // The caller still gets this payload even when `publish_graph` refuses it.
     // It answers a request made before the roots changed, and the next call
     // recomputes rather than serving it again. Stamped with the time the graph
     // was computed, not now: a graph a device page computed 20 s ago must not
     // be served as the payload for another 30 s.
-    publish_graph(year, raw.generation, (raw.at, raw.token, data.clone()));
+    publish_graph(year, raw.generation, (raw.at, raw.token, Arc::clone(&data)));
     Ok(data)
 }
 
@@ -1106,7 +1180,7 @@ fn graph_compute(year: &str, force: bool) -> Result<serde_json::Value, String> {
 /// promises a read that starts after the call. A compute started before the
 /// root registry moved is never joined, so a call after the move still reads
 /// the new roots, as it did before this existed.
-fn graph_shared(year: &str, join: bool) -> Result<serde_json::Value, String> {
+fn graph_shared_envelope(year: &str, join: bool) -> Result<Arc<String>, String> {
     shared_compute(
         &GRAPH_FLIGHTS,
         year,
@@ -1116,11 +1190,17 @@ fn graph_shared(year: &str, join: bool) -> Result<serde_json::Value, String> {
     )
 }
 
+/// Decoded `Value` view of [`graph_shared_envelope`] for `remote_pages`.
+fn graph_shared(year: &str, join: bool) -> Result<serde_json::Value, String> {
+    let json = graph_shared_envelope(year, join)?;
+    parse_envelope_data(&json)
+}
+
 /// A compute in progress: its result, once there is one, for every caller
 /// waiting on it.
 struct Flight {
     generation: u64,
-    result: Mutex<Option<Result<serde_json::Value, String>>>,
+    result: Mutex<Option<Result<Arc<String>, String>>>,
     done: Condvar,
 }
 
@@ -1133,7 +1213,7 @@ impl Flight {
         }
     }
 
-    fn wait(&self) -> Result<serde_json::Value, String> {
+    fn wait(&self) -> Result<Arc<String>, String> {
         let mut slot = self.result.lock().unwrap_or_else(|p| p.into_inner());
         while slot.is_none() {
             slot = self.done.wait(slot).unwrap_or_else(|p| p.into_inner());
@@ -1141,7 +1221,7 @@ impl Flight {
         slot.clone().expect("checked above")
     }
 
-    fn complete(&self, result: Result<serde_json::Value, String>) {
+    fn complete(&self, result: Result<Arc<String>, String>) {
         let mut slot = self.result.lock().unwrap_or_else(|p| p.into_inner());
         if slot.is_none() {
             *slot = Some(result);
@@ -1161,8 +1241,8 @@ fn shared_compute(
     key: &str,
     join: bool,
     generation: u64,
-    compute: impl FnOnce() -> Result<serde_json::Value, String>,
-) -> Result<serde_json::Value, String> {
+    compute: impl FnOnce() -> Result<Arc<String>, String>,
+) -> Result<Arc<String>, String> {
     let flight = {
         let mut map = flights.lock().unwrap_or_else(|p| p.into_inner());
         if join {
@@ -1327,11 +1407,13 @@ pub extern "C" fn tb_probe() -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn tb_graph(year: *const c_char) -> *mut c_char {
     guarded("tb_graph", || {
-        envelope(unsafe { year_from(year) }.and_then(|year| {
-            if let Some(data) = graph_cached(&year, Duration::from_secs(ONESHOT_MAX_AGE_SECS)) {
+        envelope_preserialized(unsafe { year_from(year) }.and_then(|year| {
+            if let Some(data) =
+                graph_cached_envelope(&year, Duration::from_secs(ONESHOT_MAX_AGE_SECS))
+            {
                 return Ok(data);
             }
-            graph_shared(&year, true)
+            graph_shared_envelope(&year, true)
         }))
     })
 }
@@ -1345,7 +1427,9 @@ pub unsafe extern "C" fn tb_graph(year: *const c_char) -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn tb_refresh_graph(year: *const c_char) -> *mut c_char {
     guarded("tb_refresh_graph", || {
-        envelope(unsafe { year_from(year) }.and_then(|year| graph_shared(&year, false)))
+        envelope_preserialized(
+            unsafe { year_from(year) }.and_then(|year| graph_shared_envelope(&year, false)),
+        )
     })
 }
 
@@ -1357,7 +1441,9 @@ pub unsafe extern "C" fn tb_refresh_graph(year: *const c_char) -> *mut c_char {
 pub unsafe extern "C" fn tb_model_report(year: *const c_char) -> *mut c_char {
     guarded("tb_model_report", || {
         let context = LocalSourceContext::current();
-        envelope(unsafe { year_from(year) }.and_then(|year| model_report::run(&context, &year)))
+        envelope_typed(
+            unsafe { year_from(year) }.and_then(|year| model_report::run_data(&context, &year)),
+        )
     })
 }
 
@@ -1375,9 +1461,9 @@ pub unsafe extern "C" fn tb_hourly_report(
 ) -> *mut c_char {
     guarded("tb_hourly_report", || {
         let context = LocalSourceContext::current();
-        envelope(unsafe { year_from(year) }.and_then(|year| {
+        envelope_typed(unsafe { year_from(year) }.and_then(|year| {
             let clients = unsafe { clients_from(clients) }?;
-            hourly_report::run(&context, &year, clients)
+            hourly_report::run_data(&context, &year, clients)
         }))
     })
 }
@@ -1397,9 +1483,9 @@ pub unsafe extern "C" fn tb_agents_report(
 ) -> *mut c_char {
     guarded("tb_agents_report", || {
         let context = LocalSourceContext::current();
-        envelope(unsafe { year_from(year) }.and_then(|year| {
+        envelope_typed(unsafe { year_from(year) }.and_then(|year| {
             let clients = unsafe { clients_from(clients) }?;
-            agents_report::run(&context, &year, clients)
+            agents_report::run_data(&context, &year, clients)
         }))
     })
 }
@@ -2564,6 +2650,9 @@ pub unsafe extern "C" fn tb_free(p: *mut c_char) {
 }
 
 #[cfg(test)]
+pub(crate) static SCAN_CACHE_TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
@@ -2722,6 +2811,9 @@ mod tests {
     /// window, again on `force`, and again after the roots move.
     #[test]
     fn the_engine_graph_is_shared_until_forced_or_invalidated() {
+        let _scan_guard = SCAN_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let home = tempfile::tempdir().unwrap();
         let context = LocalSourceContext::for_home(home.path().to_path_buf());
         let first = raw_graph(&context, "", RawGraphReuse::Fresh).unwrap();
@@ -2991,7 +3083,7 @@ mod tests {
         let stale = (
             Instant::now(),
             1234,
-            serde_json::json!({"from": "old roots"}),
+            Arc::new(r#"{"data":{"from":"old roots"},"ok":true}"#.to_string()),
         );
 
         let payload = CString::new("{}").expect("payload has no interior NUL");
@@ -3015,7 +3107,11 @@ mod tests {
             !window_usage::publish(
                 (None, 0, 60_000),
                 generation_at_scan_start,
-                (Instant::now(), 1234, serde_json::json!({"from": "old roots"})),
+                (
+                    Instant::now(),
+                    1234,
+                    Arc::new(r#"{"data":{"from":"old roots"},"ok":true}"#.to_string()),
+                ),
             ),
             "a window scanned under the old roots was cached anyway"
         );
@@ -3040,14 +3136,26 @@ mod tests {
         // without this the guard could refuse everything and still pass above.
         let current = ROOT_GENERATION.load(Ordering::SeqCst);
         assert!(
-            publish_graph("2026", current, (Instant::now(), 5678, serde_json::json!({"from": "new roots"}))),
+            publish_graph(
+                "2026",
+                current,
+                (
+                    Instant::now(),
+                    5678,
+                    Arc::new(r#"{"data":{"from":"new roots"},"ok":true}"#.to_string()),
+                ),
+            ),
             "a graph computed under the current roots was refused"
         );
         assert!(
             window_usage::publish(
                 (None, 0, 60_000),
                 current,
-                (Instant::now(), 5678, serde_json::json!({"from": "new roots"})),
+                (
+                    Instant::now(),
+                    5678,
+                    Arc::new(r#"{"data":{"from":"new roots"},"ok":true}"#.to_string()),
+                ),
             ),
             "a window scanned under the current roots was refused"
         );
@@ -3083,7 +3191,11 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner())
             .insert(
                 "2026".to_string(),
-                (Instant::now(), 1234, serde_json::json!({"from": "old roots"})),
+                (
+                    Instant::now(),
+                    1234,
+                    Arc::new(r#"{"data":{"from":"old roots"},"ok":true}"#.to_string()),
+                ),
             );
         lock_tick().last = Some(Instant::now());
         WINDOW_USAGE_CACHE
@@ -3091,7 +3203,11 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner())
             .insert(
                 (None, 0, 60_000),
-                (Instant::now(), 1234, serde_json::json!({"from": "old roots"})),
+                (
+                    Instant::now(),
+                    1234,
+                    Arc::new(r#"{"data":{"from":"old roots"},"ok":true}"#.to_string()),
+                ),
             );
 
         let payload = CString::new("{}").expect("payload has no interior NUL");
@@ -4129,14 +4245,14 @@ mod tests {
         calls: &'a std::sync::atomic::AtomicUsize,
         gate: Option<&'a Gate>,
         value: i64,
-    ) -> impl FnOnce() -> Result<serde_json::Value, String> + Send + 'a {
+    ) -> impl FnOnce() -> Result<Arc<String>, String> + Send + 'a {
         move || {
             calls.fetch_add(1, Ordering::SeqCst);
             if let Some(gate) = gate {
                 gate.started.send(()).unwrap();
                 gate.release.lock().unwrap().recv().unwrap();
             }
-            Ok(serde_json::json!({ "v": value }))
+            Ok(Arc::new(format!(r#"{{"data":{{"v":{value}}},"ok":true}}"#)))
         }
     }
 
@@ -4167,7 +4283,7 @@ mod tests {
         key: &str,
         join: bool,
         generation: u64,
-    ) -> (usize, Result<serde_json::Value, String>, bool) {
+    ) -> (usize, Result<Arc<String>, String>, bool) {
         let flights = Mutex::new(HashMap::new());
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let (g, started, release) = gate();
@@ -4227,9 +4343,14 @@ mod tests {
             1,
             "one compute for five callers"
         );
+        let expected = Arc::new(r#"{"data":{"v":7},"ok":true}"#.to_string());
+        assert!(results.iter().all(|r| r == &Ok(Arc::clone(&expected))));
+        // All joiners receive the exact same Arc<String> allocation from the leader.
+        let leader_arc = results[0].as_ref().unwrap();
         assert!(results
             .iter()
-            .all(|r| r == &Ok(serde_json::json!({ "v": 7 }))));
+            .skip(1)
+            .all(|r| Arc::ptr_eq(leader_arc, r.as_ref().unwrap())));
         assert!(
             flights.lock().unwrap().is_empty(),
             "the finished flight is removed"
@@ -4241,7 +4362,10 @@ mod tests {
         let (calls, result, independent) = second_caller_while_leading("", "", false, 1);
         assert!(independent, "a refresh never waits on a running compute");
         assert_eq!(calls, 2);
-        assert_eq!(result, Ok(serde_json::json!({ "v": 2 })));
+        assert_eq!(
+            result,
+            Ok(Arc::new(r#"{"data":{"v":2},"ok":true}"#.to_string()))
+        );
     }
 
     #[test]
@@ -4254,7 +4378,7 @@ mod tests {
         assert_eq!(calls, 2);
         assert_eq!(
             result,
-            Ok(serde_json::json!({ "v": 2 })),
+            Ok(Arc::new(r#"{"data":{"v":2},"ok":true}"#.to_string())),
             "the new roots are read, not the old compute's"
         );
     }
@@ -4264,7 +4388,10 @@ mod tests {
         let (calls, result, independent) = second_caller_while_leading("2025", "2026", true, 1);
         assert!(independent, "another year's compute is not joined");
         assert_eq!(calls, 2);
-        assert_eq!(result, Ok(serde_json::json!({ "v": 2 })));
+        assert_eq!(
+            result,
+            Ok(Arc::new(r#"{"data":{"v":2},"ok":true}"#.to_string()))
+        );
     }
 
     #[test]
@@ -4291,7 +4418,7 @@ mod tests {
         let waiter_flights = Arc::clone(&flights);
         std::thread::spawn(move || {
             let _ = tx.send(shared_compute(&waiter_flights, "", true, 1, || {
-                Ok(serde_json::json!(0))
+                Ok(Arc::new(r#"{"data":0,"ok":true}"#.to_string()))
             }));
         });
         let parked = waiters_parked(&flights, "", 1);
@@ -4662,6 +4789,70 @@ mod tests {
         // A pathological window must saturate, not panic/overflow.
         assert!(tail.trace(i64::MAX).is_empty());
     }
+
+    #[test]
+    fn s2_graph_cache_reuses_arc_string_and_matches_to_payload_schema() {
+        let _scan_guard = SCAN_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _extra_guard = extra_scan_paths::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _claude_guard = claude_config_dirs::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let context = LocalSourceContext::for_home(dir.path().to_path_buf());
+        let raw = usage_graph::compute(&context, "").expect("empty graph compute");
+        let envelope_str = Arc::new(usage_graph::to_envelope_json(&raw).expect("envelope json"));
+        let expected_data = usage_graph::to_payload(raw).expect("value payload");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&envelope_str).expect("valid envelope JSON");
+        assert_eq!(parsed["ok"], serde_json::Value::Bool(true));
+        assert_eq!(parsed["data"], expected_data);
+
+        let key = "s2-arc-reuse-test";
+        {
+            let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+            cache.insert(key.to_string(), (Instant::now(), 99, Arc::clone(&envelope_str)));
+        }
+        let hit_a =
+            graph_cached_envelope(key, Duration::from_secs(ONESHOT_MAX_AGE_SECS)).expect("hit a");
+        let hit_b =
+            graph_cached_envelope(key, Duration::from_secs(ONESHOT_MAX_AGE_SECS)).expect("hit b");
+        assert!(Arc::ptr_eq(&envelope_str, &hit_a));
+        assert!(Arc::ptr_eq(&hit_a, &hit_b));
+        GRAPH_CACHE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(key);
+    }
+
+    #[test]
+    fn s2_shared_runtime_handles_concurrent_reports_and_nested_context_without_deadlock() {
+        let _window_guard = window_usage::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let context = LocalSourceContext::for_home(dir.path().to_path_buf());
+        std::thread::scope(|scope| {
+            let t_graph = scope.spawn(|| usage_graph::compute(&context, ""));
+            let t_model = scope.spawn(|| model_report::compute(&context, ""));
+            let t_hourly = scope.spawn(|| hourly_report::compute(&context, "", None));
+            let t_agents = scope.spawn(|| agents_report::compute(&context, "", None));
+            let t_window = scope.spawn(|| window_usage::run(&context, &None, 0, 60_000));
+            assert!(t_graph.join().unwrap().is_ok());
+            assert!(t_model.join().unwrap().is_ok());
+            assert!(t_hourly.join().unwrap().is_ok());
+            assert!(t_agents.join().unwrap().is_ok());
+            assert!(t_window.join().unwrap().is_ok());
+        });
+
+        // Calling `block_on_shared_runtime` from inside an active Tokio runtime
+        // must hop cleanly rather than panicking or deadlocking.
+        let nested = RUNTIME.block_on(async { block_on_shared_runtime(async { 42_u32 }) });
+        assert_eq!(nested, Ok(42));
+    }
 }
 
 /// Usage inside an absolute [from_ms, until_ms) window, for one account.
@@ -4697,6 +4888,6 @@ pub unsafe extern "C" fn tb_window_usage(
             Err(message) => return envelope(Err::<serde_json::Value, String>(message)),
         };
         let context = LocalSourceContext::current();
-        envelope(window_usage::cached(&context, &account, from_ms, until_ms))
+        envelope_preserialized(window_usage::cached(&context, &account, from_ms, until_ms))
     })
 }
