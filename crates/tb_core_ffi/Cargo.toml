@@ -43,7 +43,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 # The remote-usage agent (pairing, grants, Noise transport, caches), embedded
 # by `remote_agent.rs`. Exact rev; its tokscale-core is the vendored one
 # through the workspace `[patch]`.
-syrtis-agent = { git = "https://github.com/Nanako0129/Syrtis-Agent", rev = "16125d633472e4326f5d5822f0f99f3655ae59ac" }
+syrtis-agent = { git = "https://github.com/Nanako0129/Syrtis-Agent", rev = "6f7583890b6994b0f1967ac6ba14a373a2abc0c0" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
