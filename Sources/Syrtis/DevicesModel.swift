@@ -435,6 +435,7 @@ final class DevicesModel: ObservableObject, CustomStringConvertible, CustomDebug
         } else {
             startFailure = nil
         }
+        guard !Task.isCancelled else { return }
         await refresh()
     }
 

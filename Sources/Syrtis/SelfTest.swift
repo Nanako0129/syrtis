@@ -24323,8 +24323,99 @@ enum SelfTest {
                            "S3B race (iii): stop during in-flight startAndNotify discards stale completion without setting started or calling agentStarted")
                 }
 
+                // (2b.5b) Concurrency race (iv): stop() racing the window between startCore
+                // returning and agentStarted() notification is serialized by notifyLock:
+                // (1) stop() winning before notifyLock skips agentStarted(); (2) stop() arriving
+                // during agentStarted() waits until agentStarted() exits before calling stopCore().
+                do {
+                    final class NotifyRaceProbe: @unchecked Sendable {
+                        private let lock = NSLock()
+                        var notifyCount = 0
+                        var stopCount = 0
+                        var order: [String] = []
+                        let beforeEntered = DispatchSemaphore(value: 0)
+                        let beforeRelease = DispatchSemaphore(value: 0)
+                        let inNotifyEntered = DispatchSemaphore(value: 0)
+                        let inNotifyRelease = DispatchSemaphore(value: 0)
+                        func incNotify() { lock.withLock { notifyCount += 1 } }
+                        func incStop() { lock.withLock { stopCount += 1 } }
+                        func record(_ event: String) { lock.withLock { order.append(event) } }
+                        func counts() -> (notify: Int, stop: Int) { lock.withLock { (notifyCount, stopCount) } }
+                        func events() -> [String] { lock.withLock { order } }
+                    }
+
+                    let probe1 = NotifyRaceProbe()
+                    let ctrl1 = RemoteAgentLaunch.Controller(deps: .init(
+                        homeOverride: { "/tmp/s3b-fake-home" },
+                        sshNeedsAutostart: { false },
+                        coreNeedsAutostart: { _ in false },
+                        startCore: { _ in LaunchProbe.runningStatus },
+                        stopCore: { probe1.incStop() },
+                        reapStale: {},
+                        agentStarted: { probe1.incNotify() },
+                        logStartFailure: { _ in },
+                        scheduleBackground: { work in Task.detached(priority: .utility) { work() } },
+                        beforeNotify: {
+                            probe1.beforeEntered.signal()
+                            probe1.beforeRelease.wait()
+                        }
+                    ))
+                    let startDone1 = DispatchSemaphore(value: 0)
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = try? ctrl1.startAndNotify(home: "/tmp/s3b-fake-home")
+                        startDone1.signal()
+                    }
+                    let hitWindow = probe1.beforeEntered.wait(timeout: .now() + 5) == .success
+                    ctrl1.stop()
+                    probe1.beforeRelease.signal()
+                    let done1 = startDone1.wait(timeout: .now() + 5) == .success
+                    let c1 = probe1.counts()
+                    expect(hitWindow && done1 && !ctrl1.snapshot().started
+                               && c1.stop == 1 && c1.notify == 0,
+                           "S3B race (iv-a): stop() racing between startCore return and agentStarted skips agentStarted")
+
+                    let probe2 = NotifyRaceProbe()
+                    let ctrl2 = RemoteAgentLaunch.Controller(deps: .init(
+                        homeOverride: { "/tmp/s3b-fake-home" },
+                        sshNeedsAutostart: { false },
+                        coreNeedsAutostart: { _ in false },
+                        startCore: { _ in LaunchProbe.runningStatus },
+                        stopCore: { probe2.record("stopCore") },
+                        reapStale: {},
+                        agentStarted: {
+                            probe2.record("agentStarted-enter")
+                            probe2.inNotifyEntered.signal()
+                            probe2.inNotifyRelease.wait()
+                            probe2.record("agentStarted-exit")
+                        },
+                        logStartFailure: { _ in },
+                        scheduleBackground: { work in Task.detached(priority: .utility) { work() } }
+                    ))
+                    let startDone2 = DispatchSemaphore(value: 0)
+                    let stopDone2 = DispatchSemaphore(value: 0)
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = try? ctrl2.startAndNotify(home: "/tmp/s3b-fake-home")
+                        startDone2.signal()
+                    }
+                    let enteredNotify = probe2.inNotifyEntered.wait(timeout: .now() + 5) == .success
+                    DispatchQueue.global(qos: .utility).async {
+                        ctrl2.stop()
+                        stopDone2.signal()
+                    }
+                    // Wait until stop() has bumped generation under `lock` (so it is now
+                    // queued on `notifyLock` waiting for `agentStarted` to exit).
+                    let stopQueued = pumpUntil { ctrl2.snapshot().generation == 1 }
+                    probe2.inNotifyRelease.signal()
+                    let bothFinished2 = startDone2.wait(timeout: .now() + 5) == .success
+                        && stopDone2.wait(timeout: .now() + 5) == .success
+                    expect(enteredNotify && stopQueued && bothFinished2
+                               && probe2.events() == ["agentStarted-enter", "agentStarted-exit", "stopCore"],
+                           "S3B race (iv-b): stop() waits for in-flight agentStarted() before running stopCore()")
+                }
+
                 // (2b.6) SSHRemoteRuntime.reapStaleOnLaunch() serializes reapStale to completion
-                // before concurrent agentStarted() starts tunnels, and reaps only once per cycle.
+                // before concurrent agentStarted() starts tunnels, reaps only once, and stop()
+                // permanently prevents any subsequent tunnel starts or reaps.
                 do {
                     let rtSuiteName = "com.nyanako.tokenbar.selftest.s3b-rt.\(getpid())"
                     let rtDefaults = UserDefaults(suiteName: rtSuiteName)!
@@ -24337,13 +24428,16 @@ enum SelfTest {
                         private let lock = NSLock()
                         var events: [String] = []
                         var reapCalls = 0
+                        var enterCalls = 0
                         let entered = DispatchSemaphore(value: 0)
                         let release = DispatchSemaphore(value: 0)
+                        let secondEntering = DispatchSemaphore(value: 0)
                         func record(_ event: String) { lock.withLock { events.append(event) } }
                         func snapshot() -> (events: [String], reaps: Int) {
                             lock.withLock { (events, reapCalls) }
                         }
                         func incReap() -> Int { lock.withLock { reapCalls += 1; return reapCalls } }
+                        func incEnter() -> Int { lock.withLock { enterCalls += 1; return enterCalls } }
                     }
 
                     let reapProbe = ReapOrderProbe()
@@ -24362,6 +24456,11 @@ enum SelfTest {
                         },
                         startMachineHandler: { machine in
                             reapProbe.record("start-\(machine.id.uuidString)")
+                        },
+                        onReapEnter: {
+                            if reapProbe.incEnter() == 2 {
+                                reapProbe.secondEntering.signal()
+                            }
                         }
                     )
                     let reapDone = DispatchSemaphore(value: 0)
@@ -24375,7 +24474,9 @@ enum SelfTest {
                         runtime.agentStarted()
                         agentDone.signal()
                     }
-                    pumpFor(0.15)
+                    // Deterministic checkpoint: wait until the competing agentStarted() thread
+                    // reaches the reapLock entry before releasing the first reap (no sleep).
+                    let competingEntered = reapProbe.secondEntering.wait(timeout: .now() + 5) == .success
                     let midEvents = reapProbe.snapshot().events
                     reapProbe.release.signal()
                     let bothDone = reapDone.wait(timeout: .now() + 5) == .success
@@ -24383,21 +24484,38 @@ enum SelfTest {
                     // Second agentStarted() must not reap again.
                     runtime.agentStarted()
                     let afterSecond = reapProbe.snapshot()
-                    // stop() resets `reaped` so a subsequent launch cycle reaps again.
+                    // stop() permanently blocks any subsequent reap or tunnel start.
                     runtime.stop()
                     runtime.reapStaleOnLaunch()
-                    let afterStopReap = reapProbe.snapshot()
+                    runtime.agentStarted()
+                    let afterStop = reapProbe.snapshot()
                     let startTag = "start-\(validMachine.id.uuidString)"
-                    expect(reapEntered && bothDone
+                    expect(reapEntered && competingEntered && bothDone
                                && midEvents == ["reap-start-1"]
                                && afterSecond.reaps == 1
                                && afterSecond.events == ["reap-start-1", "reap-end-1", startTag, startTag]
-                               && afterStopReap.reaps == 2,
-                           "S3B SSHRemoteRuntime.reapStaleOnLaunch serializes to completion before concurrent agentStarted starts tunnels, reaps once, and resets on stop")
+                               && afterStop.reaps == 1
+                               && afterStop.events == afterSecond.events,
+                           "S3B SSHRemoteRuntime.reapStaleOnLaunch serializes to completion before concurrent agentStarted starts tunnels, reaps once, and stop blocks later starts")
+
+                    // A fresh runtime stopped before any start must start 0 tunnels on agentStarted().
+                    let stoppedProbe = ReapOrderProbe()
+                    let stoppedRuntime = SSHRemoteRuntime(
+                        store: rtStore, resources: rtTmp, stateDirectory: rtTmp,
+                        reapHandler: { _ = stoppedProbe.incReap() },
+                        startMachineHandler: { machine in stoppedProbe.record(machine.id.uuidString) }
+                    )
+                    stoppedRuntime.stop()
+                    stoppedRuntime.reapStaleOnLaunch()
+                    stoppedRuntime.agentStarted()
+                    let stoppedSnap = stoppedProbe.snapshot()
+                    expect(stoppedSnap.reaps == 0 && stoppedSnap.events.isEmpty,
+                           "S3B SSHRemoteRuntime.agentStarted after stop starts 0 tunnels and performs 0 reaps")
                 }
 
                 // (2c) DevicesModel.pageAppeared() auto-starts once when initially not running,
-                // while refresh() alone still does not auto-start.
+                // while refresh() alone still does not auto-start, and cancelling retryStart()
+                // mid-start clears working and skips post-cancel refresh().
                 do {
                     let lazyFake = SA3CFakeClient()
                     lazyFake.set {
@@ -24427,6 +24545,24 @@ enum SelfTest {
                     failModel.pageDisappeared()
                     expect(failedOnce && failFake.get(\.startCalls) == 1 && failModel.showsRetry,
                            "S3B DevicesModel.pageAppeared surfaces startFailure on failed on-demand start")
+
+                    // Cancelling a task running retryStart() while start() is held clears working
+                    // and skips the post-start refresh() (no status() call after cancel).
+                    let cancelFake = SA3CFakeClient()
+                    cancelFake.set {
+                        $0.running = false
+                        $0.holdStart = true
+                        $0.startActivatesRunning = true
+                    }
+                    let cancelModel = DevicesModel(client: cancelFake, pasteboard: SA3CFakePasteboard())
+                    let cancelTask = Task { await cancelModel.retryStart() }
+                    let startEntered = pumpUntil { cancelFake.get(\.startEntered) && cancelModel.working }
+                    cancelTask.cancel()
+                    cancelFake.releaseStart()
+                    run { await cancelTask.value }
+                    let statusCallsAfterCancel = cancelFake.get(\.calls).filter { $0 == "status" }.count
+                    expect(startEntered && !cancelModel.working && statusCallsAfterCancel == 0,
+                           "S3B cancelling retryStart() while start() is held clears working and skips post-cancel refresh()")
                 }
             }
         }
@@ -26899,6 +27035,9 @@ final class SA3CFakeClient: DevicesRemoteClient, @unchecked Sendable {
         var startError: String?
         var startCalls = 0
         var startActivatesRunning = false
+        /// While set, `start` blocks until `releaseStart`.
+        var holdStart = false
+        var startEntered = false
         var sharing = false
         var sharingError: String?
         var approved = false
@@ -26935,9 +27074,15 @@ final class SA3CFakeClient: DevicesRemoteClient, @unchecked Sendable {
     private let lock = NSLock()
     private var state = State()
     private let pollGate = DispatchSemaphore(value: 0)
+    private let startGate = DispatchSemaphore(value: 0)
     private let statusGate = DispatchSemaphore(value: 0)
     private let offerGate = DispatchSemaphore(value: 0)
     private let destinationGate = DispatchSemaphore(value: 0)
+
+    func releaseStart() {
+        set { $0.holdStart = false }
+        startGate.signal()
+    }
 
     func releaseDestination() {
         set { $0.holdDestination = false }
@@ -26976,12 +27121,17 @@ final class SA3CFakeClient: DevicesRemoteClient, @unchecked Sendable {
     }
 
     func start() throws -> RemoteAgentStatus {
-        set { $0.startCalls += 1 }
+        let hold = lock.withLock {
+            state.startCalls += 1
+            if state.holdStart { state.startEntered = true }
+            return state.holdStart
+        }
+        if hold { startGate.wait() }
         try fail(get(\.startError))
         if get(\.startActivatesRunning) {
             set { $0.running = true }
         }
-        return try status()
+        return try statusSnapshot()
     }
 
     func status() throws -> RemoteAgentStatus {
@@ -26991,6 +27141,10 @@ final class SA3CFakeClient: DevicesRemoteClient, @unchecked Sendable {
             return state.holdStatus
         }
         if hold { statusGate.wait() }
+        return try statusSnapshot()
+    }
+
+    private func statusSnapshot() throws -> RemoteAgentStatus {
         let s = lock.withLock { state }
         guard s.running else { return Self.decode(#"{"running":false}"#) }
         let object: [String: Any] = [

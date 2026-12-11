@@ -65,6 +65,9 @@ enum RemoteAgentLaunch {
             var agentStarted: @Sendable () -> Void
             var logStartFailure: @Sendable (Error) -> Void
             var scheduleBackground: @Sendable (@escaping @Sendable () -> Void) -> Void
+            /// Optional test hook invoked after `startCore` succeeds and before
+            /// acquiring `notifyLock` to test `stop()` racing the notification window.
+            var beforeNotify: (@Sendable () -> Void)? = nil
 
             static let live = Dependencies(
                 homeOverride: { RemoteAgentLaunch.homeOverride() },
@@ -89,6 +92,11 @@ enum RemoteAgentLaunch {
         }
 
         private let deps: Dependencies
+        /// Strict lock order: `notifyLock` (outer, serializes `agentStarted`
+        /// and `stopCore`) -> `lock` (inner, protects state fields). Never
+        /// acquire `notifyLock` while holding `lock`, and never hold
+        /// `notifyLock` across `startCore`.
+        private let notifyLock = NSLock()
         private let lock = NSLock()
         private var started = false
         private var inFlightStarts = 0
@@ -179,6 +187,8 @@ enum RemoteAgentLaunch {
         }
 
         /// Invalidates any in-flight start completions and stops the agent.
+        /// Serializes with any in-flight `agentStarted()` notification via
+        /// `notifyLock` so `agentStarted()` never runs after `stop()` returns.
         func stop() {
             lock.lock()
             generation &+= 1
@@ -186,6 +196,9 @@ enum RemoteAgentLaunch {
             inFlightStarts = 0
             needsRestart = false
             lock.unlock()
+
+            notifyLock.lock()
+            defer { notifyLock.unlock() }
             deps.stopCore()
         }
 
@@ -246,7 +259,17 @@ enum RemoteAgentLaunch {
             lock.unlock()
 
             if shouldNotify {
-                deps.agentStarted()
+                deps.beforeNotify?()
+                notifyLock.lock()
+                let stillCurrent: Bool = {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    return generation == startGeneration
+                }()
+                if stillCurrent {
+                    deps.agentStarted()
+                }
+                notifyLock.unlock()
             }
             if shouldFollowUpRestart {
                 scheduleRestart(expectedGeneration: startGeneration)
