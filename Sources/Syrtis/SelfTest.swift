@@ -24413,6 +24413,71 @@ enum SelfTest {
                            "S3B race (iv-b): stop() waits for in-flight agentStarted() before running stopCore()")
                 }
 
+                // (2b.5c) Transient status error after agent start: startCore throws while
+                // isCoreRunning() returns true (mirroring tb_remote_start failing in status_of
+                // after ensure + spawn_monitor succeeded). startAndNotify still rethrows, sets
+                // started = true, notifies agentStarted(), and drains a concurrent inputsChanged().
+                do {
+                    final class RunningOnErrorProbe: @unchecked Sendable {
+                        private let lock = NSLock()
+                        var startCalls = 0
+                        var notifyCalls = 0
+                        var threwOriginalError = false
+                        let firstEntered = DispatchSemaphore(value: 0)
+                        let firstRelease = DispatchSemaphore(value: 0)
+                        func nextStart() -> Int { lock.withLock { startCalls += 1; return startCalls } }
+                        func incNotify() { lock.withLock { notifyCalls += 1 } }
+                        func markThrew() { lock.withLock { threwOriginalError = true } }
+                        func snapshot() -> (starts: Int, notifies: Int, threw: Bool) {
+                            lock.withLock { (startCalls, notifyCalls, threwOriginalError) }
+                        }
+                    }
+
+                    let probe = RunningOnErrorProbe()
+                    let ctrl = RemoteAgentLaunch.Controller(deps: .init(
+                        homeOverride: { "/tmp/s3b-fake-home" },
+                        sshNeedsAutostart: { false },
+                        coreNeedsAutostart: { _ in false },
+                        startCore: { _ in
+                            let n = probe.nextStart()
+                            if n == 1 {
+                                probe.firstEntered.signal()
+                                probe.firstRelease.wait()
+                                throw TBCoreError.bridge("control")
+                            }
+                            return LaunchProbe.runningStatus
+                        },
+                        stopCore: {},
+                        reapStale: {},
+                        agentStarted: { probe.incNotify() },
+                        logStartFailure: { _ in },
+                        scheduleBackground: { work in Task.detached(priority: .utility) { work() } },
+                        isCoreRunning: { true }
+                    ))
+                    let done = DispatchSemaphore(value: 0)
+                    DispatchQueue.global(qos: .utility).async {
+                        do {
+                            _ = try ctrl.startAndNotify(home: "/tmp/s3b-fake-home")
+                        } catch TBCoreError.bridge("control") {
+                            probe.markThrew()
+                        } catch {}
+                        done.signal()
+                    }
+                    let entered = probe.firstEntered.wait(timeout: .now() + 5) == .success
+                    ctrl.inputsChanged()
+                    probe.firstRelease.signal()
+                    let firstDone = done.wait(timeout: .now() + 5) == .success
+                    let followUpRan = pumpUntil {
+                        let s = probe.snapshot()
+                        return s.starts == 2 && s.notifies == 2
+                    }
+                    let snap = ctrl.snapshot()
+                    let s = probe.snapshot()
+                    expect(entered && firstDone && s.threw && followUpRan
+                               && snap.started && snap.inFlightStarts == 0 && !snap.needsRestart,
+                           "S3B startCore failure with running core rethrows, sets started, notifies agentStarted, and runs queued follow-up restart")
+                }
+
                 // (2b.6) SSHRemoteRuntime.reapStaleOnLaunch() serializes reapStale to completion
                 // before concurrent agentStarted() starts tunnels, reaps only once, and stop()
                 // permanently prevents any subsequent tunnel starts or reaps.

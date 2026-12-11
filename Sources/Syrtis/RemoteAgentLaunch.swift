@@ -65,6 +65,10 @@ enum RemoteAgentLaunch {
             var agentStarted: @Sendable () -> Void
             var logStartFailure: @Sendable (Error) -> Void
             var scheduleBackground: @Sendable (@escaping @Sendable () -> Void) -> Void
+            /// Checks whether the embedded agent is running after `startCore`
+            /// throws (e.g. `tb_remote_start` started the agent and monitor,
+            /// then a transient `status_of` read failed).
+            var isCoreRunning: @Sendable () -> Bool = { false }
             /// Optional test hook invoked after `startCore` succeeds and before
             /// acquiring `notifyLock` to test `stop()` racing the notification window.
             var beforeNotify: (@Sendable () -> Void)? = nil
@@ -80,7 +84,8 @@ enum RemoteAgentLaunch {
                 logStartFailure: { RemoteAgentLaunch.logStartFailure($0) },
                 scheduleBackground: { work in
                     Task.detached(priority: .utility) { work() }
-                }
+                },
+                isCoreRunning: { (try? TBCore.remoteStatus().running) == true }
             )
         }
 
@@ -233,6 +238,13 @@ enum RemoteAgentLaunch {
                 result = .failure(error)
             }
 
+            let runningAfterFailure: Bool
+            if case .failure = result {
+                runningAfterFailure = deps.isCoreRunning()
+            } else {
+                runningAfterFailure = false
+            }
+
             lock.lock()
             let stale = (generation != startGeneration)
             var shouldNotify = false
@@ -241,6 +253,13 @@ enum RemoteAgentLaunch {
                 inFlightStarts -= 1
                 switch result {
                 case .success:
+                    started = true
+                    shouldNotify = true
+                    if needsRestart {
+                        needsRestart = false
+                        shouldFollowUpRestart = true
+                    }
+                case .failure where runningAfterFailure:
                     started = true
                     shouldNotify = true
                     if needsRestart {
