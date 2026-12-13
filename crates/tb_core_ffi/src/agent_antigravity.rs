@@ -3775,18 +3775,95 @@ pub(crate) struct CachedToken {
     expires_at: DateTime<Utc>,
 }
 
+struct CapturedAccessToken {
+    access_token: String,
+    generation: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct CapturedTokenCacheState {
+    tokens: HashMap<String, CachedToken>,
+    /// Per-key invalidation generation. Bumped whenever a key's credential is
+    /// replaced by a capture or removed so an in-flight refresh that read the
+    /// previous credential cannot write its stale access token back into
+    /// `tokens`.
+    generations: HashMap<String, u64>,
+    /// Per-key async locks serializing Keychain item reads (paired with their
+    /// generation snapshot) and mutations (rotated refresh-token write-backs,
+    /// captures, and removals) with generation checks. Always cloned out of
+    /// this map and awaited only after releasing the synchronous
+    /// `CapturedTokenCache` mutex, and dropped before network I/O.
+    keychain_locks: HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>,
+}
+
+impl CapturedTokenCacheState {
+    fn generation(&self, key: &str) -> u64 {
+        self.generations.get(key).copied().unwrap_or(0)
+    }
+
+    fn fresh_token(&self, key: &str, now: DateTime<Utc>) -> Option<CapturedAccessToken> {
+        let cached = self.tokens.get(key).filter(|cached| {
+            cached.expires_at - chrono::Duration::seconds(CAPTURED_TOKEN_MARGIN_SECS) > now
+        })?;
+        Some(CapturedAccessToken {
+            access_token: cached.access_token.clone(),
+            generation: self.generation(key),
+        })
+    }
+
+    /// Evict any cached token for `key` and advance its generation so an
+    /// in-flight refresh started before this point cannot repopulate `tokens`.
+    fn invalidate(&mut self, key: &str) {
+        self.tokens.remove(key);
+        let generation = self.generations.entry(key.to_string()).or_insert(0);
+        *generation = generation.wrapping_add(1);
+    }
+
+    /// Insert `token` only if `key`'s generation still matches `expected`.
+    fn insert_if_generation(&mut self, key: &str, expected: u64, token: CachedToken) {
+        if self.generation(key) == expected {
+            self.tokens.insert(key.to_string(), token);
+        }
+    }
+
+    /// Evict the cached token for `key` only if `key` is still on `expected`
+    /// generation and still holds `access_token`.
+    fn remove_if_matching(&mut self, key: &str, expected: u64, access_token: &str) {
+        if self.generation(key) == expected
+            && self
+                .tokens
+                .get(key)
+                .is_some_and(|cached| cached.access_token == access_token)
+        {
+            self.tokens.remove(key);
+        }
+    }
+
+    fn keychain_lock(&mut self, key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        std::sync::Arc::clone(
+            self.keychain_locks
+                .entry(key.to_string())
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+}
+
 /// Access tokens per key, in memory only. Never persisted.
-pub(crate) type CapturedTokenCache = std::sync::Mutex<HashMap<String, CachedToken>>;
+pub(crate) type CapturedTokenCache = std::sync::Mutex<CapturedTokenCacheState>;
 
 static CAPTURED_TOKENS: std::sync::LazyLock<CapturedTokenCache> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(CapturedTokenCacheState::default()));
 
 fn lock_tokens(
     cache: &CapturedTokenCache,
-) -> std::sync::MutexGuard<'_, HashMap<String, CachedToken>> {
+) -> std::sync::MutexGuard<'_, CapturedTokenCacheState> {
     cache
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn keychain_lock(cache: &CapturedTokenCache, key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    lock_tokens(cache).keychain_lock(key)
 }
 
 /// A cached access token while it has more than five minutes left; otherwise
@@ -3803,26 +3880,39 @@ async fn captured_access_token<I: CapturedIo>(
     key: &str,
     binding: &ProviderCacheBinding,
     now: DateTime<Utc>,
-) -> Result<String, ProviderFetchFailure> {
-    if let Some(cached) = lock_tokens(cache).get(key).filter(|cached| {
-        cached.expires_at - chrono::Duration::seconds(CAPTURED_TOKEN_MARGIN_SECS) > now
-    }) {
-        return Ok(cached.access_token.clone());
+) -> Result<CapturedAccessToken, ProviderFetchFailure> {
+    if let Some(cached) = lock_tokens(cache).fresh_token(key, now) {
+        return Ok(cached);
     }
     let call = read_item_call(key)
         .ok_or_else(|| ProviderFetchFailure::terminal(CAPTURED_ITEM_UNREADABLE))?;
-    let stored = match io.security(call, CAPTURED_ITEM_TIMEOUT).await {
-        Some(SecurityExit {
-            code: Some(0),
-            stdout,
-        }) => decode_stored(&stdout),
-        Some(SecurityExit {
-            code: Some(SECURITY_ITEM_NOT_FOUND),
-            ..
-        }) => return Err(ProviderFetchFailure::terminal(CAPTURED_ITEM_MISSING)),
-        _ => None,
-    }
-    .ok_or_else(|| ProviderFetchFailure::terminal(CAPTURED_ITEM_UNREADABLE))?;
+    // Hold the per-key async lock across the generation snapshot and the
+    // Keychain read so a concurrent capture cannot replace the item and bump
+    // the generation in between, then drop it before network I/O (`token_post`).
+    let (generation, stored) = {
+        let key_lock = keychain_lock(cache, key);
+        let _keychain_guard = key_lock.lock().await;
+        let generation = {
+            let state = lock_tokens(cache);
+            if let Some(cached) = state.fresh_token(key, now) {
+                return Ok(cached);
+            }
+            state.generation(key)
+        };
+        let stored = match io.security(call, CAPTURED_ITEM_TIMEOUT).await {
+            Some(SecurityExit {
+                code: Some(0),
+                stdout,
+            }) => decode_stored(&stdout),
+            Some(SecurityExit {
+                code: Some(SECURITY_ITEM_NOT_FOUND),
+                ..
+            }) => return Err(ProviderFetchFailure::terminal(CAPTURED_ITEM_MISSING)),
+            _ => None,
+        }
+        .ok_or_else(|| ProviderFetchFailure::terminal(CAPTURED_ITEM_UNREADABLE))?;
+        (generation, stored)
+    };
 
     let (status, body) = io
         .token_post(&stored.client, &stored.refresh_token, Some(binding.clone()))
@@ -3833,8 +3923,9 @@ async fn captured_access_token<I: CapturedIo>(
         .ok_or_else(|| ProviderFetchFailure::terminal(CAPTURED_REFRESH_REJECTED))?
         .to_string();
     if let Some(expires_in) = json.get("expires_in").and_then(Value::as_i64) {
-        lock_tokens(cache).insert(
-            key.to_string(),
+        lock_tokens(cache).insert_if_generation(
+            key,
+            generation,
             CachedToken {
                 access_token: access_token.clone(),
                 expires_at: now + chrono::Duration::seconds(expires_in),
@@ -3847,20 +3938,29 @@ async fn captured_access_token<I: CapturedIo>(
         // registry, then deletes the item, and an unconditional `add -U` here
         // would recreate the item it just deleted, leaving a credential on the
         // Mac for an account the user removed. Skipped when the key is already
-        // gone; deleted again when it went during the write.
-        if rotated != stored.refresh_token && io.is_registered(key) {
-            let updated = StoredCredential {
-                refresh_token: rotated.to_string(),
-                client: stored.client.clone(),
-            };
-            // A failed write keeps the token that was just used; the next cold
-            // refresh then tries the old refresh token and reports rejection.
-            if let Some(call) = write_item_call(key, &encode_stored(&updated)) {
-                let _ = io.security(call, CAPTURED_ITEM_TIMEOUT).await;
-            }
-            if !io.is_registered(key) {
-                if let Some(call) = delete_item_call(key) {
+        // gone or invalidated by a concurrent capture; deleted again when it
+        // went during the write. Holding the per-key async keychain lock across
+        // the generation re-check and Keychain I/O prevents a suspended
+        // rotation write from overwriting a concurrent capture or outliving a
+        // removal.
+        if rotated != stored.refresh_token {
+            let key_lock = keychain_lock(cache, key);
+            let _keychain_guard = key_lock.lock().await;
+            let still_current = lock_tokens(cache).generation(key) == generation;
+            if io.is_registered(key) && still_current {
+                let updated = StoredCredential {
+                    refresh_token: rotated.to_string(),
+                    client: stored.client.clone(),
+                };
+                // A failed write keeps the token that was just used; the next cold
+                // refresh then tries the old refresh token and reports rejection.
+                if let Some(call) = write_item_call(key, &encode_stored(&updated)) {
                     let _ = io.security(call, CAPTURED_ITEM_TIMEOUT).await;
+                }
+                if !io.is_registered(key) {
+                    if let Some(call) = delete_item_call(key) {
+                        let _ = io.security(call, CAPTURED_ITEM_TIMEOUT).await;
+                    }
                 }
             }
         }
@@ -3868,9 +3968,12 @@ async fn captured_access_token<I: CapturedIo>(
     // Remove clears this cache before its delete; a refresh that was already
     // running must not put the removed account's token back.
     if !io.is_registered(key) {
-        lock_tokens(cache).remove(key);
+        lock_tokens(cache).invalidate(key);
     }
-    Ok(access_token)
+    Ok(CapturedAccessToken {
+        access_token,
+        generation,
+    })
 }
 
 // ── capture, fetch, remove ──
@@ -3930,7 +4033,10 @@ impl CaptureError {
 /// another account is `AccountMismatch`; one with no usable `id_token`
 /// (absent, not a JWT, no `sub`) says nothing about the account, so it is
 /// `InvalidCredentialFormat` and nothing is written either way.
-async fn capture_with<I: CapturedIo>(io: &I) -> Result<CapturedAccount, CaptureError> {
+async fn capture_with<I: CapturedIo>(
+    io: &I,
+    cache: &CapturedTokenCache,
+) -> Result<CapturedAccount, CaptureError> {
     let agy_item = io
         .security(
             SecurityCall {
@@ -3948,7 +4054,7 @@ async fn capture_with<I: CapturedIo>(io: &I) -> Result<CapturedAccount, CaptureE
     let (client, json) = refresh_with_issuing_client(io, &login, false).await?;
     let verified = verified_identity(&json, &login, &client)?;
     let key = captured_key(&verified.sub);
-    write_captured(io, &key, &login, client, &json).await?;
+    write_captured(io, cache, &key, &login, client, &json).await?;
     Ok(CapturedAccount {
         key,
         label: verified.label(&login),
@@ -4057,10 +4163,12 @@ fn verified_identity(
     })
 }
 
-/// Write `{refresh_token, client}` to `key`'s item. The refresh token is the
+/// Write `{refresh_token, client}` to `key`'s item and invalidate any cached
+/// access token under `key`'s async keychain lock. The refresh token is the
 /// response's when Google rotated it, otherwise the login's.
 async fn write_captured<I: CapturedIo>(
     io: &I,
+    cache: &CapturedTokenCache,
     key: &str,
     login: &AgyLogin,
     client: OAuthClient,
@@ -4074,8 +4182,17 @@ async fn write_captured<I: CapturedIo>(
     };
     let call = write_item_call(key, &encode_stored(&credential))
         .ok_or(CaptureError::InvalidCredentialFormat)?;
+    let key_lock = keychain_lock(cache, key);
+    let _keychain_guard = key_lock.lock().await;
     match io.security(call, CAPTURED_ITEM_TIMEOUT).await {
-        Some(SecurityExit { code: Some(0), .. }) => Ok(()),
+        Some(SecurityExit { code: Some(0), .. }) => {
+            // Drop any cached access token from a previous capture and advance
+            // the key's generation while still holding the keychain lock so an
+            // in-flight refresh of the old credential cannot repopulate the
+            // cache or overwrite the newly captured item.
+            lock_tokens(cache).invalidate(key);
+            Ok(())
+        }
         _ => Err(CaptureError::KeychainWriteFailed),
     }
 }
@@ -4114,6 +4231,7 @@ pub(crate) enum AutoCaptured {
 ///    with a stored `id_token` also no request (step 2).
 async fn auto_capture_with<I: CapturedIo>(
     io: &I,
+    cache: &CapturedTokenCache,
     removed_keys: &[String],
 ) -> Result<AutoCaptured, CaptureError> {
     let agy_item = match io
@@ -4172,7 +4290,7 @@ async fn auto_capture_with<I: CapturedIo>(
     if removed_keys.contains(&key) {
         return Ok(AutoCaptured::SkippedRemoved);
     }
-    write_captured(io, &key, &login, client, &json).await?;
+    write_captured(io, cache, &key, &login, client, &json).await?;
     Ok(AutoCaptured::Captured(CapturedAccount {
         key,
         label: verified.label(&login),
@@ -4230,14 +4348,18 @@ async fn remove_with<I: CapturedIo>(
     key: &str,
 ) -> Result<(), CaptureError> {
     let call = delete_item_call(key).ok_or(CaptureError::InvalidKey)?;
-    lock_tokens(cache).remove(key);
-    match io.security(call, CAPTURED_ITEM_TIMEOUT).await {
+    let key_lock = keychain_lock(cache, key);
+    let _keychain_guard = key_lock.lock().await;
+    lock_tokens(cache).invalidate(key);
+    let result = match io.security(call, CAPTURED_ITEM_TIMEOUT).await {
         Some(SecurityExit {
             code: Some(0 | SECURITY_ITEM_NOT_FOUND),
             ..
         }) => Ok(()),
         _ => Err(CaptureError::KeychainDeleteFailed),
-    }
+    };
+    lock_tokens(cache).invalidate(key);
+    result
 }
 
 /// One captured account's quota. Every failure is a per-account
@@ -4256,16 +4378,20 @@ pub(crate) async fn fetch_captured_with<I: CapturedIo>(
     let account_scope =
         account_scope.map_err(|_| ProviderFetchFailure::terminal(CAPTURED_IDENTITY_UNVERIFIED))?;
     let binding = ProviderCacheBinding::primary(account_scope.clone());
-    let access_token = captured_access_token(io, cache, key, &binding, now).await?;
+    let CapturedAccessToken {
+        access_token,
+        generation,
+    } = captured_access_token(io, cache, key, &binding, now).await?;
     let mut fetched = match io
-        .quota(access_token, account_scope, history_scope, now)
+        .quota(access_token.clone(), account_scope, history_scope, now)
         .await
     {
         Ok(fetched) => fetched,
         Err(failure) => {
-            // A rejected token is not reused for the rest of its lifetime.
+            // A rejected token is not reused for the rest of its lifetime,
+            // unless a newer generation or refresh has already replaced it.
             if matches!(failure, ProviderFetchFailure::Terminal { .. }) {
-                lock_tokens(cache).remove(key);
+                lock_tokens(cache).remove_if_matching(key, generation, &access_token);
             }
             // The quota calls are shared with the primary, whose 401 text
             // tells the user to sign in to Antigravity again. That is wrong
@@ -4294,14 +4420,14 @@ pub(crate) async fn capture() -> Result<CapturedAccount, CaptureError> {
     if !captured_accounts_allowed() {
         return Err(CaptureError::Disabled);
     }
-    capture_with(&SystemCapturedIo).await
+    capture_with(&SystemCapturedIo, &CAPTURED_TOKENS).await
 }
 
 pub(crate) async fn auto_capture(removed_keys: &[String]) -> Result<AutoCaptured, CaptureError> {
     if !captured_accounts_allowed() {
         return Err(CaptureError::Disabled);
     }
-    auto_capture_with(&SystemCapturedIo, removed_keys).await
+    auto_capture_with(&SystemCapturedIo, &CAPTURED_TOKENS, removed_keys).await
 }
 
 pub(crate) async fn login_marker() -> Option<String> {
@@ -7100,6 +7226,19 @@ pub(crate) mod captured_test_support {
 
     type TokenFn = Box<dyn Fn(&OAuthClient, &str) -> Result<(u16, String), ProviderFetchFailure>>;
 
+    pub(crate) enum CaptureDuringTokenPost {
+        Manual(std::sync::Arc<CapturedTokenCache>),
+        Auto(std::sync::Arc<CapturedTokenCache>),
+    }
+
+    pub(crate) struct IoPause {
+        /// Signaled once the target operation enters the fake I/O hook, before
+        /// completing its side effect or answer.
+        pub entered: std::sync::Arc<tokio::sync::Notify>,
+        /// Awaited before the target operation resumes and finishes.
+        pub release: std::sync::Arc<tokio::sync::Notify>,
+    }
+
     pub(crate) struct FakeIo {
         pub agy_item: Option<Vec<u8>>,
         pub artifacts: Vec<Vec<u8>>,
@@ -7121,12 +7260,23 @@ pub(crate) mod captured_test_support {
         pub quota_calls: Cell<usize>,
         /// When set, `quota` fails terminally with this display text.
         pub quota_terminal: Option<&'static str>,
+        /// When set, `quota` fails terminally only for requests carrying this
+        /// exact access token.
+        pub quota_terminal_for_token: Option<(String, &'static str)>,
+        /// Suspends the first `-i` write before committing it to `items`.
+        pub pause_first_write: RefCell<Option<IoPause>>,
+        /// Suspends the first `quota` call before answering.
+        pub pause_first_quota: RefCell<Option<IoPause>>,
         pub scope: TestRefreshScope,
         /// Keys not in the registry. Empty: every key is registered.
         pub unregistered: RefCell<std::collections::BTreeSet<String>>,
         /// A Remove of this key (registry drop, then item delete, the order
         /// Swift uses) that lands while the token request is in flight.
         pub remove_during_token_post: Option<String>,
+        /// A manual or automatic recapture against this cache that lands while
+        /// the next token request is in flight. Taken once so the capture's own
+        /// refresh does not recurse.
+        pub capture_during_token_post: RefCell<Option<CaptureDuringTokenPost>>,
         /// The same Remove, landing during the `-i` write: after the
         /// write-back's registration check, before the write completes.
         pub remove_during_write: Option<String>,
@@ -7144,6 +7294,7 @@ pub(crate) mod captured_test_support {
             Self {
                 unregistered: RefCell::new(std::collections::BTreeSet::new()),
                 remove_during_token_post: None,
+                capture_during_token_post: RefCell::new(None),
                 remove_during_write: None,
                 registered_accounts: Vec::new(),
                 agy_item: None,
@@ -7159,6 +7310,9 @@ pub(crate) mod captured_test_support {
                 agy_attributes: String::new(),
                 quota_calls: Cell::new(0),
                 quota_terminal: None,
+                quota_terminal_for_token: None,
+                pause_first_write: RefCell::new(None),
+                pause_first_quota: RefCell::new(None),
                 scope: TestRefreshScope::new("antigravity", tag),
             }
         }
@@ -7219,6 +7373,11 @@ pub(crate) mod captured_test_support {
                     );
                     assert_eq!(parts[6], "-w");
                     assert_eq!(parts.len(), 8);
+                    let pause = self.pause_first_write.borrow_mut().take();
+                    if let Some(pause) = pause {
+                        pause.entered.notify_one();
+                        pause.release.notified().await;
+                    }
                     if let Some(key) = &self.remove_during_write {
                         self.simulate_remove(key);
                     }
@@ -7284,6 +7443,27 @@ pub(crate) mod captured_test_support {
             if let Some(key) = &self.remove_during_token_post {
                 self.simulate_remove(key);
             }
+            let capture = self.capture_during_token_post.borrow_mut().take();
+            if let Some(capture) = capture {
+                let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>> =
+                    Box::pin(async move {
+                        match capture {
+                            CaptureDuringTokenPost::Manual(cache) => {
+                                capture_with(self, &cache)
+                                    .await
+                                    .expect("capture_during_token_post manual capture");
+                            }
+                            CaptureDuringTokenPost::Auto(cache) => {
+                                let outcome = auto_capture_with(self, &cache, &[]).await;
+                                assert!(
+                                    matches!(outcome, Ok(AutoCaptured::Captured(_))),
+                                    "capture_during_token_post auto capture: {outcome:?}"
+                                );
+                            }
+                        }
+                    });
+                fut.await;
+            }
             (self.token)(client, refresh_token)
         }
 
@@ -7311,14 +7491,24 @@ pub(crate) mod captured_test_support {
 
         async fn quota(
             &self,
-            _access_token: String,
+            access_token: String,
             account_scope: AccountScope,
             history_scope: Result<HistoryScope, AccountScopeError>,
             now: DateTime<Utc>,
         ) -> Result<Fetched, ProviderFetchFailure> {
             self.quota_calls.set(self.quota_calls.get() + 1);
+            let pause = self.pause_first_quota.borrow_mut().take();
+            if let Some(pause) = pause {
+                pause.entered.notify_one();
+                pause.release.notified().await;
+            }
             if let Some(display) = self.quota_terminal {
                 return Err(ProviderFetchFailure::terminal(display));
+            }
+            if let Some((token, display)) = &self.quota_terminal_for_token {
+                if access_token == *token {
+                    return Err(ProviderFetchFailure::terminal(*display));
+                }
             }
             let window = quota_window(
                 "Gemini".to_string(),
@@ -7343,11 +7533,11 @@ pub(crate) mod captured_test_support {
     }
 
     pub(crate) fn new_token_cache() -> CapturedTokenCache {
-        std::sync::Mutex::new(HashMap::new())
+        std::sync::Mutex::new(CapturedTokenCacheState::default())
     }
 
     pub(crate) fn cached_keys(cache: &CapturedTokenCache) -> Vec<String> {
-        lock_tokens(cache).keys().cloned().collect()
+        lock_tokens(cache).tokens.keys().cloned().collect()
     }
 }
 
@@ -7415,7 +7605,7 @@ mod captured_account_tests {
             io.agy_item = Some(agy_item("1//rt-a", claims));
             io.artifacts = artifacts_where_positional_pick_differs();
             assert_eq!(
-                capture_with(&io).await.err(),
+                capture_with(&io, &new_token_cache()).await.err(),
                 Some(CaptureError::AgyLoginMissingIdentity)
             );
             assert_eq!(
@@ -7458,7 +7648,7 @@ mod captured_account_tests {
                 Ok((401, r#"{"error":"invalid_client"}"#.to_string()))
             }
         });
-        let account = capture_with(&io).await.unwrap();
+        let account = capture_with(&io, &new_token_cache()).await.unwrap();
         assert_eq!(account.key, captured_key("sub-a"));
         assert_eq!(account.label, "a@example.com");
         assert_eq!(
@@ -7494,7 +7684,7 @@ mod captured_account_tests {
                 Ok((401, r#"{"error":"unauthorized_client"}"#.to_string()))
             }
         });
-        let account = capture_with(&io).await.unwrap();
+        let account = capture_with(&io, &new_token_cache()).await.unwrap();
         assert_eq!(io.token_calls.borrow().len(), 2);
         assert_eq!(
             decode_value(&io.items.borrow()[&account.key]).2,
@@ -7509,7 +7699,7 @@ mod captured_account_tests {
         io.artifacts = vec![artifact];
         io.token = Box::new(|_, _| Ok((400, r#"{"error":"invalid_grant"}"#.to_string())));
         assert_eq!(
-            capture_with(&io).await.err(),
+            capture_with(&io, &new_token_cache()).await.err(),
             Some(CaptureError::RefreshRejected)
         );
         assert_eq!(io.token_calls.borrow().len(), 1, "any other error stops");
@@ -7540,7 +7730,7 @@ mod captured_account_tests {
             io.token = Box::new(move |_, _| {
                 Ok(token_ok("ya29.a", json!({ "id_token": id_token.clone() })))
             });
-            assert_eq!(capture_with(&io).await.err(), Some(expected));
+            assert_eq!(capture_with(&io, &new_token_cache()).await.err(), Some(expected));
             assert!(io.writes().is_empty());
         }
     }
@@ -7560,7 +7750,7 @@ mod captured_account_tests {
             ));
             io.artifacts = artifacts_where_positional_pick_differs();
             io.token = Box::new(move |_, _| Ok(token_ok("ya29.a", extra.clone())));
-            let outcome = capture_with(&io).await;
+            let outcome = capture_with(&io, &new_token_cache()).await;
             let writes = io.writes().len();
             let items = io.items.borrow().len();
             (outcome, writes, items)
@@ -7676,7 +7866,7 @@ mod captured_account_tests {
                 json!({ "id_token": jwt(json!({ "sub": "sub-a", "aud": AUD })) }),
             ))
         });
-        let account = capture_with(&io).await.unwrap();
+        let account = capture_with(&io, &new_token_cache()).await.unwrap();
         let value = io.items.borrow()[&account.key].clone();
         for call in io.security_calls.borrow().iter() {
             for arg in &call.argv {
@@ -8045,7 +8235,7 @@ mod captured_account_tests {
 
         let mut codes = Vec::new();
         for io in &cases {
-            let error = capture_with(io).await.expect_err("every case fails");
+            let error = capture_with(io, &new_token_cache()).await.expect_err("every case fails");
             let ffi = json!({ "ok": false, "err": error.code() }).to_string();
             let debug = format!("{error:?}");
             for sentinel in SENTINELS {
@@ -8160,7 +8350,7 @@ mod captured_account_tests {
         let io = auto_io("auto-captured");
         let key = captured_key("sub-a");
         assert_eq!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Captured(CapturedAccount {
                 key: key.clone(),
                 label: "fresh@example.com".to_string(),
@@ -8174,8 +8364,697 @@ mod captured_account_tests {
 
         // The manual path keeps the unthrottled lookup.
         let manual = auto_io("manual-unthrottled");
-        capture_with(&manual).await.unwrap();
+        capture_with(&manual, &new_token_cache()).await.unwrap();
         assert_eq!(*manual.artifact_throttles.borrow(), vec![false]);
+    }
+
+    #[tokio::test]
+    async fn recapture_clears_cached_access_token_for_that_key() {
+        let key = captured_key("sub-a");
+        let other = captured_key("sub-b");
+        let seed = |cache: &CapturedTokenCache| {
+            let mut guard = lock_tokens(cache);
+            guard.tokens.insert(
+                key.clone(),
+                CachedToken {
+                    access_token: "ya29.stale".to_string(),
+                    expires_at: now() + chrono::Duration::hours(1),
+                },
+            );
+            guard.tokens.insert(
+                other.clone(),
+                CachedToken {
+                    access_token: "ya29.other".to_string(),
+                    expires_at: now() + chrono::Duration::hours(1),
+                },
+            );
+        };
+
+        let cache = new_token_cache();
+        seed(&cache);
+        let io = auto_io("recapture-manual");
+        let account = capture_with(&io, &cache).await.unwrap();
+        assert_eq!(account.key, key);
+        assert!(
+            !lock_tokens(&cache).tokens.contains_key(&key),
+            "manual capture must evict the stale cached access token"
+        );
+        assert!(
+            lock_tokens(&cache).tokens.contains_key(&other),
+            "other accounts' cached tokens stay intact"
+        );
+
+        let cache = new_token_cache();
+        seed(&cache);
+        let io = auto_io("recapture-auto");
+        assert!(matches!(
+            auto_capture_with(&io, &cache, &[]).await,
+            Ok(AutoCaptured::Captured(_))
+        ));
+        assert!(
+            !lock_tokens(&cache).tokens.contains_key(&key),
+            "automatic capture must evict the stale cached access token"
+        );
+        assert!(
+            lock_tokens(&cache).tokens.contains_key(&other),
+            "other accounts' cached tokens stay intact"
+        );
+    }
+
+    /// A manual or automatic recapture can land while a cold poll's token
+    /// refresh is in flight with the previous credential. The stale poll still
+    /// returns its answer to the caller, must not write the old access token
+    /// back into the cache, and the next fetch must refresh from the newly
+    /// captured credential.
+    #[tokio::test]
+    async fn a_capture_during_the_token_request_does_not_cache_the_stale_token() {
+        let key = captured_key("sub-a");
+        for (tag, is_auto) in [
+            ("capture-during-refresh-manual", false),
+            ("capture-during-refresh-auto", true),
+        ] {
+            let mut io = FakeIo::new(tag);
+            io.items
+                .borrow_mut()
+                .insert(key.clone(), stored_value("1//rt-old", AUD, &secret('a')));
+            io.agy_item = Some(agy_item(
+                "1//rt-new",
+                Some(claims("sub-a", AUD, "a@example.com")),
+            ));
+            io.artifacts = artifacts_where_positional_pick_differs();
+            io.token = Box::new(|_, refresh_token| {
+                if refresh_token == "1//rt-new" {
+                    Ok(token_ok(
+                        "ya29.new",
+                        json!({
+                            "id_token": jwt(json!({
+                                "sub": "sub-a",
+                                "aud": AUD,
+                                "email": "a@example.com",
+                            }))
+                        }),
+                    ))
+                } else {
+                    Ok(token_ok("ya29.old", json!({})))
+                }
+            });
+            let cache = std::sync::Arc::new(new_token_cache());
+            *io.capture_during_token_post.borrow_mut() = Some(if is_auto {
+                CaptureDuringTokenPost::Auto(std::sync::Arc::clone(&cache))
+            } else {
+                CaptureDuringTokenPost::Manual(std::sync::Arc::clone(&cache))
+            });
+
+            // The in-flight poll finishes and still returns a result to the caller,
+            // but must not insert the stale access token back into the cache.
+            let fetched = fetch_captured_with(&io, &cache, &key, "a@example.com", now())
+                .await
+                .unwrap();
+            assert_eq!(fetched.windows.len(), 1, "{tag}");
+            assert!(
+                cached_keys(&cache).is_empty(),
+                "{tag}: stale access token from before recapture was cached"
+            );
+            assert_eq!(
+                decode_value(&io.items.borrow()[&key]).0,
+                "1//rt-new",
+                "{tag}: recapture wrote the new refresh token"
+            );
+            let tokens_after_first: Vec<String> = io
+                .token_calls
+                .borrow()
+                .iter()
+                .map(|call| call.2.clone())
+                .collect();
+            assert_eq!(
+                tokens_after_first,
+                vec!["1//rt-old".to_string(), "1//rt-new".to_string()],
+                "{tag}"
+            );
+
+            // The next fetch misses the cache and refreshes using the new credential.
+            fetch_captured_with(
+                &io,
+                &cache,
+                &key,
+                "a@example.com",
+                now() + chrono::Duration::minutes(1),
+            )
+            .await
+            .unwrap();
+            let tokens_after_second: Vec<String> = io
+                .token_calls
+                .borrow()
+                .iter()
+                .map(|call| call.2.clone())
+                .collect();
+            assert_eq!(
+                tokens_after_second,
+                vec![
+                    "1//rt-old".to_string(),
+                    "1//rt-new".to_string(),
+                    "1//rt-new".to_string(),
+                ],
+                "{tag}: next fetch must refresh with the newly captured credential"
+            );
+            assert_eq!(cached_keys(&cache), vec![key.clone()], "{tag}");
+            assert_eq!(
+                lock_tokens(&cache)
+                    .tokens
+                    .get(&key)
+                    .map(|cached| cached.access_token.as_str()),
+                Some("ya29.new"),
+                "{tag}: cache now holds the new access token"
+            );
+            assert_eq!(io.quota_calls.get(), 2, "{tag}");
+        }
+    }
+
+    /// A manual or automatic recapture can run while an older refresh's
+    /// rotated-token Keychain write is suspended in `io.security`. The stale
+    /// rotation write must not overwrite the newly captured credential once it
+    /// finishes, and the next fetch must use the newly captured credential.
+    #[tokio::test]
+    async fn a_capture_during_the_rotation_write_does_not_get_overwritten() {
+        let key = captured_key("sub-a");
+        for (tag, is_auto) in [
+            ("capture-during-rotation-write-manual", false),
+            ("capture-during-rotation-write-auto", true),
+        ] {
+            let mut io = FakeIo::new(tag);
+            io.items
+                .borrow_mut()
+                .insert(key.clone(), stored_value("1//rt-old", AUD, &secret('a')));
+            io.agy_item = Some(agy_item(
+                "1//rt-new",
+                Some(claims("sub-a", AUD, "a@example.com")),
+            ));
+            io.artifacts = artifacts_where_positional_pick_differs();
+
+            let write_entered = std::sync::Arc::new(tokio::sync::Notify::new());
+            let write_release = std::sync::Arc::new(tokio::sync::Notify::new());
+            let capture_refreshed = std::sync::Arc::new(tokio::sync::Notify::new());
+            let capture_refreshed_in_token = std::sync::Arc::clone(&capture_refreshed);
+
+            io.token = Box::new(move |_, refresh_token| {
+                if refresh_token == "1//rt-new" {
+                    capture_refreshed_in_token.notify_one();
+                    Ok(token_ok(
+                        "ya29.new",
+                        json!({
+                            "id_token": jwt(json!({
+                                "sub": "sub-a",
+                                "aud": AUD,
+                                "email": "a@example.com",
+                            }))
+                        }),
+                    ))
+                } else {
+                    Ok(token_ok(
+                        "ya29.old",
+                        json!({ "refresh_token": "1//rt-rotated" }),
+                    ))
+                }
+            });
+            *io.pause_first_write.borrow_mut() = Some(IoPause {
+                entered: std::sync::Arc::clone(&write_entered),
+                release: std::sync::Arc::clone(&write_release),
+            });
+
+            let cache = new_token_cache();
+
+            let fetch_fut = fetch_captured_with(&io, &cache, &key, "a@example.com", now());
+            let capture_fut = async {
+                write_entered.notified().await;
+                if is_auto {
+                    let outcome = auto_capture_with(&io, &cache, &[]).await;
+                    assert!(
+                        matches!(outcome, Ok(AutoCaptured::Captured(_))),
+                        "{tag}: auto capture failed: {outcome:?}"
+                    );
+                } else {
+                    capture_with(&io, &cache)
+                        .await
+                        .expect("manual capture succeeds");
+                }
+            };
+            let release_fut = async {
+                capture_refreshed.notified().await;
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+                write_release.notify_one();
+            };
+
+            let (fetched, (), ()) = tokio::join!(fetch_fut, capture_fut, release_fut);
+            assert_eq!(fetched.unwrap().windows.len(), 1, "{tag}");
+            assert_eq!(
+                decode_value(&io.items.borrow()[&key]).0,
+                "1//rt-new",
+                "{tag}: stale rotation write overwrote newly captured credential"
+            );
+            assert!(
+                cached_keys(&cache).is_empty(),
+                "{tag}: stale access token must not remain cached after recapture"
+            );
+
+            // The next fetch refreshes with the newly captured credential and
+            // caches its access token.
+            fetch_captured_with(
+                &io,
+                &cache,
+                &key,
+                "a@example.com",
+                now() + chrono::Duration::minutes(1),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                io.token_calls
+                    .borrow()
+                    .last()
+                    .map(|call| call.2.as_str()),
+                Some("1//rt-new"),
+                "{tag}: next fetch must refresh with the newly captured credential"
+            );
+            assert_eq!(
+                lock_tokens(&cache)
+                    .tokens
+                    .get(&key)
+                    .map(|cached| cached.access_token.as_str()),
+                Some("ya29.new"),
+                "{tag}: cache must hold the new access token"
+            );
+        }
+    }
+
+    /// A cache-miss poll that races with a manual or automatic capture must
+    /// wait for the per-key lock before taking its generation snapshot and
+    /// reading Keychain. Once the capture commits credential B and bumps the
+    /// generation to G+1, the poll reads B under G+1 so it caches B's access
+    /// token and persists any rotated refresh token C returned by Google.
+    #[tokio::test]
+    async fn a_cache_miss_poll_waits_for_capture_lock_and_pairs_generation_with_read() {
+        let key = captured_key("sub-a");
+        for (tag, is_auto) in [
+            ("cache-miss-after-capture-manual", false),
+            ("cache-miss-after-capture-auto", true),
+        ] {
+            let mut io = FakeIo::new(tag);
+            io.items
+                .borrow_mut()
+                .insert(key.clone(), stored_value("1//rt-old", AUD, &secret('a')));
+            io.agy_item = Some(agy_item(
+                "1//rt-new",
+                Some(claims("sub-a", AUD, "a@example.com")),
+            ));
+            io.artifacts = artifacts_where_positional_pick_differs();
+
+            let new_refresh_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let new_refresh_calls_in_token = std::sync::Arc::clone(&new_refresh_calls);
+            io.token = Box::new(move |_, refresh_token| {
+                if refresh_token == "1//rt-new" {
+                    let call_index = new_refresh_calls_in_token
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if call_index == 0 {
+                        // Capture's own verification refresh: writes `1//rt-new` (B).
+                        Ok(token_ok(
+                            "ya29.capture",
+                            json!({
+                                "id_token": jwt(json!({
+                                    "sub": "sub-a",
+                                    "aud": AUD,
+                                    "email": "a@example.com",
+                                }))
+                            }),
+                        ))
+                    } else {
+                        // Poll's refresh of B: returns `ya29.poll` and rotated token C.
+                        Ok(token_ok(
+                            "ya29.poll",
+                            json!({ "refresh_token": "1//rt-rotated" }),
+                        ))
+                    }
+                } else {
+                    Ok(token_ok("ya29.old", json!({})))
+                }
+            });
+
+            let write_entered = std::sync::Arc::new(tokio::sync::Notify::new());
+            let write_release = std::sync::Arc::new(tokio::sync::Notify::new());
+            *io.pause_first_write.borrow_mut() = Some(IoPause {
+                entered: std::sync::Arc::clone(&write_entered),
+                release: std::sync::Arc::clone(&write_release),
+            });
+
+            let cache = new_token_cache();
+            let poll_started = std::sync::Arc::new(tokio::sync::Notify::new());
+            let poll_started_release = std::sync::Arc::clone(&poll_started);
+            let reads_at_write_enter = std::cell::Cell::new(0usize);
+
+            let capture_fut = async {
+                if is_auto {
+                    let outcome = auto_capture_with(&io, &cache, &[]).await;
+                    assert!(
+                        matches!(outcome, Ok(AutoCaptured::Captured(_))),
+                        "{tag}: auto capture failed: {outcome:?}"
+                    );
+                } else {
+                    capture_with(&io, &cache)
+                        .await
+                        .expect("manual capture succeeds");
+                }
+            };
+            let poll_fut = async {
+                write_entered.notified().await;
+                reads_at_write_enter.set(io.reads_of_captured_items());
+                poll_started.notify_one();
+                fetch_captured_with(&io, &cache, &key, "a@example.com", now()).await
+            };
+            let release_fut = async {
+                poll_started_release.notified().await;
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(
+                    io.reads_of_captured_items(),
+                    reads_at_write_enter.get(),
+                    "{tag}: cache-miss poll must wait for the per-key lock before reading Keychain"
+                );
+                write_release.notify_one();
+            };
+
+            let ((), fetched, ()) = tokio::join!(capture_fut, poll_fut, release_fut);
+            assert_eq!(fetched.unwrap().windows.len(), 1, "{tag}");
+
+            let refreshed_tokens: Vec<String> = io
+                .token_calls
+                .borrow()
+                .iter()
+                .map(|call| call.2.clone())
+                .collect();
+            assert_eq!(
+                refreshed_tokens,
+                vec!["1//rt-new".to_string(), "1//rt-new".to_string()],
+                "{tag}: poll must refresh newly captured credential B, not old credential A"
+            );
+            assert_eq!(
+                lock_tokens(&cache)
+                    .tokens
+                    .get(&key)
+                    .map(|cached| cached.access_token.as_str()),
+                Some("ya29.poll"),
+                "{tag}: poll read B under G+1 and must cache its refreshed access token"
+            );
+            assert_eq!(
+                decode_value(&io.items.borrow()[&key]).0,
+                "1//rt-rotated",
+                "{tag}: poll read B under G+1 and must persist rotated refresh token C"
+            );
+
+            // Control: a follow-up poll reuses the cached access token without
+            // touching Keychain or refreshing again.
+            let token_calls_before = io.token_calls.borrow().len();
+            let reads_before = io.reads_of_captured_items();
+            fetch_captured_with(
+                &io,
+                &cache,
+                &key,
+                "a@example.com",
+                now() + chrono::Duration::minutes(1),
+            )
+            .await
+            .unwrap();
+            assert_eq!(io.token_calls.borrow().len(), token_calls_before, "{tag}");
+            assert_eq!(io.reads_of_captured_items(), reads_before, "{tag}");
+        }
+    }
+
+    /// An in-flight quota request started before a recapture (whether from a
+    /// cold refresh or a cached token) may still fail terminally after the
+    /// recapture and a newer fetch have populated the cache. That stale
+    /// terminal error must not evict the new generation's cached token, while
+    /// a terminal error in the same generation must still evict it.
+    #[tokio::test]
+    async fn a_terminal_error_after_recapture_does_not_evict_the_new_cached_token() {
+        let key = captured_key("sub-a");
+        for (tag, is_auto, warm_cache) in [
+            ("terminal-after-recapture-manual-cold", false, false),
+            ("terminal-after-recapture-auto-cold", true, false),
+            ("terminal-after-recapture-manual-warm", false, true),
+            ("terminal-after-recapture-auto-warm", true, true),
+        ] {
+            let mut io = FakeIo::new(tag);
+            io.items
+                .borrow_mut()
+                .insert(key.clone(), stored_value("1//rt-old", AUD, &secret('a')));
+            io.agy_item = Some(agy_item(
+                "1//rt-new",
+                Some(claims("sub-a", AUD, "a@example.com")),
+            ));
+            io.artifacts = artifacts_where_positional_pick_differs();
+            io.token = Box::new(|_, refresh_token| {
+                if refresh_token == "1//rt-new" {
+                    Ok(token_ok(
+                        "ya29.new",
+                        json!({
+                            "id_token": jwt(json!({
+                                "sub": "sub-a",
+                                "aud": AUD,
+                                "email": "a@example.com",
+                            }))
+                        }),
+                    ))
+                } else {
+                    Ok(token_ok("ya29.old", json!({})))
+                }
+            });
+            io.quota_terminal_for_token =
+                Some(("ya29.old".to_string(), ANTIGRAVITY_AUTH_EXPIRED));
+
+            let quota_entered = std::sync::Arc::new(tokio::sync::Notify::new());
+            let quota_release = std::sync::Arc::new(tokio::sync::Notify::new());
+            *io.pause_first_quota.borrow_mut() = Some(IoPause {
+                entered: std::sync::Arc::clone(&quota_entered),
+                release: std::sync::Arc::clone(&quota_release),
+            });
+
+            let cache = new_token_cache();
+            if warm_cache {
+                lock_tokens(&cache).tokens.insert(
+                    key.clone(),
+                    CachedToken {
+                        access_token: "ya29.old".to_string(),
+                        expires_at: now() + chrono::Duration::hours(1),
+                    },
+                );
+            }
+
+            let stale_fetch_fut =
+                fetch_captured_with(&io, &cache, &key, "a@example.com", now());
+            let recapture_and_refresh_fut = async {
+                quota_entered.notified().await;
+                if is_auto {
+                    let outcome = auto_capture_with(&io, &cache, &[]).await;
+                    assert!(
+                        matches!(outcome, Ok(AutoCaptured::Captured(_))),
+                        "{tag}: auto capture failed: {outcome:?}"
+                    );
+                } else {
+                    capture_with(&io, &cache)
+                        .await
+                        .expect("manual capture succeeds");
+                }
+                // A newer fetch refreshes from the newly captured credential
+                // and caches `ya29.new` under the new generation.
+                fetch_captured_with(
+                    &io,
+                    &cache,
+                    &key,
+                    "a@example.com",
+                    now() + chrono::Duration::minutes(1),
+                )
+                .await
+                .expect("post-recapture fetch succeeds");
+                assert_eq!(
+                    lock_tokens(&cache)
+                        .tokens
+                        .get(&key)
+                        .map(|cached| cached.access_token.as_str()),
+                    Some("ya29.new"),
+                    "{tag}: fixture must have cached the new token before stale failure"
+                );
+                quota_release.notify_one();
+            };
+
+            let (stale_result, ()) = tokio::join!(stale_fetch_fut, recapture_and_refresh_fut);
+            assert!(
+                matches!(
+                    stale_result,
+                    Err(ProviderFetchFailure::Terminal { ref display })
+                        if display == CAPTURED_AUTH_EXPIRED
+                ),
+                "{tag}: stale fetch should still report its terminal failure: {stale_result:?}"
+            );
+            assert_eq!(
+                lock_tokens(&cache)
+                    .tokens
+                    .get(&key)
+                    .map(|cached| cached.access_token.as_str()),
+                Some("ya29.new"),
+                "{tag}: stale terminal failure evicted the newer generation's cached token"
+            );
+
+            // The next fetch must reuse `ya29.new` from cache without an extra
+            // Keychain read or token refresh.
+            let token_calls_before = io.token_calls.borrow().len();
+            let reads_before = io.reads_of_captured_items();
+            fetch_captured_with(
+                &io,
+                &cache,
+                &key,
+                "a@example.com",
+                now() + chrono::Duration::minutes(2),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                io.token_calls.borrow().len(),
+                token_calls_before,
+                "{tag}: cached new token must be reused without refreshing again"
+            );
+            assert_eq!(
+                io.reads_of_captured_items(),
+                reads_before,
+                "{tag}: cached new token must be reused without reading Keychain again"
+            );
+
+            // Control: a terminal failure in the current generation still evicts
+            // the rejected token from the cache.
+            io.quota_terminal_for_token =
+                Some(("ya29.new".to_string(), ANTIGRAVITY_AUTH_EXPIRED));
+            let current_failure = fetch_captured_with(
+                &io,
+                &cache,
+                &key,
+                "a@example.com",
+                now() + chrono::Duration::minutes(3),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(
+                    current_failure,
+                    ProviderFetchFailure::Terminal { ref display }
+                        if display == CAPTURED_AUTH_EXPIRED
+                ),
+                "{tag}: control terminal failure"
+            );
+            assert!(
+                cached_keys(&cache).is_empty(),
+                "{tag}: control: same-generation terminal failure must evict cached token"
+            );
+        }
+    }
+
+    /// Without an intervening capture, a refreshed access token is stored in
+    /// the cache and reused across subsequent fetches within its lifetime,
+    /// including after a previous capture has already advanced the generation
+    /// or when an unrelated key is invalidated.
+    #[tokio::test]
+    async fn without_a_capture_the_refreshed_token_is_cached_and_reused() {
+        let key = captured_key("sub-a");
+        let other = captured_key("sub-b");
+        let mut io = FakeIo::new("cache-reuse-without-capture");
+        io.items
+            .borrow_mut()
+            .insert(key.clone(), stored_value("1//rt-a", AUD, &secret('a')));
+        io.token = Box::new(|_, _| Ok(token_ok("ya29.a", json!({}))));
+        let cache = new_token_cache();
+
+        fetch_captured_with(&io, &cache, &key, "a@example.com", now())
+            .await
+            .unwrap();
+        assert_eq!(io.token_calls.borrow().len(), 1);
+        assert_eq!(io.reads_of_captured_items(), 1);
+        assert_eq!(cached_keys(&cache), vec![key.clone()]);
+
+        // Invalidating another account must not affect this account's cached token.
+        lock_tokens(&cache).invalidate(&other);
+
+        fetch_captured_with(
+            &io,
+            &cache,
+            &key,
+            "a@example.com",
+            now() + chrono::Duration::minutes(10),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            io.token_calls.borrow().len(),
+            1,
+            "cached token must be reused when no capture happened"
+        );
+        assert_eq!(io.reads_of_captured_items(), 1);
+        assert_eq!(io.quota_calls.get(), 2);
+
+        // After a completed capture advances this key's generation, the next
+        // refresh populates the cache again and subsequent polls reuse it.
+        io.agy_item = Some(agy_item(
+            "1//rt-a2",
+            Some(claims("sub-a", AUD, "a@example.com")),
+        ));
+        io.artifacts = artifacts_where_positional_pick_differs();
+        io.token = Box::new(|_, _| {
+            Ok(token_ok(
+                "ya29.a2",
+                json!({
+                    "id_token": jwt(json!({
+                        "sub": "sub-a",
+                        "aud": AUD,
+                        "email": "a@example.com",
+                    }))
+                }),
+            ))
+        });
+        capture_with(&io, &cache).await.unwrap();
+        assert!(cached_keys(&cache).is_empty());
+
+        let calls_after_capture = io.token_calls.borrow().len();
+        fetch_captured_with(
+            &io,
+            &cache,
+            &key,
+            "a@example.com",
+            now() + chrono::Duration::minutes(15),
+        )
+        .await
+        .unwrap();
+        assert_eq!(io.token_calls.borrow().len(), calls_after_capture + 1);
+        assert_eq!(
+            lock_tokens(&cache)
+                .tokens
+                .get(&key)
+                .map(|cached| cached.access_token.as_str()),
+            Some("ya29.a2")
+        );
+
+        fetch_captured_with(
+            &io,
+            &cache,
+            &key,
+            "a@example.com",
+            now() + chrono::Duration::minutes(25),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            io.token_calls.borrow().len(),
+            calls_after_capture + 1,
+            "post-capture cached token must be reused on subsequent polls"
+        );
+        assert_eq!(io.quota_calls.get(), 4);
     }
 
     #[tokio::test]
@@ -8184,7 +9063,7 @@ mod captured_account_tests {
         let other = captured_key("sub-b");
         let io = auto_io("auto-removed");
         assert_eq!(
-            auto_capture_with(&io, &[other.clone(), key.clone()]).await,
+            auto_capture_with(&io, &new_token_cache(), &[other.clone(), key.clone()]).await,
             Ok(AutoCaptured::SkippedRemoved)
         );
         assert_eq!(io.network_calls(), 0);
@@ -8195,7 +9074,7 @@ mod captured_account_tests {
         // Control: another account's removal does not skip this one.
         let io = auto_io("auto-removed-control");
         assert!(matches!(
-            auto_capture_with(&io, &[other]).await,
+            auto_capture_with(&io, &new_token_cache(), &[other]).await,
             Ok(AutoCaptured::Captured(_))
         ));
         assert_eq!(io.writes().len(), 1);
@@ -8209,7 +9088,7 @@ mod captured_account_tests {
             .borrow_mut()
             .insert(key.clone(), stored_value("1//rt-a", AUD, &secret('a')));
         assert_eq!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Unchanged(CapturedAccount {
                 key: key.clone(),
                 label: "stored@example.com".to_string(),
@@ -8225,7 +9104,7 @@ mod captured_account_tests {
             .borrow_mut()
             .insert(key.clone(), stored_value("1//rt-old", AUD, &secret('a')));
         assert!(matches!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Captured(_))
         ));
         assert_eq!(io.writes().len(), 1);
@@ -8253,7 +9132,7 @@ mod captured_account_tests {
             let mut io = auto_io(tag);
             let extra = extra.clone();
             io.token = Box::new(move |_, _| Ok(token_ok("ya29.a", extra.clone())));
-            assert_eq!(auto_capture_with(&io, &[]).await, Err(expected), "{tag}");
+            assert_eq!(auto_capture_with(&io, &new_token_cache(), &[]).await, Err(expected), "{tag}");
             assert!(io.writes().is_empty(), "{tag}");
             assert!(io.items.borrow().is_empty(), "{tag}");
         }
@@ -8262,7 +9141,7 @@ mod captured_account_tests {
         let mut io = auto_io("manual-no-id-token");
         io.token = Box::new(|_, _| Ok(token_ok("ya29.a", json!({}))));
         assert_eq!(
-            capture_with(&io).await.err(),
+            capture_with(&io, &new_token_cache()).await.err(),
             Some(CaptureError::InvalidCredentialFormat)
         );
         assert!(io.writes().is_empty());
@@ -8274,7 +9153,7 @@ mod captured_account_tests {
             let mut io = auto_io("auto-paused");
             io.agy_read_exit = Some(code);
             assert_eq!(
-                auto_capture_with(&io, &[]).await,
+                auto_capture_with(&io, &new_token_cache(), &[]).await,
                 Err(CaptureError::Paused),
                 "{code:?}"
             );
@@ -8284,7 +9163,7 @@ mod captured_account_tests {
         let mut io = auto_io("auto-not-signed-in");
         io.agy_read_exit = Some(Some(SECURITY_ITEM_NOT_FOUND));
         assert_eq!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Err(CaptureError::NotSignedIn)
         );
         assert_eq!(io.security_calls.borrow().len(), 1);
@@ -8367,7 +9246,7 @@ mod captured_account_tests {
     async fn agy14_capture_keys_by_googles_sub_and_labels_with_googles_email() {
         let io = agy14_io("agy14-capture");
         assert_eq!(
-            capture_with(&io).await,
+            capture_with(&io, &new_token_cache()).await,
             Ok(CapturedAccount {
                 key: captured_key("g-sub"),
                 label: GOOGLE_EMAIL.to_string(),
@@ -8407,7 +9286,7 @@ mod captured_account_tests {
             io.token =
                 Box::new(move |client, _| Ok(google_answer("g-sub", &client.id, google_email)));
             let writes_expected = usize::from(expected.is_ok());
-            assert_eq!(capture_with(&io).await, expected, "{google_email:?}");
+            assert_eq!(capture_with(&io, &new_token_cache()).await, expected, "{google_email:?}");
             assert_eq!(io.writes().len(), writes_expected, "{google_email:?}");
             assert_eq!(io.items.borrow().len(), writes_expected, "{google_email:?}");
         }
@@ -8450,7 +9329,7 @@ mod captured_account_tests {
                     oauth_error(401, "invalid_client")
                 })
             });
-            let outcome = capture_with(&io).await;
+            let outcome = capture_with(&io, &new_token_cache()).await;
             assert_eq!(outcome.as_ref().err().copied(), expected_err, "{tag}");
             let writes = usize::from(expected_err.is_none());
             assert_eq!(io.writes().len(), writes, "{tag}");
@@ -8488,7 +9367,7 @@ mod captured_account_tests {
                     }
                     Ok(token_ok("ya29.a", json!({ "id_token": jwt(claims) })))
                 });
-                let outcome = capture_with(&io).await;
+                let outcome = capture_with(&io, &new_token_cache()).await;
                 assert_eq!(
                     outcome.as_ref().err().copied(),
                     expected_err,
@@ -8516,7 +9395,7 @@ mod captured_account_tests {
                     oauth_error(400, first)
                 })
             });
-            let account = capture_with(&io).await;
+            let account = capture_with(&io, &new_token_cache()).await;
             assert_eq!(
                 account.as_ref().map(|account| account.key.clone()),
                 Ok(captured_key("g-sub")),
@@ -8573,7 +9452,7 @@ mod captured_account_tests {
             io.token = Box::new(move |client, _| {
                 Ok(oauth_error(400, answers[usize::from(client.id == AUD)]))
             });
-            assert_eq!(capture_with(&io).await.err(), Some(expected), "{tag}");
+            assert_eq!(capture_with(&io, &new_token_cache()).await.err(), Some(expected), "{tag}");
             assert_eq!(io.token_calls.borrow().len(), calls, "{tag}");
             assert!(io.writes().is_empty(), "{tag}");
             assert!(io.items.borrow().is_empty(), "{tag}");
@@ -8589,7 +9468,7 @@ mod captured_account_tests {
         let mut io = agy14_io("agy14-auto-removed");
         io.token = Box::new(|client, _| Ok(google_answer("g-sub", &client.id, Some(LOCAL_EMAIL))));
         assert_eq!(
-            auto_capture_with(&io, std::slice::from_ref(&key)).await,
+            auto_capture_with(&io, &new_token_cache(), std::slice::from_ref(&key)).await,
             Ok(AutoCaptured::SkippedRemoved)
         );
         assert_eq!(io.token_calls.borrow().len(), 1, "exactly one refresh");
@@ -8599,7 +9478,7 @@ mod captured_account_tests {
         let mut io = agy14_io("agy14-auto-removed-control");
         io.token = Box::new(|client, _| Ok(google_answer("g-sub", &client.id, Some(LOCAL_EMAIL))));
         assert_eq!(
-            auto_capture_with(&io, &[captured_key("sub-other")]).await,
+            auto_capture_with(&io, &new_token_cache(), &[captured_key("sub-other")]).await,
             Ok(AutoCaptured::Captured(CapturedAccount {
                 key: key.clone(),
                 label: LOCAL_EMAIL.to_string(),
@@ -8640,7 +9519,7 @@ mod captured_account_tests {
         let mut io = agy14_io("agy14-auto-unchanged");
         register(&mut io, "1//rt-n");
         assert_eq!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Unchanged(CapturedAccount {
                 key: key.clone(),
                 label: LOCAL_EMAIL.to_string(),
@@ -8658,7 +9537,7 @@ mod captured_account_tests {
         let mut io = agy14_io("agy14-auto-unchanged-control");
         register(&mut io, "1//rt-old");
         assert!(matches!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Captured(_))
         ));
         assert_eq!(
@@ -8672,7 +9551,7 @@ mod captured_account_tests {
         let mut io = agy14_io("agy14-auto-unchanged-removed");
         register(&mut io, "1//rt-n");
         assert_eq!(
-            auto_capture_with(&io, std::slice::from_ref(&key)).await,
+            auto_capture_with(&io, &new_token_cache(), std::slice::from_ref(&key)).await,
             Ok(AutoCaptured::SkippedRemoved)
         );
         assert_eq!(
@@ -8696,7 +9575,7 @@ mod captured_account_tests {
         io.agy_item = Some(go_keyring(both));
         io.token = Box::new(|client, _| Ok(google_answer("sub-a", &client.id, None)));
         assert_eq!(
-            capture_with(&io).await,
+            capture_with(&io, &new_token_cache()).await,
             Ok(CapturedAccount {
                 key: captured_key("sub-a"),
                 label: "a@example.com".to_string(),
@@ -8729,9 +9608,9 @@ mod captured_account_tests {
                 let mut io = agy14_io(&format!("agy14-malformed-{tag}"));
                 io.agy_item = Some(go_keyring(login.clone()));
                 let error = if auto {
-                    auto_capture_with(&io, &[]).await.err()
+                    auto_capture_with(&io, &new_token_cache(), &[]).await.err()
                 } else {
-                    capture_with(&io).await.err()
+                    capture_with(&io, &new_token_cache()).await.err()
                 };
                 assert_eq!(
                     error,

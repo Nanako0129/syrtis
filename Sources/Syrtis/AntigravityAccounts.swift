@@ -65,7 +65,7 @@ enum AntigravityAccounts {
             // The core starts empty each launch, so "nothing installed yet"
             // compares as `[]`: an empty list at launch costs no wake, and a
             // non-empty one wakes the launch poll that may have raced it.
-            guard payload != (lastInstalledPayload ?? payloadJSON([])) else {
+            if payload == (lastInstalledPayload ?? payloadJSON([])) {
                 lastInstalledPayload = payload
                 return
             }
@@ -73,13 +73,24 @@ enum AntigravityAccounts {
             // retried on the next `apply()` instead of being skipped as done.
             guard (try? TBCore.setAntigravityAccounts(json: payload)) != nil else { return }
             lastInstalledPayload = payload
-            Task { @MainActor in
-                // Invalidate before signalling, as `ClaudeExtraRoots.install`
-                // does: a woken poll must not be answered from the throttled
-                // payload built for the previous account set.
-                await AgentUsageThrottle.shared.invalidate()
-                ClaudeExtraRoots.RegistryChange.signal()
-            }
+            wakePollers()
+        }
+    }
+
+    /// Wake the quota pollers after every install already enqueued by `apply`.
+    /// Used when a re-capture refreshes a credential in place without changing
+    /// the stored `{key, label}` list, so `apply()` skipped the wake.
+    static func wakeAfterPendingInstalls() {
+        applyQueue.async { wakePollers() }
+    }
+
+    private static func wakePollers() {
+        Task { @MainActor in
+            // Invalidate before signalling, as `ClaudeExtraRoots.install`
+            // does: a woken poll must not be answered from the throttled
+            // payload built for the previous account set.
+            await AgentUsageThrottle.shared.invalidate()
+            ClaudeExtraRoots.RegistryChange.signal()
         }
     }
 
@@ -429,12 +440,20 @@ final class AntigravityAutoCapture: ObservableObject {
             guard let key = outcome.key, let label = outcome.label,
                   outcome.status == "captured" || outcome.status == "unchanged"
             else { break }
+            let before = AntigravityAccounts.load(defaults: defaults)
             AntigravityAccounts.mutate(defaults: defaults, install: io.install) { accounts in
                 // `unchanged` keeps a label already listed; only a fresh
                 // capture refreshes it.
                 outcome.status == "unchanged" && accounts.contains { $0.key == key }
                     ? accounts
                     : AntigravityAccounts.adding(.init(key: key, label: label), to: accounts)
+            }
+            // A fresh capture overwrote the keychain credential; if the stored
+            // list did not change, `apply()` skipped its wake, so wake after
+            // pending installs so the refreshed account is polled now.
+            if outcome.status == "captured",
+               AntigravityAccounts.load(defaults: defaults) == before {
+                AntigravityAccounts.wakeAfterPendingInstalls()
             }
             if isEnabled {
                 // Bound only if agy's marker did not move during the attempt,
@@ -616,8 +635,15 @@ final class AntigravityAutoCapture: ObservableObject {
         var resume = false
         switch result {
         case let .success(captured):
+            let before = AntigravityAccounts.load(defaults: defaults)
             AntigravityAccounts.mutate(defaults: defaults, install: io.install) {
                 AntigravityAccounts.adding(.init(key: captured.key, label: captured.label), to: $0)
+            }
+            // Re-capturing an already-listed account with the same label leaves
+            // the payload unchanged, so `apply()` skips its wake; enqueue the
+            // wake after pending installs so the new credential is polled now.
+            if AntigravityAccounts.load(defaults: defaults) == before {
+                AntigravityAccounts.wakeAfterPendingInstalls()
             }
             defaults.set(
                 AntigravityAccounts.removedKeys(defaults: defaults).filter { $0 != captured.key },
