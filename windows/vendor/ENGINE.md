@@ -10,18 +10,101 @@ app consumer advances its reviewed pin.
 |---|---|
 | Path | `vendor/tokscale-core` |
 | Repository | `https://github.com/Nanako0129/tokscale-core.git` |
-| Reviewed pin | `ed38cd9922bbeb2cf2adf4277623e308ef55929b` |
-| TokenBar alignment | macOS moves to the same commit `ed38cd99` for Syrtis 2.13.0 (its pin PR was not merged when this was written; macOS `main` 914c8848 still pinned `d7a14751`) |
-| Engine alignment | `d7a147512c3e404fa45f7e6783932fe42759e01c` → `ed38cd9922bbeb2cf2adf4277623e308ef55929b` (engine `main` at PR #99; previous advance `2378f31a` → `d7a14751`) |
+| Reviewed pin | `e4d3f9903048ace37dce60ba9f2788b8c10d6d82` |
+| TokenBar alignment | macOS advances to `e4d3f990` in Wave 3 PR #628 (Syrtis 2.13.1 shipped `3a293a98`) |
+| Engine alignment | `ed38cd9922bbeb2cf2adf4277623e308ef55929b` → `e4d3f9903048ace37dce60ba9f2788b8c10d6d82` (engine `main` at PR #108; 7 first-parent merges: PRs #100, #102–#104, #106–#108) |
 | Native consumer baseline | `704426e8df9acfb8e82fe4bf3b7ed3e5adbc2fea` |
 | Windows pre-migration baseline | `68e2541c5e9adb14a47433f8b25e26b0be84d1fc` |
-| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/ed38cd9922bbeb2cf2adf4277623e308ef55929b/UPSTREAM.md) |
+| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/e4d3f9903048ace37dce60ba9f2788b8c10d6d82/UPSTREAM.md) |
 
 > **Warning:** Do not edit shared source on a consumer branch. Engine changes
 > must pass review in `tokscale-core`; this repository then advances only the
 > reviewed gitlink and runs the Windows consumer gates.
 
-## Current pin: `ed38cd99`, engine PRs #94 to #99 (2026-12 upstream sync)
+## Current pin: `e4d3f990`, engine PRs #100, #102 to #104, #106 to #108 (Wave 1–3 memory & CPU optimization)
+
+`ed38cd99` → `e4d3f990` is seven first-parent merges (PRs #100, #102–#104,
+#106–#108) touching seven files (`UPSTREAM.md`, `src/lib.rs`,
+`src/message_cache.rs`, `src/pricing/lookup.rs`, `src/pricing/mod.rs`,
+`src/sessions/claudecode.rs`, `src/sessions/codex.rs`). No engine `Cargo.toml`
+or `Cargo.lock` dependency changes; `RESOLVER_CONTRACT_VERSION` stays `6`,
+`CACHE_FORMAT_VERSION` stays `4`, `CLAUDE_CACHE_FORMAT_VERSION` stays `100`,
+and every client's `parser_version` is unchanged, so existing caches remain
+compatible across upgrade and downgrade with no forced re-parse.
+
+- **#100 (`1c878185`):** skips the post-rename `sync_all()` on non-retaining
+  cache shards while preserving the durability barrier on retaining Claude
+  shards.
+- **#102 (`f1a0aece`):** streams messages directly into `ModelUsageAggregator`
+  inside `get_model_report` instead of materializing an intermediate
+  `Vec<UnifiedMessage>`.
+- **#103 (`0e486b0d`):** releases clean Claude cache entries after the Claude
+  lane completes, lazily decodes Claude checkpoints on demand, and shares a
+  retained shard memo across lookups.
+- **#104 (`3a293a98`):** pre-filters streaming records before cloning or
+  pricing, caches derived dates and cache-only pricing lookups (isolated from
+  `RemotePricingSnapshot`), and tightens streaming I/O.
+- **#106 (`ce2e16ad`):** replays cache hits without cloning messages and skips
+  lazy Claude checkpoints in O(1) when not resuming.
+- **#107 (`c8fbe8d7`):** replaces DOM-based Codex JSONL line parsing with a
+  zero-DOM visitor, adds byte pre-filters for Claude lines, and shrinks line
+  buffers back down after oversized (>1 MiB) lines.
+- **#108 (`e4d3f990`):** adds the single-pass incremental local tail scan API
+  (`parse_local_clients_if_changed_with_source_context`) and routes
+  `modified_after` streaming scans with a source context through
+  `SourceMessageCache::load_for_sources_from_root(context.source_cache_dir(), &source_refs)`.
+  Unlike under `d7a14751` (where bounded shard loading applied only to the
+  context-less path and was unused here), this app's live-rate tail
+  (`crates/tb_core_ffi/src/usage_tail.rs`) now exercises
+  `load_for_sources_from_root` on every `modified_after` streaming scan.
+
+Embedded `syrtis-agent` advances in lockstep from `16125d63` to `6e633219`
+(agent PRs #45–#46, frozen pin-only update with zero `src/` or crypto-closure
+changes); `Cargo.lock` changes strictly by `-1/+1` line on `syrtis-agent`'s
+`source`. This pin PR makes zero changes to `crates/tb_core_ffi/src/*.rs`,
+`include/ctb.h`, or `src/**/*.cs`.
+
+Verification scope:
+
+- **macOS (`aarch64-apple-darwin`, Rust `1.96.1`, .NET `10.0.403`):**
+  - `cargo fetch --locked`, `scripts/check_agent_engine_pin.py` (self-test +
+    live check: `agent engine pin and lock closure match`), and
+    `scripts/check_ctb_exports.py` (self-test + live check: 57 functions) all
+    passed.
+  - `cargo test --workspace --locked` passed: `tb_core_ffi` 771 passed / 0
+    failed / 6 ignored (including `usage_tail` tests), `tokscale-core` unit
+    1,928 passed / 0 failed / 1 ignored (including bounded-shard tests), and
+    `tokscale-core` integration tests 67 passed / 0 failed / 0 ignored
+    (2,766 passed total).
+  - `cargo build --release --locked` succeeded for both `ed38cd99` and
+    `e4d3f990` `libtb_core_ffi.dylib`.
+  - Isolated `TokenBar.Smoke` (fresh `HOME` and `TOKSCALE_CONFIG_DIR`,
+    `TB_SMOKE_SKIP_NETWORK=1`, `TOKSCALE_PRICING_CACHE_ONLY=1`) passed all
+    exercised C ABI entry points with exit code 0.
+  - `TokenBar.Core.Tests` on macOS: 2,760 passed, 3 failed (all 3 are
+    pre-existing Windows-vs-macOS host-OS assertions in pure C# —
+    `RemoteFixtureTests.LocalZoneIsIanaOrThrowsFixedClass`,
+    `RemoteFixtureTests.DstAdjustmentOffForADstZoneThrows`, and
+    `CursorSyncTests.TheProfileStoreIsLocalAndKeepsOnlyUppercaseGuidIds` — none
+    involving the Rust engine or FFI seam).
+  - Isolated bidirectional cross-version dylib parity (`ed38cd99` vs
+    `e4d3f990` `libtb_core_ffi.dylib`) over synthetic in-window Claude and
+    Codex JSONL transcripts with a frozen cache-only LiteLLM pricing table
+    (`TOKSCALE_PRICING_CACHE_ONLY=1`, 16,100 tokens, $0.0318875, 4 messages,
+    1,610.0 tok/min): cold, warm upgrade (`ed38cd99` cache → `e4d3f990`), and
+    warm downgrade (`e4d3f990` cache → `ed38cd99`) matched field-by-field
+    (ignoring `generatedAt` / `processingTimeMs`) on all seven C ABI entry
+    points (`tb_graph` after existing day-`clients` HashMap order
+    normalization; `tb_model_report`, `tb_hourly_report`, `tb_agents_report`,
+    `tb_window_usage`, `tb_usage_trace(600)`, and `tb_tokens_per_min()` exact
+    raw), with a 1-token mutation negative control detected.
+- **Windows (`win-x64` / `win-arm64` native DLLs and `#[cfg(target_os = "windows")]` tests):**
+  not built or run on macOS (local `1.96.1` toolchain has no Windows MSVC
+  target); verified pre-merge by GitHub Actions `windows-latest` CI
+  (`.github/workflows/ci.yml`), including full Windows `TokenBar.Core.Tests`,
+  Windows-only Rust tests, and `win-x64` / `win-arm64` Full and Lite builds.
+
+## Previous pin: `ed38cd99`, engine PRs #94 to #99 (2026-12 upstream sync)
 
 `d7a14751` → `ed38cd99` is six first-parent merges, PRs #94 to #99, 13 files
 under `src/`, `tests/` and `UPSTREAM.md`. No engine `Cargo.toml` or
@@ -101,7 +184,7 @@ sides, because the scratch config directories do not hold them; and sharing
 with a linked device across the upgrade was not exercised by this
 comparison.
 
-## Previous pin: `d7a14751`, engine PR #92 (bounded shard load, context-less parse)
+## Historical: `d7a14751`, engine PR #92 (bounded shard load, context-less parse)
 
 `2378f31a` → `d7a14751` is one first-parent merge, PR #92. The diff touches
 `src/lib.rs`, `src/message_cache.rs` and `UPSTREAM.md`. Inside
