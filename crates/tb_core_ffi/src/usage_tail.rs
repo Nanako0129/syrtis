@@ -466,13 +466,9 @@ mod tests {
         }
 
         fn context(&self) -> crate::LocalSourceContext {
-            #[cfg(target_os = "macos")]
-            {
-                crate::LocalSourceContext::for_corpus(self.home_dir.path().to_path_buf())
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                crate::LocalSourceContext::for_home(self.home_dir.path().to_path_buf())
+            crate::LocalSourceContext {
+                home_dir: Some(self.home_dir.path().to_path_buf()),
+                use_env_roots: false,
             }
         }
     }
