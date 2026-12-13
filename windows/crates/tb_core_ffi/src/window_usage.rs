@@ -90,18 +90,20 @@
 //! for.
 
 use serde::Serialize;
+#[cfg(test)]
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) type CacheKey = (Option<String>, i64);
 /// (published-at [`Instant`, re-stamped on every token-match hit — see
-/// `cached` below, matching `graph_cached`'s own re-stamp shape], source
+/// `cached_data` below, matching `graph_cached`'s own re-stamp shape], source
 /// token, the `until_ms` this entry was scanned through — always `i64::MAX`,
-/// see the module doc — mapped window payload).
-type CacheEntry = (Instant, u64, i64, Value);
+/// see the module doc — typed window payload stored behind `Arc<WindowData>`
+/// instead of a `serde_json::Value` DOM tree).
+type CacheEntry = (Instant, u64, i64, Arc<WindowData>);
 
 static SCAN_COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -366,12 +368,64 @@ pub(crate) fn scan_count() -> usize {
     SCAN_COUNT.load(Ordering::Relaxed)
 }
 
+/// Borrowed view over a cached [`WindowData`], filtered to the caller's own
+/// `until_ms` without cloning any `Message` strings or building a `Value` DOM.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NarrowedWindowView<'a> {
+    from_ms: i64,
+    until_ms: i64,
+    messages: Vec<&'a Message>,
+    undated_count: u32,
+    processing_time_ms: u32,
+}
+
+fn narrow_view(data: &WindowData, until_ms: i64, cached_until: i64) -> NarrowedWindowView<'_> {
+    let messages: Vec<&Message> = if cached_until > until_ms {
+        data.messages
+            .iter()
+            .filter(|m| m.timestamp < until_ms)
+            .collect()
+    } else {
+        data.messages.iter().collect()
+    };
+    NarrowedWindowView {
+        from_ms: data.from_ms,
+        until_ms,
+        messages,
+        undated_count: data.undated_count,
+        processing_time_ms: data.processing_time_ms,
+    }
+}
+
+pub(crate) fn cached_envelope(
+    context: &crate::LocalSourceContext,
+    account: &Option<String>,
+    from_ms: i64,
+    until_ms: i64,
+) -> Result<String, String> {
+    let (data, cached_until) = cached_data(context, account, from_ms)?;
+    let view = narrow_view(&data, until_ms, cached_until);
+    crate::serialize_ok_envelope(&view)
+}
+
+#[cfg(test)]
 pub(crate) fn cached(
     context: &crate::LocalSourceContext,
     account: &Option<String>,
     from_ms: i64,
     until_ms: i64,
 ) -> Result<Value, String> {
+    let (data, cached_until) = cached_data(context, account, from_ms)?;
+    let view = narrow_view(&data, until_ms, cached_until);
+    serde_json::to_value(&view).map_err(|e| format!("serialize window usage: {}", e))
+}
+
+fn cached_data(
+    context: &crate::LocalSourceContext,
+    account: &Option<String>,
+    from_ms: i64,
+) -> Result<(Arc<WindowData>, i64), String> {
     let scoped = scoped_context(context, account)?;
     let context = &scoped;
     let key = cache_key(account, from_ms);
@@ -382,15 +436,15 @@ pub(crate) fn cached(
                 published_at.elapsed() <= Duration::from_secs(crate::ONESHOT_MAX_AGE_SECS),
                 *token,
                 *cached_until,
-                data.clone(),
+                Arc::clone(data),
             )
         })
     };
     let Some((fresh_enough, token, cached_until, data)) = cached else {
-        return compute(context, from_ms, until_ms, key);
+        return compute_data(context, from_ms, key);
     };
     if fresh_enough {
-        return Ok(narrow_to_request(data, until_ms, cached_until));
+        return Ok((data, cached_until));
     }
 
     // Aged out — but if no source state changed since the scan, the window
@@ -407,37 +461,17 @@ pub(crate) fn cached(
             if let Some(entry) = cache.get_mut(&key) {
                 entry.0 = Instant::now();
             }
-            return Ok(narrow_to_request(data, until_ms, cached_until));
+            return Ok((data, cached_until));
         }
     }
 
-    compute(context, from_ms, until_ms, key)
+    compute_data(context, from_ms, key)
 }
 
-/// Trims a cache hit's messages to the caller's own `until_ms`. `run` always
-/// scans through `i64::MAX` (see the module doc), so `cached_until` is always
-/// `i64::MAX` and this is the only place a request's own `until_ms` is
-/// actually enforced on the response path. Also the single exit that
-/// rewrites the payload's own `untilMs` field to `until_ms`, so a consumer
-/// sees what it asked for rather than the scan's unbounded internal marker.
-fn narrow_to_request(data: Value, until_ms: i64, cached_until: i64) -> Value {
-    let mut data = data;
-    if cached_until > until_ms {
-        if let Some(object) = data.as_object_mut() {
-            if let Some(Value::Array(messages)) = object.get_mut("messages") {
-                messages.retain(|message| {
-                    message
-                        .get("timestamp")
-                        .and_then(Value::as_i64)
-                        .is_some_and(|timestamp| timestamp < until_ms)
-                });
-            }
-        }
-    }
-    if let Some(object) = data.as_object_mut() {
-        object.insert("untilMs".to_string(), Value::from(until_ms));
-    }
-    data
+#[cfg(test)]
+fn narrow_to_request(data: &WindowData, until_ms: i64, cached_until: i64) -> Value {
+    let view = narrow_view(data, until_ms, cached_until);
+    serde_json::to_value(&view).expect("serialize narrowed window view")
 }
 
 /// Held across a scan so overlapping callers share one, instead of each
@@ -464,7 +498,22 @@ pub(crate) fn has_entry_for_test(account: &Option<String>, from_ms: i64) -> bool
         .contains_key(&cache_key(account, from_ms))
 }
 
-fn compute(context: &crate::LocalSourceContext, from_ms: i64, until_ms: i64, key: CacheKey) -> Result<Value, String> {
+#[cfg(test)]
+fn compute(
+    context: &crate::LocalSourceContext,
+    from_ms: i64,
+    until_ms: i64,
+    key: CacheKey,
+) -> Result<Value, String> {
+    let (data, cached_until) = compute_data(context, from_ms, key)?;
+    Ok(narrow_to_request(&data, until_ms, cached_until))
+}
+
+fn compute_data(
+    context: &crate::LocalSourceContext,
+    from_ms: i64,
+    key: CacheKey,
+) -> Result<(Arc<WindowData>, i64), String> {
     let _serialised = COMPUTE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // Re-check under the lock. A caller that queued behind another's scan is
     // asking a question that scan may have just answered; running a second one
@@ -475,54 +524,30 @@ fn compute(context: &crate::LocalSourceContext, from_ms: i64, until_ms: i64, key
             .get(&key)
             .and_then(|(published_at, _, cached_until, data)| {
                 (published_at.elapsed() <= Duration::from_secs(crate::ONESHOT_MAX_AGE_SECS))
-                    .then(|| (data.clone(), *cached_until))
+                    .then(|| (Arc::clone(data), *cached_until))
             })
     };
-    // `hit` and the freshly-scanned branch below join at ONE exit
-    // (`narrow_to_request` below, called exactly once) rather than each
-    // returning its own narrowed value. The recheck-hit branch used to return
-    // `data` as-is: two concurrent callers with no covering entry yet both
-    // reach this function, the first publishes a scan, and the second —
-    // narrower — found that entry right here and handed back every message
-    // up to the first caller's bound, past its own. `cached()`'s two call
-    // sites already narrow correctly; this was the one exit that did not.
     let (data, cached_until) = match hit {
         Some((data, cached_until)) => (data, cached_until),
         None => {
             // Read BEFORE `run` below, not after — load-bearing, not
             // incidental: a write landing mid-scan changes the token read
             // here strictly before it could have been observed, so the next
-            // caller's probe (in `cached` above) correctly sees a mismatch
-            // and forces a rescan. Reading it after `run` would let a write
-            // that happened during the scan silently match the token this
-            // scan publishes, and the fast path would then serve stale data
-            // past that write forever (until some later, unrelated change
-            // moved the token again).
+            // caller's probe (in `cached_data` above) correctly sees a mismatch
+            // and forces a rescan.
             let token = tokscale_core::local_source_change_token_with_source_context(
                 context.resolved(),
                 &context.parse_options(None, None),
             )
             .unwrap_or(0);
-            // `run` scans through i64::MAX regardless of the caller's own
-            // `until_ms` — see the module doc for why that costs nothing
-            // extra (`tokscale_core::get_window_usage` does no
-            // `modified_after` pruning either way) and buys back every case
-            // the nine-commit bounded-scan design was trying to cover: the
-            // published entry always contains everything the token attests
-            // to, by construction, for any `until_ms` a later caller asks
-            // for.
             let scan_until = i64::MAX;
-            // An extra account's window is a Claude quota window: scan only the
-            // Claude client, so other clients' data (some of which lives in
-            // Windows Known Folders that an account root does not move) never
-            // lands in it.
             let clients = key.0.as_ref().map(|_| vec![CLAUDE.to_string()]);
-            let data = run_with_clients(context, clients, from_ms, scan_until)?;
-            publish(context, key, (Instant::now(), token, scan_until, data.clone()));
+            let data = Arc::new(run_with_clients_typed(context, clients, from_ms, scan_until)?);
+            publish(context, key, (Instant::now(), token, scan_until, Arc::clone(&data)));
             (data, scan_until)
         }
     };
-    Ok(narrow_to_request(data, until_ms, cached_until))
+    Ok((data, cached_until))
 }
 
 /// Cache a freshly scanned window, keeping only the newest entry per account
@@ -573,35 +598,35 @@ struct WindowData {
     processing_time_ms: u32,
 }
 
+#[cfg(test)]
 pub(crate) fn run(
     context: &crate::LocalSourceContext,
     from_ms: i64,
     until_ms: i64,
 ) -> Result<Value, String> {
-    run_with_clients(context, None, from_ms, until_ms)
+    let data = run_with_clients_typed(context, None, from_ms, until_ms)?;
+    serde_json::to_value(data).map_err(|e| format!("serialize window usage: {}", e))
 }
 
-fn run_with_clients(
+fn run_with_clients_typed(
     context: &crate::LocalSourceContext,
     clients: Option<Vec<String>>,
     from_ms: i64,
     until_ms: i64,
-) -> Result<Value, String> {
+) -> Result<WindowData, String> {
     let options = context.report_options(None, clients);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("build runtime: {}", e))?;
     SCAN_COUNT.fetch_add(1, Ordering::Relaxed);
-    let usage = runtime.block_on(tokscale_core::get_window_usage_with_source_context(
-        context.resolved(),
-        options,
-        from_ms,
-        until_ms,
-    ))?;
+    let usage = crate::block_on_shared_runtime(
+        tokscale_core::get_window_usage_with_source_context(
+            context.resolved(),
+            options,
+            from_ms,
+            until_ms,
+        ),
+    )??;
 
-    let data = WindowData {
+    Ok(WindowData {
         from_ms,
         until_ms,
         messages: usage
@@ -623,8 +648,7 @@ fn run_with_clients(
             .collect(),
         undated_count: usage.undated_count,
         processing_time_ms: usage.processing_time_ms,
-    };
-    serde_json::to_value(data).map_err(|e| format!("serialize window usage: {}", e))
+    })
 }
 
 #[cfg(test)]
@@ -791,7 +815,13 @@ mod tests {
         let stale_at = Instant::now()
             .checked_sub(Duration::from_secs(crate::ONESHOT_MAX_AGE_SECS + 5))
             .expect("test clock has enough headroom to backdate");
-        let sentinel = serde_json::json!({"sentinel": true});
+        let sentinel = Arc::new(WindowData {
+            from_ms,
+            until_ms: from_ms + 60_000,
+            messages: Vec::new(),
+            undated_count: 999,
+            processing_time_ms: 999,
+        });
         {
             let mut cache =
                 WINDOW_USAGE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -815,7 +845,7 @@ mod tests {
             "a stale entry whose token no longer matches the source must be rescanned, \
              not served"
         );
-        assert_ne!(result, serde_json::json!({"sentinel": true}));
+        assert_ne!(result["undatedCount"].as_u64(), Some(999));
     }
 
     #[test]
@@ -855,20 +885,40 @@ mod tests {
             &context.parse_options(None, None),
         )
         .unwrap_or(0);
-        let wide = serde_json::json!({
-            "fromMs": from_ms,
-            "untilMs": wide_until,
-            "messages": [
-                {"timestamp": from_ms + 10_000, "client": "a", "providerId": "p", "modelId": "m",
-                 "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0,
-                 "cost": 0.0, "isTurnStart": true},
+        let wide = Arc::new(WindowData {
+            from_ms,
+            until_ms: wide_until,
+            messages: vec![
+                Message {
+                    timestamp: from_ms + 10_000,
+                    client: "a".to_string(),
+                    provider_id: "p".to_string(),
+                    model_id: "m".to_string(),
+                    input: 1,
+                    output: 1,
+                    cache_read: 0,
+                    cache_write: 0,
+                    reasoning: 0,
+                    cost: 0.0,
+                    is_turn_start: true,
+                },
                 // Past the narrower request's until_ms: must never come back below.
-                {"timestamp": from_ms + 90_000, "client": "a", "providerId": "p", "modelId": "m",
-                 "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0,
-                 "cost": 0.0, "isTurnStart": true},
+                Message {
+                    timestamp: from_ms + 90_000,
+                    client: "a".to_string(),
+                    provider_id: "p".to_string(),
+                    model_id: "m".to_string(),
+                    input: 1,
+                    output: 1,
+                    cache_read: 0,
+                    cache_write: 0,
+                    reasoning: 0,
+                    cost: 0.0,
+                    is_turn_start: true,
+                },
             ],
-            "undatedCount": 0,
-            "processingTimeMs": 0,
+            undated_count: 0,
+            processing_time_ms: 0,
         });
         {
             let mut cache =
@@ -897,9 +947,15 @@ mod tests {
 
     #[test]
     fn narrow_to_request_is_a_noop_when_the_cache_did_not_scan_further() {
-        let data = serde_json::json!({"messages": [], "untilMs": 100});
-        let unchanged = narrow_to_request(data.clone(), 100, 100);
-        assert_eq!(unchanged, data);
+        let data = WindowData {
+            from_ms: 0,
+            until_ms: 100,
+            messages: Vec::new(),
+            undated_count: 0,
+            processing_time_ms: 0,
+        };
+        let unchanged = narrow_to_request(&data, 100, 100);
+        assert_eq!(unchanged, serde_json::to_value(&data).unwrap());
     }
 
     // Round-7 finding: `compute`'s own recheck-under-lock used to return the
@@ -919,20 +975,40 @@ mod tests {
             &context.parse_options(None, None),
         )
         .unwrap_or(0);
-        let wide = serde_json::json!({
-            "fromMs": from_ms,
-            "untilMs": wide_until,
-            "messages": [
-                {"timestamp": from_ms + 10_000, "client": "a", "providerId": "p", "modelId": "m",
-                 "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0,
-                 "cost": 0.0, "isTurnStart": true},
+        let wide = Arc::new(WindowData {
+            from_ms,
+            until_ms: wide_until,
+            messages: vec![
+                Message {
+                    timestamp: from_ms + 10_000,
+                    client: "a".to_string(),
+                    provider_id: "p".to_string(),
+                    model_id: "m".to_string(),
+                    input: 1,
+                    output: 1,
+                    cache_read: 0,
+                    cache_write: 0,
+                    reasoning: 0,
+                    cost: 0.0,
+                    is_turn_start: true,
+                },
                 // Past the narrower caller's own until_ms: must never come back.
-                {"timestamp": from_ms + 90_000, "client": "a", "providerId": "p", "modelId": "m",
-                 "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0,
-                 "cost": 0.0, "isTurnStart": true},
+                Message {
+                    timestamp: from_ms + 90_000,
+                    client: "a".to_string(),
+                    provider_id: "p".to_string(),
+                    model_id: "m".to_string(),
+                    input: 1,
+                    output: 1,
+                    cache_read: 0,
+                    cache_write: 0,
+                    reasoning: 0,
+                    cost: 0.0,
+                    is_turn_start: true,
+                },
             ],
-            "undatedCount": 0,
-            "processingTimeMs": 0,
+            undated_count: 0,
+            processing_time_ms: 0,
         });
         {
             let mut cache =
