@@ -83,14 +83,10 @@ fn fetch(
     context: &crate::LocalSourceContext,
     options: tokscale_core::ReportOptions,
 ) -> Result<tokscale_core::ModelReport, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("build runtime: {}", e))?;
-    runtime.block_on(tokscale_core::get_model_report_with_source_context(
+    crate::block_on_shared_runtime(tokscale_core::get_model_report_with_source_context(
         context.resolved(),
         options,
-    ))
+    ))?
 }
 
 /// Map an engine report, pricing the per-row estimate from the on-disk table.
