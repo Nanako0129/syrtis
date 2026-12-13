@@ -111,12 +111,23 @@ pub(crate) fn run(context: &crate::LocalSourceContext, year: &str) -> Result<Val
 
 /// Build a per-call local-first graph. The engine entry structurally bypasses
 /// pricing resolution and therefore cannot invoke an outbound pricing loader.
+#[cfg(test)]
 pub(crate) fn run_local_first(
     context: &crate::LocalSourceContext,
     year: &str,
 ) -> Result<Value, String> {
     let (graph, contract) = compute(context, year, true)?;
     to_payload(graph, contract)
+}
+
+pub(crate) fn run_envelope(
+    context: &crate::LocalSourceContext,
+    year: &str,
+    local_only: bool,
+) -> Result<String, String> {
+    let (graph, contract) = compute(context, year, local_only)?;
+    let payload = map_graph(graph, contract);
+    crate::serialize_ok_envelope(&payload)
 }
 
 /// The engine's graph and its pricing/coverage contract for `year`, before
@@ -132,24 +143,20 @@ pub(crate) fn compute(
     let year = normalize_year(year)?;
     let options = context.report_options(year, None);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("build runtime: {}", e))?;
     let report = if local_only {
-        runtime.block_on(
+        crate::block_on_shared_runtime(
             tokscale_core::generate_local_graph_report_local_only_with_source_context(
                 context.resolved(),
                 options,
             ),
-        )?
+        )??
     } else {
-        runtime.block_on(
+        crate::block_on_shared_runtime(
             tokscale_core::generate_local_graph_report_with_source_context(
                 context.resolved(),
                 options,
             ),
-        )?
+        )??
     };
     Ok(report.into_parts())
 }

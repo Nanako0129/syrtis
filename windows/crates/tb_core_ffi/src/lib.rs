@@ -308,6 +308,26 @@ static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
         .expect("build tokio runtime for tb_core_ffi")
 });
 
+/// Drive an async engine future on the shared `RUNTIME` without building a
+/// per-call Tokio runtime and reactor. If called from inside an active Tokio
+/// runtime context, hops onto a scoped thread so nested `block_on` never panics.
+pub(crate) fn block_on_shared_runtime<F>(future: F) -> Result<F::Output, String>
+where
+    F: std::future::Future + Send,
+    F::Output: Send,
+{
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || RUNTIME.block_on(future))
+                .join()
+                .map_err(|_| "shared runtime worker panicked".to_string())
+        })
+    } else {
+        Ok(RUNTIME.block_on(future))
+    }
+}
+
 #[derive(Default)]
 struct PublicationGate {
     generation: u64,
@@ -354,14 +374,39 @@ static RAYON_INIT: LazyLock<()> = LazyLock::new(|| {
         .ok();
 });
 
-/// year → (computed-at, source token, mapped graph payload). Same role as
-/// the Tauri AppState cache, plus a change token: when the cache entry ages
-/// past the oneshot window but the topology-sensitive token still matches,
-/// the entry is re-stamped and served — an idle machine never pays for a full
-/// re-aggregation just because time passed.
-type GraphCacheEntry = (Instant, u64, serde_json::Value);
+/// Maximum cached year entries kept in `GRAPH_CACHE`. Bounds resident memory
+/// when switching across historical years while keeping common views hot.
+const MAX_GRAPH_CACHE_ENTRIES: usize = 8;
+
+/// year → (computed-at, source token, pre-serialized `{"data":...,"ok":true}`
+/// envelope JSON). Storing a pre-serialized `Arc<String>` avoids keeping a
+/// `serde_json::Value` DOM tree resident and eliminates deep-cloning /
+/// re-serializing on every cache hit.
+type GraphCacheEntry = (Instant, u64, Arc<String>);
 static GRAPH_CACHE: LazyLock<Mutex<HashMap<String, GraphCacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn insert_graph_cache_entry(
+    cache: &mut HashMap<String, GraphCacheEntry>,
+    year: String,
+    entry: GraphCacheEntry,
+    cap: usize,
+) {
+    if cap == 0 {
+        cache.clear();
+        return;
+    }
+    if !cache.contains_key(&year) && cache.len() >= cap {
+        if let Some(oldest_key) = cache
+            .iter()
+            .min_by_key(|(_, (at, _, _))| *at)
+            .map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest_key);
+        }
+    }
+    cache.insert(year, entry);
+}
 
 static TAILER: LazyLock<UsageTailer> = LazyLock::new(UsageTailer::new);
 /// Live-tail tick bookkeeping. `last` is the completion time of the most recent
@@ -376,6 +421,28 @@ static TAIL_TICK: Mutex<TickState> = Mutex::new(TickState {
     in_flight: false,
 });
 
+#[derive(serde::Serialize)]
+struct OkEnvelope<'a, T: serde::Serialize> {
+    data: &'a T,
+    ok: bool,
+}
+
+#[derive(serde::Serialize)]
+struct ErrEnvelope<'a> {
+    err: &'a str,
+    ok: bool,
+}
+
+pub(crate) fn serialize_ok_envelope<T: serde::Serialize>(data: &T) -> Result<String, String> {
+    serde_json::to_string(&OkEnvelope { data, ok: true })
+        .map_err(|e| format!("serialize envelope: {}", e))
+}
+
+fn serialize_err_envelope(err: &str) -> String {
+    serde_json::to_string(&ErrEnvelope { err, ok: false })
+        .unwrap_or_else(|_| r#"{"err":"serialize error","ok":false}"#.to_string())
+}
+
 fn into_raw_json(json: String) -> *mut c_char {
     // A JSON payload should never contain interior NULs; fall back to an
     // error object instead of returning a dangling/null pointer.
@@ -384,12 +451,24 @@ fn into_raw_json(json: String) -> *mut c_char {
         .into_raw()
 }
 
+fn into_raw_json_bytes(json: &[u8]) -> *mut c_char {
+    CString::new(json)
+        .unwrap_or_else(|_| CString::new(r#"{"ok":false,"err":"interior NUL"}"#).unwrap())
+        .into_raw()
+}
+
 fn envelope(result: Result<serde_json::Value, String>) -> *mut c_char {
-    let json = match result {
-        Ok(data) => serde_json::json!({"ok": true, "data": data}).to_string(),
-        Err(err) => serde_json::json!({"ok": false, "err": err}).to_string(),
-    };
-    into_raw_json(json)
+    match result.and_then(|data| serialize_ok_envelope(&data)) {
+        Ok(json) => into_raw_json(json),
+        Err(err) => into_raw_json(serialize_err_envelope(&err)),
+    }
+}
+
+fn envelope_preserialized(result: Result<Arc<String>, String>) -> *mut c_char {
+    match result {
+        Ok(json) => into_raw_json_bytes(json.as_bytes()),
+        Err(err) => into_raw_json(serialize_err_envelope(&err)),
+    }
 }
 
 /// Run an FFI entry-point body, converting any panic into an error envelope
@@ -463,7 +542,7 @@ fn graph_cached(
     context: &LocalSourceContext,
     year: &str,
     max_age: Duration,
-) -> Option<serde_json::Value> {
+) -> Option<Arc<String>> {
     // Read the entry and release the lock before any filesystem I/O — never hold
     // GRAPH_CACHE across the source-state probe below (mirrors graph_compute,
     // which probes outside the lock too), so concurrent tb_graph callers don't
@@ -471,7 +550,7 @@ fn graph_cached(
     let (fresh_enough, token, data) = {
         let cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
         let (at, token, data) = cache.get(year)?;
-        (at.elapsed() <= max_age, *token, data.clone())
+        (at.elapsed() <= max_age, *token, Arc::clone(data))
     };
     if fresh_enough {
         return Some(data);
@@ -496,7 +575,7 @@ fn graph_cached(
     None
 }
 
-fn graph_compute(context: &LocalSourceContext, year: &str) -> Result<serde_json::Value, String> {
+fn graph_compute(context: &LocalSourceContext, year: &str) -> Result<Arc<String>, String> {
     // Probe before parsing: a source write or topology change that lands
     // mid-compute changes the token, so the next aged-out read recomputes
     // rather than serving a graph that missed it. Keep the same context for
@@ -506,14 +585,19 @@ fn graph_compute(context: &LocalSourceContext, year: &str) -> Result<serde_json:
         &context.parse_options(None, None),
     )
     .unwrap_or(0);
-    let data = usage_graph::run(context, year)?;
+    let data = Arc::new(usage_graph::run_envelope(context, year, false)?);
     let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
     // A root change since this context was taken means `data` describes the
     // old roots: answer this caller, but never let it answer the next one.
     // The read paths (`graph_cached`) are deliberately not gated: the setter
     // clears this cache right after it moves the generation.
     if context.is_current() {
-        cache.insert(year.to_string(), (Instant::now(), token, data.clone()));
+        insert_graph_cache_entry(
+            &mut cache,
+            year.to_string(),
+            (Instant::now(), token, Arc::clone(&data)),
+            MAX_GRAPH_CACHE_ENTRIES,
+        );
     }
     Ok(data)
 }
@@ -617,7 +701,7 @@ pub extern "C" fn tb_probe() -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn tb_graph(year: *const c_char) -> *mut c_char {
     guarded("tb_graph", || {
-        envelope(
+        envelope_preserialized(
             LocalSourceContext::process()
                 .map_err(|error| error.to_string())
                 .and_then(|context| {
@@ -644,12 +728,13 @@ pub unsafe extern "C" fn tb_graph(year: *const c_char) -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn tb_graph_local_first(year: *const c_char) -> *mut c_char {
     guarded("tb_graph_local_first", || {
-        envelope(
+        envelope_preserialized(
             LocalSourceContext::process()
                 .map_err(|error| error.to_string())
                 .and_then(|context| {
                     unsafe { year_from(year) }
-                        .and_then(|year| usage_graph::run_local_first(&context, &year))
+                        .and_then(|year| usage_graph::run_envelope(&context, &year, true))
+                        .map(Arc::new)
                 }),
         )
     })
@@ -662,7 +747,7 @@ pub unsafe extern "C" fn tb_graph_local_first(year: *const c_char) -> *mut c_cha
 #[no_mangle]
 pub unsafe extern "C" fn tb_refresh_graph(year: *const c_char) -> *mut c_char {
     guarded("tb_refresh_graph", || {
-        envelope(
+        envelope_preserialized(
             LocalSourceContext::process()
                 .map_err(|error| error.to_string())
                 .and_then(|context| {
@@ -908,10 +993,13 @@ pub unsafe extern "C" fn tb_window_usage(
                 Err(_) => return envelope(Err::<serde_json::Value, String>("invalidUtf8".to_string())),
             }
         };
-        envelope(
+        envelope_preserialized(
             LocalSourceContext::process()
                 .map_err(|error| error.to_string())
-                .and_then(|context| window_usage::cached(&context, &account, from_ms, until_ms)),
+                .and_then(|context| {
+                    window_usage::cached_envelope(&context, &account, from_ms, until_ms)
+                        .map(Arc::new)
+                }),
         )
     })
 }
@@ -2813,5 +2901,40 @@ mod tests {
         assert!(tail.trace(-5).is_empty());
         // A pathological window must saturate, not panic/overflow.
         assert!(tail.trace(i64::MAX).is_empty());
+    }
+
+    #[test]
+    fn block_on_shared_runtime_works_both_outside_and_nested_in_tokio() {
+        assert_eq!(block_on_shared_runtime(async { 7_u32 }), Ok(7));
+        let nested = RUNTIME.block_on(async { block_on_shared_runtime(async { 42_u32 }) });
+        assert_eq!(nested, Ok(42));
+    }
+
+    #[test]
+    fn graph_cache_evicts_oldest_entry_at_cap() {
+        let mut cache: HashMap<String, GraphCacheEntry> = HashMap::new();
+        let base = Instant::now();
+        insert_graph_cache_entry(
+            &mut cache,
+            "2024".to_string(),
+            (base, 1, Arc::new("a".to_string())),
+            2,
+        );
+        insert_graph_cache_entry(
+            &mut cache,
+            "2025".to_string(),
+            (base + Duration::from_secs(1), 2, Arc::new("b".to_string())),
+            2,
+        );
+        insert_graph_cache_entry(
+            &mut cache,
+            "2026".to_string(),
+            (base + Duration::from_secs(2), 3, Arc::new("c".to_string())),
+            2,
+        );
+        assert_eq!(cache.len(), 2);
+        assert!(!cache.contains_key("2024"), "oldest entry must be evicted");
+        assert!(cache.contains_key("2025"));
+        assert!(cache.contains_key("2026"));
     }
 }
