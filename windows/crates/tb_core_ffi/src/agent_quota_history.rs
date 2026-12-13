@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -73,6 +73,7 @@ pub(crate) const MAX_REPAIR_DROP_PERCENT: usize = 2;
 
 pub(crate) const MAX_SERIES: usize = 512;
 pub(crate) const MAX_SAMPLES: usize = 65_536;
+const MAX_PREALLOC_READ_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_SAMPLES_PER_CYCLE: usize = PHASE_BUCKET_COUNT;
 pub(crate) const MIN_COMPLETE_BUCKETS: usize = 6;
 pub(crate) const MAX_PHASE_GAP: f64 = 0.30;
@@ -420,6 +421,15 @@ pub(crate) struct QuotaObservation {
 
 pub(crate) type BatchObservationResult =
     Result<(HistoryOutcome, Option<HistoricalPace>, usize), HistoryError>;
+
+#[derive(Debug, Clone)]
+pub(crate) struct ObservationBatchEntry {
+    pub(crate) emitted_active_keys: Vec<SeriesKey>,
+    pub(crate) observations: Vec<QuotaObservation>,
+    pub(crate) now: i64,
+}
+
+pub(crate) type BatchEntryResult = Result<Vec<BatchObservationResult>, HistoryError>;
 
 #[derive(Debug, Clone)]
 enum PreparedObservation {
@@ -900,7 +910,12 @@ fn migrate_codex_v2_at_paths_with_clock_mode_and_fold(
     if !key.is_valid() {
         return Err(HistoryError::InvalidSeriesKey);
     }
-    let transaction = |store: &mut Store| {
+    let transaction = |store: &mut Store, mutated: &mut bool| {
+        let before_target = store
+            .series
+            .binary_search_by(|series| series.key().cmp(&key))
+            .ok()
+            .map(|index| store.series[index].clone());
         let merge = match store
             .series
             .binary_search_by(|series| series.key().cmp(&key))
@@ -925,10 +940,24 @@ fn migrate_codex_v2_at_paths_with_clock_mode_and_fold(
             }
         };
         if merge.imported_samples == 0 {
+            let after_target = store
+                .series
+                .binary_search_by(|series| series.key().cmp(&key))
+                .ok()
+                .map(|index| &store.series[index]);
+            *mutated = before_target.as_ref() != after_target;
             return Ok(0);
         }
         let active_keys = BTreeSet::from([key.clone()]);
-        retain_store(store, now, &active_keys)?;
+        let other_mutated = retain_store_tracking_other(store, now, &active_keys, &|series_key| {
+            series_key != &key
+        })?;
+        let after_target = store
+            .series
+            .binary_search_by(|series| series.key().cmp(&key))
+            .ok()
+            .map(|index| &store.series[index]);
+        *mutated = other_mutated || before_target.as_ref() != after_target;
         Ok(merge.imported_samples)
     };
     let imported = with_locked_transaction_with_save_and_mode(
@@ -1165,6 +1194,412 @@ fn fold_inputs_unless_settled(
     }
 }
 
+/// Record multiple provider snapshots from one poll round in a single locked
+/// transaction while preserving each card's own `now` timestamp and per-card
+/// key-validation isolation (`SEC-S1b-1`, `SEC-S1b-2`, `SEC-S1b-6`).
+///
+/// `fold` carries every provider's input to the one-time schema-3 fold,
+/// resolved via `fold_inputs_unless_settled(&FOLD_SETTLED, fold)` BEFORE
+/// entering `HISTORY_PROCESS_LOCK`.
+pub(crate) fn record_observation_batches_and_evaluate(
+    batches: &[ObservationBatchEntry],
+    fold: impl FnOnce() -> Vec<StrandedSeriesFold>,
+) -> Result<Vec<BatchEntryResult>, HistoryError> {
+    if batches.is_empty() {
+        return Ok(Vec::new());
+    }
+    let path = production_history_path().ok_or(HistoryError::StorageUnavailable)?;
+    record_observation_batches_gated(
+        batches,
+        &path,
+        StorageMode::System,
+        unix_now,
+        |path, store| save_store_atomic_with_mode(StorageMode::System, path, store),
+        fold,
+        &FOLD_SETTLED,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_observation_batches_gated(
+    batches: &[ObservationBatchEntry],
+    path: &Path,
+    mode: StorageMode,
+    transaction_clock: impl FnOnce() -> i64,
+    save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
+    fold: impl FnOnce() -> Vec<StrandedSeriesFold>,
+    settled: &AtomicBool,
+) -> Result<Vec<BatchEntryResult>, HistoryError> {
+    if batches.is_empty() {
+        return Ok(Vec::new());
+    }
+    let fold = fold_inputs_unless_settled(settled, fold);
+    record_observation_batches_with_fold(
+        batches,
+        path,
+        mode,
+        transaction_clock,
+        save,
+        &fold,
+        Some(settled),
+    )
+}
+
+/// Testable path-injected multi-card batch variant.
+pub(crate) fn record_observation_batches_at_path_and_evaluate(
+    batches: &[ObservationBatchEntry],
+    path: &Path,
+) -> Result<Vec<BatchEntryResult>, HistoryError> {
+    record_observation_batches_at_path_and_evaluate_with_clock_and_mode(
+        batches,
+        path,
+        StorageMode::Generic,
+        unix_now,
+    )
+}
+
+fn record_observation_batches_at_path_and_evaluate_with_clock_and_mode(
+    batches: &[ObservationBatchEntry],
+    path: &Path,
+    mode: StorageMode,
+    transaction_clock: impl FnOnce() -> i64,
+) -> Result<Vec<BatchEntryResult>, HistoryError> {
+    record_observation_batches_with_fold(
+        batches,
+        path,
+        mode,
+        transaction_clock,
+        |path, store| save_store_atomic_with_mode(mode, path, store),
+        &[],
+        None,
+    )
+}
+
+struct PreparedBatchEntry {
+    batch_index: usize,
+    now: i64,
+    candidate_keys: BTreeSet<SeriesKey>,
+    admissions: Vec<ObservationAdmission>,
+    results: Vec<Option<BatchObservationResult>>,
+    card_error: Option<HistoryError>,
+}
+
+fn snapshot_series_before_mutation(
+    store: &Store,
+    key: &SeriesKey,
+    before_series: &mut BTreeMap<SeriesKey, Option<SeriesState>>,
+) {
+    before_series.entry(key.clone()).or_insert_with(|| {
+        store
+            .series
+            .binary_search_by(|series| series.key().cmp(key))
+            .ok()
+            .map(|index| store.series[index].clone())
+    });
+}
+
+fn total_store_samples(store: &Store) -> usize {
+    store.series.iter().map(|series| series.samples.len()).sum()
+}
+
+/// Apply one prepared card to `store` with exact standalone single-card
+/// semantics inside a shared locked transaction.
+fn apply_prepared_card_to_store(
+    store: &mut Store,
+    prepared: &mut PreparedBatchEntry,
+    batch_observations: &[QuotaObservation],
+    merged_active_keys: &BTreeSet<SeriesKey>,
+    before_series: &BTreeMap<SeriesKey, Option<SeriesState>>,
+    other_mutated: &mut bool,
+) -> Result<(), HistoryError> {
+    let card_now = prepared.now;
+
+    // Take an atomic pre-card rollback snapshot BEFORE Step 1 whenever this card
+    // has candidate observations and could trigger `MAX_SERIES` eviction or
+    // `MAX_SAMPLES` overflow (zero overhead on normal polls; ensures a Step 4
+    // `StoreCapacity` rollback restores Steps 1-4 completely with zero stray
+    // deletions leaked to disk).
+    let new_keys_needed = prepared
+        .candidate_keys
+        .iter()
+        .filter(|key| {
+            store
+                .series
+                .binary_search_by(|series| series.key().cmp(key))
+                .is_err()
+        })
+        .count();
+    let pre_card_snapshot = if !prepared.admissions.is_empty()
+        && (store.series.len().saturating_add(new_keys_needed) > MAX_SERIES
+            || total_store_samples(store).saturating_add(prepared.admissions.len()) > MAX_SAMPLES)
+    {
+        Some((store.clone(), *other_mutated))
+    } else {
+        None
+    };
+
+    // 1) Pre-apply full-store closed-cycle repair and retention at THIS card's
+    //    `card_now`. If the loaded store is already unrecoverably over capacity
+    //    before this card adds anything, propagate `Err(StoreCapacity)` out of
+    //    the transaction (`SEC-S1b-6`).
+    for series in &mut store.series {
+        let key = series.key();
+        let changed = repair_series_closed_cycles(series, card_now);
+        if changed && !before_series.contains_key(&key) {
+            *other_mutated = true;
+        }
+    }
+    *other_mutated |= retain_store_tracking_other(store, card_now, merged_active_keys, &|key| {
+        !before_series.contains_key(key)
+    })?;
+
+    if prepared.admissions.is_empty() {
+        return Ok(());
+    }
+
+    // 2) Admit this card's candidate keys at `card_now`.
+    let (admitted, evicted_inactive) = admit_observation_keys(
+        store,
+        merged_active_keys,
+        &prepared.candidate_keys,
+        card_now,
+    )?;
+    *other_mutated |= evicted_inactive;
+
+    // 3) Apply this card's observations at `card_now`.
+    for admission in &prepared.admissions {
+        let observation = &batch_observations[admission.index];
+        if !admitted.contains(&observation.key) {
+            prepared.results[admission.index] = Some(Err(HistoryError::StoreCapacity));
+            continue;
+        }
+        let key_index = store
+            .series
+            .binary_search_by(|series| series.key().cmp(&observation.key))
+            .map_err(|_| HistoryError::Serialize)?;
+        let reset_at = observation.reset_at.ok_or(HistoryError::Serialize)?;
+        let stale = is_stale_observation(&store.series[key_index], reset_at, card_now);
+        let outcome = if stale {
+            stale_outcome(admission.resolution)
+        } else {
+            let series = &mut store.series[key_index];
+            let (outcome, _applied_mutated) = match admission.resolution {
+                DurationResolution::Ready {
+                    duration_seconds,
+                    source,
+                } => apply_known_duration(
+                    series,
+                    reset_at,
+                    duration_seconds,
+                    source,
+                    observation.used_percent,
+                    card_now,
+                ),
+                DurationResolution::LearningDuration => {
+                    apply_observed_duration(series, reset_at, observation.used_percent, card_now)?
+                }
+                DurationResolution::Unavailable(_) => return Err(HistoryError::Serialize),
+            };
+            if !matches!(outcome, HistoryOutcome::Unavailable(_)) {
+                series.last_activity_at = series.last_activity_at.max(card_now);
+            }
+            outcome
+        };
+        prepared.results[admission.index] = Some(Ok((outcome, None, 0)));
+    }
+
+    // 4) Post-apply full-store retention at `card_now`. On `StoreCapacity`,
+    //    atomically roll back Steps 1-4 for this card only when a pre-card
+    //    snapshot was captured, or propagate `Err(StoreCapacity)` otherwise.
+    match retain_store_tracking_other(store, card_now, merged_active_keys, &|key| {
+        !before_series.contains_key(key)
+    }) {
+        Ok(retained_other) => {
+            *other_mutated |= retained_other;
+        }
+        Err(HistoryError::StoreCapacity) => {
+            if let Some((prev_store, prev_other_mutated)) = pre_card_snapshot {
+                *store = prev_store;
+                *other_mutated = prev_other_mutated;
+                prepared.card_error = Some(HistoryError::StoreCapacity);
+                return Ok(());
+            }
+            return Err(HistoryError::StoreCapacity);
+        }
+        Err(error) => return Err(error),
+    }
+
+    // 5) Immediately evaluate `calculate_target` for this card at `card_now`.
+    for admission in &prepared.admissions {
+        let Some(Ok((outcome, _, _))) = prepared.results[admission.index].as_ref() else {
+            continue;
+        };
+        let observation = &batch_observations[admission.index];
+        let Some(reset_at) = observation.reset_at else {
+            continue;
+        };
+        let (pace, complete_cycles) = duration_for_outcome(*outcome)
+            .map(|duration| {
+                let calculation = calculate_target(
+                    store,
+                    &observation.key,
+                    reset_at,
+                    duration,
+                    observation.used_percent,
+                    card_now,
+                );
+                (calculation.pace, calculation.complete_cycles)
+            })
+            .unwrap_or((None, 0));
+        prepared.results[admission.index] = Some(Ok((*outcome, pace, complete_cycles)));
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_observation_batches_with_fold(
+    batches: &[ObservationBatchEntry],
+    path: &Path,
+    mode: StorageMode,
+    transaction_clock: impl FnOnce() -> i64,
+    save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
+    fold: &[StrandedSeriesFold],
+    settled: Option<&AtomicBool>,
+) -> Result<Vec<BatchEntryResult>, HistoryError> {
+    if batches.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut final_results: Vec<Option<BatchEntryResult>> = vec![None; batches.len()];
+    let mut prepared_batches: Vec<PreparedBatchEntry> = Vec::with_capacity(batches.len());
+    let mut merged_active_keys: BTreeSet<SeriesKey> = BTreeSet::new();
+    let mut all_candidate_keys: BTreeSet<SeriesKey> = BTreeSet::new();
+
+    for (batch_index, batch) in batches.iter().enumerate() {
+        let card_active_keys =
+            match validate_batch_keys(&batch.emitted_active_keys, &batch.observations) {
+                Ok(keys) => keys,
+                Err(error) => {
+                    // Per-card key-validation isolation (`SEC-S1b-2`): an invalid or
+                    // duplicate key on one card fails only that card and contributes
+                    // zero keys / observations to the shared transaction.
+                    final_results[batch_index] = Some(Err(error));
+                    continue;
+                }
+            };
+        merged_active_keys.extend(card_active_keys);
+        let mut results = vec![None; batch.observations.len()];
+        let mut admissions = Vec::new();
+        let mut card_candidate_keys = BTreeSet::new();
+        for (index, observation) in batch.observations.iter().enumerate() {
+            match prepare_observation(observation, batch.now) {
+                PreparedObservation::Early(result) => results[index] = Some(result),
+                PreparedObservation::Candidate(resolution) => {
+                    admissions.push(ObservationAdmission { index, resolution });
+                    card_candidate_keys.insert(observation.key.clone());
+                    all_candidate_keys.insert(observation.key.clone());
+                }
+            }
+        }
+        prepared_batches.push(PreparedBatchEntry {
+            batch_index,
+            now: batch.now,
+            candidate_keys: card_candidate_keys,
+            admissions,
+            results,
+            card_error: None,
+        });
+    }
+
+    if prepared_batches.is_empty() {
+        return final_results
+            .into_iter()
+            .map(|result| result.ok_or(HistoryError::Serialize))
+            .collect();
+    }
+
+    // Execute participating cards in monotonic `(batch.now, batch_index)` order
+    // so earlier-timestamp cards always run before later-timestamp cards (matching
+    // standalone concurrent polls, preserving deterministic table order on ties,
+    // and creating every brand-new `SeriesState` at its earliest `batch.now` per
+    // `SEC-S1b-1`).
+    prepared_batches.sort_by_key(|prepared| (prepared.now, prepared.batch_index));
+
+    let min_batch_now = prepared_batches
+        .first()
+        .expect("non-empty participating batches")
+        .now;
+    let max_batch_now = prepared_batches
+        .last()
+        .expect("non-empty participating batches")
+        .now;
+
+    let transaction = |store: &mut Store, mutated: &mut bool| {
+        let mut before_series: BTreeMap<SeriesKey, Option<SeriesState>> = BTreeMap::new();
+        for key in &all_candidate_keys {
+            snapshot_series_before_mutation(store, key, &mut before_series);
+        }
+        let mut other_mutated = false;
+
+        // Pass round-wide `merged_active_keys` intentionally (`SEC-S1b-2`) so a
+        // sibling card fetched in the same poll round cannot evict another live
+        // card's active series under `MAX_SERIES`.
+        for prepared in &mut prepared_batches {
+            let batch_observations = &batches[prepared.batch_index].observations;
+            apply_prepared_card_to_store(
+                store,
+                prepared,
+                batch_observations,
+                &merged_active_keys,
+                &before_series,
+                &mut other_mutated,
+            )?;
+        }
+
+        let touched_changed = before_series.iter().any(|(key, before)| {
+            let after = store
+                .series
+                .binary_search_by(|series| series.key().cmp(key))
+                .ok()
+                .map(|index| &store.series[index]);
+            before.as_ref() != after
+        });
+        *mutated = other_mutated || touched_changed;
+        Ok(())
+    };
+
+    with_locked_transaction_with_save_and_mode_and_span(
+        mode,
+        path,
+        max_batch_now,
+        min_batch_now,
+        transaction_clock,
+        save,
+        fold,
+        settled,
+        transaction,
+    )?;
+
+    for prepared in prepared_batches {
+        if let Some(error) = prepared.card_error {
+            final_results[prepared.batch_index] = Some(Err(error));
+            continue;
+        }
+        let card_results = prepared
+            .results
+            .into_iter()
+            .map(|result| result.ok_or(HistoryError::Serialize))
+            .collect::<Result<Vec<_>, _>>()?;
+        final_results[prepared.batch_index] = Some(Ok(card_results));
+    }
+
+    final_results
+        .into_iter()
+        .map(|result| result.ok_or(HistoryError::Serialize))
+        .collect()
+}
+
 /// Record a complete provider snapshot in one locked transaction. The active
 /// key set may include emitted cards that have no observation in this poll.
 ///
@@ -1203,7 +1638,7 @@ fn record_observations_gated(
     path: &Path,
     mode: StorageMode,
     transaction_clock: impl FnOnce() -> i64,
-    save: impl Fn(&Path, &Store) -> io::Result<()>,
+    save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
     fold: impl FnOnce() -> Vec<StrandedSeriesFold>,
     settled: &AtomicBool,
 ) -> Result<Vec<BatchObservationResult>, HistoryError> {
@@ -1406,7 +1841,7 @@ fn record_observations_at_path_and_evaluate_with_clock_and_mode_and_save(
     path: &Path,
     mode: StorageMode,
     transaction_clock: impl FnOnce() -> i64,
-    save: impl Fn(&Path, &Store) -> io::Result<()>,
+    save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
 ) -> Result<Vec<BatchObservationResult>, HistoryError> {
     record_observations_with_fold(
         emitted_active_keys,
@@ -1429,115 +1864,25 @@ fn record_observations_with_fold(
     path: &Path,
     mode: StorageMode,
     transaction_clock: impl FnOnce() -> i64,
-    save: impl Fn(&Path, &Store) -> io::Result<()>,
+    save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
     fold: &[StrandedSeriesFold],
     settled: Option<&AtomicBool>,
 ) -> Result<Vec<BatchObservationResult>, HistoryError> {
-    let active_keys = validate_batch_keys(emitted_active_keys, observations)?;
-    let mut results = vec![None; observations.len()];
-    let mut admissions = Vec::new();
-    let mut candidate_keys = BTreeSet::new();
-    for (index, observation) in observations.iter().enumerate() {
-        match prepare_observation(observation, now) {
-            PreparedObservation::Early(result) => results[index] = Some(result),
-            PreparedObservation::Candidate(resolution) => {
-                admissions.push(ObservationAdmission { index, resolution });
-                candidate_keys.insert(observation.key.clone());
-            }
-        }
-    }
-
-    let transaction = |store: &mut Store| {
-        repair_closed_cycles(store, now);
-        retain_store(store, now, &active_keys)?;
-        let admitted = admit_observation_keys(store, &active_keys, &candidate_keys, now)?;
-        for admission in &admissions {
-            let observation = &observations[admission.index];
-            if !admitted.contains(&observation.key) {
-                results[admission.index] = Some(Err(HistoryError::StoreCapacity));
-                continue;
-            }
-            let key_index = store
-                .series
-                .binary_search_by(|series| series.key().cmp(&observation.key))
-                .map_err(|_| HistoryError::Serialize)?;
-            let stale = is_stale_observation(
-                &store.series[key_index],
-                observation.reset_at.ok_or(HistoryError::Serialize)?,
-                now,
-            );
-            let outcome = if stale {
-                stale_outcome(admission.resolution)
-            } else {
-                let series = &mut store.series[key_index];
-                let outcome = match admission.resolution {
-                    DurationResolution::Ready {
-                        duration_seconds,
-                        source,
-                    } => apply_known_duration(
-                        series,
-                        observation.reset_at.ok_or(HistoryError::Serialize)?,
-                        duration_seconds,
-                        source,
-                        observation.used_percent,
-                        now,
-                    ),
-                    DurationResolution::LearningDuration => apply_observed_duration(
-                        series,
-                        observation.reset_at.ok_or(HistoryError::Serialize)?,
-                        observation.used_percent,
-                        now,
-                    )?,
-                    DurationResolution::Unavailable(_) => return Err(HistoryError::Serialize),
-                };
-                if !matches!(outcome, HistoryOutcome::Unavailable(_)) {
-                    series.last_activity_at = series.last_activity_at.max(now);
-                }
-                outcome
-            };
-            results[admission.index] = Some(Ok((outcome, None, 0)));
-        }
-        retain_store(store, now, &active_keys)?;
-        for admission in &admissions {
-            let Some(Ok((outcome, _, _))) = results[admission.index].as_ref() else {
-                continue;
-            };
-            let observation = &observations[admission.index];
-            let Some(reset_at) = observation.reset_at else {
-                continue;
-            };
-            let (pace, complete_cycles) = duration_for_outcome(*outcome)
-                .map(|duration| {
-                    let calculation = calculate_target(
-                        store,
-                        &observation.key,
-                        reset_at,
-                        duration,
-                        observation.used_percent,
-                        now,
-                    );
-                    (calculation.pace, calculation.complete_cycles)
-                })
-                .unwrap_or((None, 0));
-            results[admission.index] = Some(Ok((*outcome, pace, complete_cycles)));
-        }
-        Ok(())
-    };
-    with_locked_transaction_with_save_and_mode(
-        mode,
-        path,
+    let batch = ObservationBatchEntry {
+        emitted_active_keys: emitted_active_keys.to_vec(),
+        observations: observations.to_vec(),
         now,
+    };
+    let mut results = record_observation_batches_with_fold(
+        std::slice::from_ref(&batch),
+        path,
+        mode,
         transaction_clock,
         save,
         fold,
         settled,
-        transaction,
     )?;
-
-    results
-        .into_iter()
-        .map(|result| result.ok_or(HistoryError::Serialize))
-        .collect()
+    results.pop().ok_or(HistoryError::Serialize)?
 }
 
 fn validate_batch_keys(
@@ -1565,10 +1910,11 @@ fn admit_observation_keys(
     active_keys: &BTreeSet<SeriesKey>,
     candidate_keys: &BTreeSet<SeriesKey>,
     now: i64,
-) -> Result<BTreeSet<SeriesKey>, HistoryError> {
+) -> Result<(BTreeSet<SeriesKey>, bool), HistoryError> {
     if store.series.len() > MAX_SERIES {
         return Err(HistoryError::StoreCapacity);
     }
+    let mut evicted_inactive = false;
     let existing_candidates = candidate_keys
         .iter()
         .filter(|key| {
@@ -1603,6 +1949,7 @@ fn admit_observation_keys(
                 .binary_search_by(|series| series.key().cmp(&key))
             {
                 store.series.remove(index);
+                evicted_inactive = true;
             }
         }
     }
@@ -1616,7 +1963,7 @@ fn admit_observation_keys(
         store.series.insert(index, SeriesState::new(&key, now));
         admitted.insert(key);
     }
-    Ok(admitted)
+    Ok((admitted, evicted_inactive))
 }
 
 fn unix_now() -> i64 {
@@ -1921,16 +2268,20 @@ fn close_groups_superseded_by(
     successor_reset: i64,
     successor_duration: Option<i64>,
     now: i64,
-) {
+) -> bool {
+    let mut mutated = false;
     let old_resets = grouped_samples(&series.samples)
         .into_keys()
         .collect::<Vec<_>>();
     for old_reset in old_resets {
-        close_superseded_cycle(series, old_reset, successor_reset, successor_duration, now);
+        mutated |=
+            close_superseded_cycle(series, old_reset, successor_reset, successor_duration, now);
     }
+    mutated
 }
 
-fn repair_series_closed_cycles(series: &mut SeriesState, now: i64) {
+fn repair_series_closed_cycles(series: &mut SeriesState, now: i64) -> bool {
+    let mut mutated = false;
     let groups = grouped_samples(&series.samples)
         .into_iter()
         .collect::<Vec<_>>();
@@ -1938,10 +2289,10 @@ fn repair_series_closed_cycles(series: &mut SeriesState, now: i64) {
         let older_reset = pair[0].0;
         let newer_reset = pair[1].0;
         let newer_duration = cycle_duration(&pair[1].1);
-        close_superseded_cycle(series, older_reset, newer_reset, newer_duration, now);
+        mutated |= close_superseded_cycle(series, older_reset, newer_reset, newer_duration, now);
     }
     let Some(active_reset) = series.active_reset_at else {
-        return;
+        return mutated;
     };
     let successor_duration = successor_duration_from_series(series, active_reset);
     let remaining = grouped_samples(&series.samples)
@@ -1952,14 +2303,17 @@ fn repair_series_closed_cycles(series: &mut SeriesState, now: i64) {
         })
         .collect::<Vec<_>>();
     for old_reset in remaining {
-        close_superseded_cycle(series, old_reset, active_reset, successor_duration, now);
+        mutated |= close_superseded_cycle(series, old_reset, active_reset, successor_duration, now);
     }
+    mutated
 }
 
-fn repair_closed_cycles(store: &mut Store, now: i64) {
+fn repair_closed_cycles(store: &mut Store, now: i64) -> bool {
+    let mut mutated = false;
     for series in &mut store.series {
-        repair_series_closed_cycles(series, now);
+        mutated |= repair_series_closed_cycles(series, now);
     }
+    mutated
 }
 
 fn apply_known_duration(
@@ -1969,21 +2323,32 @@ fn apply_known_duration(
     source: DurationSource,
     used_percent: f64,
     now: i64,
-) -> HistoryOutcome {
+) -> (HistoryOutcome, bool) {
+    let mut mutated = false;
     let backward = is_backward_reset(series, reset_at, duration_seconds);
     let relearning = requires_observed_relearning(series);
     let transition = match observe_reset(series.rollover.as_ref(), reset_at, now) {
         Ok(transition) => transition,
-        Err(reason) => return HistoryOutcome::Unavailable(reason),
+        Err(reason) => return (HistoryOutcome::Unavailable(reason), false),
     };
-    series.rollover = Some(transition.state);
-    if backward || relearning {
-        series.active_reset_at = None;
-        return HistoryOutcome::LearningDuration;
+    let next_rollover = Some(transition.state);
+    if series.rollover != next_rollover {
+        series.rollover = next_rollover;
+        mutated = true;
     }
-    close_groups_superseded_by(series, reset_at, Some(duration_seconds), now);
-    series.active_reset_at = Some(reset_at);
-    clean_active_partial_duration(series, reset_at, duration_seconds, now);
+    if backward || relearning {
+        if series.active_reset_at.is_some() {
+            series.active_reset_at = None;
+            mutated = true;
+        }
+        return (HistoryOutcome::LearningDuration, mutated);
+    }
+    mutated |= close_groups_superseded_by(series, reset_at, Some(duration_seconds), now);
+    if series.active_reset_at != Some(reset_at) {
+        series.active_reset_at = Some(reset_at);
+        mutated = true;
+    }
+    mutated |= clean_active_partial_duration(series, reset_at, duration_seconds, now);
     let sampled = add_sample_if_new(
         series,
         reset_at,
@@ -1992,11 +2357,15 @@ fn apply_known_duration(
         used_percent,
         now,
     );
-    HistoryOutcome::Ready {
-        duration_seconds,
-        source,
-        sampled,
-    }
+    mutated |= sampled;
+    (
+        HistoryOutcome::Ready {
+            duration_seconds,
+            source,
+            sampled,
+        },
+        mutated,
+    )
 }
 
 fn apply_observed_duration(
@@ -2004,17 +2373,25 @@ fn apply_observed_duration(
     reset_at: i64,
     used_percent: f64,
     now: i64,
-) -> Result<HistoryOutcome, HistoryError> {
+) -> Result<(HistoryOutcome, bool), HistoryError> {
+    let mut mutated = false;
     let transition = match observe_reset(series.rollover.as_ref(), reset_at, now) {
         Ok(transition) => transition,
-        Err(reason) => return Ok(HistoryOutcome::Unavailable(reason)),
+        Err(reason) => return Ok((HistoryOutcome::Unavailable(reason), false)),
     };
     let duration_seconds = transition.duration_seconds;
-    series.rollover = Some(transition.state);
+    let next_rollover = Some(transition.state);
+    if series.rollover != next_rollover {
+        series.rollover = next_rollover;
+        mutated = true;
+    }
     if let Some(duration_seconds) = duration_seconds {
-        close_groups_superseded_by(series, reset_at, Some(duration_seconds), now);
-        series.active_reset_at = Some(reset_at);
-        clean_active_partial_duration(series, reset_at, duration_seconds, now);
+        mutated |= close_groups_superseded_by(series, reset_at, Some(duration_seconds), now);
+        if series.active_reset_at != Some(reset_at) {
+            series.active_reset_at = Some(reset_at);
+            mutated = true;
+        }
+        mutated |= clean_active_partial_duration(series, reset_at, duration_seconds, now);
         // Once an observed rollover is confirmed, subsequent polls use the
         // same phase-bucket admission rules as provider/contract samples. The
         // duplicate flag only describes the rollover state transition; it must
@@ -2027,17 +2404,24 @@ fn apply_observed_duration(
             used_percent,
             now,
         );
-        Ok(HistoryOutcome::Ready {
-            duration_seconds,
-            source: DurationSource::Observed,
-            sampled,
-        })
+        mutated |= sampled;
+        Ok((
+            HistoryOutcome::Ready {
+                duration_seconds,
+                source: DurationSource::Observed,
+                sampled,
+            },
+            mutated,
+        ))
     } else {
         if series.active_reset_at != Some(reset_at) {
-            close_groups_superseded_by(series, reset_at, None, now);
-            series.active_reset_at = None;
+            mutated |= close_groups_superseded_by(series, reset_at, None, now);
+            if series.active_reset_at.is_some() {
+                series.active_reset_at = None;
+                mutated = true;
+            }
         }
-        Ok(HistoryOutcome::LearningDuration)
+        Ok((HistoryOutcome::LearningDuration, mutated))
     }
 }
 
@@ -2046,7 +2430,7 @@ fn clean_active_partial_duration(
     active_reset_at: i64,
     accepted_duration: i64,
     now: i64,
-) {
+) -> bool {
     let active_samples = series
         .samples
         .iter()
@@ -2054,7 +2438,7 @@ fn clean_active_partial_duration(
         .cloned()
         .collect::<Vec<_>>();
     if active_samples.is_empty() {
-        return;
+        return false;
     }
 
     let group_reset = active_samples
@@ -2070,14 +2454,17 @@ fn clean_active_partial_duration(
             .and_then(|reset| retention_cycle_descriptor(reset, &active_samples, now))
             .is_some();
     if is_complete {
-        return;
+        return false;
     }
 
+    let before_len = series.samples.len();
     series.samples.retain(|sample| {
         !is_active_group_sample(active_reset_at, sample)
             || sample.duration_seconds == accepted_duration
     });
-    series.samples.sort_by(sample_order);
+    let mut mutated = series.samples.len() != before_len;
+    mutated |= sort_samples_tracking_change(&mut series.samples);
+    mutated
 }
 
 fn add_sample_if_new(
@@ -2201,6 +2588,36 @@ fn source_order(source: DurationSource) -> u8 {
 
 fn series_order(left: &SeriesState, right: &SeriesState) -> std::cmp::Ordering {
     left.key().cmp(&right.key())
+}
+
+fn sort_samples_tracking_change(samples: &mut [QuotaSample]) -> bool {
+    if samples
+        .windows(2)
+        .all(|pair| sample_order(&pair[0], &pair[1]).is_le())
+    {
+        return false;
+    }
+    samples.sort_by(sample_order);
+    true
+}
+
+fn sort_series_tracking_change(series: &mut [SeriesState]) -> bool {
+    if series
+        .windows(2)
+        .all(|pair| series_order(&pair[0], &pair[1]).is_le())
+    {
+        return false;
+    }
+    series.sort_by(series_order);
+    true
+}
+
+fn sort_store_in_place(store: &mut Store) -> bool {
+    let mut changed = sort_series_tracking_change(&mut store.series);
+    for series in &mut store.series {
+        changed |= sort_samples_tracking_change(&mut series.samples);
+    }
+    changed
 }
 
 fn normalize_reset(reset_at: i64, duration_seconds: i64) -> i64 {
@@ -2922,7 +3339,7 @@ fn retention_limits(nominal_duration: i64) -> (usize, i64) {
     (retained, horizon)
 }
 
-fn clear_stale_rollover(series: &mut SeriesState, now: i64) {
+fn clear_stale_rollover(series: &mut SeriesState, now: i64) -> bool {
     let stale = series
         .rollover
         .as_ref()
@@ -2938,14 +3355,17 @@ fn clear_stale_rollover(series: &mut SeriesState, now: i64) {
                 .is_some_and(|deadline| now > deadline),
         });
     if stale {
+        let changed = series.rollover.is_some() || series.active_reset_at.is_some();
         series.rollover = None;
         series.active_reset_at = None;
+        return changed;
     }
+    false
 }
 
-fn retain_series(series: &mut SeriesState, now: i64) {
+fn retain_series(series: &mut SeriesState, now: i64) -> bool {
     let now = now.max(series.last_activity_at);
-    clear_stale_rollover(series, now);
+    let mut mutated = clear_stale_rollover(series, now);
     let nominal = series_nominal_duration(series, now);
     let (retained_cycles, horizon) = retention_limits(nominal);
     let cutoff = now.saturating_sub(horizon);
@@ -2992,12 +3412,14 @@ fn retain_series(series: &mut SeriesState, now: i64) {
         .chain(keep_records)
         .collect::<BTreeSet<_>>();
     let active_reset = series.active_reset_at;
+    let before_len = series.samples.len();
     series.samples.retain(|sample| {
         let reset = normalize_reset(sample.reset_at, sample.duration_seconds);
         keep_completed.contains(&reset)
             || active_reset.is_some_and(|active| is_active_group_sample(active, sample))
     });
-    series.samples.sort_by(sample_order);
+    mutated |= series.samples.len() != before_len;
+    mutated |= sort_samples_tracking_change(&mut series.samples);
 
     if series.samples.is_empty()
         && series.rollover.is_some()
@@ -3005,10 +3427,13 @@ fn retain_series(series: &mut SeriesState, now: i64) {
     {
         series.rollover = None;
         series.active_reset_at = None;
+        mutated = true;
     }
-    if series.samples.is_empty() && series.rollover.is_none() {
+    if series.samples.is_empty() && series.rollover.is_none() && series.active_reset_at.is_some() {
         series.active_reset_at = None;
+        mutated = true;
     }
+    mutated
 }
 
 fn series_is_active(
@@ -3034,10 +3459,20 @@ fn evict_inactive_series(
     store: &mut Store,
     active_keys: &BTreeSet<SeriesKey>,
     now: i64,
-) -> Result<(), HistoryError> {
+) -> Result<bool, HistoryError> {
+    evict_inactive_series_tracking_other(store, active_keys, now, &|_| true)
+}
+
+fn evict_inactive_series_tracking_other(
+    store: &mut Store,
+    active_keys: &BTreeSet<SeriesKey>,
+    now: i64,
+    track_key: &impl Fn(&SeriesKey) -> bool,
+) -> Result<bool, HistoryError> {
     if store.series.len() <= MAX_SERIES {
-        return Ok(());
+        return Ok(false);
     }
+    let mut mutated = false;
     let mut inactive = store
         .series
         .iter()
@@ -3054,16 +3489,33 @@ fn evict_inactive_series(
             .binary_search_by(|series| series.key().cmp(&key))
         {
             store.series.remove(index);
+            if track_key(&key) {
+                mutated = true;
+            }
         }
     }
     if store.series.len() > MAX_SERIES {
         return Err(HistoryError::StoreCapacity);
     }
-    Ok(())
+    Ok(mutated)
 }
 
-fn evict_old_completed_samples(store: &mut Store, _now: i64) -> Result<(), HistoryError> {
+fn evict_old_completed_samples(store: &mut Store, now: i64) -> Result<bool, HistoryError> {
+    evict_old_completed_samples_tracking_other(store, now, &|_| true)
+}
+
+fn evict_old_completed_samples_tracking_other(
+    store: &mut Store,
+    _now: i64,
+    track_key: &impl Fn(&SeriesKey) -> bool,
+) -> Result<bool, HistoryError> {
+    let total_samples = total_store_samples(store);
+    if total_samples <= MAX_SAMPLES {
+        return Ok(false);
+    }
+    let mut mutated = false;
     let mut candidates = Vec::new();
+    let mut evictable_samples: usize = 0;
     for series in &store.series {
         let active_reset = series.active_reset_at;
         for (reset_at, samples) in grouped_samples(&series.samples) {
@@ -3081,6 +3533,7 @@ fn evict_old_completed_samples(store: &mut Store, _now: i64) -> Result<(), Histo
             // reach `MAX_SAMPLES` holding nothing this loop is willing to
             // evict, and the `None` below turns a data-loss defect into a
             // `StoreCapacity` write failure instead of fixing it.
+            evictable_samples = evictable_samples.saturating_add(samples.len());
             candidates.push((
                 reset_at,
                 series.provider_id.clone(),
@@ -3089,14 +3542,11 @@ fn evict_old_completed_samples(store: &mut Store, _now: i64) -> Result<(), Histo
             ));
         }
     }
+    if evictable_samples < total_samples - MAX_SAMPLES {
+        return Err(HistoryError::StoreCapacity);
+    }
     candidates.sort();
-    while store
-        .series
-        .iter()
-        .map(|series| series.samples.len())
-        .sum::<usize>()
-        > MAX_SAMPLES
-    {
+    while total_store_samples(store) > MAX_SAMPLES {
         let Some((reset_at, provider_id, account_scope, window_key)) = candidates.first().cloned()
         else {
             return Err(HistoryError::StoreCapacity);
@@ -3107,37 +3557,63 @@ fn evict_old_completed_samples(store: &mut Store, _now: i64) -> Result<(), Histo
                 && series.account_scope == account_scope
                 && series.window_key == window_key
         }) {
+            let before_len = series.samples.len();
             series.samples.retain(|sample| {
                 normalize_reset(sample.reset_at, sample.duration_seconds) != reset_at
             });
+            if series.samples.len() != before_len && track_key(&series.key()) {
+                mutated = true;
+            }
         }
     }
-    Ok(())
+    Ok(mutated)
 }
 
 fn retain_store(
     store: &mut Store,
     now: i64,
     active_keys: &BTreeSet<SeriesKey>,
-) -> Result<(), HistoryError> {
+) -> Result<bool, HistoryError> {
+    retain_store_tracking_other(store, now, active_keys, &|_| true)
+}
+
+fn retain_store_tracking_other(
+    store: &mut Store,
+    now: i64,
+    active_keys: &BTreeSet<SeriesKey>,
+    track_key: &impl Fn(&SeriesKey) -> bool,
+) -> Result<bool, HistoryError> {
+    let mut other_mutated = false;
     for series in &mut store.series {
-        retain_series(series, now);
+        let key = series.key();
+        let changed = retain_series(series, now);
+        if changed && track_key(&key) {
+            other_mutated = true;
+        }
     }
     store.series.retain(|series| {
-        !series.samples.is_empty()
+        let keep = !series.samples.is_empty()
             || series.rollover.is_some()
-            || active_keys.contains(&series.key())
+            || active_keys.contains(&series.key());
+        if !keep && track_key(&series.key()) {
+            other_mutated = true;
+        }
+        keep
     });
-    store.series.sort_by(series_order);
-    evict_inactive_series(store, active_keys, now)?;
-    evict_old_completed_samples(store, now)?;
+    other_mutated |= sort_series_tracking_change(&mut store.series);
+    other_mutated |= evict_inactive_series_tracking_other(store, active_keys, now, track_key)?;
+    other_mutated |= evict_old_completed_samples_tracking_other(store, now, track_key)?;
     store.series.retain(|series| {
-        !series.samples.is_empty()
+        let keep = !series.samples.is_empty()
             || series.rollover.is_some()
-            || active_keys.contains(&series.key())
+            || active_keys.contains(&series.key());
+        if !keep && track_key(&series.key()) {
+            other_mutated = true;
+        }
+        keep
     });
-    store.series.sort_by(series_order);
-    Ok(())
+    other_mutated |= sort_series_tracking_change(&mut store.series);
+    Ok(other_mutated)
 }
 
 fn interpolate_curve(curve: &[f64], phase: f64) -> f64 {
@@ -3951,7 +4427,7 @@ fn with_locked_transaction_with_mode<T>(
     path: &Path,
     observation_now: i64,
     transaction_clock: impl FnOnce() -> i64,
-    body: impl FnOnce(&mut Store) -> Result<T, HistoryError>,
+    body: impl FnOnce(&mut Store, &mut bool) -> Result<T, HistoryError>,
 ) -> Result<T, HistoryError> {
     with_locked_transaction_with_save_and_mode(
         mode,
@@ -3965,16 +4441,46 @@ fn with_locked_transaction_with_mode<T>(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn with_locked_transaction_with_save_and_mode<T>(
     mode: StorageMode,
     path: &Path,
     observation_now: i64,
     transaction_clock: impl FnOnce() -> i64,
-    save: impl Fn(&Path, &Store) -> io::Result<()>,
+    save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
     fold: &[StrandedSeriesFold],
     settled: Option<&AtomicBool>,
-    body: impl FnOnce(&mut Store) -> Result<T, HistoryError>,
+    body: impl FnOnce(&mut Store, &mut bool) -> Result<T, HistoryError>,
 ) -> Result<T, HistoryError> {
+    with_locked_transaction_with_save_and_mode_and_span(
+        mode,
+        path,
+        observation_now,
+        observation_now,
+        transaction_clock,
+        save,
+        fold,
+        settled,
+        body,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn with_locked_transaction_with_save_and_mode_and_span<T>(
+    mode: StorageMode,
+    path: &Path,
+    validation_now: i64,
+    repair_clamp_now: i64,
+    transaction_clock: impl FnOnce() -> i64,
+    save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
+    fold: &[StrandedSeriesFold],
+    settled: Option<&AtomicBool>,
+    body: impl FnOnce(&mut Store, &mut bool) -> Result<T, HistoryError>,
+) -> Result<T, HistoryError> {
+    debug_assert!(
+        repair_clamp_now <= validation_now,
+        "with_locked_transaction_with_save_and_mode_and_span requires repair_clamp_now <= validation_now"
+    );
     let settle = || {
         if let Some(settled) = settled {
             settled.store(true, Ordering::Release);
@@ -3989,27 +4495,44 @@ fn with_locked_transaction_with_save_and_mode<T>(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let lock_file = open_history_lock(mode, &directory.join(HISTORY_LOCK_FILE_NAME))?;
     let lock_time = transaction_clock();
-    let upper_bound = observation_now.max(lock_time);
+    let upper_bound = validation_now.max(lock_time);
 
-    let loaded = load_store_at_with_mode(mode, path, upper_bound, observation_now);
+    let loaded = load_store_at_with_mode_and_span(
+        mode,
+        path,
+        upper_bound,
+        repair_clamp_now,
+        validation_now,
+    );
     let result = match loaded {
         Ok(mut loaded) => {
-            let before = loaded.store.clone();
-            // After `before`, so a fold that changes the store is saved even
-            // when the body changes nothing — that save is what stamps schema 4
-            // and closes the trigger for good.
-            match loaded.on_disk_schema {
+            #[cfg(test)]
+            let before_snapshot = loaded.store.clone();
+            // Fold before the body so a fold that changes the store is saved
+            // even when the body changes nothing — that save is what stamps
+            // schema 4 and closes the trigger for good (`W3-SEC-2`).
+            let fold_mutated = match loaded.on_disk_schema {
                 Some(HISTORY_SCHEMA_VERSION_V3) => {
-                    fold_stranded_series(&mut loaded.store, fold);
+                    fold_stranded_series(&mut loaded.store, fold).folded_series > 0
                 }
                 // Already past schema 3 on disk: the fold can never trigger
                 // again in this process.
-                Some(_) => settle(),
-                None => {}
-            }
-            let result = body(&mut loaded.store);
+                Some(_) => {
+                    settle();
+                    false
+                }
+                None => false,
+            };
+            let mut body_mutated = false;
+            let result = body(&mut loaded.store, &mut body_mutated);
             match result {
                 Ok(value) => {
+                    let real_mutation = fold_mutated || body_mutated;
+                    let mut store_mutated = real_mutation;
+                    // Canonicalize before validation/repair (`W3-SEC-1`).
+                    if store_mutated || loaded.repaired {
+                        store_mutated |= sort_store_in_place(&mut loaded.store);
+                    }
                     // Repair before refusing. The body can leave a store the
                     // validator rejects without the recorded sample being at
                     // fault -- see `repair_invalid_series` -- and refusing here
@@ -4019,17 +4542,35 @@ fn with_locked_transaction_with_save_and_mode<T>(
                     // that makes the store valid is worth a handful of samples;
                     // an unbounded one is not, and above the bound this refuses
                     // exactly as it did before.
-                    if !validate_store_at(&loaded.store, upper_bound)
-                        && repair_invalid_series(&mut loaded.store, upper_bound).is_none()
-                    {
-                        Err(HistoryError::Serialize)
+                    let repair_ok = if !validate_store_at(&loaded.store, upper_bound) {
+                        match repair_invalid_series(&mut loaded.store, upper_bound) {
+                            Some(_dropped) => {
+                                store_mutated = true;
+                                true
+                            }
+                            None => false,
+                        }
                     } else {
-                        // One comparison decides both whether to save and what
-                        // a failed save means, so the two cannot drift apart.
-                        let changed = loaded.store != before;
-                        if !changed && !loaded.repaired {
+                        true
+                    };
+
+                    if !repair_ok {
+                        if !real_mutation {
                             Ok(value)
-                        } else if save(path, &loaded.store).is_err() {
+                        } else {
+                            Err(HistoryError::Serialize)
+                        }
+                    } else {
+                        #[cfg(test)]
+                        assert_eq!(
+                            store_mutated,
+                            loaded.store != before_snapshot,
+                            "post-repair mutated flag diverged from actual store equality"
+                        );
+
+                        if !store_mutated && !loaded.repaired {
+                            Ok(value)
+                        } else if save(path, &mut loaded.store).is_err() {
                             // Writing back only the loader's repair is
                             // housekeeping: the body's result does not depend
                             // on it, and the next load repeats the repair in
@@ -4039,7 +4580,7 @@ fn with_locked_transaction_with_save_and_mode<T>(
                             // failed leaves the file at its old schema, so it
                             // must not mark the fold as done. A store the fold
                             // or the body changed still reports the failure.
-                            if changed {
+                            if real_mutation {
                                 Err(HistoryError::AtomicSave)
                             } else {
                                 Ok(value)
@@ -4064,25 +4605,55 @@ fn with_locked_transaction_with_save_and_mode<T>(
     }
 }
 
+fn read_file_bounded(file: &mut File, max_bytes: usize, artifact_label: &str) -> io::Result<Vec<u8>> {
+    let cap = file
+        .metadata()
+        .ok()
+        .and_then(|meta| usize::try_from(meta.len()).ok())
+        .unwrap_or(0)
+        .min(max_bytes)
+        .saturating_add(1);
+    let mut bytes = Vec::with_capacity(cap);
+    let limit = (max_bytes as u64).saturating_add(1);
+    file.take(limit).read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{artifact_label} exceeds maximum readable size"),
+        ));
+    }
+    Ok(bytes)
+}
+
 fn read_legacy_v2_with_mode(_mode: StorageMode, path: &Path) -> io::Result<Option<Vec<u8>>> {
     #[cfg(target_os = "windows")]
     if _mode.uses_windows_secure_storage() {
         return read_owner_only_with_mode(_mode, path);
     }
 
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "legacy history artifact is not a regular file",
+            ))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
     }
+    let mut file = OpenOptions::new().read(true).open(path)?;
+    verify_open_regular_file(path, &file)?;
+    let bytes = read_file_bounded(&mut file, MAX_PREALLOC_READ_BYTES, "legacy v2 history")?;
+    verify_open_regular_file(path, &file)?;
+    Ok(Some(bytes))
 }
 
 fn read_owner_only_with_mode(mode: StorageMode, path: &Path) -> io::Result<Option<Vec<u8>>> {
     let Some(mut file) = open_existing_owner_only_with_mode(mode, path)? else {
         return Ok(None);
     };
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let bytes = read_file_bounded(&mut file, MAX_PREALLOC_READ_BYTES, "quota pace history")?;
     verify_open_regular_file_with_mode(mode, path, &file)?;
     Ok(Some(bytes))
 }
@@ -4150,6 +4721,16 @@ fn load_store_at_with_mode(
     validation_now: i64,
     quarantine_now: i64,
 ) -> Result<LoadedStore, HistoryError> {
+    load_store_at_with_mode_and_span(mode, path, validation_now, quarantine_now, quarantine_now)
+}
+
+fn load_store_at_with_mode_and_span(
+    mode: StorageMode,
+    path: &Path,
+    validation_now: i64,
+    repair_clamp_now: i64,
+    quarantine_now: i64,
+) -> Result<LoadedStore, HistoryError> {
     let Some(bytes) = read_owner_only_with_mode(mode, path).map_err(|_| HistoryError::Read)? else {
         return Ok(LoadedStore {
             store: Store::default(),
@@ -4194,7 +4775,7 @@ fn load_store_at_with_mode(
         // drops the samples stamped past the ceiling and lowers the timestamp.
         let clock_repaired = !validate_store_at(&store, validation_now);
         let store = if clock_repaired {
-            repair_store_at(store, validation_now, quarantine_now)
+            repair_store_at(store, validation_now, repair_clamp_now)
         } else {
             store
         };
@@ -4320,7 +4901,20 @@ where
     ))
 }
 
-fn save_store_atomic_with_mode(mode: StorageMode, path: &Path, store: &Store) -> io::Result<()> {
+fn stream_store_to_file(file: &mut File, store: &Store) -> io::Result<()> {
+    let mut writer = io::BufWriter::with_capacity(64 * 1024, file);
+    serde_json::to_writer(&mut writer, store).map_err(io::Error::other)?;
+    writer
+        .into_inner()
+        .map_err(io::IntoInnerError::into_error)?;
+    Ok(())
+}
+
+fn save_store_atomic_with_mode(
+    mode: StorageMode,
+    path: &Path,
+    store: &mut Store,
+) -> io::Result<()> {
     #[cfg(test)]
     SAVE_CALL_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     #[cfg(target_os = "windows")]
@@ -4353,7 +4947,22 @@ pub(crate) fn reset_save_call_count() {
 #[cfg(target_os = "windows")]
 fn save_store_atomic_windows_secure_with_replace(
     path: &Path,
-    store: &Store,
+    store: &mut Store,
+    replace: impl FnOnce(&File, &Path, &Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    save_store_atomic_windows_secure_with_writer_and_replace(
+        path,
+        store,
+        stream_store_to_file,
+        replace,
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn save_store_atomic_windows_secure_with_writer_and_replace(
+    path: &Path,
+    store: &mut Store,
+    write_payload: impl FnOnce(&mut File, &Store) -> io::Result<()>,
     replace: impl FnOnce(&File, &Path, &Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let directory = path.parent().ok_or_else(|| {
@@ -4362,7 +4971,7 @@ fn save_store_atomic_windows_secure_with_replace(
             "missing quota pace history directory",
         )
     })?;
-    let payload = serialize_store_canonical(store)?;
+    sort_store_in_place(store);
     let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let file_name = path
         .file_name()
@@ -4376,8 +4985,7 @@ fn save_store_atomic_windows_secure_with_replace(
             crate::agent_storage_windows::ensure_secure_storage_directory(directory)?;
         let mut file = crate::agent_storage_windows::create_new_secure_file(&temp_path)?;
         temp_created = true;
-        file.write_all(&payload)?;
-        file.flush()?;
+        write_payload(&mut file, store)?;
         file.sync_all()?;
         drop(file);
         replace(&directory_handle, directory, &temp_path, path)
@@ -4398,25 +5006,23 @@ fn cleanup_windows_secure_history_temp(path: &Path) {
     }
 }
 
-fn save_store_atomic_with<F>(path: &Path, store: &Store, replace: F) -> io::Result<()>
+fn save_store_atomic_with<F>(path: &Path, store: &mut Store, replace: F) -> io::Result<()>
 where
     F: Fn(&Path, &Path) -> io::Result<()>,
 {
     save_store_atomic_with_sync(path, store, replace, sync_directory)
 }
 
+#[cfg(test)]
 fn serialize_store_canonical(store: &Store) -> io::Result<Vec<u8>> {
     let mut canonical = store.clone();
-    canonical.series.sort_by(series_order);
-    for series in &mut canonical.series {
-        series.samples.sort_by(sample_order);
-    }
-    serde_json::to_vec_pretty(&canonical).map_err(io::Error::other)
+    sort_store_in_place(&mut canonical);
+    serde_json::to_vec(&canonical).map_err(io::Error::other)
 }
 
 fn save_store_atomic_with_sync<F, S>(
     path: &Path,
-    store: &Store,
+    store: &mut Store,
     replace: F,
     sync: S,
 ) -> io::Result<()>
@@ -4426,14 +5032,29 @@ where
 {
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     ensure_real_directory(directory)?;
-    let payload = serialize_store_canonical(store)?;
     let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(HISTORY_FILE_NAME);
     let temp_path = directory.join(format!(".{file_name}.tmp-{}-{counter}", std::process::id()));
+    save_store_atomic_to_temp_with_sync(directory, path, &temp_path, store, replace, sync)
+}
 
+fn save_store_atomic_to_temp_with_sync<F, S>(
+    directory: &Path,
+    path: &Path,
+    temp_path: &Path,
+    store: &mut Store,
+    replace: F,
+    sync: S,
+) -> io::Result<()>
+where
+    F: Fn(&Path, &Path) -> io::Result<()>,
+    S: Fn(&Path) -> io::Result<()>,
+{
+    sort_store_in_place(store);
+    let mut temp_created = false;
     let result = (|| {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -4442,16 +5063,18 @@ where
             use std::os::unix::fs::OpenOptionsExt as _;
             options.mode(0o600);
         }
-        let mut file = options.open(&temp_path)?;
-        file.write_all(&payload)?;
-        file.flush()?;
+        let mut file = options.open(temp_path)?;
+        temp_created = true;
+        stream_store_to_file(&mut file, store)?;
         file.sync_all()?;
         drop(file);
-        replace(&temp_path, path)?;
+        replace(temp_path, path)?;
         Ok::<(), io::Error>(())
     })();
     if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
+        if temp_created {
+            let _ = fs::remove_file(temp_path);
+        }
         return result;
     }
 
@@ -4992,7 +5615,7 @@ mod recovery {
             }
         }
 
-        save_store_atomic_with_mode(StorageMode::Generic, &out_path, &store).expect("save");
+        save_store_atomic_with_mode(StorageMode::Generic, &out_path, &mut store).expect("save");
         let loaded = load_store(&out_path, now).expect("load back");
         let after: usize = loaded.store.series.iter().map(|s| s.samples.len()).sum();
         let still_invalid = loaded
@@ -5090,7 +5713,7 @@ mod recovery {
             }
         }
 
-        save_store_atomic_with_mode(StorageMode::Generic, &out_path, &live).expect("save");
+        save_store_atomic_with_mode(StorageMode::Generic, &out_path, &mut live).expect("save");
         let loaded = load_store(&out_path, now).expect("load back");
         let after = loaded
             .store
@@ -5131,6 +5754,8 @@ mod tests {
     use chrono::Utc;
     #[cfg(target_os = "windows")]
     use std::ffi::OsStr;
+    #[cfg(target_os = "windows")]
+    use std::io::Write as _;
     #[cfg(target_os = "windows")]
     use std::mem::size_of;
     #[cfg(target_os = "windows")]
@@ -6032,7 +6657,7 @@ mod tests {
             &path,
             now,
             || now,
-            |store| {
+            |store, _| {
                 assert_eq!(store, &Store::default());
                 Ok(())
             },
@@ -6076,7 +6701,7 @@ mod tests {
                     &path,
                     4_100_000_000,
                     || 4_100_000_000,
-                    |_| Ok(()),
+                    |_, _| Ok(()),
                 ),
                 Err(HistoryError::StorageUnavailable)
             );
@@ -6104,7 +6729,7 @@ mod tests {
                     &path,
                     4_200_000_000,
                     || 4_200_000_000,
-                    |_| Ok(()),
+                    |_, _| Ok(()),
                 ),
                 Err(HistoryError::Read)
             );
@@ -6134,7 +6759,7 @@ mod tests {
                     &path,
                     4_300_000_000,
                     || 4_300_000_000,
-                    |_| Ok(()),
+                    |_, _| Ok(()),
                 ),
                 Err(HistoryError::LockOpen)
             );
@@ -7685,10 +8310,10 @@ mod tests {
         let (directory, path) = temp_path("atomic-failure");
         let now = 4_000_000;
         let reset = now + 7 * DAY;
-        let store = Store::default();
+        let mut store = Store::default();
         let original = b"last-valid-v3-bytes";
         fs::write(&path, original).unwrap();
-        let result = save_store_atomic_with(&path, &store, |_temp, _destination| {
+        let result = save_store_atomic_with(&path, &mut store, |_temp, _destination| {
             Err(io::Error::other("injected replace failure"))
         });
         assert!(result.is_err());
@@ -7705,10 +8330,10 @@ mod tests {
         let (directory, path) = temp_path("post-replace-sync");
         let original = b"old-v3-bytes";
         fs::write(&path, original).unwrap();
-        let store = Store::default();
+        let mut store = Store::default();
         let result = save_store_atomic_with_sync(
             &path,
-            &store,
+            &mut store,
             tokscale_core::fs_atomic::replace_file,
             |_directory| Err(io::Error::other("injected directory sync failure")),
         );
@@ -9270,7 +9895,7 @@ mod tests {
             path,
             observation_now,
             || lock_time,
-            |_store| Ok(()),
+            |_store, _mutated| Ok(()),
         )
         .unwrap();
     }
@@ -9477,7 +10102,7 @@ mod tests {
         assert!(!validate_store_at(&store, upper_bound));
         fs::write(&path, serde_json::to_vec_pretty(&store).unwrap()).unwrap();
         let attempts = std::cell::Cell::new(0);
-        let failing_save = |_: &Path, _: &Store| {
+        let failing_save = |_: &Path, _: &mut Store| {
             attempts.set(attempts.get() + 1);
             Err(io::Error::other("disk full"))
         };
@@ -9490,7 +10115,7 @@ mod tests {
             failing_save,
             &[],
             None,
-            |_store| Ok(7),
+            |_store, _mutated| Ok(7),
         );
         assert_eq!(repair_only, Ok(7), "the body's result survives");
         assert_eq!(attempts.get(), 1, "the repair alone reached the save");
@@ -9504,8 +10129,9 @@ mod tests {
             failing_save,
             &[],
             None,
-            |store| {
+            |store, mutated| {
                 store.series.clear();
+                *mutated = true;
                 Ok(7)
             },
         );
@@ -12115,7 +12741,7 @@ mod tests {
             SampleOrigin::LiveV3,
         ));
         let before = series.samples.len();
-        let outcome = apply_known_duration(
+        let (outcome, _) = apply_known_duration(
             &mut series,
             reset_at,
             duration,
@@ -13739,7 +14365,7 @@ mod tests {
             |path, store| save_store_atomic_with_mode(StorageMode::Generic, path, store),
             &fold_inputs(),
             Some(&settled),
-            |_store| Ok(()),
+            |_store, _mutated| Ok(()),
         )
         .unwrap();
         assert_eq!(save_call_count(), 1, "repair and fold share one write");
@@ -13802,7 +14428,7 @@ mod tests {
             },
             &fold_inputs(),
             Some(&settled),
-            |_store| Ok(7),
+            |_store, _mutated| Ok(7),
         );
         assert_eq!(result, Ok(7), "the body's result survives");
         assert_eq!(attempts.get(), 1, "the repair alone reached the save");
@@ -14062,5 +14688,603 @@ mod tests {
             return;
         };
         write_v3_store(Path::new(&out), &fold_fixture().store);
+    }
+
+    #[test]
+    fn w3_compact_json_and_pretty_v3_v4_round_trip() {
+        let (directory, path) = temp_path("w3-compact-roundtrip");
+        let now = 50_000_000_i64;
+        let reset = now + 3 * HOUR;
+        let reset_b = now + 4 * DAY;
+        let k_a = test_key("claude", "acct-a", "session.v1");
+        let k_b = test_key("codex", "acct-b", "weekly.v1");
+        let sample_a = quota_sample(reset, 5 * HOUR, 0.25, 22.0, SampleOrigin::LiveV3);
+        let sample_b = quota_sample(reset_b, 7 * DAY, 0.30, 35.0, SampleOrigin::LiveV3);
+
+        // 1) Pretty-printed v3 file: loads via both `load_store_at_with_mode` and
+        //    `export_history_at_with_mode`, and a no-op transaction leaves it
+        //    untouched at schema 3.
+        let mut pretty_v4 = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![
+                SeriesState {
+                    provider_id: k_b.provider_id.clone(),
+                    account_scope: k_b.account_scope.clone(),
+                    window_key: k_b.window_key.clone(),
+                    active_reset_at: Some(reset_b),
+                    last_activity_at: sample_b.sampled_at,
+                    rollover: None,
+                    samples: vec![sample_b.clone()],
+                },
+                SeriesState {
+                    provider_id: k_a.provider_id.clone(),
+                    account_scope: k_a.account_scope.clone(),
+                    window_key: k_a.window_key.clone(),
+                    active_reset_at: Some(reset),
+                    last_activity_at: sample_a.sampled_at,
+                    rollover: None,
+                    samples: vec![sample_a.clone()],
+                },
+            ],
+        };
+        pretty_v4.series.sort_by(series_order);
+        fs::write(&path, serde_json::to_vec_pretty(&pretty_v4).unwrap()).unwrap();
+        assert_eq!(downgrade_file_to_v3(&path), 2);
+        let v3_value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let v3_pretty_bytes = serde_json::to_vec_pretty(&v3_value).unwrap();
+        fs::write(&path, &v3_pretty_bytes).unwrap();
+        assert!(
+            std::str::from_utf8(&v3_pretty_bytes)
+                .unwrap()
+                .contains("\n  "),
+            "fixture must be pretty-printed"
+        );
+
+        let loaded_v3 = load_store_at_with_mode(StorageMode::Generic, &path, now, now).unwrap();
+        assert!(!loaded_v3.quarantined);
+        assert_eq!(loaded_v3.on_disk_schema, Some(HISTORY_SCHEMA_VERSION_V3));
+        assert_eq!(loaded_v3.store.schema_version, HISTORY_SCHEMA_VERSION);
+        let exported_v3 = export_history_at_with_mode(StorageMode::Generic, &path).unwrap();
+        assert_eq!(exported_v3.len(), 2);
+
+        // No-op transaction leaves v3 file untouched on disk at schemaVersion 3.
+        no_op_transaction(&path, now, now);
+        assert_eq!(fs::read(&path).unwrap(), v3_pretty_bytes);
+        assert_eq!(read_store(&path).schema_version, HISTORY_SCHEMA_VERSION_V3);
+
+        // 2) Mutating write rewrites as compact JSON (no `\n  ` indentation),
+        //    deterministically sorted, stamped schemaVersion 4, and readable by
+        //    both `load_store_at_with_mode` and `export_history_at_with_mode`.
+        let later = now + HOUR;
+        let obs = [observation(k_a.clone(), reset, 45.0, 5 * HOUR)];
+        let results =
+            record_observations_at_path_and_evaluate(&[k_a.clone(), k_b.clone()], &obs, later, &path)
+                .unwrap();
+        assert!(matches!(
+            results[0],
+            Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _))
+        ));
+
+        let compact_bytes = fs::read(&path).unwrap();
+        let compact_text = std::str::from_utf8(&compact_bytes).unwrap();
+        assert!(
+            !compact_text.contains("\n  "),
+            "rewritten history must be compact JSON"
+        );
+        let parsed = read_store(&path);
+        assert_eq!(parsed.schema_version, HISTORY_SCHEMA_VERSION);
+        assert!(parsed
+            .series
+            .windows(2)
+            .all(|pair| series_order(&pair[0], &pair[1]).is_lt()));
+        for series in &parsed.series {
+            assert!(series
+                .samples
+                .windows(2)
+                .all(|pair| sample_order(&pair[0], &pair[1]).is_le()));
+        }
+        let reloaded = load_store_at_with_mode(StorageMode::Generic, &path, later, later).unwrap();
+        assert!(!reloaded.quarantined);
+        assert_eq!(reloaded.on_disk_schema, Some(HISTORY_SCHEMA_VERSION));
+        let exported_v4 = export_history_at_with_mode(StorageMode::Generic, &path).unwrap();
+        assert_eq!(exported_v4.len(), 2);
+        assert_eq!(exported_v4[0].samples.len(), 2);
+
+        // 3) Pretty-printed v4 also round-trips cleanly.
+        fs::write(&path, serde_json::to_vec_pretty(&parsed).unwrap()).unwrap();
+        let loaded_pretty_v4 =
+            load_store_at_with_mode(StorageMode::Generic, &path, later, later).unwrap();
+        assert!(!loaded_pretty_v4.quarantined);
+        assert_eq!(loaded_pretty_v4.store, parsed);
+        assert_eq!(
+            export_history_at_with_mode(StorageMode::Generic, &path).unwrap(),
+            exported_v4
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn w3_fold_stranded_series_noop_body_saves_and_atomic_save_failure_preserves_unsettled() {
+        let (directory, path) = temp_path("w3-fold-settled");
+        let fixture = fold_fixture();
+        write_v3_store(&path, &fixture.store);
+        let original_bytes = fs::read(&path).unwrap();
+
+        // 1) Active fold + no-op body + save failure MUST return `Err(AtomicSave)`
+        //    and leave `settled == false` and v3 bytes untouched on disk.
+        let settled = AtomicBool::new(false);
+        let failed = with_locked_transaction_with_save_and_mode(
+            StorageMode::Generic,
+            &path,
+            FOLD_NOW,
+            || FOLD_NOW,
+            |_path, _store| Err(io::Error::other("injected disk full during fold")),
+            &fold_inputs(),
+            Some(&settled),
+            |_store, _mutated| Ok(()),
+        );
+        assert_eq!(failed, Err(HistoryError::AtomicSave));
+        assert!(
+            !settled.load(Ordering::Acquire),
+            "failed fold save must leave FOLD_SETTLED false"
+        );
+        assert_eq!(fs::read(&path).unwrap(), original_bytes);
+
+        // 2) Active fold + no-op body + successful save MUST save compact v4,
+        //    stamp schemaVersion 4, and set `settled == true`.
+        reset_save_call_count();
+        with_locked_transaction_with_save_and_mode(
+            StorageMode::Generic,
+            &path,
+            FOLD_NOW,
+            || FOLD_NOW,
+            |path, store| save_store_atomic_with_mode(StorageMode::Generic, path, store),
+            &fold_inputs(),
+            Some(&settled),
+            |_store, _mutated| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(save_call_count(), 1);
+        assert!(settled.load(Ordering::Acquire));
+        let saved_bytes = fs::read(&path).unwrap();
+        assert!(!std::str::from_utf8(&saved_bytes).unwrap().contains("\n  "));
+        let saved = read_store(&path);
+        assert_eq!(saved.schema_version, HISTORY_SCHEMA_VERSION);
+        assert!(series_of(&saved, "claude", "claude-constant", "session.v1").is_some());
+
+        // 3) Once settled, `record_observation_batches_gated` does not invoke the
+        //    fold resolver closure.
+        let resolver_called = std::cell::Cell::new(false);
+        let batch = ObservationBatchEntry {
+            emitted_active_keys: vec![],
+            observations: vec![],
+            now: FOLD_NOW,
+        };
+        let _ = record_observation_batches_gated(
+            &[batch],
+            &path,
+            StorageMode::Generic,
+            || FOLD_NOW,
+            |path, store| save_store_atomic_with_mode(StorageMode::Generic, path, store),
+            || {
+                resolver_called.set(true);
+                fold_inputs()
+            },
+            &settled,
+        )
+        .unwrap();
+        assert!(
+            !resolver_called.get(),
+            "settled flag must skip fold resolver before locking"
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn w3_batch_invariants_single_save_monotonic_order_key_isolation_and_capacity() {
+        let (directory, path) = temp_path("w3-batch-invariants");
+        let base_now = 60_000_000_i64;
+        let reset = base_now + 7 * DAY;
+
+        // 1) Multi-card batch executes in monotonic `(batch.now, batch_index)` order
+        //    (`SEC-S1b-1`), isolates invalid-key card (`SEC-S1b-2`), and writes at
+        //    most 1 atomic save (`save_call_count() == 1`).
+        let shared_key = test_key("codex", "shared-acct", "weekly.v1");
+        let other_key = test_key("claude", "claude-acct", "session.v1");
+        let invalid_key = SeriesKey::from_stored_parts(" ", "acct", "session.v1");
+        let batches = vec![
+            // Later timestamp listed FIRST in input order.
+            ObservationBatchEntry {
+                emitted_active_keys: vec![shared_key.clone()],
+                observations: vec![observation(shared_key.clone(), reset, 30.0, 7 * DAY)],
+                now: base_now + 6 * HOUR,
+            },
+            // Invalid-key card must fail in isolation without aborting siblings.
+            ObservationBatchEntry {
+                emitted_active_keys: vec![invalid_key.clone()],
+                observations: vec![observation(invalid_key, reset, 10.0, 7 * DAY)],
+                now: base_now + HOUR,
+            },
+            // Earlier timestamp listed LAST in input order; must run BEFORE the +6h card
+            // so both phase buckets are recorded rather than treating +0h as stale.
+            ObservationBatchEntry {
+                emitted_active_keys: vec![shared_key.clone(), other_key.clone()],
+                observations: vec![
+                    observation(shared_key.clone(), reset, 15.0, 7 * DAY),
+                    observation(other_key.clone(), base_now + 5 * HOUR, 20.0, 5 * HOUR),
+                ],
+                now: base_now,
+            },
+        ];
+
+        reset_save_call_count();
+        let results = record_observation_batches_at_path_and_evaluate(&batches, &path).unwrap();
+        assert_eq!(save_call_count(), 1, "multi-card batch must save once");
+        assert_eq!(results.len(), 3);
+        assert!(matches!(
+            &results[0],
+            Ok(card) if matches!(card[0], Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _)))
+        ));
+        assert_eq!(results[1], Err(HistoryError::InvalidSeriesKey));
+        assert!(matches!(
+            &results[2],
+            Ok(card)
+                if matches!(card[0], Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _)))
+                    && matches!(card[1], Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _)))
+        ));
+        let stored = read_store(&path);
+        let shared = find_target_series(&stored, &shared_key).unwrap();
+        assert_eq!(shared.samples.len(), 2);
+        assert_eq!(shared.last_activity_at, base_now + 6 * HOUR);
+
+        // 2) SEC-S1b-1 clock-repair clamp uses `min_batch_now` so an earlier card
+        //    is not treated as stale after a future-clock repair, while
+        //    `validation_now = max_batch_now` accepts the later card.
+        let (clamp_dir, clamp_path) = temp_path("w3-batch-clamp");
+        let future_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: shared_key.provider_id.clone(),
+                account_scope: shared_key.account_scope.clone(),
+                window_key: shared_key.window_key.clone(),
+                active_reset_at: Some(reset),
+                last_activity_at: base_now + 20 * HOUR,
+                rollover: None,
+                samples: Vec::new(),
+            }],
+        };
+        fs::write(&clamp_path, serde_json::to_vec(&future_store).unwrap()).unwrap();
+        let clamp_batches = vec![
+            ObservationBatchEntry {
+                emitted_active_keys: vec![shared_key.clone()],
+                observations: vec![observation(shared_key.clone(), reset, 12.0, 7 * DAY)],
+                now: base_now,
+            },
+            ObservationBatchEntry {
+                emitted_active_keys: vec![shared_key.clone()],
+                observations: vec![observation(shared_key.clone(), reset, 28.0, 7 * DAY)],
+                now: base_now + 4 * HOUR,
+            },
+        ];
+        let clamp_res = record_observation_batches_at_path_and_evaluate_with_clock_and_mode(
+            &clamp_batches,
+            &clamp_path,
+            StorageMode::Generic,
+            || base_now + 4 * HOUR,
+        )
+        .unwrap();
+        assert!(matches!(
+            &clamp_res[0],
+            Ok(card) if matches!(card[0], Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _)))
+        ));
+        assert!(matches!(
+            &clamp_res[1],
+            Ok(card) if matches!(card[0], Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _)))
+        ));
+
+        // 3) SEC-S1b-2 round-wide `merged_active_keys` protects sibling card's
+        //    active series from eviction under `MAX_SERIES`, and failed save
+        //    aborts whole transaction with `Err(AtomicSave)` (`SEC-S1b-6`).
+        let (cap_dir, cap_path) = temp_path("w3-batch-cap");
+        let protected_key = test_key("claude", "protected-sibling", "session.v1");
+        let evictable_key = test_key("grok", "oldest-inactive", "session.v1");
+        let newcomer_key = test_key("codex", "newcomer", "weekly.v1");
+        let mut cap_series = Vec::with_capacity(MAX_SERIES);
+        let protected_sample = quota_sample(
+            base_now - 20 * DAY,
+            5 * HOUR,
+            0.5,
+            40.0,
+            SampleOrigin::LiveV3,
+        );
+        cap_series.push(SeriesState {
+            provider_id: protected_key.provider_id.clone(),
+            account_scope: protected_key.account_scope.clone(),
+            window_key: protected_key.window_key.clone(),
+            active_reset_at: None,
+            last_activity_at: protected_sample.sampled_at,
+            rollover: None,
+            samples: vec![protected_sample],
+        });
+        let evictable_sample = quota_sample(
+            base_now - 15 * DAY,
+            5 * HOUR,
+            0.5,
+            40.0,
+            SampleOrigin::LiveV3,
+        );
+        cap_series.push(SeriesState {
+            provider_id: evictable_key.provider_id.clone(),
+            account_scope: evictable_key.account_scope.clone(),
+            window_key: evictable_key.window_key.clone(),
+            active_reset_at: None,
+            last_activity_at: evictable_sample.sampled_at,
+            rollover: None,
+            samples: vec![evictable_sample],
+        });
+        for index in 0..(MAX_SERIES - 2) {
+            cap_series.push(rollover_only_series(
+                test_key("codex", format!("active-{index:04}"), "weekly.v1"),
+                base_now,
+                reset,
+                false,
+            ));
+        }
+        let mut cap_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: cap_series,
+        };
+        sort_store_in_place(&mut cap_store);
+        assert!(validate_store_at(&cap_store, base_now));
+        save_store_atomic_with_mode(StorageMode::Generic, &cap_path, &mut cap_store).unwrap();
+
+        let cap_batches = vec![
+            ObservationBatchEntry {
+                emitted_active_keys: vec![newcomer_key.clone()],
+                observations: vec![observation(newcomer_key.clone(), reset, 25.0, 7 * DAY)],
+                now: base_now,
+            },
+            ObservationBatchEntry {
+                emitted_active_keys: vec![protected_key.clone()],
+                observations: vec![],
+                now: base_now + 10,
+            },
+        ];
+        // Failed save aborts whole transaction (`SEC-S1b-6`).
+        let save_err = record_observation_batches_with_fold(
+            &cap_batches,
+            &cap_path,
+            StorageMode::Generic,
+            || base_now + 10,
+            |_, _| Err(io::Error::other("injected disk full")),
+            &[],
+            None,
+        );
+        assert_eq!(save_err, Err(HistoryError::AtomicSave));
+
+        // Successful save evicts `evictable_key` (not `protected_key`, even though
+        // `protected_key` had an older `last_activity_at`, because `merged_active_keys`
+        // includes `protected_key`).
+        let cap_ok = record_observation_batches_at_path_and_evaluate_with_clock_and_mode(
+            &cap_batches,
+            &cap_path,
+            StorageMode::Generic,
+            || base_now + 10,
+        )
+        .unwrap();
+        assert!(matches!(
+            &cap_ok[0],
+            Ok(card) if matches!(card[0], Ok((HistoryOutcome::Ready { sampled: true, .. }, _, _)))
+        ));
+        let after_cap = read_store(&cap_path);
+        assert!(find_target_series(&after_cap, &protected_key).is_some());
+        assert!(find_target_series(&after_cap, &newcomer_key).is_some());
+        assert!(find_target_series(&after_cap, &evictable_key).is_none());
+
+        // 4) SEC-S1b-6: Pre-over-capacity active-only store (`MAX_SAMPLES + 1`)
+        //    aborts whole transaction with `Err(StoreCapacity)`.
+        let (max_s_dir, max_s_path) = temp_path("w3-batch-max-samples");
+        let duration = 7 * DAY;
+        let aligned_reset = normalize_reset(reset, duration);
+        let buckets_per_series = phase_bucket_count(duration);
+        let full_series_count = MAX_SAMPLES / buckets_per_series;
+        let remainder = MAX_SAMPLES % buckets_per_series;
+        let cycle_start = aligned_reset - duration;
+        let sample_for_bucket = |bucket: usize| {
+            let sampled_at =
+                cycle_start + ((bucket as i64) * duration / buckets_per_series as i64) + 100;
+            QuotaSample {
+                reset_at: aligned_reset,
+                duration_seconds: duration,
+                duration_source: DurationSource::Provider,
+                used_percent: ((bucket % 90) + 1) as f64,
+                sampled_at,
+                origin: SampleOrigin::LiveV3,
+                plan: None,
+            }
+        };
+        let mut active_only_series = Vec::with_capacity(full_series_count + 1);
+        for index in 0..full_series_count {
+            let k = test_key("codex", format!("full-{index:04}"), "weekly.v1");
+            let samples: Vec<QuotaSample> =
+                (0..buckets_per_series).map(sample_for_bucket).collect();
+            let last_activity_at = samples.iter().map(|s| s.sampled_at).max().unwrap();
+            active_only_series.push(SeriesState {
+                provider_id: k.provider_id,
+                account_scope: k.account_scope,
+                window_key: k.window_key,
+                active_reset_at: Some(aligned_reset),
+                last_activity_at,
+                rollover: None,
+                samples,
+            });
+        }
+        let target_partial_key = test_key("codex", "partial-final", "weekly.v1");
+        let partial_samples: Vec<QuotaSample> =
+            (0..=remainder).map(sample_for_bucket).collect();
+        let partial_last = partial_samples.iter().map(|s| s.sampled_at).max().unwrap();
+        active_only_series.push(SeriesState {
+            provider_id: target_partial_key.provider_id.clone(),
+            account_scope: target_partial_key.account_scope.clone(),
+            window_key: target_partial_key.window_key.clone(),
+            active_reset_at: Some(aligned_reset),
+            last_activity_at: partial_last,
+            rollover: None,
+            samples: partial_samples,
+        });
+        let mut over_cap_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: active_only_series,
+        };
+        sort_store_in_place(&mut over_cap_store);
+        assert_eq!(total_store_samples(&over_cap_store), MAX_SAMPLES + 1);
+        let query_now = over_cap_store
+            .series
+            .iter()
+            .map(|s| s.last_activity_at)
+            .max()
+            .unwrap();
+        assert!(validate_store_at(&over_cap_store, query_now));
+        save_store_atomic_with_mode(StorageMode::Generic, &max_s_path, &mut over_cap_store)
+            .unwrap();
+
+        let over_cap_err = record_observation_batches_at_path_and_evaluate_with_clock_and_mode(
+            &[ObservationBatchEntry {
+                emitted_active_keys: vec![target_partial_key.clone()],
+                observations: vec![observation(
+                    target_partial_key,
+                    aligned_reset,
+                    95.0,
+                    duration,
+                )],
+                now: query_now,
+            }],
+            &max_s_path,
+            StorageMode::Generic,
+            || query_now,
+        );
+        assert_eq!(over_cap_err, Err(HistoryError::StoreCapacity));
+
+        fs::remove_dir_all(directory).unwrap();
+        fs::remove_dir_all(clamp_dir).unwrap();
+        fs::remove_dir_all(cap_dir).unwrap();
+        fs::remove_dir_all(max_s_dir).unwrap();
+    }
+
+    #[test]
+    fn w3_oversized_history_and_legacy_v2_reads_fail_closed_with_invalid_data() {
+        let (directory, history_path) = temp_path("w3-oversized-read");
+        let v2_path = directory.join(LEGACY_V2_FILE_NAME);
+        let oversized_len = (MAX_PREALLOC_READ_BYTES as u64) + 1;
+
+        for oversized_path in [&history_path, &v2_path] {
+            let file = File::create(oversized_path).unwrap();
+            file.set_len(oversized_len).unwrap();
+        }
+
+        let history_err = read_owner_only_with_mode(StorageMode::Generic, &history_path)
+            .expect_err("oversized history must fail closed");
+        assert_eq!(history_err.kind(), io::ErrorKind::InvalidData);
+
+        let v2_err = read_legacy_v2_with_mode(StorageMode::Generic, &v2_path)
+            .expect_err("oversized legacy v2 must fail closed");
+        assert_eq!(v2_err.kind(), io::ErrorKind::InvalidData);
+
+        // Loader surfaces `HistoryError::Read` and does NOT quarantine the file.
+        let load_err = load_store_at_with_mode(StorageMode::Generic, &history_path, 1_000, 1_000)
+            .expect_err("oversized load must fail closed");
+        assert_eq!(load_err, HistoryError::Read);
+        assert!(history_path.exists());
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn w3_save_store_atomic_already_exists_preserves_preexisting_temp_file() {
+        let (directory, path) = temp_path("w3-temp-collision");
+        let sentinel_bytes = b"pre-existing-temp-must-survive";
+        let temp_path = directory.join("colliding-temp-file");
+        fs::write(&temp_path, sentinel_bytes).unwrap();
+        let original_dest = b"original-destination-bytes";
+        fs::write(&path, original_dest).unwrap();
+
+        let mut store = Store::default();
+        let err = save_store_atomic_to_temp_with_sync(
+            &directory,
+            &path,
+            &temp_path,
+            &mut store,
+            |_temp, _dest| panic!("replace must not run on AlreadyExists"),
+            sync_directory,
+        )
+        .expect_err("colliding temp path must fail with AlreadyExists");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            fs::read(&temp_path).unwrap(),
+            sentinel_bytes,
+            "temp_created guard must preserve pre-existing file at temp_path"
+        );
+        assert_eq!(fs::read(&path).unwrap(), original_dest);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_secure_streaming_write_error_preserves_destination_and_cleans_temp() {
+        let (directory, path) = windows_secure_temp_path("streaming-write-error");
+        let now = 4_430_000_000_i64;
+        let reset = now + DAY;
+        let sample = quota_sample(reset, DAY, 0.25, 18.0, SampleOrigin::LiveV3);
+        let initial_store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![SeriesState {
+                provider_id: "codex".into(),
+                account_scope: "secure-streaming-acct".into(),
+                window_key: "weekly.v1".into(),
+                active_reset_at: Some(reset),
+                last_activity_at: sample.sampled_at,
+                rollover: None,
+                samples: vec![sample],
+            }],
+        };
+        write_windows_secure_file(&path, &serialize_store_canonical(&initial_store).unwrap());
+        let before = windows_secure_file_snapshot(&path);
+
+        let mut updated_store = initial_store.clone();
+        updated_store.series[0].samples.push(quota_sample(
+            reset,
+            DAY,
+            0.50,
+            42.0,
+            SampleOrigin::LiveV3,
+        ));
+
+        let result = save_store_atomic_windows_secure_with_writer_and_replace(
+            &path,
+            &mut updated_store,
+            |file, _store| {
+                let mut writer = io::BufWriter::with_capacity(64 * 1024, file);
+                writer.write_all(b"{\"schemaVersion\":4,\"series\":[")?;
+                writer.flush()?;
+                Err(io::Error::other("injected streaming write/flush failure"))
+            },
+            |_directory_handle, _directory, _temp, _destination| {
+                panic!("replace must not run after streaming write error")
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            windows_secure_file_snapshot(&path),
+            before,
+            "destination bytes and FILE_ID_INFO must remain unchanged"
+        );
+        assert_no_windows_secure_temp(&directory);
+        assert_no_windows_corrupt_candidate(&directory);
+
+        fs::remove_dir_all(directory).unwrap();
     }
 }
