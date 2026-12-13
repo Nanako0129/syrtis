@@ -538,13 +538,13 @@ unsafe fn clients_from(clients: *const c_char) -> Result<Option<Vec<String>>, St
     Ok(if list.is_empty() { None } else { Some(list) })
 }
 
-fn graph_cached(
+fn graph_cached_envelope(
     context: &LocalSourceContext,
     year: &str,
     max_age: Duration,
 ) -> Option<Arc<String>> {
     // Read the entry and release the lock before any filesystem I/O — never hold
-    // GRAPH_CACHE across the source-state probe below (mirrors graph_compute,
+    // GRAPH_CACHE across the source-state probe below (mirrors graph_compute_envelope,
     // which probes outside the lock too), so concurrent tb_graph callers don't
     // queue behind one another's stat sweep.
     let (fresh_enough, token, data) = {
@@ -575,7 +575,10 @@ fn graph_cached(
     None
 }
 
-fn graph_compute(context: &LocalSourceContext, year: &str) -> Result<Arc<String>, String> {
+fn graph_compute_envelope(
+    context: &LocalSourceContext,
+    year: &str,
+) -> Result<Arc<String>, String> {
     // Probe before parsing: a source write or topology change that lands
     // mid-compute changes the token, so the next aged-out read recomputes
     // rather than serving a graph that missed it. Keep the same context for
@@ -589,8 +592,8 @@ fn graph_compute(context: &LocalSourceContext, year: &str) -> Result<Arc<String>
     let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
     // A root change since this context was taken means `data` describes the
     // old roots: answer this caller, but never let it answer the next one.
-    // The read paths (`graph_cached`) are deliberately not gated: the setter
-    // clears this cache right after it moves the generation.
+    // The read paths (`graph_cached_envelope`) are deliberately not gated: the
+    // setter clears this cache right after it moves the generation.
     if context.is_current() {
         insert_graph_cache_entry(
             &mut cache,
@@ -600,6 +603,35 @@ fn graph_compute(context: &LocalSourceContext, year: &str) -> Result<Arc<String>
         );
     }
     Ok(data)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_envelope_data(envelope_json: &str) -> Result<serde_json::Value, String> {
+    let mut parsed: serde_json::Value = serde_json::from_str(envelope_json)
+        .map_err(|e| format!("parse cached envelope: {e}"))?;
+    parsed
+        .get_mut("data")
+        .map(serde_json::Value::take)
+        .ok_or_else(|| "cached envelope missing data".to_string())
+}
+
+/// Decoded `Value` view of [`graph_cached_envelope`] for `remote_pages` (which
+/// injects device metadata onto a `Value` object).
+#[cfg(any(target_os = "windows", test))]
+fn graph_cached(
+    context: &LocalSourceContext,
+    year: &str,
+    max_age: Duration,
+) -> Option<serde_json::Value> {
+    let cached = graph_cached_envelope(context, year, max_age)?;
+    parse_envelope_data(&cached).ok()
+}
+
+/// Decoded `Value` view of [`graph_compute_envelope`] for `remote_pages`.
+#[cfg(any(target_os = "windows", test))]
+fn graph_compute(context: &LocalSourceContext, year: &str) -> Result<serde_json::Value, String> {
+    let computed = graph_compute_envelope(context, year)?;
+    parse_envelope_data(&computed)
 }
 
 fn lock_tick() -> std::sync::MutexGuard<'static, TickState> {
@@ -706,12 +738,14 @@ pub unsafe extern "C" fn tb_graph(year: *const c_char) -> *mut c_char {
                 .map_err(|error| error.to_string())
                 .and_then(|context| {
                     unsafe { year_from(year) }.and_then(|year| {
-                        if let Some(data) =
-                            graph_cached(&context, &year, Duration::from_secs(ONESHOT_MAX_AGE_SECS))
-                        {
+                        if let Some(data) = graph_cached_envelope(
+                            &context,
+                            &year,
+                            Duration::from_secs(ONESHOT_MAX_AGE_SECS),
+                        ) {
                             return Ok(data);
                         }
-                        graph_compute(&context, &year)
+                        graph_compute_envelope(&context, &year)
                     })
                 }),
         )
@@ -751,7 +785,8 @@ pub unsafe extern "C" fn tb_refresh_graph(year: *const c_char) -> *mut c_char {
             LocalSourceContext::process()
                 .map_err(|error| error.to_string())
                 .and_then(|context| {
-                    unsafe { year_from(year) }.and_then(|year| graph_compute(&context, &year))
+                    unsafe { year_from(year) }
+                        .and_then(|year| graph_compute_envelope(&context, &year))
                 }),
         )
     })
@@ -2936,5 +2971,42 @@ mod tests {
         assert!(!cache.contains_key("2024"), "oldest entry must be evicted");
         assert!(cache.contains_key("2025"));
         assert!(cache.contains_key("2026"));
+    }
+
+    #[test]
+    fn graph_value_wrappers_unwrap_preserialized_envelope_data() {
+        let _lock = GRAPH_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        GRAPH_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+
+        let context = test_context("graph-value-wrappers");
+        let computed = graph_compute(&context, "").expect("graph_compute should succeed");
+        assert!(computed.is_object(), "expected unwrapped data object");
+        assert!(
+            computed.get("ok").is_none(),
+            "graph_compute must unwrap envelope data, not return outer ok wrapper"
+        );
+        assert!(computed.get("summary").is_some());
+        assert!(computed.get("meta").is_some());
+
+        // Populate a cache entry under the current generation and verify graph_cached unwraps it.
+        let envelope =
+            Arc::new(serialize_ok_envelope(&computed).expect("serialize envelope"));
+        GRAPH_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert("2099".to_string(), (Instant::now(), 0, envelope));
+        let cached = graph_cached(&context, "2099", Duration::from_secs(60))
+            .expect("graph_cached should hit freshly inserted entry");
+        assert_eq!(cached, computed);
+
+        GRAPH_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
     }
 }
