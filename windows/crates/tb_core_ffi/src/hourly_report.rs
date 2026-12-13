@@ -59,14 +59,10 @@ pub(crate) fn compute(
     let year = normalize_year(year)?;
     let options = context.report_options(year, clients);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("build runtime: {}", e))?;
-    runtime.block_on(tokscale_core::get_hourly_report_with_source_context(
+    crate::block_on_shared_runtime(tokscale_core::get_hourly_report_with_source_context(
         context.resolved(),
         options,
-    ))
+    ))?
 }
 
 fn normalize_year(year: &str) -> Result<Option<String>, String> {
