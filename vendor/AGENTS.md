@@ -7,7 +7,7 @@ the shared-engine boundary and
 [`docs/knowledge/verification.md`](../docs/knowledge/verification.md) for
 required consumer evidence. Engine implementation work follows the public
 engine's immutable
-[`AGENTS.md`](https://github.com/Nanako0129/tokscale-core/blob/3a293a988cb653d1eee399a37223a3629dcc989d/AGENTS.md).
+[`AGENTS.md`](https://github.com/Nanako0129/tokscale-core/blob/e4d3f9903048ace37dce60ba9f2788b8c10d6d82/AGENTS.md).
 
 ## Invariants
 
