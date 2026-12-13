@@ -95,10 +95,27 @@ impl UsageTailer {
 
     /// `tick` with its sources and wall clock injected, so a benchmark can pin
     /// a captured corpus and a fixed time and see the same window on every
-    /// run. Production passes the current context and `now_ms`, read at the
-    /// same three points as before: the `since` date, `modified_after`, and
-    /// the event cutoff after the parse.
+    /// run. Production passes the current context and `now_ms`, read for `since`,
+    /// `modified_after`, and (only when events are updated) the event cutoff.
     pub fn tick_with(&self, context: &crate::LocalSourceContext, clock: impl Fn() -> i64) -> usize {
+        self.tick_with_drivers(
+            context,
+            clock,
+            tokscale_core::parse_local_clients_if_changed,
+            tokscale_core::parse_local_clients,
+        )
+    }
+
+    fn tick_with_drivers(
+        &self,
+        context: &crate::LocalSourceContext,
+        clock: impl Fn() -> i64,
+        incremental: impl FnOnce(
+            tokscale_core::LocalParseOptions,
+            Option<u64>,
+        ) -> Result<tokscale_core::LocalTailScanOutcome, String>,
+        full: impl FnOnce(tokscale_core::LocalParseOptions) -> Result<tokscale_core::ParsedMessages, String>,
+    ) -> usize {
         // `since` is date-granular; reach back one day so a sub-hour window that
         // straddles midnight still sees yesterday's tail.
         let now_local = Local
@@ -116,54 +133,83 @@ impl UsageTailer {
         let window_reach_ms = (EVENT_WINDOW_SECS + 300) * 1000;
         let mut options = context.parse_options(None, None);
         options.since = Some(since);
-        options.modified_after = Some((clock() - window_reach_ms) as u64);
+        options.modified_after = Some(clock().saturating_sub(window_reach_ms).max(0) as u64);
 
-        // No source changed since the last parse → the window is already
-        // correct; skip the parse. Probe failure falls through to a parse.
-        let token = tokscale_core::local_source_change_token(&options).ok();
-        if token.is_some() && *self.last_source_token.lock() == token {
-            return self.events.lock().len();
+        // Snapshot the prior token before entering I/O or allocator relief so
+        // neither mutex is ever held across scanning, parsing, or relief, and
+        // the two mutexes are never locked simultaneously.
+        let previous_token = *self.last_source_token.lock();
+
+        enum TickOutcome {
+            Unchanged {
+                source_token: u64,
+            },
+            Updated {
+                source_token: Option<u64>,
+                events: Vec<UsageEvent>,
+            },
+            Failed,
         }
 
-        #[cfg(all(test, target_os = "macos"))]
-        self.parses.fetch_add(1, Ordering::Relaxed);
-        let cutoff = clock() - EVENT_WINDOW_SECS * 1000;
-        let Some(mut next) = crate::run_with_allocator_relief(|| {
-            let parsed = tokscale_core::parse_local_clients(options).ok()?;
-            Some(
-                parsed
-                    .messages
-                    .into_iter()
-                    // ParsedMessage.timestamp is unix milliseconds (see
-                    // tokscale-core sessions::mod::timestamp_to_date, which feeds it to
-                    // chrono's timestamp_millis_opt).
-                    .filter(|m| m.timestamp >= cutoff)
-                    .map(|m| {
-                        let agent = m.agent.clone().unwrap_or_else(|| m.client.clone());
-                        UsageEvent {
-                            ts_ms: m.timestamp,
-                            client: m.client,
-                            agent,
-                            model: m.model_id,
-                            input: m.input,
-                            output: m.output,
-                            reasoning: m.reasoning,
-                            cache_read: m.cache_read,
-                            cache_write: m.cache_write,
-                            message_count: m.message_count,
+        // Convert `ParsedMessages` -> `Vec<UsageEvent>` and drop `ParsedMessages`
+        // inside `run_with_allocator_relief` so `malloc_zone_pressure_relief`
+        // runs after temporary parse buffers have been freed.
+        let outcome = crate::run_with_allocator_relief(|| {
+            match incremental(options.clone(), previous_token) {
+                Ok(tokscale_core::LocalTailScanOutcome::Unchanged { source_token }) => {
+                    TickOutcome::Unchanged { source_token }
+                }
+                Ok(tokscale_core::LocalTailScanOutcome::Updated {
+                    source_token,
+                    parsed,
+                }) => {
+                    #[cfg(all(test, target_os = "macos"))]
+                    self.parses.fetch_add(1, Ordering::Relaxed);
+                    let cutoff = clock().saturating_sub(EVENT_WINDOW_SECS * 1000);
+                    let events = parsed_to_events(parsed, cutoff);
+                    TickOutcome::Updated {
+                        source_token: Some(source_token),
+                        events,
+                    }
+                }
+                Err(_) => {
+                    // Single-pass probe/scan failed: fall back to the full
+                    // materialized local parse. Clear `last_source_token` only
+                    // when fallback succeeds; double failure preserves both
+                    // `events` and `last_source_token`.
+                    #[cfg(all(test, target_os = "macos"))]
+                    self.parses.fetch_add(1, Ordering::Relaxed);
+                    match full(options) {
+                        Ok(parsed) => {
+                            let cutoff = clock().saturating_sub(EVENT_WINDOW_SECS * 1000);
+                            let events = parsed_to_events(parsed, cutoff);
+                            TickOutcome::Updated {
+                                source_token: None,
+                                events,
+                            }
                         }
-                    })
-                    .collect::<Vec<UsageEvent>>(),
-            )
-        }) else {
-            return self.events.lock().len();
-        };
-        *self.last_source_token.lock() = token;
-        next.sort_by_key(|e| e.ts_ms);
+                        Err(_) => TickOutcome::Failed,
+                    }
+                }
+            }
+        });
 
-        let len = next.len();
-        *self.events.lock() = next;
-        len
+        match outcome {
+            TickOutcome::Unchanged { source_token } => {
+                *self.last_source_token.lock() = Some(source_token);
+                self.events.lock().len()
+            }
+            TickOutcome::Updated {
+                source_token,
+                events,
+            } => {
+                *self.last_source_token.lock() = source_token;
+                let len = events.len();
+                *self.events.lock() = events;
+                len
+            }
+            TickOutcome::Failed => self.events.lock().len(),
+        }
     }
 
     #[allow(dead_code)] // kept for API symmetry with rate_in_window
@@ -232,6 +278,34 @@ impl UsageTailer {
         out.sort_by_key(|b| std::cmp::Reverse(b.tokens));
         out
     }
+}
+
+fn parsed_to_events(parsed: tokscale_core::ParsedMessages, cutoff: i64) -> Vec<UsageEvent> {
+    let mut next: Vec<UsageEvent> = parsed
+        .messages
+        .into_iter()
+        // ParsedMessage.timestamp is unix milliseconds (see
+        // tokscale-core sessions::mod::timestamp_to_date, which feeds it to
+        // chrono's timestamp_millis_opt).
+        .filter(|m| m.timestamp >= cutoff)
+        .map(|m| {
+            let agent = m.agent.unwrap_or_else(|| m.client.clone());
+            UsageEvent {
+                ts_ms: m.timestamp,
+                client: m.client,
+                agent,
+                model: m.model_id,
+                input: m.input,
+                output: m.output,
+                reasoning: m.reasoning,
+                cache_read: m.cache_read,
+                cache_write: m.cache_write,
+                message_count: m.message_count,
+            }
+        })
+        .collect();
+    next.sort_by_key(|e| e.ts_ms);
+    next
 }
 
 fn now_ms() -> i64 {
@@ -345,5 +419,312 @@ mod tests {
         assert_eq!(buckets.len(), 1);
         assert_eq!(buckets[0].tokens, i64::MAX);
         assert_eq!(buckets[0].messages, 2);
+    }
+
+    static TAIL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Serializes `TOKSCALE_CONFIG_DIR` overrides for `tick_with` tests so no
+    /// test ever reads or writes the real `~/.config/tokscale` cache.
+    struct IsolatedTailEnv {
+        _tail_guard: std::sync::MutexGuard<'static, ()>,
+        _scan_guard: std::sync::MutexGuard<'static, ()>,
+        _cursor_guard: std::sync::MutexGuard<'static, ()>,
+        _extra_guard: std::sync::MutexGuard<'static, ()>,
+        saved_config_dir: Option<std::ffi::OsString>,
+        _config_dir: tempfile::TempDir,
+        home_dir: tempfile::TempDir,
+    }
+
+    impl IsolatedTailEnv {
+        fn new() -> Self {
+            let tail_guard = TAIL_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let scan_guard = crate::SCAN_CACHE_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let cursor_guard = crate::cursor_sync::TEST_LOCK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let extra_guard = crate::extra_scan_paths::TEST_LOCK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let config_dir = tempfile::tempdir().expect("isolated config tempdir");
+            let home_dir = tempfile::tempdir().expect("isolated home tempdir");
+            let saved_config_dir = std::env::var_os("TOKSCALE_CONFIG_DIR");
+            // SAFETY: serialized under `TAIL_ENV_LOCK` + crate scan/cursor/extra locks.
+            unsafe {
+                std::env::set_var("TOKSCALE_CONFIG_DIR", config_dir.path());
+            }
+            Self {
+                _tail_guard: tail_guard,
+                _scan_guard: scan_guard,
+                _cursor_guard: cursor_guard,
+                _extra_guard: extra_guard,
+                saved_config_dir,
+                _config_dir: config_dir,
+                home_dir,
+            }
+        }
+
+        fn context(&self) -> crate::LocalSourceContext {
+            crate::LocalSourceContext {
+                home_dir: Some(self.home_dir.path().to_path_buf()),
+                use_env_roots: false,
+            }
+        }
+    }
+
+    impl Drop for IsolatedTailEnv {
+        fn drop(&mut self) {
+            // SAFETY: still holding `TAIL_ENV_LOCK` and sibling test locks until
+            // struct fields drop in declaration order after `Drop::drop`.
+            unsafe {
+                match &self.saved_config_dir {
+                    Some(prev) => std::env::set_var("TOKSCALE_CONFIG_DIR", prev),
+                    None => std::env::remove_var("TOKSCALE_CONFIG_DIR"),
+                }
+            }
+        }
+    }
+
+    fn claude_assistant_line(id: &str, req_id: &str, ts_ms: i64, input: i64, output: i64) -> String {
+        let ts = chrono::Utc
+            .timestamp_millis_opt(ts_ms)
+            .single()
+            .expect("valid timestamp")
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        format!(
+            r#"{{"type":"assistant","uuid":"uuid-{id}","requestId":"{req_id}","timestamp":"{ts}","message":{{"id":"{id}","model":"claude-sonnet-4-20250514","usage":{{"input_tokens":{input},"output_tokens":{output},"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn tick_with_updated_then_unchanged_and_append_reuses_single_pass_incremental() {
+        let env = IsolatedTailEnv::new();
+        let ctx = env.context();
+        let now = now_ms();
+        let projects_dir = env.home_dir.path().join(".claude/projects/tail-test");
+        std::fs::create_dir_all(&projects_dir).expect("create claude projects dir");
+        let transcript = projects_dir.join("session.jsonl");
+        let line1 = claude_assistant_line("msg_tail_1", "req_tail_1", now - 60_000, 100, 25);
+        std::fs::write(&transcript, format!("{line1}\n")).expect("write line1");
+
+        let tailer = UsageTailer::new();
+        let clock_calls = std::sync::atomic::AtomicUsize::new(0);
+        let clock = || {
+            clock_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            now
+        };
+
+        // First tick: Updated (token was None) -> 1 event, parses == 1, 3 clock calls.
+        let count1 = tailer.tick_with(&ctx, clock);
+        assert_eq!(count1, 1);
+        let token1 = *tailer.last_source_token.lock();
+        assert!(token1.is_some());
+        assert_eq!(clock_calls.load(std::sync::atomic::Ordering::Relaxed), 3);
+        #[cfg(target_os = "macos")]
+        assert_eq!(tailer.parse_count(), 1);
+
+        // Second tick with no file changes: Unchanged -> 1 event, parses stays 1,
+        // clock only called twice (since + modified_after, not cutoff).
+        clock_calls.store(0, std::sync::atomic::Ordering::Relaxed);
+        let count2 = tailer.tick_with(&ctx, clock);
+        assert_eq!(count2, 1);
+        assert_eq!(*tailer.last_source_token.lock(), token1);
+        assert_eq!(clock_calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+        #[cfg(target_os = "macos")]
+        assert_eq!(tailer.parse_count(), 1);
+
+        // Append a second event and re-tick: Updated -> 2 sorted events, token moves, parses == 2.
+        let line2 = claude_assistant_line("msg_tail_2", "req_tail_2", now - 30_000, 200, 50);
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript)
+                .expect("open transcript for append");
+            writeln!(f, "{line2}").expect("append line2");
+        }
+        clock_calls.store(0, std::sync::atomic::Ordering::Relaxed);
+        let count3 = tailer.tick_with(&ctx, clock);
+        assert_eq!(count3, 2);
+        let token2 = *tailer.last_source_token.lock();
+        assert!(token2.is_some());
+        assert_ne!(token2, token1);
+        assert_eq!(clock_calls.load(std::sync::atomic::Ordering::Relaxed), 3);
+        #[cfg(target_os = "macos")]
+        assert_eq!(tailer.parse_count(), 2);
+        {
+            let events = tailer.events.lock();
+            assert_eq!(events.len(), 2);
+            assert!(events[0].ts_ms <= events[1].ts_ms);
+            assert_eq!(events[0].input, 100);
+            assert_eq!(events[1].input, 200);
+        }
+
+        // Fourth tick with no further changes: Unchanged again.
+        let count4 = tailer.tick_with(&ctx, clock);
+        assert_eq!(count4, 2);
+        assert_eq!(*tailer.last_source_token.lock(), token2);
+        #[cfg(target_os = "macos")]
+        assert_eq!(tailer.parse_count(), 2);
+    }
+
+    #[test]
+    fn tick_with_clock_zero_clamps_modified_after_and_cutoff_without_underflow() {
+        let env = IsolatedTailEnv::new();
+        let ctx = env.context();
+        let tailer = UsageTailer::new();
+
+        // Real engine call with clock = 0 on an empty isolated home must not panic
+        // or wrap `modified_after` to a huge u64.
+        assert_eq!(tailer.tick_with(&ctx, || 0), 0);
+
+        // Verify the exact options passed to the driver for both clock = 0 and clock = i64::MIN.
+        for low_clock in [0i64, i64::MIN] {
+            let mut seen_modified_after = None;
+            let n = tailer.tick_with_drivers(
+                &ctx,
+                || low_clock,
+                |opts, _| {
+                    seen_modified_after = opts.modified_after;
+                    Ok(tokscale_core::LocalTailScanOutcome::Updated {
+                        source_token: 99,
+                        parsed: tokscale_core::ParsedMessages {
+                            messages: vec![tokscale_core::ParsedMessage {
+                                client: "claude".into(),
+                                model_id: "claude-sonnet-4".into(),
+                                provider_id: "anthropic".into(),
+                                session_id: "s".into(),
+                                workspace_key: None,
+                                workspace_label: None,
+                                timestamp: low_clock,
+                                date: "1970-01-01".into(),
+                                input: 10,
+                                output: 5,
+                                cache_read: 0,
+                                cache_write: 0,
+                                reasoning: 0,
+                                duration_ms: None,
+                                message_count: 1,
+                                agent: None,
+                            }],
+                            counts: tokscale_core::ClientCounts::new(),
+                            processing_time_ms: 0,
+                        },
+                    })
+                },
+                |_| panic!("fallback should not run on Updated"),
+            );
+            assert_eq!(seen_modified_after, Some(0));
+            assert_eq!(n, 1);
+            assert_eq!(tailer.events.lock()[0].ts_ms, low_clock);
+        }
+    }
+
+    #[test]
+    fn tick_with_incremental_error_falls_back_and_preserves_state_on_double_failure() {
+        let env = IsolatedTailEnv::new();
+        let ctx = env.context();
+        let now = now_ms();
+        let tailer = UsageTailer::new();
+
+        // Seed existing events and token.
+        *tailer.events.lock() = vec![UsageEvent {
+            ts_ms: now - 10_000,
+            client: "claude".into(),
+            agent: "claude".into(),
+            model: "seed-model".into(),
+            input: 7,
+            output: 3,
+            reasoning: 0,
+            cache_read: 0,
+            cache_write: 0,
+            message_count: 1,
+        }];
+        *tailer.last_source_token.lock() = Some(42);
+
+        // Double failure: both incremental and fallback fail -> parses +1,
+        // existing events and last_source_token stay completely intact.
+        let count_double_err = tailer.tick_with_drivers(
+            &ctx,
+            || now,
+            |_, prev| {
+                assert_eq!(prev, Some(42));
+                Err("incremental probe error".into())
+            },
+            |_| Err("fallback parse error".into()),
+        );
+        assert_eq!(count_double_err, 1);
+        assert_eq!(*tailer.last_source_token.lock(), Some(42));
+        assert_eq!(tailer.events.lock()[0].model, "seed-model");
+        #[cfg(target_os = "macos")]
+        assert_eq!(tailer.parse_count(), 1);
+
+        // Single failure (incremental Err, fallback Ok): parses +1, events replaced
+        // with cutoff-filtered sorted events, and last_source_token cleared to None.
+        let count_fallback_ok = tailer.tick_with_drivers(
+            &ctx,
+            || now,
+            |_, prev| {
+                assert_eq!(prev, Some(42));
+                Err("incremental probe error".into())
+            },
+            |_| {
+                Ok(tokscale_core::ParsedMessages {
+                    messages: vec![
+                        // Older than EVENT_WINDOW_SECS: must be filtered out by cutoff.
+                        tokscale_core::ParsedMessage {
+                            client: "codex".into(),
+                            model_id: "stale-model".into(),
+                            provider_id: "openai".into(),
+                            session_id: "old".into(),
+                            workspace_key: None,
+                            workspace_label: None,
+                            timestamp: now - (EVENT_WINDOW_SECS + 60) * 1000,
+                            date: "2026-12-13".into(),
+                            input: 99,
+                            output: 1,
+                            cache_read: 0,
+                            cache_write: 0,
+                            reasoning: 0,
+                            duration_ms: None,
+                            message_count: 1,
+                            agent: None,
+                        },
+                        tokscale_core::ParsedMessage {
+                            client: "codex".into(),
+                            model_id: "fresh-model".into(),
+                            provider_id: "openai".into(),
+                            session_id: "new".into(),
+                            workspace_key: None,
+                            workspace_label: None,
+                            timestamp: now - 5_000,
+                            date: "2026-12-13".into(),
+                            input: 50,
+                            output: 10,
+                            cache_read: 0,
+                            cache_write: 0,
+                            reasoning: 0,
+                            duration_ms: None,
+                            message_count: 1,
+                            agent: Some("codex-sub".into()),
+                        },
+                    ],
+                    counts: tokscale_core::ClientCounts::new(),
+                    processing_time_ms: 1,
+                })
+            },
+        );
+        assert_eq!(count_fallback_ok, 1);
+        assert_eq!(*tailer.last_source_token.lock(), None);
+        {
+            let events = tailer.events.lock();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].model, "fresh-model");
+            assert_eq!(events[0].agent, "codex-sub");
+            assert_eq!(events[0].input, 50);
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(tailer.parse_count(), 2);
     }
 }
