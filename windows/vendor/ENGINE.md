@@ -10,18 +10,85 @@ app consumer advances its reviewed pin.
 |---|---|
 | Path | `vendor/tokscale-core` |
 | Repository | `https://github.com/Nanako0129/tokscale-core.git` |
-| Reviewed pin | `e4d3f9903048ace37dce60ba9f2788b8c10d6d82` |
-| TokenBar alignment | macOS advances to `e4d3f990` in Wave 3 PR #628 (Syrtis 2.13.1 shipped `3a293a98`) |
-| Engine alignment | `ed38cd9922bbeb2cf2adf4277623e308ef55929b` → `e4d3f9903048ace37dce60ba9f2788b8c10d6d82` (engine `main` at PR #108; 7 first-parent merges: PRs #100, #102–#104, #106–#108) |
+| Reviewed pin | `1f1048f406fb0499f2d718140b66ac6b6811e35f` |
+| TokenBar alignment | `1f1048f406fb0499f2d718140b66ac6b6811e35f` (`tokscale-core#105` / `syrtis#626`) and `syrtis-agent` `5ca78d6655f878728e0d520d6bb72a7b98dc6f45` (PR #47) |
+| Engine alignment | `e4d3f9903048ace37dce60ba9f2788b8c10d6d82` → `1f1048f406fb0499f2d718140b66ac6b6811e35f` (engine `main` at PR #105; 1 first-parent merge, 3 commits: `ab2e2a74`, `2a68dfaa`, `1f1048f4`); embedded `syrtis-agent` `6e633219e4c59dbbfab4c0d6062552dc7e012ad6` → `5ca78d6655f878728e0d520d6bb72a7b98dc6f45` (PR #47) |
 | Native consumer baseline | `704426e8df9acfb8e82fe4bf3b7ed3e5adbc2fea` |
 | Windows pre-migration baseline | `68e2541c5e9adb14a47433f8b25e26b0be84d1fc` |
-| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/e4d3f9903048ace37dce60ba9f2788b8c10d6d82/UPSTREAM.md) |
+| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/1f1048f406fb0499f2d718140b66ac6b6811e35f/UPSTREAM.md) |
 
 > **Warning:** Do not edit shared source on a consumer branch. Engine changes
 > must pass review in `tokscale-core`; this repository then advances only the
 > reviewed gitlink and runs the Windows consumer gates.
 
-## Current pin: `e4d3f990`, engine PRs #100, #102 to #104, #106 to #108 (Wave 1–3 memory & CPU optimization)
+## Current pin: `1f1048f4`, engine PR #105 (Antigravity DB parse memo, `syrtis#626`)
+
+`e4d3f990` → `1f1048f4` is one first-parent merge (PR #105; 3 commits:
+`ab2e2a74`, `2a68dfaa`, `1f1048f4`) touching a single file
+(`src/sessions/antigravity_cli.rs`). No engine `Cargo.toml` or `Cargo.lock`
+dependency changes; `RESOLVER_CONTRACT_VERSION` stays `6`,
+`CACHE_FORMAT_VERSION` stays `4`, `CLAUDE_CACHE_FORMAT_VERSION` stays `100`,
+and every client's `parser_version` is unchanged, so existing caches remain
+compatible across upgrade and downgrade with no forced re-parse.
+
+- **`tokscale-core#105` / `syrtis#626` (`src/sessions/antigravity_cli.rs`):**
+  - Adds a 4,096-entry LRU `ParsedDbMemo` keyed by `(PathBuf, &'static str)`
+    (isolating `antigravity-cli` and `antigravity-extension` lanes) with
+    on-disk fingerprint validation (main DB plus `-wal` metadata), skipping
+    SQLite reopens on unchanged conversation databases and eliminating idle WAL
+    `-shm` SSD write amplification.
+  - Reconciles cold WAL opens where SQLite creates an empty 0-byte `-wal` file
+    so the subsequent scan hits the memo without reopening the database or
+    recreating `-shm`.
+  - Handles SQLite operational errors (`SQLITE_BUSY`, `SQLITE_READONLY`,
+    Windows `ERROR_SHARING_VIOLATION`, etc.) fail-closed by evicting/not
+    memoizing failed parses rather than pinning empty results.
+
+Embedded `syrtis-agent` advances in lockstep from `6e633219` to `5ca78d66`
+(agent PR #47, frozen 7-file pin-only update with zero `src/` or
+crypto-closure changes); `Cargo.lock` changes strictly by `-1/+1` line on
+`syrtis-agent`'s `source`. This pin PR makes zero changes to
+`crates/tb_core_ffi/src/*.rs`, `include/ctb.h`, or `src/**/*.cs`.
+
+Verification scope:
+
+- **macOS (`aarch64-apple-darwin`, Rust `1.96.1`, .NET `10.0.403`):**
+  - `cargo fetch --locked`, `scripts/check_agent_engine_pin.py` (self-test +
+    live check: `agent engine pin and lock closure match`), and
+    `scripts/check_ctb_exports.py` (self-test + live check: 57 functions) all
+    passed.
+  - `cargo test --workspace --locked` passed: `tb_core_ffi` 771 passed / 0
+    failed / 6 ignored, `tokscale-core` unit 1,935 passed / 0 failed / 1
+    ignored (including all 39 `sessions::antigravity_cli::tests::*` tests,
+    covering
+    `cleanly_closed_wal_database_hits_memo_on_second_scan_without_recreating_shm`,
+    `wal_only_write_invalidates_the_memo`,
+    `locked_database_failure_is_not_memoized`,
+    `readonly_directory_failure_on_wal_db_is_not_memoized`,
+    `parsed_db_memo_evicts_least_recently_used_at_cap`,
+    `unchanged_database_is_not_reopened_on_the_next_scan`, and
+    `cli_and_extension_memos_do_not_share_entries`), and `tokscale-core`
+    integration tests 67 passed / 0 failed / 0 ignored (2,773 passed total).
+  - `cargo build --release --locked` succeeded for `libtb_core_ffi.dylib`.
+  - Isolated `TokenBar.Smoke` from `tools/sdkfree` (fresh temporary `HOME` and
+    `TOKSCALE_CONFIG_DIR`, `TB_SMOKE_SKIP_NETWORK=1`,
+    `TOKSCALE_PRICING_CACHE_ONLY=1`) passed all exercised C ABI entry points
+    with exit code 0.
+  - `TokenBar.Core.Tests` was not executed on macOS (macOS carries 3
+    pre-existing Windows-vs-macOS host-OS failures), and local Windows NTFS
+    semantics were not tested on macOS.
+- **Windows (`windows-latest` CI, `.github/workflows/ci.yml`):**
+  - Native `win-x64` / `win-arm64` Full and Lite DLL builds (`windows-sys
+    0.61.2`), `scripts/check_agent_engine_pin.py`, full `TokenBar.Core.Tests`,
+    and Windows NTFS execution of `antigravity_cli::tests::*`
+    (`cleanly_closed_wal_database_hits_memo_on_second_scan_without_recreating_shm`,
+    `wal_only_write_invalidates_the_memo`, and
+    `locked_database_failure_is_not_memoized`;
+    `readonly_directory_failure_on_wal_db_is_not_memoized` is `#[cfg(unix)]`)
+    are verified pre-merge by GitHub Actions `windows-latest` CI rather than on
+    macOS.
+
+## Previous pin: `e4d3f990`, engine PRs #100, #102 to #104, #106 to #108 (Wave 1–3 memory & CPU optimization)
 
 `ed38cd99` → `e4d3f990` is seven first-parent merges (PRs #100, #102–#104,
 #106–#108) touching seven files (`UPSTREAM.md`, `src/lib.rs`,
@@ -104,7 +171,7 @@ Verification scope:
   (`.github/workflows/ci.yml`), including full Windows `TokenBar.Core.Tests`,
   Windows-only Rust tests, and `win-x64` / `win-arm64` Full and Lite builds.
 
-## Previous pin: `ed38cd99`, engine PRs #94 to #99 (2026-12 upstream sync)
+## Historical: `ed38cd99`, engine PRs #94 to #99 (2026-12 upstream sync)
 
 `d7a14751` → `ed38cd99` is six first-parent merges, PRs #94 to #99, 13 files
 under `src/`, `tests/` and `UPSTREAM.md`. No engine `Cargo.toml` or
