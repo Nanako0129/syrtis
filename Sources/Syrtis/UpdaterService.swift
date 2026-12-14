@@ -34,7 +34,27 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
     @ObservationIgnored private var wakeProbeTask: Task<Void, Never>?
     @ObservationIgnored private var initialCheckCompleted = false
     @ObservationIgnored private var lastProbeAt: Date?
-    @ObservationIgnored private var pendingForcedProbe = false
+    @ObservationIgnored private var pendingRequest: PendingRequest = .none
+
+    enum PendingRequest: Equatable {
+        case none
+        case forcedProbe
+        case interactiveCheck
+
+        mutating func enqueueForcedProbe() {
+            if self == .none { self = .forcedProbe }
+        }
+
+        mutating func enqueueInteractiveCheck() {
+            self = .interactiveCheck
+        }
+
+        mutating func takeNext() -> PendingRequest {
+            let next = self
+            self = .none
+            return next
+        }
+    }
 
     nonisolated static let maxInitialAttempts = 3
     nonisolated static let steadyProbeInterval: TimeInterval = 3600
@@ -131,18 +151,40 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
     private func performProbe(now: Date = Date(), deferIfBusy: Bool = false) {
         guard let updater = controller?.updater else { return }
         guard !updater.sessionInProgress else {
-            if deferIfBusy { pendingForcedProbe = true }
+            if deferIfBusy { pendingRequest.enqueueForcedProbe() }
             return
         }
-        pendingForcedProbe = false
+        if pendingRequest == .forcedProbe { pendingRequest = .none }
         lastProbeAt = now
         updater.checkForUpdateInformation()
     }
 
     /// The interactive Sparkle flow (update dialog with install button).
+    /// When a silent information probe is mid-flight (`canCheckForUpdates == false`),
+    /// queues the interactive check so it fires as soon as the probe cycle finishes
+    /// instead of silently dropping the user's click.
     func checkForUpdates() {
         NSApp.activate(ignoringOtherApps: true)
-        controller?.checkForUpdates(nil)
+        guard let updater = controller?.updater else { return }
+        if updater.canCheckForUpdates {
+            pendingRequest = .none
+            controller?.checkForUpdates(nil)
+        } else {
+            pendingRequest.enqueueInteractiveCheck()
+        }
+    }
+
+    private func flushPendingRequest() {
+        switch pendingRequest.takeNext() {
+        case .none:
+            return
+        case .interactiveCheck:
+            guard let updater = controller?.updater, updater.canCheckForUpdates else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            controller?.checkForUpdates(nil)
+        case .forcedProbe:
+            performProbe(deferIfBusy: true)
+        }
     }
 
     // MARK: - SPUStandardUserDriverDelegate (gentle reminders for LSUIElement)
@@ -227,10 +269,7 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
                 if let current = self.lastProbeAt {
                     self.lastProbeAt = min(current, retryBase)
                 }
-                if self.pendingForcedProbe {
-                    self.pendingForcedProbe = false
-                    self.performProbe(deferIfBusy: true)
-                }
+                self.flushPendingRequest()
             }
             return
         }
@@ -239,10 +278,7 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
             if noUpdate { self.availableVersion = nil }
             self.initialCheckCompleted = true
             self.lastProbeAt = Date()
-            if self.pendingForcedProbe {
-                self.pendingForcedProbe = false
-                self.performProbe(deferIfBusy: true)
-            }
+            self.flushPendingRequest()
         }
     }
 }
