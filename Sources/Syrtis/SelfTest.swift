@@ -26555,16 +26555,20 @@ enum SelfTest {
             var pending = UpdaterService.PendingRequest.none
             pending.enqueueForcedProbe()
             expect(
-                pending == .forcedProbe,
-                "UpdaterService.PendingRequest queues a forced probe from idle")
+                pending == .forcedProbe && !pending.takeInteractiveCheck() && pending == .forcedProbe,
+                "UpdaterService.PendingRequest queues a forced probe and leaves it intact for interactive-only drains")
             pending.enqueueInteractiveCheck()
             pending.enqueueForcedProbe()
             expect(
                 pending == .interactiveCheck,
                 "UpdaterService.PendingRequest lets interactive checks supersede forced probes")
             expect(
-                pending.takeNext() == .interactiveCheck && pending == .none,
-                "UpdaterService.PendingRequest.takeNext drains the queued request once")
+                pending.takeInteractiveCheck() && pending == .none,
+                "UpdaterService.PendingRequest.takeInteractiveCheck drains an interactive check once")
+            pending.enqueueForcedProbe()
+            expect(
+                pending.takeNext() == .forcedProbe && pending == .none,
+                "UpdaterService.PendingRequest.takeNext drains a queued forced probe once")
 
             // 2. LiveRate.derivedTokensPerMin distinguishes nil vs 0, filters hidden clients, and recovers.
             enum TraceProbeError: Error { case boom }

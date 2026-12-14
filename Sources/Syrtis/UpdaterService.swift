@@ -29,6 +29,7 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
     private(set) var availableVersion: String?
 
     @ObservationIgnored private var controller: SPUStandardUpdaterController?
+    @ObservationIgnored private var canCheckForUpdatesObservation: NSKeyValueObservation?
     @ObservationIgnored private var probeTask: Task<Void, Never>?
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
     @ObservationIgnored private var wakeProbeTask: Task<Void, Never>?
@@ -49,6 +50,12 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
             self = .interactiveCheck
         }
 
+        mutating func takeInteractiveCheck() -> Bool {
+            guard self == .interactiveCheck else { return false }
+            self = .none
+            return true
+        }
+
         mutating func takeNext() -> PendingRequest {
             let next = self
             self = .none
@@ -65,8 +72,17 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
     private override init() {
         super.init()
         guard Self.isAvailable else { return }
-        controller = SPUStandardUpdaterController(
+        let controller = SPUStandardUpdaterController(
             startingUpdater: true, updaterDelegate: self, userDriverDelegate: self)
+        self.controller = controller
+        canCheckForUpdatesObservation = controller.updater.observe(
+            \.canCheckForUpdates, options: [.new]
+        ) { [weak self] _, change in
+            guard change.newValue == true else { return }
+            Task { @MainActor [weak self] in
+                self?.flushPendingInteractiveCheck()
+            }
+        }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
@@ -172,6 +188,18 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
         } else {
             pendingRequest.enqueueInteractiveCheck()
         }
+    }
+
+    /// Drains a queued interactive check as soon as Sparkle reports
+    /// `canCheckForUpdates == true` (including when a gentle-reminder scheduled
+    /// update keeps `sessionInProgress == true` without firing
+    /// `didFinishUpdateCycleFor`). Leaves `.forcedProbe` queued until the
+    /// session finishes.
+    private func flushPendingInteractiveCheck() {
+        guard let updater = controller?.updater, updater.canCheckForUpdates else { return }
+        guard pendingRequest.takeInteractiveCheck() else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        controller?.checkForUpdates(nil)
     }
 
     private func flushPendingRequest() {
