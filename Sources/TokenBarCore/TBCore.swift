@@ -898,6 +898,7 @@ public enum TBCore {
             logAgentUsageBoundaryEvent($0)
         }
         logAgentUsageTransportDiagnostics(payload)
+        logAgentUsageSummaryFallbacks(payload)
         return payload
     }
 
@@ -946,6 +947,18 @@ public enum TBCore {
             case (nil, nil):
                 ffiLog.error(
                     "Agent usage transport failure client=\(entry.clientId, privacy: .public) category=\(entry.category, privacy: .public)")
+            }
+        }
+    }
+
+    private static func logAgentUsageSummaryFallbacks(_ payload: AgentUsagePayload) {
+        for entry in agentUsageSummaryFallbackLogEntries(payload) {
+            if let status = entry.status {
+                ffiLog.notice(
+                    "Agent usage summary fallback client=\(entry.clientId, privacy: .public) reason=\(entry.reason, privacy: .public) status=\(status, privacy: .public) hasProject=\(entry.hasProject, privacy: .public)")
+            } else {
+                ffiLog.notice(
+                    "Agent usage summary fallback client=\(entry.clientId, privacy: .public) reason=\(entry.reason, privacy: .public) hasProject=\(entry.hasProject, privacy: .public)")
             }
         }
     }

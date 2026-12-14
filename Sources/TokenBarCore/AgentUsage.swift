@@ -508,6 +508,23 @@ public struct CreditsSnapshot: Decodable, Sendable {
     public let unlimited: Bool
 }
 
+public struct AgentUsageSummaryFallbackDiagnostic: Decodable, Sendable, Equatable {
+    public let reason: String?
+    public let status: Int64?
+    public let hasProject: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case reason, status, hasProject
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.reason = try? container.decode(String.self, forKey: .reason)
+        self.status = try? container.decode(Int64.self, forKey: .status)
+        self.hasProject = try? container.decode(Bool.self, forKey: .hasProject)
+    }
+}
+
 public struct AgentUsageTransportDiagnostic: Decodable, Sendable {
     public let category: String?
     public let status: Int64?
@@ -550,6 +567,9 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
     public let credits: CreditsSnapshot?
     public let error: String?
     public let transportDiagnostic: AgentUsageTransportDiagnostic?
+    /// Secret-free diagnostic attached when Antigravity `retrieveUserQuotaSummary`
+    /// fell back to the per-model catalog (`fetchAvailableModels`).
+    public let summaryFallback: AgentUsageSummaryFallbackDiagnostic?
     /// Antigravity primary on the agy route only: agy's login-item date read
     /// just before this card was fetched. Display-only (Antigravity dedup).
     public let agyLoginMarker: String?
@@ -568,7 +588,7 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case clientId, accountKey, source, updatedAt, identity, windows, credits, error,
-            transportDiagnostic, agyLoginMarker, boundAccountKey
+            transportDiagnostic, summaryFallback, agyLoginMarker, boundAccountKey
     }
 
     public init(from decoder: Decoder) throws {
@@ -583,6 +603,8 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
         self.error = try container.decodeIfPresent(String.self, forKey: .error)
         self.transportDiagnostic = try? container.decode(
             AgentUsageTransportDiagnostic.self, forKey: .transportDiagnostic)
+        self.summaryFallback = try? container.decode(
+            AgentUsageSummaryFallbackDiagnostic.self, forKey: .summaryFallback)
         self.agyLoginMarker = try container.decodeIfPresent(String.self, forKey: .agyLoginMarker)
         self.boundAccountKey = try container.decodeIfPresent(String.self, forKey: .boundAccountKey)
     }
@@ -907,6 +929,50 @@ extension AgentUsageSnapshot {
     }
 }
 
+private let agentUsageSummaryFallbackReasons: Set<String> = [
+    "forbidden", "rejectedStatus", "invalidJson", "nonOkCode", "emptyGroups", "buildFailed",
+]
+
+package struct AgentUsageSummaryFallbackLogEntry: Equatable, Sendable {
+    package let clientId: String
+    package let reason: String
+    package let status: Int?
+    package let hasProject: Bool
+
+    package init(clientId: String, reason: String, status: Int?, hasProject: Bool) {
+        self.clientId = clientId
+        self.reason = reason
+        self.status = status
+        self.hasProject = hasProject
+    }
+}
+
+package func agentUsageSummaryFallbackLogEntries(
+    _ payload: AgentUsagePayload
+) -> [AgentUsageSummaryFallbackLogEntry] {
+    payload.agents.compactMap { snapshot in
+        guard let diagnostic = snapshot.summaryFallback,
+              let rawReason = diagnostic.reason else { return nil }
+        let clientId = agentUsageTransportLogClientIds.contains(snapshot.clientId)
+            ? snapshot.clientId : "unknown"
+        let reason = agentUsageSummaryFallbackReasons.contains(rawReason)
+            ? rawReason : "unknown"
+        let status: Int? = if let raw = diagnostic.status,
+                              let code = Int(exactly: raw),
+                              (100...599).contains(code) {
+            code
+        } else {
+            nil
+        }
+        return AgentUsageSummaryFallbackLogEntry(
+            clientId: clientId,
+            reason: reason,
+            status: status,
+            hasProject: diagnostic.hasProject ?? false
+        )
+    }
+}
+
 package func agentUsageTransportLogEntries(
     _ payload: AgentUsagePayload
 ) -> [AgentUsageTransportLogEntry] {
@@ -980,6 +1046,7 @@ extension AgentUsageSnapshot {
         credits = other.credits
         error = other.error
         transportDiagnostic = other.transportDiagnostic
+        summaryFallback = other.summaryFallback
         agyLoginMarker = other.agyLoginMarker
         boundAccountKey = other.boundAccountKey
         self.historyAccountKey = historyAccountKey ?? other.historyAccountKey
