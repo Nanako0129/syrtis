@@ -17783,6 +17783,79 @@ mod kiro_tests {
         assert_eq!(captured.agy_login_marker, None);
     }
 
+    /// `summaryFallback` is omitted from the wire when absent, serialized with
+    /// secret-free fields when present, and cleared before storing in
+    /// `ProviderLastGoodCache` so cached transient replays never re-log stale
+    /// fallbacks.
+    #[test]
+    fn summary_fallback_wire_contract_and_last_good_cache_clearing() {
+        let now = Utc::now();
+        let fallback = SafeQuotaSummaryFallback {
+            reason: QuotaSummaryFallbackReason::Forbidden,
+            status: Some(403),
+            has_project: true,
+        };
+        let make_fetched = |summary_fallback| agent_antigravity::Fetched {
+            source: "oauth".to_string(),
+            identity: None,
+            account_scope: Err(AccountScopeError::NoTrustedEvidence),
+            history_scope: Err(AccountScopeError::NoTrustedEvidence),
+            cache_binding: None,
+            windows: Vec::new(),
+            agy_login_marker: None,
+            summary_fallback,
+        };
+        let extract = |outcome| match outcome {
+            ProviderFetchOutcome::Success { snapshot, .. } => snapshot,
+            _ => panic!("a fetched card is a success"),
+        };
+
+        let with_fb = extract(primary_antigravity_success(
+            make_fetched(Some(fallback)),
+            now,
+        ));
+        let without_fb = extract(primary_antigravity_success(make_fetched(None), now));
+        let with_json = serde_json::to_string(&with_fb).unwrap();
+        let without_json = serde_json::to_string(&without_fb).unwrap();
+        assert!(with_json.contains(
+            r#""summaryFallback":{"reason":"forbidden","status":403,"hasProject":true}"#
+        ));
+        assert!(!without_json.contains("summaryFallback"));
+        assert_eq!(
+            with_json.replace(
+                r#","summaryFallback":{"reason":"forbidden","status":403,"hasProject":true}"#,
+                ""
+            ),
+            without_json
+        );
+
+        let no_status = extract(primary_antigravity_success(
+            make_fetched(Some(SafeQuotaSummaryFallback {
+                reason: QuotaSummaryFallbackReason::EmptyGroups,
+                status: None,
+                has_project: false,
+            })),
+            now,
+        ));
+        let no_status_json = serde_json::to_string(&no_status).unwrap();
+        assert!(no_status_json.contains(
+            r#""summaryFallback":{"reason":"emptyGroups","hasProject":false}"#
+        ));
+
+        let mut cache = ProviderLastGoodCache::default();
+        let slot: AccountSlot = ("antigravity".to_string(), None);
+        let scope = agent_account_scope::test_support::TestRefreshScope::new(
+            "antigravity",
+            "summary-fallback-cache",
+        )
+        .resolve_authoritative("antigravity", AuthoritativeIdKind::OpaqueId, "sub-test")
+        .unwrap();
+        let binding = ProviderCacheBinding::primary(scope);
+        cache.replace(&slot, binding.clone(), with_fb);
+        let cached = cache.clean_for(&slot, &binding).unwrap();
+        assert_eq!(cached.summary_fallback, None);
+    }
+
     /// Acceptance 6: with no captured account the Antigravity fetch is exactly
     /// the primary — no captured fetch, no extra card.
     #[tokio::test]
