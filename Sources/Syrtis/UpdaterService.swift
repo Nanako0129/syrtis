@@ -50,16 +50,25 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
             self = .interactiveCheck
         }
 
-        mutating func takeInteractiveCheck() -> Bool {
-            guard self == .interactiveCheck else { return false }
-            self = .none
-            return true
-        }
-
-        mutating func takeNext() -> PendingRequest {
-            let next = self
-            self = .none
-            return next
+        /// Consumes and returns the queued request only when Sparkle's current
+        /// readiness permits dispatching it; otherwise preserves the request
+        /// for the next readiness or cycle-completion transition.
+        mutating func takeReady(
+            canCheckForUpdates: Bool,
+            sessionInProgress: Bool
+        ) -> PendingRequest {
+            switch self {
+            case .none:
+                return .none
+            case .interactiveCheck:
+                guard canCheckForUpdates else { return .none }
+                self = .none
+                return .interactiveCheck
+            case .forcedProbe:
+                guard !sessionInProgress else { return .none }
+                self = .none
+                return .forcedProbe
+            }
         }
     }
 
@@ -80,7 +89,7 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
         ) { [weak self] _, change in
             guard change.newValue == true else { return }
             Task { @MainActor [weak self] in
-                self?.flushPendingInteractiveCheck()
+                self?.flushPendingRequest()
             }
         }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -190,24 +199,19 @@ final class UpdaterService: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
         }
     }
 
-    /// Drains a queued interactive check as soon as Sparkle reports
-    /// `canCheckForUpdates == true` (including when a gentle-reminder scheduled
-    /// update keeps `sessionInProgress == true` without firing
-    /// `didFinishUpdateCycleFor`). Leaves `.forcedProbe` queued until the
-    /// session finishes.
-    private func flushPendingInteractiveCheck() {
-        guard let updater = controller?.updater, updater.canCheckForUpdates else { return }
-        guard pendingRequest.takeInteractiveCheck() else { return }
-        NSApp.activate(ignoringOtherApps: true)
-        controller?.checkForUpdates(nil)
-    }
-
+    /// Single readiness/completion drain point for both queued interactive
+    /// checks and queued forced probes. Preserves whichever request cannot be
+    /// dispatched yet (e.g. during asynchronous rescheduling or an open
+    /// gentle-reminder session) until the next transition allows it.
     private func flushPendingRequest() {
-        switch pendingRequest.takeNext() {
+        guard let updater = controller?.updater else { return }
+        switch pendingRequest.takeReady(
+            canCheckForUpdates: updater.canCheckForUpdates,
+            sessionInProgress: updater.sessionInProgress
+        ) {
         case .none:
             return
         case .interactiveCheck:
-            guard let updater = controller?.updater, updater.canCheckForUpdates else { return }
             NSApp.activate(ignoringOtherApps: true)
             controller?.checkForUpdates(nil)
         case .forcedProbe:

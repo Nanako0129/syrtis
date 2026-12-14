@@ -26555,20 +26555,27 @@ enum SelfTest {
             var pending = UpdaterService.PendingRequest.none
             pending.enqueueForcedProbe()
             expect(
-                pending == .forcedProbe && !pending.takeInteractiveCheck() && pending == .forcedProbe,
-                "UpdaterService.PendingRequest queues a forced probe and leaves it intact for interactive-only drains")
+                pending.takeReady(canCheckForUpdates: true, sessionInProgress: true) == .none
+                    && pending == .forcedProbe,
+                "UpdaterService.PendingRequest preserves a forced probe while sessionInProgress is true")
+            expect(
+                pending.takeReady(canCheckForUpdates: true, sessionInProgress: false) == .forcedProbe
+                    && pending == .none,
+                "UpdaterService.PendingRequest drains a forced probe once sessionInProgress is false")
+            pending.enqueueForcedProbe()
             pending.enqueueInteractiveCheck()
             pending.enqueueForcedProbe()
             expect(
                 pending == .interactiveCheck,
                 "UpdaterService.PendingRequest lets interactive checks supersede forced probes")
             expect(
-                pending.takeInteractiveCheck() && pending == .none,
-                "UpdaterService.PendingRequest.takeInteractiveCheck drains an interactive check once")
-            pending.enqueueForcedProbe()
+                pending.takeReady(canCheckForUpdates: false, sessionInProgress: false) == .none
+                    && pending == .interactiveCheck,
+                "UpdaterService.PendingRequest preserves an interactive check while canCheckForUpdates is false")
             expect(
-                pending.takeNext() == .forcedProbe && pending == .none,
-                "UpdaterService.PendingRequest.takeNext drains a queued forced probe once")
+                pending.takeReady(canCheckForUpdates: true, sessionInProgress: true) == .interactiveCheck
+                    && pending == .none,
+                "UpdaterService.PendingRequest drains an interactive check once canCheckForUpdates is true even during a gentle-reminder session")
 
             // 2. LiveRate.derivedTokensPerMin distinguishes nil vs 0, filters hidden clients, and recovers.
             enum TraceProbeError: Error { case boom }
