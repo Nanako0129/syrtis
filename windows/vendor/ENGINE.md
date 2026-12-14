@@ -10,18 +10,63 @@ app consumer advances its reviewed pin.
 |---|---|
 | Path | `vendor/tokscale-core` |
 | Repository | `https://github.com/Nanako0129/tokscale-core.git` |
-| Reviewed pin | `1f1048f406fb0499f2d718140b66ac6b6811e35f` |
-| TokenBar alignment | `1f1048f406fb0499f2d718140b66ac6b6811e35f` (`tokscale-core#105` / `syrtis#626`) and `syrtis-agent` `5ca78d6655f878728e0d520d6bb72a7b98dc6f45` (PR #47) |
-| Engine alignment | `e4d3f9903048ace37dce60ba9f2788b8c10d6d82` → `1f1048f406fb0499f2d718140b66ac6b6811e35f` (engine `main` at PR #105; 1 first-parent merge, 3 commits: `ab2e2a74`, `2a68dfaa`, `1f1048f4`); embedded `syrtis-agent` `6e633219e4c59dbbfab4c0d6062552dc7e012ad6` → `5ca78d6655f878728e0d520d6bb72a7b98dc6f45` (PR #47) |
+| Reviewed pin | `a8b300229637d223c4f93a591fb9f560b1a5cfdf` |
+| TokenBar alignment | `a8b300229637d223c4f93a591fb9f560b1a5cfdf` (`tokscale-core#109` / `syrtis#627`) and `syrtis-agent` `b0d56d886c3f3c245d6d8c8737537e047889a642` (PR #48) |
+| Engine alignment | `1f1048f406fb0499f2d718140b66ac6b6811e35f` → `a8b300229637d223c4f93a591fb9f560b1a5cfdf` (engine `main` at PR #109; 1 first-parent merge, 4 commits: `3a0c6aa7`, `8d3bde50`, `ef945eab`, `a8b30022`); embedded `syrtis-agent` `5ca78d6655f878728e0d520d6bb72a7b98dc6f45` → `b0d56d886c3f3c245d6d8c8737537e047889a642` (PR #48) |
 | Native consumer baseline | `704426e8df9acfb8e82fe4bf3b7ed3e5adbc2fea` |
 | Windows pre-migration baseline | `68e2541c5e9adb14a47433f8b25e26b0be84d1fc` |
-| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/1f1048f406fb0499f2d718140b66ac6b6811e35f/UPSTREAM.md) |
+| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/a8b300229637d223c4f93a591fb9f560b1a5cfdf/UPSTREAM.md) |
 
 > **Warning:** Do not edit shared source on a consumer branch. Engine changes
 > must pass review in `tokscale-core`; this repository then advances only the
 > reviewed gitlink and runs the Windows consumer gates.
 
-## Current pin: `1f1048f4`, engine PR #105 (Antigravity DB parse memo, `syrtis#626`)
+## Current pin: `a8b30022`, engine PR #109 (Orca isolated Antigravity CLI sessions, `syrtis#627`, contract v7)
+
+`1f1048f4` → `a8b30022` is one first-parent merge (PR #109; 4 commits:
+`3a0c6aa7`, `8d3bde50`, `ef945eab`, `a8b30022`) touching `src/scanner.rs`,
+`src/source_context.rs`, and `tests/remote_source_report.rs`. No engine
+`Cargo.toml` or `Cargo.lock` dependency changes; `CACHE_FORMAT_VERSION` stays
+`4`, `CLAUDE_CACHE_FORMAT_VERSION` stays `100`, and every client's
+`parser_version` is unchanged (no forced re-parse of existing caches).
+`RESOLVER_CONTRACT_VERSION` advances `6` → `7` so previously approved remote
+pairing scopes require re-approval before scanning the newly added Orca roots.
+
+- **`tokscale-core#109` / `syrtis#627` (`src/scanner.rs`, `src/source_context.rs`):**
+  - Adds Orca isolated Antigravity CLI session discovery under
+    `ClientId::AntigravityCli` in both `scan_all_clients_resolved_inner` (gated
+    by `admits_scan_root` and `exclusions.excludes`) and
+    `scan_all_clients_with_env_strategy_inner` (`exclusions.excludes`):
+    `~/Library/Application Support/orca/agy-sessions/<session>/conversations/*.db`
+    on macOS, and `~/AppData/Roaming/orca/agy-sessions/<session>/conversations/*.db`
+    plus deduplicated `%APPDATA%\orca\agy-sessions\<session>\conversations\*.db`
+    on Windows.
+  - Skips sibling files (`conversation_summaries.db`), non-directories, and
+    symlinks at the sessions root, session directory, and `conversations/`
+    levels; reuses `AntigravityFamilyGate` deduplication and the `ParsedDbMemo`
+    SQLite parse cache.
+  - Bumps `RESOLVER_CONTRACT_VERSION` `6` → `7` with three-platform CI
+    confirmation of all v7 remote fingerprint goldens.
+
+Embedded `syrtis-agent` advances in lockstep from `5ca78d66` to `b0d56d88`
+(agent PR #48, frozen 7-file pin-only update with SEC-R4 PASS and zero `src/` or
+crypto-closure changes); `Cargo.lock` changes strictly by `-1/+1` line on
+`syrtis-agent`'s `source`. This pin PR makes zero changes to
+`crates/tb_core_ffi/src/*.rs`, `include/ctb.h`, or `src/**/*.cs`.
+
+Verification scope:
+
+- **macOS (`aarch64-apple-darwin`):** `cargo fetch --locked`,
+  `scripts/check_agent_engine_pin.py` (`--self-test` + live check),
+  `scripts/check_ctb_exports.py` (`--self-test` + live check), and
+  `cargo test --workspace --locked` (covering both `tb_core_ffi` and
+  `tokscale-core` unit + integration tests).
+- **Windows (`windows-latest` CI, `.github/workflows/ci.yml`):** native
+  `win-x64` / `win-arm64` builds, `scripts/check_agent_engine_pin.py`, full
+  `TokenBar.Core.Tests`, crosscheck comparison, and Windows-guarded
+  `orca_agy` tests are verified pre-merge by GitHub Actions `windows-latest` CI.
+
+## Previous pin: `1f1048f4`, engine PR #105 (Antigravity DB parse memo, `syrtis#626`)
 
 `e4d3f990` → `1f1048f4` is one first-parent merge (PR #105; 3 commits:
 `ab2e2a74`, `2a68dfaa`, `1f1048f4`) touching a single file
