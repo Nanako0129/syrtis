@@ -29,8 +29,12 @@ app consumer advances its reviewed pin.
 `Cargo.toml` or `Cargo.lock` dependency changes; `CACHE_FORMAT_VERSION` stays
 `4`, `CLAUDE_CACHE_FORMAT_VERSION` stays `100`, and every client's
 `parser_version` is unchanged (no forced re-parse of existing caches).
-`RESOLVER_CONTRACT_VERSION` advances `6` → `7` so previously approved remote
-pairing scopes require re-approval before scanning the newly added Orca roots.
+`RESOLVER_CONTRACT_VERSION` advances `6` → `7` (three-platform CI confirmed):
+this moves the engine's own `preview_fingerprint` / `RemoteSourceScopeTokenV1`
+digest, while embedded `syrtis-agent` binds owner consent to
+`ownerInputsSha256` under D1 (`spec/source-v1.md`) and recomputes the engine
+fingerprint per scan so existing `syrtis-agent` grants do not re-prompt on an
+engine pin advance.
 
 - **`tokscale-core#109` / `syrtis#627` (`src/scanner.rs`, `src/source_context.rs`):**
   - Adds Orca isolated Antigravity CLI session discovery under
