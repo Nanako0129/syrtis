@@ -1893,6 +1893,9 @@ struct SettingsPanel: View {
                         .toggleStyle(.switch)
                         .controlSize(.mini)
                         .labelsHidden()
+                        .onChange(of: betaUpdates) { _, _ in
+                            UpdaterService.shared.probeIfStale(force: true)
+                        }
                 }
             }
             hint("Syrtis started as a fork of tokcat by handlecusion. Log parsing and pricing come from tokscale by Junho Yeo, the menu bar design draws on CodexBar by Peter Steinberger, and the running cat comes from RunCat by Takuto Nakamura. MIT licensed.")
