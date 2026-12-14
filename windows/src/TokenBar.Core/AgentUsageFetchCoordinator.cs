@@ -215,8 +215,37 @@ public sealed class AgentUsageFetchCoordinator(Func<AgentUsagePayload> fetch)
         }
     }
 
+    private static readonly HashSet<string> KnownFallbackReasons = new(StringComparer.Ordinal)
+    {
+        "forbidden", "rejectedStatus", "invalidJson", "nonOkCode", "emptyGroups", "buildFailed",
+    };
+
+    private void LogSummaryFallbacks(AgentUsagePayload payload)
+    {
+        foreach (var snapshot in payload.Agents)
+        {
+            if (snapshot.SummaryFallback is not { } diag)
+            {
+                continue;
+            }
+
+            var reason = diag.Reason is { } raw && KnownFallbackReasons.Contains(raw)
+                ? raw
+                : "unknown";
+            var status = diag.Status is >= 100 and <= 599 ? diag.Status : null;
+            var client = string.Equals(snapshot.ClientId, "antigravity", StringComparison.Ordinal)
+                ? "antigravity"
+                : "unknown";
+            var hasProject = diag.HasProject ? "true" : "false";
+            Log(status is { } code
+                ? $"agent-usage: summary-fallback client={client} reason={reason} status={code} hasProject={hasProject}"
+                : $"agent-usage: summary-fallback client={client} reason={reason} hasProject={hasProject}");
+        }
+    }
+
     private void Raise(AgentUsagePayload payload, long epoch)
     {
+        LogSummaryFallbacks(payload);
         foreach (var handler in Fetched?.GetInvocationList() ?? [])
         {
             try

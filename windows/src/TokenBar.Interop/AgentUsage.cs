@@ -762,6 +762,11 @@ public sealed record AccountIdentity(string ClientId, string? AccountKey)
         new(clientId, Normalize(accountKey));
 }
 
+public sealed record AgentUsageSummaryFallbackDiagnostic(
+    string? Reason = null,
+    int? Status = null,
+    bool HasProject = false);
+
 public sealed record AgentUsageSnapshot(
     string ClientId,
     string Source,
@@ -794,7 +799,10 @@ public sealed record AgentUsageSnapshot(
     /// <summary>Antigravity primary on the agy route only: agy's login marker
     /// read just before this card was fetched. Display-only (Antigravity
     /// dedup); absent everywhere else.</summary>
-    string? AgyLoginMarker = null) : IJsonOnDeserialized
+    string? AgyLoginMarker = null,
+    /// <summary>Secret-free diagnostic attached when Antigravity
+    /// <c>retrieveUserQuotaSummary</c> fell back to the per-model catalog.</summary>
+    AgentUsageSummaryFallbackDiagnostic? SummaryFallback = null) : IJsonOnDeserialized
 {
     /// <summary>C#-only, never decoded: the captured Antigravity account whose
     /// recorded history this card answers from. Set only by Antigravity dedup
