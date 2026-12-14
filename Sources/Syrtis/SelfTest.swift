@@ -26463,7 +26463,7 @@ enum SelfTest {
                             if let cancelAt = cancelOnSleepIndex, sleeps.value.count == cancelAt {
                                 throw CancellationError()
                             }
-                            if interval == 6 * 3600 {
+                            if interval == UpdaterService.steadyProbeInterval {
                                 steadySleeps.value += 1
                                 if steadySleeps.value >= maxSteadySleeps {
                                     throw CancellationError()
@@ -26482,19 +26482,20 @@ enum SelfTest {
                 return (probes.value, sleeps.value)
             }
 
+            let steady = UpdaterService.steadyProbeInterval
             let settledFirst = runProbeCase(settleOnAttempt: 1)
             expect(
-                settledFirst.probes == 2 && settledFirst.sleeps == [5, 60, 21600, 21600],
-                "updater probe loop settles after 1 check and switches to 6h cadence")
+                settledFirst.probes == 2 && settledFirst.sleeps == [5, 60, steady, steady] && steady == 3600,
+                "updater probe loop settles after 1 check and switches to 1h cadence")
 
             let transientCap = runProbeCase(settleOnAttempt: nil)
             expect(
-                transientCap.probes == 4 && transientCap.sleeps == [5, 60, 60, 60, 21600, 21600],
-                "updater probe loop caps unsettled startup retries at 3 before 6h cadence")
+                transientCap.probes == 4 && transientCap.sleeps == [5, 60, 60, 60, steady, steady],
+                "updater probe loop caps unsettled startup retries at 3 before 1h cadence")
 
             let retryThenSettle = runProbeCase(settleOnAttempt: 2)
             expect(
-                retryThenSettle.probes == 3 && retryThenSettle.sleeps == [5, 60, 60, 21600, 21600],
+                retryThenSettle.probes == 3 && retryThenSettle.sleeps == [5, 60, 60, steady, steady],
                 "updater probe loop retries once and settles on second attempt")
 
             let cancelled = runProbeCase(settleOnAttempt: nil, cancelOnSleepIndex: 2)
@@ -26507,6 +26508,49 @@ enum SelfTest {
             expect(
                 UpdaterService.isNoUpdateError(noUpdateErr) && !UpdaterService.isNoUpdateError(otherErr),
                 "UpdaterService.isNoUpdateError distinguishes Sparkle noUpdateError from network errors")
+
+            let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+            expect(
+                !UpdaterService.shouldRunOnDemandProbe(now: t0, lastProbe: nil, force: false),
+                "on-demand updater probe defers to launch probe when no probe has run yet")
+            expect(
+                UpdaterService.shouldRunOnDemandProbe(now: t0, lastProbe: nil, force: true),
+                "forced updater probe runs even before initial launch probe")
+            expect(
+                !UpdaterService.shouldRunOnDemandProbe(
+                    now: t0.addingTimeInterval(UpdaterService.onDemandCooldown - 1),
+                    lastProbe: t0,
+                    force: false),
+                "on-demand updater probe respects cooldown before threshold")
+            expect(
+                UpdaterService.shouldRunOnDemandProbe(
+                    now: t0.addingTimeInterval(UpdaterService.onDemandCooldown),
+                    lastProbe: t0,
+                    force: false),
+                "on-demand updater probe fires once cooldown has elapsed")
+            expect(
+                UpdaterService.shouldRunOnDemandProbe(
+                    now: t0.addingTimeInterval(5),
+                    lastProbe: t0,
+                    force: true),
+                "forced updater probe bypasses cooldown (e.g. beta channel toggle)")
+            expect(
+                UpdaterService.shared.supportsGentleScheduledUpdateReminders,
+                "UpdaterService declares Sparkle gentle scheduled update reminders for LSUIElement")
+            expect(
+                !UpdaterService.isAvailable,
+                "UpdaterService stays disarmed under --selftest even inside a bundled .app")
+            expect(
+                UpdaterService.isAvailable(
+                    bundleURL: URL(fileURLWithPath: "/Applications/Syrtis.app"),
+                    arguments: ["/Applications/Syrtis.app/Contents/MacOS/Syrtis"])
+                    && !UpdaterService.isAvailable(
+                        bundleURL: URL(fileURLWithPath: "/Applications/Syrtis.app"),
+                        arguments: ["/Applications/Syrtis.app/Contents/MacOS/Syrtis", "--selftest"])
+                    && !UpdaterService.isAvailable(
+                        bundleURL: URL(fileURLWithPath: "/tmp/Syrtis"),
+                        arguments: ["/tmp/Syrtis"]),
+                "UpdaterService.isAvailable requires both a .app bundle and a user runtime")
 
             // 2. LiveRate.derivedTokensPerMin distinguishes nil vs 0, filters hidden clients, and recovers.
             enum TraceProbeError: Error { case boom }

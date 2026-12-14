@@ -307,6 +307,7 @@ final class StatusItemController: NSObject {
     private func presentPopover(from button: NSStatusBarButton, identity: String) {
         guard !isPopoverShown else { return }
         DashboardModel.cancelUnionScanEviction()
+        UpdaterService.shared.probeIfStale()
         // Reinstall the live PopoverView so its .task loops start fresh
         // (the previous close swapped it for a static placeholder).
         host?.rootView = liveRoot()
