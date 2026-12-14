@@ -210,6 +210,8 @@ pub struct AgentUsageSnapshot {
     error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     transport_diagnostic: Option<SafeTransportDiagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary_fallback: Option<SafeQuotaSummaryFallback>,
     /// The Antigravity primary on the agy route only: the modification date
     /// of agy's login item read just before `agy /usage` ran (the same
     /// attributes-only marker automatic capture watches; not a secret). Swift
@@ -245,6 +247,26 @@ pub(crate) enum TransportCategory {
     ResponseBody,
     RateLimited,
     ServerError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum QuotaSummaryFallbackReason {
+    Forbidden,
+    RejectedStatus,
+    InvalidJson,
+    NonOkCode,
+    EmptyGroups,
+    BuildFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SafeQuotaSummaryFallback {
+    pub(crate) reason: QuotaSummaryFallbackReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) status: Option<u16>,
+    pub(crate) has_project: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -620,6 +642,7 @@ impl ProviderLastGoodCache {
     ) {
         snapshot.error = None;
         snapshot.transport_diagnostic = None;
+        snapshot.summary_fallback = None;
         self.entries
             .insert(slot.clone(), LastGoodEntry { binding, snapshot });
     }
@@ -1503,6 +1526,7 @@ fn empty_error_snapshot(
         credits: None,
         error: Some(display),
         transport_diagnostic,
+        summary_fallback: None,
     }
 }
 
@@ -2010,6 +2034,7 @@ fn publish_prepared_outcome<E>(
                     snapshot.account_scope = Err(AccountScopeError::NoTrustedEvidence);
                     snapshot.error = Some(display);
                     snapshot.transport_diagnostic = Some(transport_diagnostic);
+                    snapshot.summary_fallback = None;
                     snapshot
                 }
                 None => empty_error_snapshot(
@@ -2231,6 +2256,7 @@ fn cursor_outcome(
                 credits: None,
                 error: None,
                 transport_diagnostic: None,
+                summary_fallback: None,
             },
         },
         Err(failure) => ProviderFetchOutcome::Failure(failure),
@@ -2284,6 +2310,7 @@ fn grokbot_outcome(
                 credits: None,
                 error: None,
                 transport_diagnostic: None,
+                summary_fallback: None,
             },
         },
         Ok(None) => ProviderFetchOutcome::Absent,
@@ -2311,6 +2338,7 @@ async fn fetch_grok(id: ProviderId) -> PendingOutcome {
                 credits: None,
                 error: None,
                 transport_diagnostic: None,
+                summary_fallback: None,
             },
         },
         Ok(None) => ProviderFetchOutcome::Absent,
@@ -2345,6 +2373,7 @@ async fn fetch_kiro(id: ProviderId) -> PendingOutcome {
                         credits: None,
                         error: None,
                         transport_diagnostic: None,
+                        summary_fallback: None,
                     },
                 },
                 Err(failure) => ProviderFetchOutcome::Failure(failure),
@@ -2382,6 +2411,7 @@ async fn fetch_copilot(id: ProviderId) -> PendingOutcome {
                         credits: None,
                         error: None,
                         transport_diagnostic: None,
+                        summary_fallback: None,
                     },
                 },
                 Err(failure) => ProviderFetchOutcome::Failure(failure),
@@ -2423,6 +2453,7 @@ async fn fetch_opencode_go(id: ProviderId) -> PendingOutcome {
                         credits: None,
                         error: None,
                         transport_diagnostic: None,
+                        summary_fallback: None,
                     },
                 },
                 Err(failure) => ProviderFetchOutcome::Failure(failure),
@@ -2460,6 +2491,7 @@ async fn fetch_droid(id: ProviderId) -> PendingOutcome {
                         credits: None,
                         error: None,
                         transport_diagnostic: None,
+                        summary_fallback: None,
                     },
                 },
                 Err(failure) => ProviderFetchOutcome::Failure(failure),
@@ -2504,6 +2536,7 @@ fn primary_antigravity_outcome(
                 credits: None,
                 error: None,
                 transport_diagnostic: None,
+                summary_fallback: fetched.summary_fallback,
             },
         },
         Err(failure) => ProviderFetchOutcome::Failure(failure),
@@ -2732,6 +2765,7 @@ fn captured_antigravity_outcome(
                 credits: None,
                 error: None,
                 transport_diagnostic: None,
+                summary_fallback: fetched.summary_fallback,
             },
         },
         Err(failure) => ProviderFetchOutcome::Failure(failure),
@@ -3200,6 +3234,7 @@ async fn fetch_codex_inner() -> ProviderFetchOutcome {
             }),
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         },
         cache_binding: Some(cache_binding),
     }
@@ -3830,6 +3865,7 @@ async fn fetch_claude_oauth_usage_request(
                 credits: claude_credits(usage.extra_usage.as_ref()),
                 error: None,
                 transport_diagnostic: None,
+                summary_fallback: None,
             },
             cache_binding,
         },
@@ -4113,6 +4149,7 @@ async fn claude_header_snapshot(
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         },
         cache_binding,
     }
@@ -7494,6 +7531,7 @@ mod tests {
             }),
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         }
     }
 
@@ -8322,6 +8360,7 @@ mod tests {
                     credits: None,
                     error: None,
                     transport_diagnostic: None,
+                    summary_fallback: None,
                 },
                 cache_binding: Some(binding),
             },
@@ -9933,6 +9972,7 @@ mod tests {
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         };
         let history_calls = std::cell::Cell::new(0);
         enrich_snapshot_with(&mut snapshot, now.timestamp(), |_, _, _| {
@@ -10983,6 +11023,7 @@ mod tests {
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         };
         let calls = std::cell::Cell::new(0);
         enrich_snapshot_with(&mut snapshot, 1_700_000_000, |active, observations, _| {
@@ -11106,6 +11147,7 @@ mod tests {
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         };
 
         enrich_snapshot_with(
@@ -13179,6 +13221,7 @@ mod tests {
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         };
 
         enrich_snapshot_with(&mut snapshot, now, |active, observations, _| {
@@ -13241,6 +13284,7 @@ mod tests {
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         };
 
         enrich_snapshot_with(&mut snapshot, now, |active, observations, _| {
@@ -13336,6 +13380,7 @@ mod tests {
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         };
         let calls = std::cell::Cell::new(0);
         enrich_snapshot_with(&mut snapshot, now, |active, observations, _| {
@@ -13412,6 +13457,7 @@ mod tests {
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         };
 
         enrich_snapshot_with(&mut snapshot, now, |_, _, _| {
@@ -13469,6 +13515,7 @@ mod tests {
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         };
 
         enrich_snapshot_with(&mut snapshot, now, |_, _, _| {
@@ -13606,6 +13653,7 @@ mod tests {
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         };
         let calls = std::cell::Cell::new(0);
         enrich_snapshot_with(&mut snapshot, now.timestamp(), |_, _, _| {
@@ -13687,6 +13735,7 @@ mod tests {
                 credits: None,
                 error: None,
                 transport_diagnostic: None,
+                summary_fallback: None,
             };
 
             enrich_snapshot_with(&mut snapshot, local.timestamp(), |active, observations, now| {
@@ -13762,6 +13811,7 @@ mod tests {
                 credits: None,
                 error: None,
                 transport_diagnostic: None,
+                summary_fallback: None,
             };
             enrich_snapshot_with(&mut snapshot, sampled_at, |active, observations, now| {
                 observed_keys.extend(active.iter().cloned());
@@ -13876,6 +13926,7 @@ mod tests {
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         };
         let calls = std::cell::Cell::new(0);
         enrich_snapshot_with(&mut snapshot, start, |_, _, _| {
@@ -13919,6 +13970,7 @@ mod tests {
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         };
         let calls = std::cell::Cell::new(0);
         enrich_snapshot_with(&mut snapshot, start, |_, _, _| {
@@ -13956,6 +14008,7 @@ mod tests {
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         };
         let calls = std::cell::Cell::new(0);
         enrich_snapshot_with(&mut snapshot, start, |_, _, _| {
@@ -14474,6 +14527,7 @@ mod tests {
             credits: None,
             error: None,
             transport_diagnostic: None,
+            summary_fallback: None,
         }
     }
 
@@ -15225,6 +15279,7 @@ mod tests {
                 credits: None,
                 error: None,
                 transport_diagnostic: None,
+                summary_fallback: None,
             }],
             opencode_subscriptions: Vec::new(),
         };
@@ -16537,5 +16592,75 @@ mod plan_e_usage_tests {
         assert_eq!(each_calls.get(), 1);
         assert_eq!(bound_calls.get(), 1);
         assert_eq!(snapshots.len(), 3);
+    }
+
+    #[test]
+    fn summary_fallback_wire_contract_and_last_good_cache_clearing() {
+        let now = Utc::now();
+        let fallback = SafeQuotaSummaryFallback {
+            reason: QuotaSummaryFallbackReason::Forbidden,
+            status: Some(403),
+            has_project: true,
+        };
+        let make_fetched = |summary_fallback| agent_antigravity::Fetched {
+            source: "oauth".to_string(),
+            identity: None,
+            account_scope: Err(AccountScopeError::NoTrustedEvidence),
+            history_scope: Err(AccountScopeError::NoTrustedEvidence),
+            cache_binding: None,
+            windows: Vec::new(),
+            agy_login_marker: None,
+            bound_account_key: None,
+            summary_fallback,
+        };
+        let extract = |outcome| match outcome {
+            ProviderFetchOutcome::Success { snapshot, .. } => snapshot,
+            _ => panic!("a fetched card is a success"),
+        };
+
+        let with_fb = extract(primary_antigravity_outcome(
+            ProviderId::Antigravity,
+            Ok(make_fetched(Some(fallback))),
+            now,
+        ));
+        let without_fb = extract(primary_antigravity_outcome(
+            ProviderId::Antigravity,
+            Ok(make_fetched(None)),
+            now,
+        ));
+        let with_json = serde_json::to_string(&with_fb).unwrap();
+        let without_json = serde_json::to_string(&without_fb).unwrap();
+        assert!(with_json.contains(
+            r#""summaryFallback":{"reason":"forbidden","status":403,"hasProject":true}"#
+        ));
+        assert!(!without_json.contains("summaryFallback"));
+        assert_eq!(
+            with_json.replace(
+                r#","summaryFallback":{"reason":"forbidden","status":403,"hasProject":true}"#,
+                ""
+            ),
+            without_json
+        );
+
+        let no_status = extract(primary_antigravity_outcome(
+            ProviderId::Antigravity,
+            Ok(make_fetched(Some(SafeQuotaSummaryFallback {
+                reason: QuotaSummaryFallbackReason::EmptyGroups,
+                status: None,
+                has_project: false,
+            }))),
+            now,
+        ));
+        let no_status_json = serde_json::to_string(&no_status).unwrap();
+        assert!(no_status_json.contains(
+            r#""summaryFallback":{"reason":"emptyGroups","hasProject":false}"#
+        ));
+
+        let mut cache = ProviderLastGoodCache::default();
+        let slot: AccountSlot = ("antigravity".to_string(), None);
+        let binding = ProviderCacheBinding::primary(AccountScope::for_test("summary-fallback-cache"));
+        cache.replace(&slot, binding.clone(), with_fb);
+        let cached = cache.clean_for(&slot, &binding).unwrap();
+        assert_eq!(cached.summary_fallback, None);
     }
 }

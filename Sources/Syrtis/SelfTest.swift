@@ -9559,6 +9559,27 @@ enum SelfTest {
         expect(
             transportAttribution("not-a-provider") == "unknown",
             "transport diagnostics for an unregistered client id stay unattributed")
+        do {
+            let fallbackJson = """
+                {"generatedAt":"now","agents":[
+                    {"clientId":"antigravity","source":"oauth","updatedAt":"now","windows":[],
+                     "summaryFallback":{"reason":"forbidden","status":403,"hasProject":true}},
+                    {"clientId":"not-a-provider","source":"oauth","updatedAt":"now","windows":[],
+                     "summaryFallback":{"reason":"SECRET_LEAK","status":999,"hasProject":false}}
+                ]}
+                """
+            let decoded = try? JSONDecoder().decode(
+                AgentUsagePayload.self, from: Data(fallbackJson.utf8))
+            let entries = decoded.map(agentUsageSummaryFallbackLogEntries) ?? []
+            expect(
+                entries == [
+                    AgentUsageSummaryFallbackLogEntry(
+                        clientId: "antigravity", reason: "forbidden", status: 403, hasProject: true),
+                    AgentUsageSummaryFallbackLogEntry(
+                        clientId: "unknown", reason: "unknown", status: nil, hasProject: false),
+                ],
+                "summary fallback log entries allowlist clientId, reason, and bounded HTTP status")
+        }
         for id in engineProviderIds {
             expect(registryClients.contains(id), "quota provider \(id) has a ClientRegistry entry")
             expect(providerIcons.contains(id), "quota provider \(id) has an official icon that loads")

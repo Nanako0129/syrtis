@@ -39,7 +39,8 @@ use crate::agent_account_scope::{
 use crate::agent_usage::{
     clean_plan, parse_datetime, percent_encode, provider_http_client_builder, read_response_body,
     request_after_verified_binding, AgentIdentity, ProviderCacheBinding, ProviderFetchFailure,
-    ResponseReadFailure, SafeTransportDiagnostic, TransportErrorFacts, TransportPhase, UsageWindow,
+    QuotaSummaryFallbackReason, ResponseReadFailure, SafeQuotaSummaryFallback,
+    SafeTransportDiagnostic, TransportErrorFacts, TransportPhase, UsageWindow,
 };
 use crate::agent_quota_duration::DurationEvidence;
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -118,6 +119,10 @@ pub(crate) struct Fetched {
     /// OAuth result filled the primary. See
     /// `AgentUsageSnapshot::bound_account_key`.
     pub bound_account_key: Option<String>,
+    /// Secret-free diagnostic attached when `retrieveUserQuotaSummary` fell
+    /// back to the per-model catalog (`fetchAvailableModels` /
+    /// `retrieveUserQuota`). `None` when summary succeeded or was not used.
+    pub summary_fallback: Option<SafeQuotaSummaryFallback>,
 }
 
 #[derive(Debug)]
@@ -634,6 +639,7 @@ impl BoundOAuth {
         fetched.source = "oauth".to_string();
         fetched.agy_login_marker = Some(self.marker_pre);
         fetched.bound_account_key = Some(self.key);
+        fetched.summary_fallback = None;
         fetched.cache_binding = None;
         fetched.account_scope = Err(AccountScopeError::NoTrustedEvidence);
         fetched.history_scope = Err(AccountScopeError::NoTrustedEvidence);
@@ -1463,6 +1469,7 @@ pub(crate) fn parse_agy_usage(body: &[u8], now: DateTime<Utc>) -> Result<Fetched
     Ok(Fetched {
         agy_login_marker: None,
         bound_account_key: None,
+        summary_fallback: None,
         source: "agy".to_string(),
         identity: None,
         account_scope: Err(AccountScopeError::NoTrustedEvidence),
@@ -1581,6 +1588,7 @@ fn parse_user_status(body: &str, now: DateTime<Utc>) -> Result<Fetched, String> 
     Ok(Fetched {
         agy_login_marker: None,
         bound_account_key: None,
+        summary_fallback: None,
         source: "cli".to_string(),
         identity: Some(AgentIdentity { email, plan }),
         // Parsing remains pure and hermetic. fetch_local_ide resolves this only
@@ -1649,6 +1657,10 @@ struct RemoteContext {
     plan: Option<String>,
     account_scope: AccountScope,
     cache_binding: Option<ProviderCacheBinding>,
+    /// Populated when `retrieveUserQuotaSummary` falls back to the per-model
+    /// catalog (`fetchAvailableModels` or `retrieveUserQuota`) so both primary
+    /// and secondary remote finishes preserve the diagnostic.
+    summary_fallback: Option<SafeQuotaSummaryFallback>,
 }
 
 impl RemoteContext {
@@ -1663,6 +1675,7 @@ impl RemoteContext {
         Fetched {
             agy_login_marker: None,
             bound_account_key: None,
+            summary_fallback: self.summary_fallback,
             source: "oauth".to_string(),
             // google_accounts.active is unrelated local state, not authenticated
             // by the credential that fetched these quotas.
@@ -1688,12 +1701,52 @@ async fn fetch_oauth_primary(now: DateTime<Utc>) -> PrimaryAttempt<RemoteContext
         Ok(context) => context,
         Err(failure) => return PrimaryAttempt::FinalFailure(failure),
     };
+    run_oauth_primary_with(
+        context,
+        |ctx| async move {
+            let outcome = fetch_quota_summary(&ctx, now).await;
+            (ctx, outcome)
+        },
+        |ctx| async move {
+            let outcome = fetch_available_models(&ctx, now).await;
+            (ctx, outcome)
+        },
+    )
+    .await
+}
+
+async fn run_oauth_primary_with<FSum, SumFut, FCat, CatFut>(
+    context: RemoteContext,
+    summary_fetch: FSum,
+    catalog_fetch: FCat,
+) -> PrimaryAttempt<RemoteContext>
+where
+    FSum: FnOnce(RemoteContext) -> SumFut,
+    SumFut: std::future::Future<Output = (RemoteContext, QuotaSummaryOutcome)>,
+    FCat: FnOnce(RemoteContext) -> CatFut,
+    CatFut: std::future::Future<Output = (RemoteContext, PrimaryQuotaAttempt)>,
+{
     // The grouped allowances agy's `/usage` prints first, as the captured
-    // route does; any summary failure falls through to the catalog unchanged.
-    if let Some(windows) = fetch_quota_summary(&context, now).await {
-        return PrimaryAttempt::Success(context.finish(windows, primary_remote_history_scope()));
+    // route does; transient / 401 failures abort instead of silently
+    // downgrading to per-model catalog rows, while non-transient declines
+    // record a secret-free diagnostic on `context` so both
+    // `fetchAvailableModels` and `retrieveUserQuota` preserve it.
+    let (mut context, summary_outcome) = summary_fetch(context).await;
+    match summary_outcome {
+        QuotaSummaryOutcome::Success(windows) => {
+            return PrimaryAttempt::Success(
+                context.finish(windows, primary_remote_history_scope()),
+            );
+        }
+        QuotaSummaryOutcome::Failed(failure) => {
+            return PrimaryAttempt::FinalFailure(failure);
+        }
+        QuotaSummaryOutcome::Fallback(fallback) => {
+            context.summary_fallback = Some(fallback);
+        }
     }
-    match fetch_available_models(&context, now).await {
+    let (context, catalog_outcome) = catalog_fetch(context).await;
+    match catalog_outcome {
         PrimaryQuotaAttempt::Success(windows) => {
             PrimaryAttempt::Success(context.finish(windows, primary_remote_history_scope()))
         }
@@ -1769,11 +1822,8 @@ async fn prepare_remote_context(now: DateTime<Utc>) -> Result<RemoteContext, Pro
                 false,
             )
             .await
-            .map_err(|failure| match failure {
-                CodeAssistPostFailure::Forbidden => ProviderFetchFailure::terminal(
-                    "Antigravity loadCodeAssist permission was denied.",
-                ),
-                CodeAssistPostFailure::Failure(failure) => failure,
+            .map_err(|failure| {
+                failure.into_provider_failure("Antigravity loadCodeAssist permission was denied.")
             })?;
             let code_assist: Value = serde_json::from_str(&code_assist_body).map_err(|_| {
                 ProviderFetchFailure::terminal(
@@ -1788,6 +1838,7 @@ async fn prepare_remote_context(now: DateTime<Utc>) -> Result<RemoteContext, Pro
                 plan: resolve_remote_plan(&code_assist),
                 account_scope,
                 cache_binding,
+                summary_fallback: None,
             })
         },
     )
@@ -2136,7 +2187,24 @@ fn write_creds_atomic(path: &Path, creds: &Value) -> std::io::Result<()> {
 
 enum CodeAssistPostFailure {
     Forbidden,
+    /// Non-401, non-403-route-miss terminal HTTP status (e.g. 400, 404, 3xx).
+    /// Kept distinct from `Failure` so `retrieveUserQuotaSummary` can record
+    /// the exact HTTP status when falling back while still propagating 401 and
+    /// transient failures without silent downgrade.
+    RejectedStatus {
+        status: u16,
+        failure: ProviderFetchFailure,
+    },
     Failure(ProviderFetchFailure),
+}
+
+impl CodeAssistPostFailure {
+    fn into_provider_failure(self, forbidden_message: &'static str) -> ProviderFetchFailure {
+        match self {
+            Self::Forbidden => ProviderFetchFailure::terminal(forbidden_message),
+            Self::RejectedStatus { failure, .. } | Self::Failure(failure) => failure,
+        }
+    }
 }
 
 async fn code_assist_post(
@@ -2218,23 +2286,29 @@ async fn code_assist_execute(
         })
     })
     .await
-    .map_err(|failure| {
-        CodeAssistPostFailure::Failure(match failure {
-            ResponseReadFailure::Transient(diagnostic) => ProviderFetchFailure::transient(
+    .map_err(|failure| match failure {
+        ResponseReadFailure::Transient(diagnostic) => {
+            CodeAssistPostFailure::Failure(ProviderFetchFailure::transient(
                 format!("Antigravity {method} request failed. Retrying automatically."),
                 attempt_binding,
                 diagnostic,
-            ),
-            ResponseReadFailure::Terminal(401) => {
-                ProviderFetchFailure::terminal(ANTIGRAVITY_AUTH_EXPIRED)
-            }
-            ResponseReadFailure::Terminal(403) => ProviderFetchFailure::terminal(format!(
+            ))
+        }
+        ResponseReadFailure::Terminal(401) => CodeAssistPostFailure::Failure(
+            ProviderFetchFailure::terminal(ANTIGRAVITY_AUTH_EXPIRED),
+        ),
+        ResponseReadFailure::Terminal(403) => CodeAssistPostFailure::RejectedStatus {
+            status: 403,
+            failure: ProviderFetchFailure::terminal(format!(
                 "Antigravity {method} permission was denied."
             )),
-            ResponseReadFailure::Terminal(status) => ProviderFetchFailure::terminal(format!(
+        },
+        ResponseReadFailure::Terminal(status) => CodeAssistPostFailure::RejectedStatus {
+            status,
+            failure: ProviderFetchFailure::terminal(format!(
                 "Antigravity {method} rejected the request (status {status})."
             )),
-        })
+        },
     })
 }
 
@@ -2261,7 +2335,10 @@ async fn fetch_available_models(
         Err(CodeAssistPostFailure::Failure(failure @ ProviderFetchFailure::Transient { .. })) => {
             return PrimaryQuotaAttempt::Transient(failure);
         }
-        Err(CodeAssistPostFailure::Failure(failure)) => {
+        Err(
+            CodeAssistPostFailure::RejectedStatus { failure, .. }
+            | CodeAssistPostFailure::Failure(failure),
+        ) => {
             return PrimaryQuotaAttempt::Terminal(failure);
         }
     };
@@ -2290,11 +2367,8 @@ async fn fetch_user_quota(
         false,
     )
     .await
-    .map_err(|failure| match failure {
-        CodeAssistPostFailure::Forbidden => {
-            ProviderFetchFailure::terminal("Antigravity retrieveUserQuota permission was denied.")
-        }
-        CodeAssistPostFailure::Failure(failure) => failure,
+    .map_err(|failure| {
+        failure.into_provider_failure("Antigravity retrieveUserQuota permission was denied.")
     })?;
     let windows = buckets_from_quota(&response, now).map_err(|_| {
         ProviderFetchFailure::terminal(
@@ -3402,16 +3476,30 @@ where
     )
 }
 
+#[derive(Debug)]
+enum QuotaSummaryOutcome {
+    Success(Vec<UsageWindow>),
+    /// Legitimate reason to fall back to the per-model catalog
+    /// (`fetchAvailableModels` / `retrieveUserQuota`), carrying a secret-free
+    /// diagnostic so the host log records why the summary was skipped.
+    Fallback(SafeQuotaSummaryFallback),
+    /// Transient transport/server error or 401 auth failure: must NOT silently
+    /// downgrade a summary card into per-model catalog rows.
+    Failed(ProviderFetchFailure),
+}
+
 /// `retrieveUserQuotaSummary`: the allowance groups agy's `/usage` prints,
 /// e.g. "Gemini Models" and "Claude and GPT models", each with a weekly and a
 /// five-hour bucket. Shape measured on 2026-10-02:
 /// `groups[].{displayName, buckets[].{bucketId, displayName, remainingFraction,
 /// resetTime, window}}`. Labels and card ids follow the agy route
-/// (`parse_agy_usage`), so a captured card reads like the primary's. `None`
-/// on any failure or an empty answer: the caller falls back to the catalog.
-/// Read from the daily host only (`code_assist_url`); there is no stable-host
-/// retry, which would serve stale Gemini values (security review #6).
-async fn fetch_quota_summary(context: &RemoteContext, now: DateTime<Utc>) -> Option<Vec<UsageWindow>> {
+/// (`parse_agy_usage`), so a captured card reads like the primary's.
+/// Transient failures and 401 auth errors propagate as `Failed` so one blip
+/// never silently downgrades the card to per-model rows; 403 / non-401
+/// rejections and empty/unusable payloads return `Fallback` with a secret-free
+/// diagnostic. Read from the daily host only (`code_assist_url`); there is no
+/// stable-host retry, which would serve stale Gemini values (security review #6).
+async fn fetch_quota_summary(context: &RemoteContext, now: DateTime<Utc>) -> QuotaSummaryOutcome {
     fetch_quota_summary_with(context, now, |request| {
         code_assist_execute(
             &context.client,
@@ -3430,16 +3518,17 @@ async fn fetch_quota_summary_with<Execute, ExecuteFuture>(
     context: &RemoteContext,
     now: DateTime<Utc>,
     execute: Execute,
-) -> Option<Vec<UsageWindow>>
+) -> QuotaSummaryOutcome
 where
     Execute: FnOnce(reqwest::Request) -> ExecuteFuture,
     ExecuteFuture: std::future::Future<Output = Result<String, CodeAssistPostFailure>>,
 {
+    let has_project = context.project.is_some();
     let body = match context.project.as_deref() {
         Some(project) => json!({ "project": project }),
         None => json!({}),
     };
-    let request = code_assist_request(
+    let request = match code_assist_request(
         &context.client,
         QUOTA_SUMMARY_METHOD,
         &context.access_token,
@@ -3447,10 +3536,71 @@ where
     )
     .timeout(QUOTA_SUMMARY_TIMEOUT)
     .build()
-    .ok()?;
-    let response = execute(request).await.ok()?;
-    let windows = windows_from_quota_summary(&response, now);
-    (!windows.is_empty()).then_some(windows)
+    {
+        Ok(request) => request,
+        Err(_) => {
+            return QuotaSummaryOutcome::Fallback(SafeQuotaSummaryFallback {
+                reason: QuotaSummaryFallbackReason::BuildFailed,
+                status: None,
+                has_project,
+            });
+        }
+    };
+    let response = match execute(request).await {
+        Ok(response) => response,
+        Err(CodeAssistPostFailure::Forbidden) => {
+            return QuotaSummaryOutcome::Fallback(SafeQuotaSummaryFallback {
+                reason: QuotaSummaryFallbackReason::Forbidden,
+                status: Some(403),
+                has_project,
+            });
+        }
+        Err(CodeAssistPostFailure::RejectedStatus { status, .. }) => {
+            return QuotaSummaryOutcome::Fallback(SafeQuotaSummaryFallback {
+                reason: QuotaSummaryFallbackReason::RejectedStatus,
+                status: Some(status),
+                has_project,
+            });
+        }
+        Err(CodeAssistPostFailure::Failure(failure)) => {
+            return QuotaSummaryOutcome::Failed(failure);
+        }
+    };
+    classify_quota_summary(&response, now, has_project)
+}
+
+fn classify_quota_summary(
+    body: &str,
+    now: DateTime<Utc>,
+    has_project: bool,
+) -> QuotaSummaryOutcome {
+    let Ok(response) = serde_json::from_str::<Value>(body) else {
+        return QuotaSummaryOutcome::Fallback(SafeQuotaSummaryFallback {
+            reason: QuotaSummaryFallbackReason::InvalidJson,
+            status: None,
+            has_project,
+        });
+    };
+    if response
+        .get("code")
+        .is_some_and(|code| !code.is_null() && !quota_summary_code_is_ok(code))
+    {
+        return QuotaSummaryOutcome::Fallback(SafeQuotaSummaryFallback {
+            reason: QuotaSummaryFallbackReason::NonOkCode,
+            status: None,
+            has_project,
+        });
+    }
+    let windows = windows_from_quota_summary_value(&response, now);
+    if windows.is_empty() {
+        QuotaSummaryOutcome::Fallback(SafeQuotaSummaryFallback {
+            reason: QuotaSummaryFallbackReason::EmptyGroups,
+            status: None,
+            has_project,
+        })
+    } else {
+        QuotaSummaryOutcome::Success(windows)
+    }
 }
 
 /// A bucket id becomes part of a card id (`agy.<id>.v1`) and a durable
@@ -3491,6 +3641,10 @@ fn windows_from_quota_summary(body: &str, now: DateTime<Utc>) -> Vec<UsageWindow
     {
         return Vec::new();
     }
+    windows_from_quota_summary_value(&response, now)
+}
+
+fn windows_from_quota_summary_value(response: &Value, now: DateTime<Utc>) -> Vec<UsageWindow> {
     let text = |value: &Value, key: &str| {
         value
             .get(key)
@@ -3717,29 +3871,35 @@ impl CapturedIo for SystemCapturedIo {
             false,
         )
         .await
-        .map_err(|failure| match failure {
-            CodeAssistPostFailure::Forbidden => ProviderFetchFailure::terminal(
-                "Antigravity loadCodeAssist permission was denied.",
-            ),
-            CodeAssistPostFailure::Failure(failure) => failure,
+        .map_err(|failure| {
+            failure.into_provider_failure("Antigravity loadCodeAssist permission was denied.")
         })?;
         let code_assist: Value = serde_json::from_str(&code_assist_body).map_err(|_| {
             ProviderFetchFailure::terminal(
                 "Antigravity loadCodeAssist response could not be decoded.",
             )
         })?;
-        let context = RemoteContext {
+        let mut context = RemoteContext {
             client,
             access_token,
             project: project_id(&code_assist),
             plan: resolve_remote_plan(&code_assist),
             account_scope,
             cache_binding: Some(cache_binding),
+            summary_fallback: None,
         };
         // The same grouped allowances agy's `/usage` prints (and the primary
-        // card shows on the agy route); the per-model catalog is the fallback.
-        if let Some(windows) = fetch_quota_summary(&context, now).await {
-            return Ok(context.finish(windows, history_scope));
+        // card shows on the agy route); the per-model catalog is the fallback
+        // only for non-transient / non-401 declines, carrying a secret-free
+        // diagnostic explaining why summary was skipped.
+        match fetch_quota_summary(&context, now).await {
+            QuotaSummaryOutcome::Success(windows) => {
+                return Ok(context.finish(windows, history_scope));
+            }
+            QuotaSummaryOutcome::Failed(failure) => return Err(failure),
+            QuotaSummaryOutcome::Fallback(fallback) => {
+                context.summary_fallback = Some(fallback);
+            }
         }
         let secondary_history = history_scope.clone();
         fetch_with(
@@ -5328,6 +5488,84 @@ mod tests {
             plan: None,
             account_scope: AccountScope::for_test("antigravity-summary-test"),
             cache_binding: None,
+            summary_fallback: None,
+        }
+    }
+
+    /// When `retrieveUserQuotaSummary` returns `Fallback` and
+    /// `fetchAvailableModels` falls through to `fetch_oauth_secondary`
+    /// (`retrieveUserQuota`), `Fetched.summary_fallback` must still be
+    /// preserved. And when `retrieveUserQuotaSummary` fails with a transient or
+    /// 401 error, neither catalog nor secondary runs.
+    #[tokio::test]
+    async fn primary_oauth_preserves_summary_fallback_across_secondary_and_aborts_on_failure() {
+        let expected = SafeQuotaSummaryFallback {
+            reason: QuotaSummaryFallbackReason::Forbidden,
+            status: Some(403),
+            has_project: true,
+        };
+        let fetched = fetch_with(
+            || async { LocalAttempt::RouteMiss },
+            || {
+                run_oauth_primary_with(
+                    summary_test_context(),
+                    |ctx| async move { (ctx, QuotaSummaryOutcome::Fallback(expected)) },
+                    |ctx| async move { (ctx, PrimaryQuotaAttempt::Forbidden) },
+                )
+            },
+            |context: RemoteContext| async move {
+                Ok(context.finish(Vec::new(), primary_remote_history_scope()))
+            },
+        )
+        .await
+        .expect("secondary route should succeed with summary_fallback preserved");
+        assert_eq!(fetched.summary_fallback, Some(expected));
+
+        // Transient and 401 summary failures abort directly without calling
+        // fetchAvailableModels or secondary retrieveUserQuota.
+        for (failure, expect_transient) in [
+            (
+                ProviderFetchFailure::transient(
+                    "summary 500",
+                    None,
+                    SafeTransportDiagnostic::server_error(500),
+                ),
+                true,
+            ),
+            (ProviderFetchFailure::terminal(ANTIGRAVITY_AUTH_EXPIRED), false),
+        ] {
+            let catalog_called = std::cell::Cell::new(false);
+            let secondary_called = std::cell::Cell::new(false);
+            let err = fetch_with(
+                || async { LocalAttempt::RouteMiss },
+                || {
+                    run_oauth_primary_with(
+                        summary_test_context(),
+                        |ctx| async move { (ctx, QuotaSummaryOutcome::Failed(failure)) },
+                        |ctx| {
+                            catalog_called.set(true);
+                            async move { (ctx, PrimaryQuotaAttempt::Forbidden) }
+                        },
+                    )
+                },
+                |_context: RemoteContext| {
+                    secondary_called.set(true);
+                    async { Err(ProviderFetchFailure::terminal("secondary must not run")) }
+                },
+            )
+            .await
+            .expect_err("summary failure must abort");
+            assert!(!catalog_called.get(), "catalog must not run on summary failure");
+            assert!(!secondary_called.get(), "secondary must not run on summary failure");
+            if expect_transient {
+                assert!(matches!(err, ProviderFetchFailure::Transient { .. }));
+            } else {
+                assert!(matches!(
+                    err,
+                    ProviderFetchFailure::Terminal { ref display, .. }
+                        if display.contains(ANTIGRAVITY_AUTH_EXPIRED)
+                ));
+            }
         }
     }
 
@@ -5348,12 +5586,15 @@ mod tests {
         };
 
         // Daily host answers: its groups become the windows.
-        let windows = fetch_quota_summary_with(&context, now, |request| {
+        let windows = match fetch_quota_summary_with(&context, now, |request| {
             record(&request);
             async { Ok(three_group_summary().to_string()) }
         })
         .await
-        .expect("daily answer yields windows");
+        {
+            QuotaSummaryOutcome::Success(windows) => windows,
+            other => panic!("expected Success, got {other:?}"),
+        };
         assert_eq!(windows.len(), 5);
         assert_eq!(
             *seen.borrow(),
@@ -5364,11 +5605,28 @@ mod tests {
             )]
         );
 
-        // Daily host fails (any failure, a 403 route miss included): None, and
-        // no second summary request to the stable host.
-        for failure in [
-            CodeAssistPostFailure::Forbidden,
-            CodeAssistPostFailure::Failure(ProviderFetchFailure::terminal("x")),
+        // 403 route miss and non-401 terminal status fall back with a
+        // secret-free diagnostic, and still make no retry to the stable host.
+        for (failure, expected) in [
+            (
+                CodeAssistPostFailure::Forbidden,
+                SafeQuotaSummaryFallback {
+                    reason: QuotaSummaryFallbackReason::Forbidden,
+                    status: Some(403),
+                    has_project: true,
+                },
+            ),
+            (
+                CodeAssistPostFailure::RejectedStatus {
+                    status: 404,
+                    failure: ProviderFetchFailure::terminal("not found"),
+                },
+                SafeQuotaSummaryFallback {
+                    reason: QuotaSummaryFallbackReason::RejectedStatus,
+                    status: Some(404),
+                    has_project: true,
+                },
+            ),
         ] {
             seen.borrow_mut().clear();
             let result = fetch_quota_summary_with(&context, now, |request| {
@@ -5376,9 +5634,63 @@ mod tests {
                 async move { Err(failure) }
             })
             .await;
-            assert!(result.is_none());
+            assert!(
+                matches!(result, QuotaSummaryOutcome::Fallback(diag) if diag == expected),
+                "expected Fallback({expected:?}), got {result:?}"
+            );
             assert_eq!(seen.borrow().len(), 1);
             assert_eq!(seen.borrow()[0].0, "daily-cloudcode-pa.googleapis.com");
+        }
+
+        // Transient errors and 401 auth expiration must propagate as Failed
+        // instead of silently downgrading the card to per-model catalog rows.
+        for failure in [
+            CodeAssistPostFailure::Failure(ProviderFetchFailure::transient(
+                "Antigravity retrieveUserQuotaSummary request failed. Retrying automatically.",
+                None,
+                SafeTransportDiagnostic::server_error(503),
+            )),
+            CodeAssistPostFailure::Failure(ProviderFetchFailure::terminal(
+                ANTIGRAVITY_AUTH_EXPIRED,
+            )),
+        ] {
+            seen.borrow_mut().clear();
+            let result = fetch_quota_summary_with(&context, now, |request| {
+                record(&request);
+                async move { Err(failure) }
+            })
+            .await;
+            assert!(
+                matches!(result, QuotaSummaryOutcome::Failed(_)),
+                "transient/401 must propagate as Failed, got {result:?}"
+            );
+            assert_eq!(seen.borrow().len(), 1);
+        }
+
+        // Body-level fallback classification distinguishes invalid JSON,
+        // non-OK code, empty groups, and missing project id.
+        let mut no_project_context = context;
+        no_project_context.project = None;
+        for (body, reason) in [
+            ("not json", QuotaSummaryFallbackReason::InvalidJson),
+            (r#"{"code": 7, "groups": []}"#, QuotaSummaryFallbackReason::NonOkCode),
+            (r#"{"groups": []}"#, QuotaSummaryFallbackReason::EmptyGroups),
+        ] {
+            let result = fetch_quota_summary_with(&no_project_context, now, |_request| async move {
+                Ok(body.to_string())
+            })
+            .await;
+            assert!(
+                matches!(
+                    result,
+                    QuotaSummaryOutcome::Fallback(SafeQuotaSummaryFallback {
+                        reason: actual,
+                        status: None,
+                        has_project: false,
+                    }) if actual == reason
+                ),
+                "body {body:?}: expected {reason:?}, got {result:?}"
+            );
         }
     }
 
@@ -5425,7 +5737,10 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(CodeAssistPostFailure::Failure(ProviderFetchFailure::Terminal { .. }))
+                Err(CodeAssistPostFailure::RejectedStatus {
+                    status: 307,
+                    failure: ProviderFetchFailure::Terminal { .. }
+                })
             ),
             "a 3xx must end as a terminal non-2xx"
         );
@@ -5903,6 +6218,7 @@ mod tests {
         Fetched {
             agy_login_marker: None,
             bound_account_key: None,
+            summary_fallback: None,
             source: source.to_string(),
             identity: None,
             account_scope: Err(AccountScopeError::NoTrustedEvidence),
@@ -7136,6 +7452,7 @@ mod tests {
         Fetched {
             agy_login_marker: None,
             bound_account_key: None,
+            summary_fallback: None,
             source: "agy".to_string(),
             identity: None,
             account_scope: Err(AccountScopeError::NoTrustedEvidence),
@@ -7522,6 +7839,7 @@ pub(crate) mod captured_test_support {
             Ok(Fetched {
                 agy_login_marker: None,
                 bound_account_key: None,
+                summary_fallback: None,
                 source: "oauth".to_string(),
                 identity: Some(remote_identity(Some("Paid".to_string()))),
                 account_scope: Ok(account_scope.clone()),
