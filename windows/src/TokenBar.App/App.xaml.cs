@@ -168,6 +168,8 @@ public partial class App : Application
         }
     }
 
+    private readonly CancellationTokenSource _updateCheckCts = new();
+
     private void StartUpdateCheckOnce()
     {
         if (Interlocked.Exchange(ref _updateCheckStarted, 1) != 0)
@@ -178,7 +180,39 @@ public partial class App : Application
         try
         {
             TrayService.CheckForUpdates = () => CheckForUpdatesAsync(userInitiated: true);
-            _ = Task.Run(() => CheckForUpdatesAsync(userInitiated: false));
+            if (_tray is { } tray)
+            {
+                tray.Disposing += CancelBackgroundUpdateChecks;
+            }
+
+            _ = Task.Run(RunPeriodicUpdateChecksAsync);
+        }
+        catch (Exception ex)
+        {
+            LogUpdateFailure("update-check", ex);
+        }
+    }
+
+    private void CancelBackgroundUpdateChecks()
+    {
+        try
+        {
+            _updateCheckCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task RunPeriodicUpdateChecksAsync()
+    {
+        try
+        {
+            await PendingUpdateAction.RunBackgroundCheckLoopAsync(
+                check: () => CheckForUpdatesAsync(userInitiated: false),
+                delay: Task.Delay,
+                canContinue: () => _tray is { CanHandoff: true },
+                cancellationToken: _updateCheckCts.Token).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -188,6 +222,7 @@ public partial class App : Application
 
     private readonly object _updateCheckGate = new();
     private Task<UpdateCheckResult>? _updateCheckInFlight;
+    private bool _updateCheckInFlightForUser;
 
     /// <summary>The single update check. Startup fires it and drops the
     /// result; settings' "Check now" awaits it for the line it shows.
@@ -213,16 +248,29 @@ public partial class App : Application
     private Task<UpdateCheckResult> CheckForUpdatesAsync(bool userInitiated)
     {
         Task<UpdateCheckResult> shared;
+        bool alreadyForUser;
         lock (_updateCheckGate)
         {
-            shared = _updateCheckInFlight is { IsCompleted: false } running
-                ? running
-                : _updateCheckInFlight = RunUpdateCheckAsync();
+            if (_updateCheckInFlight is { IsCompleted: false } running)
+            {
+                shared = running;
+                alreadyForUser = _updateCheckInFlightForUser;
+            }
+            else
+            {
+                alreadyForUser = userInitiated;
+                _updateCheckInFlightForUser = userInitiated;
+                shared = _updateCheckInFlight = RunUpdateCheckAsync(userInitiated);
+            }
         }
 
-        // Only a manual caller needs a second pass: the background one already
-        // published under its own rules inside RunUpdateCheckAsync.
-        return userInitiated ? ReofferIfSkippedAsync(shared) : shared;
+        // Only when a manual caller joined an in-flight background check: give
+        // it a second pass in case the background rules suppressed a skipped
+        // version. When the in-flight check is already user-initiated,
+        // RunUpdateCheckAsync publishes with userInitiated: true once.
+        return userInitiated && !alreadyForUser
+            ? ReofferIfSkippedAsync(shared)
+            : shared;
     }
 
     private async Task<UpdateCheckResult> ReofferIfSkippedAsync(
@@ -255,7 +303,7 @@ public partial class App : Application
 
     private (UpdateFlow Flow, UpdateCandidate Candidate)? _lastCandidate;
 
-    private async Task<UpdateCheckResult> RunUpdateCheckAsync()
+    private async Task<UpdateCheckResult> RunUpdateCheckAsync(bool userInitiated)
     {
         try
         {
@@ -271,7 +319,7 @@ public partial class App : Application
             // Retained so a manual caller that joined this check can re-offer a
             // skipped version without running a second UpdateFlow.
             _lastCandidate = (flow, candidate);
-            _ = QueueUpdateUi(() => PublishUpdate(flow, candidate));
+            _ = QueueUpdateUi(() => PublishUpdate(flow, candidate, userInitiated));
             return UpdateCheckResult.Available(candidate.Version);
         }
         catch (UnmanagedInstallException)
@@ -320,6 +368,14 @@ public partial class App : Application
                 userInitiated))
             {
                 DevLog.Write($"update-available: v{candidate.Version} skipped by user");
+                return;
+            }
+
+            if (!PendingUpdateAction.ShouldPublishOffer(
+                candidate.Version,
+                tray.PendingUpdateVersion,
+                userInitiated))
+            {
                 return;
             }
 
