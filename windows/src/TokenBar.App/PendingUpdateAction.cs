@@ -151,6 +151,10 @@ internal sealed class PendingUpdateAction : IDisposable
         && Version.TryParse(version, out var parsed)
         && string.Equals(parsed.ToString(), version, StringComparison.Ordinal);
 
+    /// <summary>Interval between periodic background update checks after the
+    /// startup check completes.</summary>
+    internal static readonly TimeSpan BackgroundCheckInterval = TimeSpan.FromHours(1);
+
     /// <summary>Whether an update should be offered at all, given whatever the
     /// skip key currently holds.
     ///
@@ -177,8 +181,6 @@ internal sealed class PendingUpdateAction : IDisposable
     /// the distinction a mis-clicked Skip leaves no way back but editing
     /// settings.json — the tray stops offering and the manual check, while it
     /// reports the version honestly, cannot act on it.</param>
-    internal static readonly TimeSpan BackgroundCheckInterval = TimeSpan.FromHours(1);
-
     internal static bool ShouldOffer(
         string candidateVersion, string? storedSkipped, bool userInitiated) =>
         userInitiated
