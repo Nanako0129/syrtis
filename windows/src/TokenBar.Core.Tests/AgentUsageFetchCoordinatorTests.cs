@@ -407,4 +407,45 @@ public class AgentUsageFetchCoordinatorTests
         Assert.Same(result, received);
         Assert.Equal(["agentUsage fetched handler failed: InvalidOperationException"], logged);
     }
+
+    [Fact]
+    public async Task SummaryFallbackIsLoggedWithAllowlistedSecretFreeFields()
+    {
+        var json = """
+            {
+              "generatedAt": "now",
+              "agents": [
+                {
+                  "clientId": "antigravity",
+                  "source": "oauth",
+                  "updatedAt": "now",
+                  "windows": [],
+                  "summaryFallback": { "reason": "forbidden", "status": 403, "hasProject": true }
+                },
+                {
+                  "clientId": "other-client",
+                  "source": "oauth",
+                  "updatedAt": "now",
+                  "windows": [],
+                  "summaryFallback": { "reason": "SECRET_BODY", "status": 999, "hasProject": false }
+                }
+              ]
+            }
+            """;
+        var payload = System.Text.Json.JsonSerializer.Deserialize<AgentUsagePayload>(
+            json,
+            new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        var coordinator = new AgentUsageFetchCoordinator(() => payload);
+        var logged = new List<string>();
+        coordinator.Log = logged.Add;
+
+        await coordinator.FetchAsync();
+
+        Assert.Equal(
+            [
+                "agent-usage: summary-fallback client=antigravity reason=forbidden status=403 hasProject=true",
+                "agent-usage: summary-fallback client=unknown reason=unknown hasProject=false",
+            ],
+            logged);
+    }
 }
