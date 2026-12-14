@@ -80,6 +80,92 @@ public class UpdateSkipRuleTests
             _ = PendingUpdateAction.TryValidateVersion(stored);
         }
     }
+
+    [Fact]
+    public void PeriodicBackgroundOfferSuppressesDuplicatePendingVersion()
+    {
+        Assert.False(PendingUpdateAction.ShouldPublishOffer("1.6.2", "1.6.2", userInitiated: false));
+        Assert.True(PendingUpdateAction.ShouldPublishOffer("1.6.3", "1.6.2", userInitiated: false));
+        Assert.True(PendingUpdateAction.ShouldPublishOffer("1.6.2", null, userInitiated: false));
+        Assert.True(PendingUpdateAction.ShouldPublishOffer("1.6.2", "1.6.2", userInitiated: true));
+    }
+
+    [Fact]
+    public async Task BackgroundLoopStopsImmediatelyOnUnmanagedInstall()
+    {
+        var checks = 0;
+        var delays = new List<TimeSpan>();
+        await PendingUpdateAction.RunBackgroundCheckLoopAsync(
+            check: () =>
+            {
+                checks++;
+                return Task.FromResult(UpdateCheckResult.Unmanaged);
+            },
+            delay: (interval, _) =>
+            {
+                delays.Add(interval);
+                return Task.CompletedTask;
+            },
+            canContinue: () => true,
+            cancellationToken: CancellationToken.None);
+
+        Assert.Equal(1, checks);
+        Assert.Empty(delays);
+    }
+
+    [Fact]
+    public async Task BackgroundLoopRepeatsAtHourlyIntervalAndStopsOnCancel()
+    {
+        using var cts = new CancellationTokenSource();
+        var checks = 0;
+        var delays = new List<TimeSpan>();
+        await PendingUpdateAction.RunBackgroundCheckLoopAsync(
+            check: () =>
+            {
+                checks++;
+                return Task.FromResult(checks == 1
+                    ? UpdateCheckResult.UpToDate
+                    : UpdateCheckResult.Available("1.6.2"));
+            },
+            delay: (interval, token) =>
+            {
+                delays.Add(interval);
+                if (delays.Count >= 2)
+                {
+                    cts.Cancel();
+                    return Task.FromCanceled(cts.Token);
+                }
+
+                return Task.CompletedTask;
+            },
+            canContinue: () => true,
+            cancellationToken: cts.Token);
+
+        Assert.Equal(2, checks);
+        Assert.Equal(
+            new[] { PendingUpdateAction.BackgroundCheckInterval, PendingUpdateAction.BackgroundCheckInterval },
+            delays);
+        Assert.Equal(TimeSpan.FromHours(1), PendingUpdateAction.BackgroundCheckInterval);
+    }
+
+    [Fact]
+    public async Task BackgroundLoopStopsWhenCanContinueTurnsFalse()
+    {
+        var checks = 0;
+        var canContinue = true;
+        await PendingUpdateAction.RunBackgroundCheckLoopAsync(
+            check: () =>
+            {
+                checks++;
+                canContinue = false;
+                return Task.FromResult(UpdateCheckResult.UpToDate);
+            },
+            delay: (_, _) => throw new InvalidOperationException("delay should not run after shutdown"),
+            canContinue: () => canContinue,
+            cancellationToken: CancellationToken.None);
+
+        Assert.Equal(1, checks);
+    }
 }
 
 /// <summary>Item 5. The version line names both versions, so its translation

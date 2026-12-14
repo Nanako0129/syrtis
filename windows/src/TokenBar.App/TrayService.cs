@@ -217,6 +217,10 @@ public sealed class TrayService : IDisposable
 
     internal bool CanHandoff => !Volatile.Read(ref _disposed);
 
+    internal string? PendingUpdateVersion => _pendingUpdate.Peek();
+
+    internal event Action? Disposing;
+
     /// <summary>Offer an update in the tray. Refuses while one is already
     /// being downloaded: PendingUpdateAction.Publish overwrites unconditionally,
     /// so republishing would re-expose "Update to v…" while _activeUpdate is
@@ -899,6 +903,9 @@ public sealed class TrayService : IDisposable
         }
 
         _disposed = true;
+        var disposing = Disposing;
+        Disposing = null;
+        disposing?.Invoke();
         StopRetryTimer();
         _creationEpisode = null;
         _readyGate?.TrySetCanceled();

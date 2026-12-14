@@ -177,11 +177,61 @@ internal sealed class PendingUpdateAction : IDisposable
     /// the distinction a mis-clicked Skip leaves no way back but editing
     /// settings.json — the tray stops offering and the manual check, while it
     /// reports the version honestly, cannot act on it.</param>
+    internal static readonly TimeSpan BackgroundCheckInterval = TimeSpan.FromHours(1);
+
     internal static bool ShouldOffer(
         string candidateVersion, string? storedSkipped, bool userInitiated) =>
         userInitiated
         || !TryValidateVersion(storedSkipped)
         || !string.Equals(candidateVersion, storedSkipped, StringComparison.Ordinal);
+
+    /// <summary>Whether a found version should be published to the tray given
+    /// what is already offered. Periodic background checks suppress re-offering
+    /// the exact same version so they neither spam tray notifications every
+    /// hour nor bump the pending generation while an update dialog is open.
+    /// Newer versions and user-initiated checks always publish.</summary>
+    internal static bool ShouldPublishOffer(
+        string candidateVersion, string? currentPendingVersion, bool userInitiated) =>
+        userInitiated
+        || !string.Equals(candidateVersion, currentPendingVersion, StringComparison.Ordinal);
+
+    /// <summary>Runs the startup update check and then repeats on
+    /// <see cref="BackgroundCheckInterval"/> until the app shuts down, the
+    /// token is cancelled, or the install reports <see cref="UpdateCheckState.Unmanaged"/>
+    /// (Scoop / portable / dev builds never become Velopack-managed mid-process).</summary>
+    internal static async Task RunBackgroundCheckLoopAsync(
+        Func<Task<UpdateCheckResult>> check,
+        Func<TimeSpan, CancellationToken, Task> delay,
+        Func<bool> canContinue,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(check);
+        ArgumentNullException.ThrowIfNull(delay);
+        ArgumentNullException.ThrowIfNull(canContinue);
+
+        while (!cancellationToken.IsCancellationRequested && canContinue())
+        {
+            var result = await check().ConfigureAwait(false);
+            if (result.State == UpdateCheckState.Unmanaged)
+            {
+                return;
+            }
+
+            if (cancellationToken.IsCancellationRequested || !canContinue())
+            {
+                return;
+            }
+
+            try
+            {
+                await delay(BackgroundCheckInterval, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+        }
+    }
 
     internal sealed class PendingAction
     {
