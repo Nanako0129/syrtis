@@ -10943,10 +10943,9 @@ mod captured_account_tests {
             }
 
             let captured_ctx = loopback_context("qsum-captured-no-downgrade");
-            let captured_history = agent_account_scope::resolve_history_scope("antigravity", None);
             let captured_err = fetch_captured_remote_quota(
                 captured_ctx,
-                captured_history,
+                Err(AccountScopeError::NoTrustedEvidence),
                 summary_now(),
             )
             .await
