@@ -396,7 +396,18 @@ public static class AntigravityDedup
             merged = merged with { Identity = new AgentIdentity(email, plan) };
         }
 
-        agents[primaryIndex] = AdoptingHistory(merged, captured);
+        merged = AdoptingHistory(merged, captured);
+        // Removing the bound captured card would otherwise drop its summary
+        // fallback diagnostic before `AgentUsageFetchCoordinator.Raise` logs it
+        // (`BoundOAuth::substitute` intentionally clears the duplicate copy on
+        // the substituted primary). Preserve it on the surviving primary so the
+        // coordinator logs exactly one fallback line whether or not dedup merges.
+        if (merged.SummaryFallback is null && captured.SummaryFallback is not null)
+        {
+            merged = merged with { SummaryFallback = captured.SummaryFallback };
+        }
+
+        agents[primaryIndex] = merged;
         agents.RemoveAt(capturedIndex);
         return payload with { Agents = agents };
     }
