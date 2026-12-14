@@ -220,8 +220,14 @@ public partial class App : Application
         }
     }
 
+    private sealed class UpdateCheckAttempt
+    {
+        internal bool Published;
+    }
+
     private readonly object _updateCheckGate = new();
     private Task<UpdateCheckResult>? _updateCheckInFlight;
+    private UpdateCheckAttempt? _updateCheckAttempt;
     private bool _updateCheckInFlightForUser;
 
     /// <summary>The single update check. Startup fires it and drops the
@@ -248,33 +254,39 @@ public partial class App : Application
     private Task<UpdateCheckResult> CheckForUpdatesAsync(bool userInitiated)
     {
         Task<UpdateCheckResult> shared;
+        UpdateCheckAttempt attempt;
         bool alreadyForUser;
         lock (_updateCheckGate)
         {
-            if (_updateCheckInFlight is { IsCompleted: false } running)
+            if (_updateCheckInFlight is { IsCompleted: false } running
+                && _updateCheckAttempt is { } activeAttempt)
             {
                 shared = running;
+                attempt = activeAttempt;
                 alreadyForUser = _updateCheckInFlightForUser;
             }
             else
             {
+                attempt = new UpdateCheckAttempt();
                 alreadyForUser = userInitiated;
+                _updateCheckAttempt = attempt;
                 _updateCheckInFlightForUser = userInitiated;
-                shared = _updateCheckInFlight = RunUpdateCheckAsync(userInitiated);
+                shared = _updateCheckInFlight = RunUpdateCheckAsync(attempt, userInitiated);
             }
         }
 
         // Only when a manual caller joined an in-flight background check: give
-        // it a second pass in case the background rules suppressed a skipped
-        // version. When the in-flight check is already user-initiated,
-        // RunUpdateCheckAsync publishes with userInitiated: true once.
+        // it a second pass in case either background filter (skipped version or
+        // same version already pending) suppressed publication. When the
+        // in-flight check is already user-initiated, RunUpdateCheckAsync
+        // publishes with userInitiated: true once.
         return userInitiated && !alreadyForUser
-            ? ReofferIfSkippedAsync(shared)
+            ? ReofferIfSuppressedAsync(shared, attempt)
             : shared;
     }
 
-    private async Task<UpdateCheckResult> ReofferIfSkippedAsync(
-        Task<UpdateCheckResult> shared)
+    private async Task<UpdateCheckResult> ReofferIfSuppressedAsync(
+        Task<UpdateCheckResult> shared, UpdateCheckAttempt attempt)
     {
         var result = await shared.ConfigureAwait(true);
         if (result.State != UpdateCheckState.Available
@@ -284,26 +296,24 @@ public partial class App : Application
             return result;
         }
 
-        // Only when the shared check's own publish was suppressed by the skip.
-        // Republishing unconditionally would offer every manual check twice —
-        // two notifications, and the second bumping the generation, which
-        // invalidates a dialog opened from the first.
-        if (PendingUpdateAction.ShouldOffer(
-            pending.Candidate.Version,
-            AppSettings.Store.GetString(PendingUpdateAction.SkippedVersionKey),
-            userInitiated: false))
-        {
-            return result;
-        }
-
+        // Queued onto the same FIFO UI dispatcher behind RunUpdateCheckAsync's
+        // PublishUpdate turn: only publishes when the shared background turn
+        // did not already publish, avoiding duplicate notifications.
         _ = QueueUpdateUi(() =>
-            PublishUpdate(pending.Flow, pending.Candidate, userInitiated: true));
+        {
+            if (!attempt.Published)
+            {
+                attempt.Published = PublishUpdate(
+                    pending.Flow, pending.Candidate, userInitiated: true);
+            }
+        });
         return result;
     }
 
     private (UpdateFlow Flow, UpdateCandidate Candidate)? _lastCandidate;
 
-    private async Task<UpdateCheckResult> RunUpdateCheckAsync(bool userInitiated)
+    private async Task<UpdateCheckResult> RunUpdateCheckAsync(
+        UpdateCheckAttempt attempt, bool userInitiated)
     {
         try
         {
@@ -317,9 +327,10 @@ public partial class App : Application
             }
 
             // Retained so a manual caller that joined this check can re-offer a
-            // skipped version without running a second UpdateFlow.
+            // suppressed version without running a second UpdateFlow.
             _lastCandidate = (flow, candidate);
-            _ = QueueUpdateUi(() => PublishUpdate(flow, candidate, userInitiated));
+            _ = QueueUpdateUi(() =>
+                attempt.Published = PublishUpdate(flow, candidate, userInitiated));
             return UpdateCheckResult.Available(candidate.Version);
         }
         catch (UnmanagedInstallException)
@@ -351,7 +362,7 @@ public partial class App : Application
     /// "skipped" with "already downloading". A skipped version still reports
     /// honestly to a manual check; it is only not <em>offered</em>.</para>
     /// </summary>
-    private void PublishUpdate(
+    private bool PublishUpdate(
         UpdateFlow flow, UpdateCandidate candidate, bool userInitiated = false)
     {
         try
@@ -359,7 +370,7 @@ public partial class App : Application
             var tray = _tray;
             if (tray is null || !tray.CanHandoff)
             {
-                return;
+                return false;
             }
 
             if (!PendingUpdateAction.ShouldOffer(
@@ -368,7 +379,7 @@ public partial class App : Application
                 userInitiated))
             {
                 DevLog.Write($"update-available: v{candidate.Version} skipped by user");
-                return;
+                return false;
             }
 
             if (!PendingUpdateAction.ShouldPublishOffer(
@@ -376,7 +387,7 @@ public partial class App : Application
                 tray.PendingUpdateVersion,
                 userInitiated))
             {
-                return;
+                return false;
             }
 
             if (tray.PublishUpdate(
@@ -385,11 +396,15 @@ public partial class App : Application
                 () => StartUpdateDownload(flow, candidate)))
             {
                 DevLog.Write($"update-available: v{candidate.Version}");
+                return true;
             }
+
+            return false;
         }
         catch (Exception ex)
         {
             LogUpdateFailure("update-check", ex);
+            return false;
         }
     }
 
