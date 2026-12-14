@@ -423,6 +423,13 @@ public class AgentUsageFetchCoordinatorTests
                   "summaryFallback": { "reason": "forbidden", "status": 403, "hasProject": true }
                 },
                 {
+                  "clientId": "antigravity",
+                  "source": "oauth",
+                  "updatedAt": "now",
+                  "windows": [],
+                  "summaryFallback": { "reason": "emptyGroups", "hasProject": true }
+                },
+                {
                   "clientId": "other-client",
                   "source": "oauth",
                   "updatedAt": "now",
@@ -432,9 +439,12 @@ public class AgentUsageFetchCoordinatorTests
               ]
             }
             """;
-        var payload = System.Text.Json.JsonSerializer.Deserialize<AgentUsagePayload>(
-            json,
-            new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        var strictOpts = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)
+        {
+            RespectRequiredConstructorParameters = true,
+            RespectNullableAnnotations = true,
+        };
+        var payload = System.Text.Json.JsonSerializer.Deserialize<AgentUsagePayload>(json, strictOpts)!;
         var coordinator = new AgentUsageFetchCoordinator(() => payload);
         var logged = new List<string>();
         coordinator.Log = logged.Add;
@@ -444,8 +454,69 @@ public class AgentUsageFetchCoordinatorTests
         Assert.Equal(
             [
                 "agent-usage: summary-fallback client=antigravity reason=forbidden status=403 hasProject=true",
+                "agent-usage: summary-fallback client=antigravity reason=emptyGroups hasProject=true",
                 "agent-usage: summary-fallback client=unknown reason=unknown hasProject=false",
             ],
             logged);
+    }
+
+    [Fact]
+    public async Task SummaryFallbackSurvivesAntigravityDedupAndLogsExactlyOnce()
+    {
+        const string key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const string marker = "134037498000000000";
+        var diag = new AgentUsageSummaryFallbackDiagnostic("forbidden", 403, true);
+        var window = new UsageWindow("Gemini 3 Pro", 50, 50, null, null, null, "model.gemini-3-pro.v1");
+        var scope = new AccountScopeStatus("history:antigravity:test", null);
+
+        // BoundOAuth::substitute clears SummaryFallback on the substituted primary
+        // so unbound runs do not log twice; AntigravityDedup.Apply removes the
+        // bound captured card and must transfer its SummaryFallback onto primary
+        // so AgentUsageFetchCoordinator logs exactly one line in both cases.
+        var substitutedPrimary = new AgentUsageSnapshot(
+            ClientId: "antigravity",
+            Source: "oauth",
+            UpdatedAt: "now",
+            Identity: new AgentIdentity(null, "Google AI Pro"),
+            Windows: [window],
+            Credits: null,
+            Error: null,
+            AccountKey: null,
+            AgyLoginMarker: marker,
+            HistoryScope: scope,
+            SummaryFallback: null);
+        var boundCaptured = new AgentUsageSnapshot(
+            ClientId: "antigravity",
+            Source: "oauth",
+            UpdatedAt: "now",
+            Identity: new AgentIdentity("user@example.com", "Google AI Pro"),
+            Windows: [window],
+            Credits: null,
+            Error: null,
+            AccountKey: key,
+            AgyLoginMarker: null,
+            HistoryScope: scope,
+            SummaryFallback: diag);
+        var raw = new AgentUsagePayload("now", [substitutedPrimary, boundCaptured]);
+
+        // Deduped path: captured removed, primary inherits diag -> logged once.
+        var deduped = AntigravityDedup.Apply(raw, key, marker, capturedAccountsOn: true);
+        Assert.Single(deduped.Agents);
+        var dedupLogs = new List<string>();
+        var dedupCoord = new AgentUsageFetchCoordinator(() => deduped) { Log = dedupLogs.Add };
+        await dedupCoord.FetchAsync();
+        Assert.Equal(
+            ["agent-usage: summary-fallback client=antigravity reason=forbidden status=403 hasProject=true"],
+            dedupLogs);
+
+        // Non-deduped path (different marker): captured stays, primary has null -> logged once.
+        var unmerged = AntigravityDedup.Apply(raw, key, "different-marker", capturedAccountsOn: true);
+        Assert.Equal(2, unmerged.Agents.Count);
+        var unmergedLogs = new List<string>();
+        var unmergedCoord = new AgentUsageFetchCoordinator(() => unmerged) { Log = unmergedLogs.Add };
+        await unmergedCoord.FetchAsync();
+        Assert.Equal(
+            ["agent-usage: summary-fallback client=antigravity reason=forbidden status=403 hasProject=true"],
+            unmergedLogs);
     }
 }

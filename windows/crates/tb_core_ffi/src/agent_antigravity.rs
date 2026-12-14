@@ -1950,6 +1950,10 @@ struct RemoteContext {
     plan: Option<String>,
     account_scope: AccountScope,
     cache_binding: Option<ProviderCacheBinding>,
+    /// Populated when `retrieveUserQuotaSummary` falls back to the per-model
+    /// catalog (`fetchAvailableModels` or `retrieveUserQuota`) so both primary
+    /// and secondary remote finishes preserve the diagnostic.
+    summary_fallback: Option<SafeQuotaSummaryFallback>,
 }
 
 impl RemoteContext {
@@ -1977,13 +1981,13 @@ impl RemoteContext {
             cache_binding: self.cache_binding,
             windows,
             agy_login_marker: None,
-            summary_fallback: None,
+            summary_fallback: self.summary_fallback,
         }
     }
 }
 
 enum PrimaryQuotaAttempt {
-    Success(Vec<UsageWindow>, Option<SafeQuotaSummaryFallback>),
+    Success(Vec<UsageWindow>),
     Forbidden,
     SchemaContradiction(ProviderFetchFailure),
     Transient,
@@ -1995,12 +1999,15 @@ async fn fetch_oauth_primary(now: DateTime<Utc>) -> PrimaryAttempt<RemoteContext
         Ok(context) => context,
         Err(failure) => return PrimaryAttempt::FinalFailure(failure),
     };
-    match primary_quota(&context, now).await {
-        PrimaryQuotaAttempt::Success(windows, summary_fallback) => {
-            let mut fetched = context.finish(windows);
-            fetched.summary_fallback = summary_fallback;
-            PrimaryAttempt::Success(fetched)
-        }
+    run_oauth_primary(context, now).await
+}
+
+async fn run_oauth_primary(
+    mut context: RemoteContext,
+    now: DateTime<Utc>,
+) -> PrimaryAttempt<RemoteContext> {
+    match primary_quota(&mut context, now).await {
+        PrimaryQuotaAttempt::Success(windows) => PrimaryAttempt::Success(context.finish(windows)),
         PrimaryQuotaAttempt::Forbidden => PrimaryAttempt::Forbidden(context),
         PrimaryQuotaAttempt::SchemaContradiction(failure) => {
             PrimaryAttempt::SchemaContradiction { context, failure }
@@ -2013,25 +2020,24 @@ async fn fetch_oauth_primary(now: DateTime<Utc>) -> PrimaryAttempt<RemoteContext
 /// The primary's quota windows for an already-built context: the grouped
 /// allowances agy's `/usage` prints first, as the captured route does;
 /// transient / 401 failures abort instead of silently downgrading to per-model
-/// catalog rows, while non-transient declines fall through with a secret-free
-/// diagnostic. Split out of `fetch_oauth_primary` so a loopback test drives it
-/// without a Gemini home and without `finish` resolving the real history scope.
-async fn primary_quota(context: &RemoteContext, now: DateTime<Utc>) -> PrimaryQuotaAttempt {
-    let summary_fallback = match fetch_quota_summary(context, now).await {
+/// catalog rows, while non-transient declines record a secret-free diagnostic
+/// on `context` so both `fetchAvailableModels` and `retrieveUserQuota`
+/// preserve it. Split out of `fetch_oauth_primary` so a loopback test drives
+/// it without a Gemini home and without `finish` resolving the real history
+/// scope.
+async fn primary_quota(context: &mut RemoteContext, now: DateTime<Utc>) -> PrimaryQuotaAttempt {
+    match fetch_quota_summary(context, now).await {
         QuotaSummaryOutcome::Success(windows) => {
-            return PrimaryQuotaAttempt::Success(windows, None);
+            return PrimaryQuotaAttempt::Success(windows);
         }
         QuotaSummaryOutcome::Failed(failure) => {
             return PrimaryQuotaAttempt::Terminal(failure);
         }
-        QuotaSummaryOutcome::Fallback(fallback) => fallback,
-    };
-    match fetch_available_models(context, now).await {
-        PrimaryQuotaAttempt::Success(windows, _) => {
-            PrimaryQuotaAttempt::Success(windows, Some(summary_fallback))
+        QuotaSummaryOutcome::Fallback(fallback) => {
+            context.summary_fallback = Some(fallback);
         }
-        other => other,
     }
+    fetch_available_models(context, now).await
 }
 
 async fn fetch_oauth_secondary(
@@ -2115,6 +2121,7 @@ async fn load_remote_context(
         plan: resolve_remote_plan(&code_assist),
         account_scope,
         cache_binding,
+        summary_fallback: None,
     })
 }
 
@@ -2654,7 +2661,7 @@ async fn fetch_available_models(
         }
     };
     match models_from_available(&response, now) {
-        Ok(windows) if !windows.is_empty() => PrimaryQuotaAttempt::Success(windows, None),
+        Ok(windows) if !windows.is_empty() => PrimaryQuotaAttempt::Success(windows),
         Ok(_) | Err(_) => PrimaryQuotaAttempt::SchemaContradiction(ProviderFetchFailure::terminal(
             "Antigravity fetchAvailableModels returned no usable quota windows.",
         )),
@@ -4451,43 +4458,52 @@ impl CapturedIo for SystemCapturedIo {
             plan: resolve_remote_plan(&code_assist),
             account_scope,
             cache_binding: Some(cache_binding),
+            summary_fallback: None,
         };
-        // The same grouped allowances agy's `/usage` prints (and the primary
-        // card shows on the agy route); the per-model catalog is the fallback
-        // only for non-transient / non-401 declines, carrying a secret-free
-        // diagnostic explaining why summary was skipped.
-        let summary_fallback = match fetch_quota_summary(&context, now).await {
-            QuotaSummaryOutcome::Success(windows) => {
-                return Ok(context.finish_with_history(windows, history_scope));
-            }
-            QuotaSummaryOutcome::Failed(failure) => return Err(failure),
-            QuotaSummaryOutcome::Fallback(fallback) => fallback,
-        };
-        let secondary_history = history_scope.clone();
-        let mut fetched = fetch_with(
-            || async { LocalAttempt::RouteMiss },
-            || async move {
-                match fetch_available_models(&context, now).await {
-                    PrimaryQuotaAttempt::Success(windows, _) => {
-                        PrimaryAttempt::Success(context.finish_with_history(windows, history_scope))
-                    }
-                    PrimaryQuotaAttempt::Forbidden => PrimaryAttempt::Forbidden(context),
-                    PrimaryQuotaAttempt::SchemaContradiction(failure) => {
-                        PrimaryAttempt::SchemaContradiction { context, failure }
-                    }
-                    PrimaryQuotaAttempt::Transient => PrimaryAttempt::Transient(context),
-                    PrimaryQuotaAttempt::Terminal(failure) => PrimaryAttempt::FinalFailure(failure),
-                }
-            },
-            |context: RemoteContext| async move {
-                let windows = fetch_user_quota(&context, now).await?;
-                Ok(context.finish_with_history(windows, secondary_history))
-            },
-        )
-        .await?;
-        fetched.summary_fallback = Some(summary_fallback);
-        Ok(fetched)
+        fetch_captured_remote_quota(context, history_scope, now).await
     }
+}
+
+async fn fetch_captured_remote_quota(
+    mut context: RemoteContext,
+    history_scope: Result<HistoryScope, AccountScopeError>,
+    now: DateTime<Utc>,
+) -> Result<Fetched, ProviderFetchFailure> {
+    // The same grouped allowances agy's `/usage` prints (and the primary
+    // card shows on the agy route); the per-model catalog is the fallback
+    // only for non-transient / non-401 declines, carrying a secret-free
+    // diagnostic explaining why summary was skipped.
+    match fetch_quota_summary(&context, now).await {
+        QuotaSummaryOutcome::Success(windows) => {
+            return Ok(context.finish_with_history(windows, history_scope));
+        }
+        QuotaSummaryOutcome::Failed(failure) => return Err(failure),
+        QuotaSummaryOutcome::Fallback(fallback) => {
+            context.summary_fallback = Some(fallback);
+        }
+    }
+    let secondary_history = history_scope.clone();
+    fetch_with(
+        || async { LocalAttempt::RouteMiss },
+        || async move {
+            match fetch_available_models(&context, now).await {
+                PrimaryQuotaAttempt::Success(windows) => {
+                    PrimaryAttempt::Success(context.finish_with_history(windows, history_scope))
+                }
+                PrimaryQuotaAttempt::Forbidden => PrimaryAttempt::Forbidden(context),
+                PrimaryQuotaAttempt::SchemaContradiction(failure) => {
+                    PrimaryAttempt::SchemaContradiction { context, failure }
+                }
+                PrimaryQuotaAttempt::Transient => PrimaryAttempt::Transient(context),
+                PrimaryQuotaAttempt::Terminal(failure) => PrimaryAttempt::FinalFailure(failure),
+            }
+        },
+        |context: RemoteContext| async move {
+            let windows = fetch_user_quota(&context, now).await?;
+            Ok(context.finish_with_history(windows, secondary_history))
+        },
+    )
+    .await
 }
 
 // ── access tokens ──
@@ -10482,6 +10498,7 @@ mod captured_account_tests {
             plan: None,
             account_scope: test_account_scope("qsum-summary"),
             cache_binding: None,
+            summary_fallback: None,
         };
         let seen = std::cell::RefCell::new(Vec::new());
         let record = |request: &reqwest::Request| {
@@ -10748,11 +10765,19 @@ mod captured_account_tests {
 
     const SUMMARY_PATH: &str = "/v1internal:retrieveUserQuotaSummary";
     const CATALOG_PATH: &str = "/v1internal:fetchAvailableModels";
+    const USER_QUOTA_PATH: &str = "/v1internal:retrieveUserQuota";
 
     fn catalog_body() -> String {
         json!({ "models": {
             "gemini-3-pro": { "displayName": "Gemini 3 Pro", "quotaInfo": { "remainingFraction": 0.5 } }
         }})
+        .to_string()
+    }
+
+    fn user_quota_body() -> String {
+        json!({ "buckets": [
+            { "modelId": "gemini-3-pro", "remainingFraction": 0.4 }
+        ]})
         .to_string()
     }
 
@@ -10764,11 +10789,12 @@ mod captured_account_tests {
             plan: None,
             account_scope: test_account_scope(tag),
             cache_binding: None,
+            summary_fallback: None,
         }
     }
 
     fn quota_card_ids(attempt: PrimaryQuotaAttempt) -> Vec<String> {
-        let PrimaryQuotaAttempt::Success(windows, _) = attempt else {
+        let PrimaryQuotaAttempt::Success(windows) = attempt else {
             panic!("the primary quota attempt did not succeed");
         };
         windows
@@ -10787,7 +10813,9 @@ mod captured_account_tests {
             _ => http_reply("404 Not Found", "{}"),
         });
         let _route = LoopbackRoute::set(&server.origin);
-        let attempt = primary_quota(&loopback_context("qsum-primary-summary"), summary_now()).await;
+        let mut context = loopback_context("qsum-primary-summary");
+        let attempt = primary_quota(&mut context, summary_now()).await;
+        assert_eq!(context.summary_fallback, None);
         assert_eq!(quota_card_ids(attempt), THREE_GROUP_IDS);
         let paths: Vec<String> = server
             .requests()
@@ -10826,17 +10854,10 @@ mod captured_account_tests {
                 _ => http_reply("404 Not Found", "{}"),
             });
             let _route = LoopbackRoute::set(&server.origin);
-            let attempt =
-                primary_quota(&loopback_context("qsum-primary-fallback"), summary_now()).await;
-            let (windows, fallback) = match attempt {
-                PrimaryQuotaAttempt::Success(windows, fallback) => (windows, fallback),
-                _ => panic!("expected Success with summary fallback"),
-            };
-            assert_eq!(fallback, Some(expected));
-            assert_eq!(
-                quota_card_ids(PrimaryQuotaAttempt::Success(windows, fallback)),
-                ["model.gemini-3-pro.v1"]
-            );
+            let mut context = loopback_context("qsum-primary-fallback");
+            let attempt = primary_quota(&mut context, summary_now()).await;
+            assert_eq!(context.summary_fallback, Some(expected));
+            assert_eq!(quota_card_ids(attempt), ["model.gemini-3-pro.v1"]);
             let paths: Vec<String> = server
                 .requests()
                 .iter()
@@ -10846,32 +10867,116 @@ mod captured_account_tests {
         }
     }
 
-    /// Transient 5xx and 401 auth errors on `retrieveUserQuotaSummary` must
-    /// fail directly instead of silently downgrading to per-model catalog rows.
+    /// When `retrieveUserQuotaSummary` returns 403 and `fetchAvailableModels`
+    /// also returns 403, `fetch_with` falls through to `fetch_oauth_secondary`
+    /// (`retrieveUserQuota`) and must still preserve `summary_fallback`.
     #[tokio::test]
-    async fn primary_does_not_downgrade_to_catalog_on_summary_transient_or_401() {
-        for summary in [
-            http_reply("500 Internal Server Error", "{}"),
-            http_reply("401 Unauthorized", "{}"),
+    async fn primary_preserves_summary_fallback_across_secondary_user_quota() {
+        let server = Loopback::serve(|request| match request_path(request) {
+            SUMMARY_PATH => http_reply("403 Forbidden", "{}"),
+            CATALOG_PATH => http_reply("403 Forbidden", "{}"),
+            USER_QUOTA_PATH => http_reply("200 OK", &user_quota_body()),
+            _ => http_reply("404 Not Found", "{}"),
+        });
+        let _route = LoopbackRoute::set(&server.origin);
+        let now = summary_now();
+        let context = loopback_context("qsum-primary-secondary-fallback");
+        let fetched = fetch_with(
+            || async { LocalAttempt::RouteMiss },
+            || run_oauth_primary(context, now),
+            |context| fetch_oauth_secondary(context, now),
+        )
+        .await
+        .expect("secondary retrieveUserQuota should succeed");
+        assert_eq!(
+            fetched.summary_fallback,
+            Some(SafeQuotaSummaryFallback {
+                reason: QuotaSummaryFallbackReason::Forbidden,
+                status: Some(403),
+                has_project: true,
+            })
+        );
+        let paths: Vec<String> = server
+            .requests()
+            .iter()
+            .map(|request| request_path(request).to_string())
+            .collect();
+        assert_eq!(paths, [SUMMARY_PATH, CATALOG_PATH, USER_QUOTA_PATH]);
+    }
+
+    /// Transient 5xx and 401 auth errors on `retrieveUserQuotaSummary` must
+    /// fail directly with their exact failure kind instead of silently
+    /// downgrading to per-model catalog rows (on both primary and captured
+    /// remote routes).
+    #[tokio::test]
+    async fn primary_and_captured_do_not_downgrade_to_catalog_on_summary_transient_or_401() {
+        for (reply, expect_transient) in [
+            (http_reply("500 Internal Server Error", "{}"), true),
+            (http_reply("401 Unauthorized", "{}"), false),
         ] {
             let server = Loopback::serve(move |request| match request_path(request) {
-                SUMMARY_PATH => summary.clone(),
+                SUMMARY_PATH => reply.clone(),
                 CATALOG_PATH => http_reply("200 OK", &catalog_body()),
+                USER_QUOTA_PATH => http_reply("200 OK", &user_quota_body()),
                 _ => http_reply("404 Not Found", "{}"),
             });
             let _route = LoopbackRoute::set(&server.origin);
-            let attempt =
-                primary_quota(&loopback_context("qsum-primary-no-downgrade"), summary_now()).await;
-            assert!(
-                matches!(attempt, PrimaryQuotaAttempt::Terminal(_)),
-                "summary 5xx/401 must not fall back to fetchAvailableModels"
-            );
+            let mut primary_ctx = loopback_context("qsum-primary-no-downgrade");
+            let attempt = primary_quota(&mut primary_ctx, summary_now()).await;
+            let PrimaryQuotaAttempt::Terminal(primary_err) = attempt else {
+                panic!("summary 5xx/401 must not fall back to fetchAvailableModels");
+            };
+            if expect_transient {
+                assert!(
+                    matches!(primary_err, ProviderFetchFailure::Transient { .. }),
+                    "expected Transient failure on 500, got {primary_err:?}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        primary_err,
+                        ProviderFetchFailure::Terminal { ref display, .. }
+                            if display.contains(ANTIGRAVITY_AUTH_EXPIRED)
+                    ),
+                    "expected ANTIGRAVITY_AUTH_EXPIRED on 401, got {primary_err:?}"
+                );
+            }
+
+            let captured_ctx = loopback_context("qsum-captured-no-downgrade");
+            let captured_history = agent_account_scope::resolve_history_scope("antigravity", None);
+            let captured_err = fetch_captured_remote_quota(
+                captured_ctx,
+                captured_history,
+                summary_now(),
+            )
+            .await
+            .expect_err("captured summary 5xx/401 must not fall back to catalog");
+            if expect_transient {
+                assert!(
+                    matches!(captured_err, ProviderFetchFailure::Transient { .. }),
+                    "expected Transient failure on captured 500, got {captured_err:?}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        captured_err,
+                        ProviderFetchFailure::Terminal { ref display, .. }
+                            if display.contains(ANTIGRAVITY_AUTH_EXPIRED)
+                    ),
+                    "expected ANTIGRAVITY_AUTH_EXPIRED on captured 401, got {captured_err:?}"
+                );
+            }
+
             let paths: Vec<String> = server
                 .requests()
                 .iter()
                 .map(|request| request_path(request).to_string())
                 .collect();
-            assert_eq!(paths, [SUMMARY_PATH], "catalog must not be called");
+            assert_eq!(
+                paths,
+                [SUMMARY_PATH, SUMMARY_PATH],
+                "catalog/userQuota must not be called for either primary or captured"
+            );
         }
     }
 
