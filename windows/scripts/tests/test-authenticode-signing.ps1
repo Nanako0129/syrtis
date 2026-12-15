@@ -92,6 +92,26 @@ function Remove-CertByThumbprintFromStore {
             $false
         )
         foreach ($c in $found) {
+            if ($c.HasPrivateKey) {
+                $rsa = $null
+                try {
+                    $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c)
+                    if ($rsa -is [System.Security.Cryptography.RSACng] -and $null -ne $rsa.Key) {
+                        $rsa.Key.Delete()
+                    }
+                    elseif ($rsa -is [System.Security.Cryptography.RSACryptoServiceProvider]) {
+                        $rsa.PersistKeyInCsp = $false
+                    }
+                }
+                catch {
+                    Write-Warning ("Best-effort private key cleanup failed for {0}: {1}" -f $Thumbprint, $_.Exception.Message)
+                }
+                finally {
+                    if ($null -ne $rsa) {
+                        $rsa.Dispose()
+                    }
+                }
+            }
             $store.Remove($c)
         }
     }
