@@ -43,7 +43,11 @@ Full 的 79 MB。它對已有 .NET 10 的機器才划算。分流政策見
 ```
 1. 版本契約推進（三處，見下）並合併到 main
 2. git tag -a vX.Y.Z <commit> && git push origin vX.Y.Z
-3. Release workflow 自動執行 → 產出草稿
+3. Release workflow 執行：
+   resolve → build-app（×4，無密鑰）＋ build-jsign（permissions: {}）
+   → 於受保護的 release Environment 等待維護者手動 Approve
+   → sign-and-package（單一簽章步驟、驗簽並產出 SHA256SUMS.txt）
+   → publish（驗證 SHA256SUMS.txt 與全部 16 個檔案 → 產出草稿）
 4. 從草稿下載安裝包，在乾淨 VM 上驗證
 5. gh release edit vX.Y.Z --draft=false --latest
 6. scripts/update-scoop-manifest.sh vX.Y.Z  → 提交 bucket/syrtis.json
@@ -68,7 +72,47 @@ gh workflow run release.yml --ref main -f tag=vX.Y.Z
 ```
 
 Tag 指向的 commit 若帶著舊版 workflow，重推 tag 只會重現同樣的失敗；dispatch 走
-`main` 的 workflow 檔，這正是那個輸入存在的理由。
+`main` 的 workflow 檔，這正是那個輸入存在的理由。`resolve` job 會強制要求
+`workflow_dispatch` 必須來自 `refs/heads/main`，且目標 tag 解析出的 commit 必須是
+`refs/remotes/origin/main` 的祖先，避免從未合併分支觸發發佈。
+
+## 程式碼簽章管線（Route B / Option A1）
+
+`.github/workflows/release.yml` 採用五段最小權限管線，將未簽章建置、簽章工具建置、
+雲端簽章／驗簽與草稿發佈徹底隔離；所有 Action 皆釘選至 40 字元 commit SHA，所有
+`actions/checkout` 皆設定 `persist-credentials: false`，且不於發佈流程使用建置快取。
+
+| Job | Runner | 權限 | 簽章密鑰 | 職責 |
+|---|---|---|---|---|
+| `resolve` | `ubuntu-latest` | `contents: read` | 無 | 驗證 tag 格式、`workflow_dispatch` 來源（`refs/heads/main`），解析 commit SHA 並檢查 `origin/main` 祖先關係 |
+| `build-app`（×4 平行） | `windows-latest` | `contents: read` | 無 | 以固定 commit 冷建置四條通道的未簽章 `publish/`、`evidence.json` 與 `Syrtis-Symbols-*.zip` |
+| `build-jsign` | `ubuntu-latest` | `{}`（零權限） | 無 | 以固定 commit 與 Temurin JDK 21 建置 `jsign` JAR，fail-closed 比對釘選的 SHA-256 |
+| `sign-and-package`（單一循序） | `windows-latest` | `contents: read` | 僅 Step B `env` | 綁定 `release` Environment（維護者單次手動核准）；依序執行無密鑰預先還原（驗證 `jsign` SHA-256 與隔離 `vpk` SHA-512）→ 單一步驟四通道三層簽章與封裝 → 無密鑰 `verify-signed-release.ps1` 驗簽並產出 `SHA256SUMS.txt`（UTF-8 無 BOM、LF）與 `sums_sha256` → `if: always()` 清除簽章快取與暫存目錄 |
+| `publish` | `ubuntu-latest` | `contents: write` | 無 | 驗證 `SHA256SUMS.txt` 雜湊符合 `sums_sha256`、無 BOM／CR、標頭與 16 個預期檔名完全吻合並通過 `sha256sum -c --strict`，再建立或更新草稿發佈 |
+
+### `release` Environment 審核閘門與 `WIN_SIGN_*` 契約
+
+簽章憑證與時間戳記參數統一設定於 GitHub 儲存庫的 `Settings -> Environments -> release`
+（啟用 Required Reviewers 手動核准與部署分支／tag 限制）。版本庫內任何檔案皆不寫死簽章
+服務商名稱、storetype 字面值或時間戳記伺服器 URL。
+
+| 類別 | 名稱 | 必填 | 格式與用途 |
+|---|---|---|---|
+| Secret（`secrets.*`） | `WIN_SIGN_EMAIL` | 是 | 雲端簽章帳號電子郵件；僅於 Step B 推導 `WIN_SIGN_STOREPASS` 後立即自環境清除並加上遮罩 |
+| Secret（`secrets.*`） | `WIN_SIGN_TOTP_SECRET` | 是 | Base32 TOTP 種子（具私鑰等同敏感度）；推導後立即自環境清除並加上遮罩 |
+| Secret（`secrets.*`） | `WIN_SIGN_CARD` | 選填 | 16 位 ASCII 數字識別碼（`^[0-9]{16}$`）；若設定，僅寫入僅限擁有者存取（owner-only ACL）的 JDK 21 `@argfile`（於 `finally` fail-closed 刪除），絕不經由命令列參數傳遞 |
+| Variable（`vars.*`） | `WIN_SIGN_CERT_SHA1` | 是 | 簽章葉憑證的 40 字元十六進位 SHA-1 指紋（`^[0-9A-Fa-f]{40}$`），用於簽章與事後驗簽強制比對 |
+| Variable（`vars.*`） | `WIN_SIGN_STORETYPE` | 是 | `jsign` storetype 識別字串（`^[A-Z][A-Z0-9_]{2,31}$`） |
+| Variable（`vars.*`） | `WIN_SIGN_TSA_URLS` | 是 | 1 至 4 個以逗號分隔的公開網域 RFC 3161 時間戳記伺服器 URL（僅允許 `http://` 或 `https://`、公開多段 DNS 網域與 80／443 埠，內建 anti-SSRF 拒絕 IP 字面值、內網／本機網域、userinfo、查詢字串與片段） |
+
+> **簽章驗證邊界：** `sign-and-package` 的無密鑰驗證步驟呼叫 `scripts/verify-signed-release.ps1`，
+> 對外層 `Setup.exe`、以 `PEReader` 惰性擷取的內層 Velopack `Setup.exe`（並比對 `inner-setup.sha256`）
+> 以及 `.nupkg` 內 100% 的 `.exe`／`.dll` 執行 fail-closed 檢查（`signtool verify /all /pa /tw /v`、
+> `IsOSBinary -eq $false`、RFC 3161 SHA-256 時間戳記 OID 與強制葉憑證指紋比對；既有有效內嵌簽章的
+> 非第一方廠商 DLL 則原樣保留）。
+
+> **目前狀態：** Authenticode 程式碼簽章管線已接入 workflow，待首次真實簽章草稿發佈與
+> 乾淨 Windows VM 驗證完成前，**尚未對外宣稱已出貨簽章版**。
 
 ## 版本契約
 
@@ -134,11 +178,14 @@ Workflow 另外斷言 **tag 名稱等於 `TbSemanticVersion`**。在還寫著 0.
 **0.2.0 / 0.2.1 無法更新到 0.2.2。** packId 在 `864aa03` 從 `Nyanako.TokenBar`
 改過來，所以那兩版的安裝需要一次手動移除重裝。這是一次性的邊界，0.2.2 之後正常。
 
-**未簽章。** SmartScreen 會在首次執行時警告。簽章方向見專案計劃。
+**Authenticode 程式碼簽章尚未完成首次實戰驗收。** Authenticode 程式碼簽章管線已接入
+release workflow，但目前待首次真實簽章草稿發佈與乾淨 Windows VM 驗證完成前，尚未對外宣稱
+已出貨簽章版；在此之前既有的公開版本仍未簽章，首次執行時 SmartScreen 會顯示警告。
 
 **ARM64 實戰覆蓋遠少於 x64。** 一台 VM、一輪驗證。
 
 ## 非目標
 
-winget / Scoop 上架（Phase 12，且 Scoop 交付形式未拍板）、程式碼簽章、
-delta update 調校、`v0.1.0` 可攜版的任何相容性承諾。
+winget / Scoop 上架（Phase 12，且 Scoop 交付形式未拍板）、delta update 調校、
+`v0.1.0` 可攜版的任何相容性承諾，以及在首次真實簽章草稿與乾淨 Windows VM 驗收完成前
+對外宣稱已出貨簽章版。
