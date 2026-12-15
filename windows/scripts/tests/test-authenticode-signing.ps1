@@ -392,6 +392,17 @@ System.Console.WriteLine("syrtis-sign-selftest");
         throw "Test 2: Mandatory filename Syrtis.App.dll must NEVER satisfy Test-PreservedVendorDllSignature."
     }
 
+    # Validly embedded-signed non-mandatory .exe must NEVER be skipped as vendor DLL
+    $vendorUnitExe = Join-Path $unitDir "VendorHelper.exe"
+    Copy-Item -LiteralPath $baseExe -Destination $vendorUnitExe -Force
+    Invoke-SignToolCertStoreBatch -FilePaths @($vendorUnitExe) -ExpectedCertSha1 $certBThumb -TsaUrls $testTsas
+    if (-not (Test-EmbeddedAuthenticodeSignature -FilePath $vendorUnitExe)) {
+        throw "Test 2: Cert B embedded-signed VendorHelper.exe setup should satisfy Test-EmbeddedAuthenticodeSignature."
+    }
+    if (Test-PreservedVendorDllSignature -FilePath $vendorUnitExe) {
+        throw "Test 2: Validly signed non-mandatory .exe (VendorHelper.exe) must NEVER satisfy Test-PreservedVendorDllSignature."
+    }
+
     # OS-catalog-only Windows binary (IsOSBinary=true) must NEVER be skipped as embedded vendor DLL
     $osCatalogCandidate = $null
     foreach ($sysPath in @(
@@ -416,7 +427,7 @@ System.Console.WriteLine("syrtis-sign-selftest");
     if (Test-OurCertSignature -FilePath $osCatalogCandidate -ExpectedCertSha1 $certAThumb) {
         throw "Test 2: OS-catalog-signed binary '$osCatalogCandidate' must NOT be accepted by Test-OurCertSignature."
     }
-    Write-Output "PASS Test 2: vendor preserve vs mandatory target + OS-catalog rejection ($osCatalogCandidate)"
+    Write-Output "PASS Test 2: vendor preserve vs mandatory target, signed non-mandatory .exe, + OS-catalog rejection ($osCatalogCandidate)"
 
     # -------------------------------------------------------------------------
     # Test 5: All 4 negative Authenticode verification cases (/all /pa /tw /v)
@@ -729,10 +740,20 @@ System.Console.WriteLine("syrtis-sign-selftest");
             -ExpectedCertSha1 $certAThumb `
             -TsaUrls $testTsas
     }
+    # 6g: -ExpectedGitSha without -ExistingAppArtifactRoot fails closed
+    Assert-Throws -Label "Test 6g: ExpectedGitSha without ExistingAppArtifactRoot" -MustContain "only valid together with -ExistingAppArtifactRoot" -Script {
+        & $packageScript `
+            -Rid "win-x64" `
+            -OutputRoot (Join-Path $scratch "pkg-neg-gitsha-no-existing") `
+            -DeploymentMode "Full" `
+            -ExpectedGitSha $testGitSha `
+            -SkipToolRestore `
+            -SkipInstallerRestore
+    }
     Write-Output "PASS Test 6: evidence.json rid/PE-arch swap, ExpectedGitSha, inventory, and 5-binary unsigned pre-check"
 
     # -------------------------------------------------------------------------
-    # Test 7: Option A1 safeguards (7a-7f)
+    # Test 7: Option A1 safeguards (7a-7g)
     # -------------------------------------------------------------------------
     # 7a: Assert-ValidSignStoreType & Assert-ValidSignCardNumber
     foreach ($goodStore in @("ABC", "CLOUD_HSM", "MY_SIGN_STORE_01", ("A" + ("B" * 31)))) {
@@ -1058,7 +1079,194 @@ System.Console.WriteLine("syrtis-sign-selftest");
             -ExpectedInnerSetupSha256 $expectedInnerSha
     }
 
-    Write-Output "PASS Test 7: Option A1 safeguards (7a storetype/card, 7b anti-SSRF TSAs, 7c equal-length redaction, 7d workflow mask, 7e icacls+argfile+cleanup, 7f lib/app path guard)"
+    # 7g: Invoke-NativeProcessCaptured [System.TimeoutException] + timeout retry/TSA failover
+    $pwshExe = (Get-Process -Id $PID).Path
+    $timeoutSw = [System.Diagnostics.Stopwatch]::StartNew()
+    $timeoutEx = $null
+    try {
+        [void](Invoke-NativeProcessCaptured `
+            -FileName $pwshExe `
+            -Arguments @("-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 10") `
+            -TimeoutSeconds 1)
+    }
+    catch [System.TimeoutException] {
+        $timeoutEx = $_.Exception
+    }
+    $timeoutSw.Stop()
+    if ($null -eq $timeoutEx) {
+        throw "Test 7g: Invoke-NativeProcessCaptured did not throw [System.TimeoutException] on timeout."
+    }
+    if ($timeoutEx.Message -notlike "*timed out after 1s*") {
+        throw ("Test 7g: unexpected timeout message: {0}" -f $timeoutEx.Message)
+    }
+    if ($timeoutSw.Elapsed.TotalSeconds -ge 6.0) {
+        throw ("Test 7g: Invoke-NativeProcessCaptured timeout took too long ({0:N2}s); process tree may not have been killed." -f $timeoutSw.Elapsed.TotalSeconds)
+    }
+
+    # Verify Invoke-JsignCloudBatch and Invoke-SignToolCertStoreBatch catch [System.TimeoutException]
+    # and advance through retries / fallback TSA URLs without leaking secrets or leaving @argfiles behind.
+    $origInvokeNative = (Get-Item -LiteralPath "Function:\Invoke-NativeProcessCaptured").ScriptBlock
+    $prevJsignPass = [System.Environment]::GetEnvironmentVariable("WIN_SIGN_STOREPASS")
+    $prevJsignCard = [System.Environment]::GetEnvironmentVariable("WIN_SIGN_CARD")
+    $prevPathEnv = [System.Environment]::GetEnvironmentVariable("PATH")
+    $syntheticJsignSecret = "SyntheticJsignTimeoutSecret9876"
+    $exampleTsas = @("http://tsa1.example.com", "https://tsa2.example.org/rfc3161")
+
+    try {
+        if ($null -eq (Get-Command "java" -ErrorAction SilentlyContinue)) {
+            $fakeJavaBin = Join-Path $scratch "fake-java-bin"
+            New-Item -ItemType Directory -Path $fakeJavaBin -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $fakeJavaBin "java.cmd") -Value "@echo off" -Encoding ascii
+            [System.Environment]::SetEnvironmentVariable("PATH", ("{0};{1}" -f $fakeJavaBin, $prevPathEnv))
+        }
+
+        [System.Environment]::SetEnvironmentVariable("WIN_SIGN_STOREPASS", $syntheticJsignSecret)
+        [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $null)
+
+        $script:timeoutDoubleState = @{
+            OrigInvokeNative = $origInvokeNative
+            CallCount = 0
+            FailUntilCall = 0
+            TimeoutMessage = ""
+            ObservedTsas = [System.Collections.Generic.List[string]]::new()
+        }
+
+        Set-Item -LiteralPath "Function:\Invoke-NativeProcessCaptured" -Value {
+            param(
+                [Parameter(Mandatory = $true)][string]$FileName,
+                [Parameter(Mandatory = $true)][string[]]$Arguments,
+                [Parameter(Mandatory = $false)][string]$WorkingDirectory = "",
+                [Parameter(Mandatory = $false)][string[]]$ScrubEnvPrefixes = @(),
+                [Parameter(Mandatory = $false)][int]$TimeoutSeconds = 300
+            )
+
+            if ([System.IO.Path]::GetFileName($FileName) -ieq "icacls.exe") {
+                return (& $script:timeoutDoubleState.OrigInvokeNative @PSBoundParameters)
+            }
+
+            $script:timeoutDoubleState.CallCount++
+            $trIdx = [Array]::IndexOf($Arguments, "/tr")
+            if ($trIdx -ge 0 -and ($trIdx + 1) -lt $Arguments.Count) {
+                [void]$script:timeoutDoubleState.ObservedTsas.Add($Arguments[$trIdx + 1])
+            }
+            if ($script:timeoutDoubleState.CallCount -le $script:timeoutDoubleState.FailUntilCall) {
+                throw [System.TimeoutException]::new($script:timeoutDoubleState.TimeoutMessage)
+            }
+            return [pscustomobject]@{
+                ExitCode = 0
+                StdOut = "ok"
+                StdErr = ""
+            }
+        }
+
+        # (i) JsignCloud: timeout on attempt 1 retries and succeeds on attempt 2, cleaning up @argfile
+        $script:timeoutDoubleState.CallCount = 0
+        $script:timeoutDoubleState.FailUntilCall = 1
+        $script:timeoutDoubleState.TimeoutMessage = "Process timed out after 300s: java"
+        $script:timeoutDoubleState.ObservedTsas.Clear()
+        Invoke-JsignCloudBatch `
+            -FilePaths @($fakeTarget) `
+            -SignStoreType "CLOUD_HSM_TEST" `
+            -ExpectedCertSha1 $certAThumb `
+            -JsignJar $fakeJar `
+            -JsignCacheDir $aclCacheDir `
+            -TsaUrls $exampleTsas `
+            -MaxAttempts 2
+        if ($script:timeoutDoubleState.CallCount -ne 2) {
+            throw ("Test 7g: Invoke-JsignCloudBatch expected 2 calls on timeout retry recovery, got {0}." -f $script:timeoutDoubleState.CallCount)
+        }
+        $leftoverArgFiles = @(Get-ChildItem -LiteralPath $aclCacheDir -Filter "jsign-args-*.argfile" -File -Force -ErrorAction SilentlyContinue)
+        if ($leftoverArgFiles.Count -ne 0) {
+            throw ("Test 7g: Invoke-JsignCloudBatch left {0} @argfile(s) after timeout retry recovery." -f $leftoverArgFiles.Count)
+        }
+
+        # (ii) JsignCloud: all attempts timing out fails closed, sanitizes secret, and cleans up @argfile
+        $script:timeoutDoubleState.CallCount = 0
+        $script:timeoutDoubleState.FailUntilCall = 2
+        $script:timeoutDoubleState.TimeoutMessage = ("Process timed out after 300s: java secret={0}" -f $syntheticJsignSecret)
+        $script:timeoutDoubleState.ObservedTsas.Clear()
+        $jsignFailMsg = ""
+        try {
+            Invoke-JsignCloudBatch `
+                -FilePaths @($fakeTarget) `
+                -SignStoreType "CLOUD_HSM_TEST" `
+                -ExpectedCertSha1 $certAThumb `
+                -JsignJar $fakeJar `
+                -JsignCacheDir $aclCacheDir `
+                -TsaUrls $exampleTsas `
+                -MaxAttempts 2
+        }
+        catch {
+            $jsignFailMsg = [string]$_.Exception.Message
+        }
+        if ([string]::IsNullOrWhiteSpace($jsignFailMsg)) {
+            throw "Test 7g: Invoke-JsignCloudBatch should have failed closed when all attempts timed out."
+        }
+        if ($jsignFailMsg -notlike "*JsignCloud signing failed after 2 attempts*" -or $jsignFailMsg -notlike "*timed out*") {
+            throw ("Test 7g: unexpected JsignCloud timeout failure message: {0}" -f $jsignFailMsg)
+        }
+        if ($jsignFailMsg.Contains($syntheticJsignSecret)) {
+            throw "Test 7g: Invoke-JsignCloudBatch timeout error message leaked WIN_SIGN_STOREPASS."
+        }
+        if ($script:timeoutDoubleState.CallCount -ne 2) {
+            throw ("Test 7g: Invoke-JsignCloudBatch expected 2 calls on all-timeout failure, got {0}." -f $script:timeoutDoubleState.CallCount)
+        }
+        $leftoverArgFiles = @(Get-ChildItem -LiteralPath $aclCacheDir -Filter "jsign-args-*.argfile" -File -Force -ErrorAction SilentlyContinue)
+        if ($leftoverArgFiles.Count -ne 0) {
+            throw ("Test 7g: Invoke-JsignCloudBatch left {0} @argfile(s) after all-timeout failure." -f $leftoverArgFiles.Count)
+        }
+
+        # (iii) SignToolCertStore: timeouts advance to fallback TSA and next retry attempt before succeeding
+        $script:timeoutDoubleState.CallCount = 0
+        $script:timeoutDoubleState.FailUntilCall = 2
+        $script:timeoutDoubleState.TimeoutMessage = "Process timed out after 300s: signtool"
+        $script:timeoutDoubleState.ObservedTsas.Clear()
+        Invoke-SignToolCertStoreBatch `
+            -FilePaths @($fakeTarget) `
+            -ExpectedCertSha1 $certAThumb `
+            -TsaUrls $exampleTsas `
+            -MaxAttempts 2
+        if ($script:timeoutDoubleState.CallCount -ne 3) {
+            throw ("Test 7g: Invoke-SignToolCertStoreBatch expected 3 calls (TSA1->TSA2 timeout, attempt 2 TSA1 ok), got {0}." -f $script:timeoutDoubleState.CallCount)
+        }
+        $expectedTsaSeq = @("http://tsa1.example.com", "https://tsa2.example.org/rfc3161", "http://tsa1.example.com")
+        if ($script:timeoutDoubleState.ObservedTsas.Count -ne $expectedTsaSeq.Count) {
+            throw ("Test 7g: SignToolCertStore TSA call count mismatch: expected {0}, got {1}." -f $expectedTsaSeq.Count, $script:timeoutDoubleState.ObservedTsas.Count)
+        }
+        for ($tIdx = 0; $tIdx -lt $expectedTsaSeq.Count; $tIdx++) {
+            if ($script:timeoutDoubleState.ObservedTsas[$tIdx] -cne $expectedTsaSeq[$tIdx]) {
+                throw ("Test 7g: SignToolCertStore TSA call {0} mismatch: expected '{1}', got '{2}'." -f `
+                    $tIdx, $expectedTsaSeq[$tIdx], $script:timeoutDoubleState.ObservedTsas[$tIdx])
+            }
+        }
+
+        # (iv) SignToolCertStore: all TSAs timing out across all attempts fails closed
+        $script:timeoutDoubleState.CallCount = 0
+        $script:timeoutDoubleState.FailUntilCall = 2
+        $script:timeoutDoubleState.TimeoutMessage = "Process timed out after 300s: signtool"
+        $script:timeoutDoubleState.ObservedTsas.Clear()
+        Assert-Throws -Label "Test 7g: SignToolCertStore fails closed when all TSAs time out" -MustContain "timed out" -Script {
+            Invoke-SignToolCertStoreBatch `
+                -FilePaths @($fakeTarget) `
+                -ExpectedCertSha1 $certAThumb `
+                -TsaUrls $exampleTsas `
+                -MaxAttempts 1
+        }
+        if ($script:timeoutDoubleState.ObservedTsas.Count -ne 2 -or
+            $script:timeoutDoubleState.ObservedTsas[0] -cne "http://tsa1.example.com" -or
+            $script:timeoutDoubleState.ObservedTsas[1] -cne "https://tsa2.example.org/rfc3161") {
+            throw "Test 7g: SignToolCertStore did not try all fallback TSA URLs before failing closed on timeout."
+        }
+    }
+    finally {
+        Set-Item -LiteralPath "Function:\Invoke-NativeProcessCaptured" -Value $origInvokeNative
+        [System.Environment]::SetEnvironmentVariable("WIN_SIGN_STOREPASS", $prevJsignPass)
+        [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $prevJsignCard)
+        [System.Environment]::SetEnvironmentVariable("PATH", $prevPathEnv)
+        Remove-Variable -Name "timeoutDoubleState" -Scope Script -ErrorAction SilentlyContinue
+    }
+
+    Write-Output "PASS Test 7: Option A1 safeguards (7a storetype/card, 7b anti-SSRF TSAs, 7c equal-length redaction, 7d workflow mask, 7e icacls+argfile+cleanup, 7f lib/app path guard, 7g timeout retry/TSA failover)"
     Write-Output "PASS ALL Authenticode signing and verification self-tests (Tests 1-7)"
     exit 0
 }

@@ -412,7 +412,15 @@ function Invoke-NativeProcessCaptured {
             catch {
                 # Best effort on already-exiting process tree
             }
-            throw ("Process timed out after {0}s: {1}" -f $TimeoutSeconds, $FileName)
+            try {
+                [void]$proc.WaitForExit(5000)
+            }
+            catch {
+                # Best effort wait after terminating process tree
+            }
+            try { [void]$stdoutTask.Wait(1000) } catch {}
+            try { [void]$stderrTask.Wait(1000) } catch {}
+            throw [System.TimeoutException]::new(("Process timed out after {0}s: {1}" -f $TimeoutSeconds, $FileName))
         }
         $proc.WaitForExit()
         $stdout = $stdoutTask.GetAwaiter().GetResult()
@@ -1447,7 +1455,18 @@ function Invoke-JsignCloudBatch {
             $signed = $false
             $lastError = ""
             for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
-                $res = Invoke-NativeProcessCaptured -FileName $javaCmd.Source -Arguments $javaArgs
+                try {
+                    $res = Invoke-NativeProcessCaptured -FileName $javaCmd.Source -Arguments $javaArgs
+                }
+                catch [System.TimeoutException] {
+                    $lastError = Protect-SanitizedErrorMessage -Message ("jsign attempt {0}/{1} timed out: {2}" -f `
+                        $attempt, $MaxAttempts, $_.Exception.Message)
+                    if ($attempt -lt $MaxAttempts) {
+                        Start-Sleep -Seconds (2 * $attempt)
+                    }
+                    continue
+                }
+
                 if ($res.ExitCode -eq 0) {
                     $signed = $true
                     break
@@ -1522,7 +1541,15 @@ function Invoke-SignToolCertStoreBatch {
                     [void]$signArgs.Add($fp)
                 }
 
-                $res = Invoke-NativeProcessCaptured -FileName $signTool -Arguments @($signArgs)
+                try {
+                    $res = Invoke-NativeProcessCaptured -FileName $signTool -Arguments @($signArgs)
+                }
+                catch [System.TimeoutException] {
+                    $lastError = Protect-SanitizedErrorMessage -Message ("signtool attempt {0}/{1} via {2} timed out: {3}" -f `
+                        $attempt, $MaxAttempts, $tsaUrl, $_.Exception.Message)
+                    continue
+                }
+
                 if ($res.ExitCode -eq 0) {
                     $signed = $true
                     break
