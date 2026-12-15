@@ -103,7 +103,7 @@ Tag 指向的 commit 若帶著舊版 workflow，重推 tag 只會重現同樣的
 | Secret（`secrets.*`） | `WIN_SIGN_CARD` | 選填 | 16 位 ASCII 數字識別碼（`^[0-9]{16}$`）；若設定，僅寫入僅限擁有者存取（owner-only ACL）的 JDK 21 `@argfile`（於 `finally` fail-closed 刪除），絕不經由命令列參數傳遞 |
 | Variable（`vars.*`） | `WIN_SIGN_CERT_SHA1` | 是 | 簽章葉憑證的 40 字元十六進位 SHA-1 指紋（`^[0-9A-Fa-f]{40}$`），用於簽章與事後驗簽強制比對 |
 | Variable（`vars.*`） | `WIN_SIGN_STORETYPE` | 是 | `jsign` storetype 識別字串（`^[A-Z][A-Z0-9_]{2,31}$`） |
-| Variable（`vars.*`） | `WIN_SIGN_TSA_URLS` | 是 | 1 至 4 個以逗號分隔的公開網域 RFC 3161 時間戳記伺服器 URL（僅允許 `http://` 或 `https://`、公開多段 DNS 網域與 80／443 埠，內建 anti-SSRF 拒絕 IP 字面值、內網／本機網域、userinfo、查詢字串與片段） |
+| Variable（`vars.*`） | `WIN_SIGN_TSA_URLS` | 是 | 1 至 4 個以逗號分隔的公開網域 RFC 3161 時間戳記伺服器 URL，逗號前後不可有任何空白（例如 `https://tsa1.example.com,https://tsa2.example.org`；`Get-ValidatedTsaUrls` 會於分割前拒絕任何空白或控制字元，僅允許 `http://` 或 `https://`、公開多段 DNS 網域與 80／443 埠，並內建 anti-SSRF 拒絕 IP 字面值、內網／本機網域、userinfo、查詢字串與片段） |
 
 > **簽章驗證邊界：** `sign-and-package` 的無密鑰驗證步驟呼叫 `scripts/verify-signed-release.ps1`，
 > 對外層 `Setup.exe`、以 `PEReader` 惰性擷取的內層 Velopack `Setup.exe`（並比對 `inner-setup.sha256`）

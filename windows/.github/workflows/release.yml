@@ -142,7 +142,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.96.1
           targets: ${{ matrix.rust_target }}
@@ -220,7 +220,7 @@ jobs:
           name: unsigned-publish-${{ matrix.rid }}-${{ matrix.mode }}
           path: ${{ env.PUBLISH_UPLOAD_DIR }}
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
       # Symbols archive stays a workflow artifact (not a public release asset)
       # so crash dumps from shipped builds remain symbolicated.
@@ -276,7 +276,7 @@ jobs:
           name: jsign-jar
           path: jsign/target/jsign-8.0-SNAPSHOT.jar
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # Protected by the 'release' GitHub Environment (single manual Approve).
   # Signing secrets are injected strictly into Step B's env block; Step A
@@ -832,12 +832,79 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid release tag: '$TAG'" >&2
             exit 1
           fi
+          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid pinned commit SHA: '$SHA'" >&2
+            exit 1
+          fi
+          if [[ ! "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "$REPO" == *".."* ]]; then
+            echo "Invalid repository identifier: '$REPO'" >&2
+            exit 1
+          fi
+
+          # Re-verify that the live remote tag still resolves to the pinned commit SHA
+          # (handling both lightweight and annotated tags) before touching the Draft Release.
+          if ! ref_json="$(gh api "repos/${REPO}/git/ref/tags/${TAG}")"; then
+            echo "Failed to resolve live remote tag refs/tags/${TAG}" >&2
+            exit 1
+          fi
+          if ! printf '%s\n' "$ref_json" | jq -e 'type == "object"' >/dev/null; then
+            echo "Live tag lookup for refs/tags/${TAG} did not return a single ref object" >&2
+            exit 1
+          fi
+          ref_name="$(printf '%s\n' "$ref_json" | jq -er '.ref')"
+          if [ "$ref_name" != "refs/tags/${TAG}" ]; then
+            echo "Live tag lookup returned unexpected ref '${ref_name}' (expected 'refs/tags/${TAG}')" >&2
+            exit 1
+          fi
+
+          obj_type="$(printf '%s\n' "$ref_json" | jq -er '.object.type')"
+          obj_sha="$(printf '%s\n' "$ref_json" | jq -er '.object.sha')"
+          if [[ ! "$obj_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Live tag refs/tags/${TAG} returned invalid object SHA: '$obj_sha'" >&2
+            exit 1
+          fi
+
+          peel_depth=0
+          max_peel_depth=5
+          while [ "$obj_type" = "tag" ]; do
+            peel_depth=$((peel_depth + 1))
+            if [ "$peel_depth" -gt "$max_peel_depth" ]; then
+              echo "Annotated tag refs/tags/${TAG} exceeded max peel depth (${max_peel_depth})" >&2
+              exit 1
+            fi
+            if ! tag_json="$(gh api "repos/${REPO}/git/tags/${obj_sha}")"; then
+              echo "Failed to peel annotated tag object ${obj_sha} for refs/tags/${TAG}" >&2
+              exit 1
+            fi
+            if ! printf '%s\n' "$tag_json" | jq -e 'type == "object"' >/dev/null; then
+              echo "Annotated tag lookup for ${obj_sha} did not return a JSON object" >&2
+              exit 1
+            fi
+            obj_type="$(printf '%s\n' "$tag_json" | jq -er '.object.type')"
+            obj_sha="$(printf '%s\n' "$tag_json" | jq -er '.object.sha')"
+            if [[ ! "$obj_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "Annotated tag peel for refs/tags/${TAG} returned invalid object SHA: '$obj_sha'" >&2
+              exit 1
+            fi
+          done
+
+          if [ "$obj_type" != "commit" ]; then
+            echo "Live tag refs/tags/${TAG} resolved to non-commit object type '${obj_type}'" >&2
+            exit 1
+          fi
+          if [ "$obj_sha" != "$SHA" ]; then
+            echo "Live tag refs/tags/${TAG} resolves to ${obj_sha}, expected pinned ${SHA}; refusing to publish." >&2
+            exit 1
+          fi
+          echo "Verified live tag refs/tags/${TAG} still resolves to pinned commit ${SHA}"
 
           NOTES=".github/release-notes/${TAG}.md"
           if [ -f "$NOTES" ]; then
