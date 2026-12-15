@@ -630,14 +630,42 @@ function Set-OwnerOnlyDirectoryAcl {
         $icaclsPath = $icaclsCmd.Source
     }
 
+    # Collect any pre-existing explicit non-owner SIDs (for example BUILTIN\Administrators
+    # S-1-5-32-544 added when an elevated runner creates a directory) so /remove strips them
+    # alongside /inheritance:r, leaving strictly the current user and SYSTEM.
+    $extraSids = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $existingAcl = Get-Acl -LiteralPath $fullPath
+    if ($null -ne $existingAcl -and $null -ne $existingAcl.Access) {
+        foreach ($rule in $existingAcl.Access) {
+            if ($null -eq $rule -or $null -eq $rule.IdentityReference) { continue }
+            try {
+                $ruleSid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+            }
+            catch {
+                continue
+            }
+            if (-not [string]::IsNullOrWhiteSpace($ruleSid) -and
+                -not [string]::Equals($ruleSid, $userSid, [System.StringComparison]::OrdinalIgnoreCase) -and
+                -not [string]::Equals($ruleSid, "S-1-5-18", [System.StringComparison]::OrdinalIgnoreCase)) {
+                [void]$extraSids.Add($ruleSid)
+            }
+        }
+    }
+
     # Explicitly repeat /grant:r before EACH SID so icacls replaces grants atomically.
-    $icaclsArgs = @(
-        $fullPath,
-        "/inheritance:r",
-        "/grant:r", ("*{0}:(OI)(CI)F" -f $userSid),
-        "/grant:r", "*S-1-5-18:(OI)(CI)F"
-    )
-    $res = Invoke-NativeProcessCaptured -FileName $icaclsPath -Arguments $icaclsArgs
+    $icaclsArgList = [System.Collections.Generic.List[string]]::new()
+    [void]$icaclsArgList.Add($fullPath)
+    [void]$icaclsArgList.Add("/inheritance:r")
+    foreach ($sid in $extraSids) {
+        [void]$icaclsArgList.Add("/remove")
+        [void]$icaclsArgList.Add(("*{0}" -f $sid))
+    }
+    [void]$icaclsArgList.Add("/grant:r")
+    [void]$icaclsArgList.Add(("*{0}:(OI)(CI)F" -f $userSid))
+    [void]$icaclsArgList.Add("/grant:r")
+    [void]$icaclsArgList.Add("*S-1-5-18:(OI)(CI)F")
+
+    $res = Invoke-NativeProcessCaptured -FileName $icaclsPath -Arguments $icaclsArgList.ToArray()
     if ($res.ExitCode -ne 0) {
         $detail = Protect-SanitizedErrorMessage -Message ("{0}`n{1}" -f $res.StdOut, $res.StdErr).Trim()
         throw ("icacls failed to set owner-only ACL on '{0}' (exit code {1}): {2}" -f `
