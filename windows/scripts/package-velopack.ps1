@@ -634,7 +634,7 @@ if ($RequireSigned) {
     # Layer 1a: batch-sign all mandatory + unsigned third-party PEs in $publishRoot,
     # preserving only validly embedded-signed non-mandatory vendor DLLs.
     $peFiles = @(
-        Get-ChildItem -LiteralPath $publishRoot -Recurse -File |
+        Get-ChildItem -LiteralPath $publishRoot -Recurse -File -Force |
             Where-Object { $_.Extension -ieq ".exe" -or $_.Extension -ieq ".dll" } |
             Sort-Object FullName
     )
