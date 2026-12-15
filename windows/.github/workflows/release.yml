@@ -1,14 +1,17 @@
 name: Release
 
 # The release-authority contract that CI deliberately does not carry. ci.yml
-# builds these same packages on every push and uploads sanitized evidence only,
-# never Setup.exe or nupkg, so release binaries have until now existed only on
-# whichever machine a human built them on. That made every release depend on
-# moving ~480 MB off a laptop, and gave users a binary whose provenance was
-# "someone says their checkout was clean".
+# builds unsigned packages on every push and uploads sanitized evidence only,
+# never Setup.exe or nupkg.
 #
-# Pushing a v* tag is the authority signal. The result is a DRAFT release: the
-# assets are built and attached, and a human still decides whether it goes out.
+# Pushing a v* tag (or dispatching from main for an existing tag) runs a
+# 5-job least-privilege Authenticode signing pipeline:
+#   resolve -> build-app (x4, no secrets) + build-jsign (permissions: {})
+#           -> sign-and-package (environment: release, step-scoped secrets)
+#           -> publish (contents: write, verifies SHA256SUMS.txt -> Draft Release)
+#
+# The result is always a DRAFT release: a human still verifies and decides
+# whether it goes out.
 on:
   push:
     tags:
@@ -16,61 +19,106 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build (e.g. v0.2.2)"
+        description: "Existing tag to build (e.g. v1.6.1)"
         required: true
         type: string
 
 # Two runs for the same tag would both reach the --clobber retry path and
-# overwrite each other's assets one file at a time. Two packaging executions do
-# not produce identical bytes, so the release could end up holding one run's
-# SHA256SUMS.txt against another run's binaries — checksum verification and
-# Velopack updates would then both fail on something already published.
-#
-# Not cancel-in-progress: interrupting a run midway through uploading ~480 MB
-# leaves exactly the partial draft this serialisation exists to avoid. Queue
-# instead.
+# overwrite each other's assets one file at a time. Never cancel mid-sign or
+# mid-upload; queue instead.
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
-# Read by default. Only publish creates a release, and the package jobs run
-# third-party actions behind mutable refs — dtolnay/rust-toolchain@stable,
-# Swatinem/rust-cache@v2 — with whatever token the job carries. A tag takeover
-# on either would otherwise hold repository write for the length of a build.
+# Read by default. Only publish holds contents: write.
 permissions:
   contents: read
 
 jobs:
-  # Resolve the tag to a commit exactly once. Every later checkout takes that
-  # SHA rather than the tag name, so the four package legs and the publish job
-  # cannot disagree about what they built: a tag force-moved mid-run would
-  # otherwise be resolved independently by each leg, and the release would
-  # combine artifacts from different commits with nothing to reveal it.
+  # Resolve and validate the tag to an exact commit SHA on origin/main once.
+  # Every downstream job checks out that pinned SHA rather than the tag name.
   resolve:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       tag: ${{ steps.pin.outputs.tag }}
       sha: ${{ steps.pin.outputs.sha }}
     steps:
-      # refs/tags/ explicitly. actions/checkout resolves a bare name as a
-      # branch first, so a dispatch input naming something that exists as both
-      # would build the branch commit while --verify-tag passed on the
-      # same-named tag, and the release would point somewhere the binaries
-      # never came from. The push trigger already supplies a full ref.
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
-      - id: pin
+      - name: Validate trigger and release tag
+        id: validate_input
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
         run: |
-          tag="${{ inputs.tag || github.ref_name }}"
-          sha="$(git rev-parse HEAD)"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "pinned $tag -> $sha"
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "workflow_dispatch must run from refs/heads/main (got: $GITHUB_REF)" >&2
+              exit 1
+            fi
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+            if [ "$GITHUB_REF" != "refs/tags/${TAG}" ]; then
+              echo "Unexpected push ref '$GITHUB_REF' for tag '$TAG'" >&2
+              exit 1
+            fi
+          fi
 
-  package:
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag format: '$TAG'" >&2
+            exit 1
+          fi
+
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Pin tag commit and enforce origin/main ancestry
+        id: pin
+        env:
+          TAG: ${{ steps.validate_input.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid validated tag: '$TAG'" >&2
+            exit 1
+          fi
+
+          SHA="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
+          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Resolved commit SHA is not a 40-char lowercase hex digest: '$SHA'" >&2
+            exit 1
+          fi
+
+          if ! git rev-parse --verify "refs/remotes/origin/main^{commit}" >/dev/null 2>&1; then
+            echo "refs/remotes/origin/main is missing from checkout" >&2
+            exit 1
+          fi
+
+          if ! git merge-base --is-ancestor "$SHA" refs/remotes/origin/main; then
+            echo "Tag $TAG ($SHA) is not an ancestor of refs/remotes/origin/main; refusing to release." >&2
+            exit 1
+          fi
+
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+          printf 'sha=%s\n' "$SHA" >> "$GITHUB_OUTPUT"
+          echo "pinned $TAG -> $SHA"
+
+  # Cold-build all four unsigned Windows app publish trees with zero signing
+  # secrets and no build caches.
+  build-app:
     needs: resolve
     runs-on: windows-latest
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -88,213 +136,720 @@ jobs:
             mode: Lite
             rust_target: aarch64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.96.1
           targets: ${{ matrix.rust_target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.rid }}-${{ matrix.mode }}
-      - uses: actions/setup-dotnet@v5
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.301
 
-      # A tag can be pushed at any commit. Without this, tagging v0.3.0 on a
-      # tree that still says 0.2.2 would publish 0.2.2 assets under a 0.3.0
-      # release and the mismatch would only surface when an installed client
-      # refused the update.
       - name: Tag must match the version contract
         shell: pwsh
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          $tag = "${{ needs.resolve.outputs.tag }}"
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          $tag = [string]$env:TAG
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag: '$tag'"
+          }
           $expected = $tag -replace '^v', ''
-          [xml]$props = Get-Content -LiteralPath ./Directory.Build.props
-          $semantic = ($props.Project.PropertyGroup.TbSemanticVersion | Where-Object { $_ }) -join ''
+          [xml]$props = Get-Content -LiteralPath ./Directory.Build.props -Raw
+          $semantic = (@($props.Project.PropertyGroup.TbSemanticVersion | Where-Object { $_ }) -join '').Trim()
           "tag=$tag  contract=$semantic"
           if ($semantic -cne $expected) {
             throw "Tag $tag does not match TbSemanticVersion $semantic. Bump the version contract, or tag the commit that carries it."
           }
 
-      - name: Package ${{ matrix.mode }} / ${{ matrix.rid }}
+      - name: Build unsigned app artifact (${{ matrix.mode }} / ${{ matrix.rid }})
         shell: pwsh
+        env:
+          RID: ${{ matrix.rid }}
+          MODE: ${{ matrix.mode }}
         run: |
-          $root = Join-Path $env:RUNNER_TEMP "rel-${{ matrix.mode }}-${{ matrix.rid }}"
-          ./scripts/package-velopack.ps1 -Rid ${{ matrix.rid }} -OutputRoot $root -DeploymentMode ${{ matrix.mode }}
-          "RELEASE_DIR=$root/releases" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
 
-      # package-velopack already asserts pack id, version, mainExe, machine
-      # architecture and channel. This only checks the set of files is the
-      # shape the publish job expects, so a missing feed is caught here rather
-      # than as a release with an asset silently absent.
-      - name: Release directory must hold exactly one channel's four files
-        shell: pwsh
-        run: |
-          $files = @(Get-ChildItem -LiteralPath $env:RELEASE_DIR -File | Sort-Object Name)
-          $files | ForEach-Object { "  {0}  {1:N0} bytes" -f $_.Name, $_.Length }
-          $nupkg  = @($files | Where-Object { $_.Extension -eq '.nupkg' }).Count
-          $setup  = @($files | Where-Object { $_.Name -like '*Setup.exe' }).Count
-          $feed   = @($files | Where-Object { $_.Name -like 'releases.*.json' }).Count
-          $legacy = @($files | Where-Object { $_.Name -like 'RELEASES-*' }).Count
-          if ($nupkg -ne 1 -or $setup -ne 1 -or $feed -ne 1 -or $legacy -ne 1) {
-            throw "Unexpected release set: nupkg=$nupkg setup=$setup feed=$feed legacy=$legacy"
+          $root = Join-Path $env:RUNNER_TEMP ("app-{0}-{1}" -f $env:MODE, $env:RID)
+          ./scripts/build-app-artifact.ps1 -Rid $env:RID -OutputRoot $root -DeploymentMode $env:MODE
+
+          $artifactDirs = @(Get-ChildItem -LiteralPath $root -Directory)
+          if ($artifactDirs.Count -ne 1) {
+            throw "Expected exactly one app artifact directory under $root, found $($artifactDirs.Count)."
+          }
+          $artifactDir = $artifactDirs[0].FullName
+          $publishDir = Join-Path $artifactDir "publish"
+          $evidencePath = Join-Path $artifactDir "evidence.json"
+          if (-not (Test-Path -LiteralPath $publishDir -PathType Container)) {
+            throw "Published directory missing under $artifactDir"
+          }
+          if (-not (Test-Path -LiteralPath $evidencePath -PathType Leaf)) {
+            throw "evidence.json missing under $artifactDir"
           }
 
-      - uses: actions/upload-artifact@v4
+          $symbolsZips = @(Get-ChildItem -LiteralPath $artifactDir -File -Filter "Syrtis-Symbols-*.zip")
+          if ($symbolsZips.Count -ne 1) {
+            throw "Expected exactly one Syrtis-Symbols-*.zip under $artifactDir, found $($symbolsZips.Count)."
+          }
+          $symbolsZip = $symbolsZips[0]
+          "  symbols: {0} ({1:N0} bytes)" -f $symbolsZip.Name, $symbolsZip.Length
+
+          $uploadDir = Join-Path $env:RUNNER_TEMP ("unsigned-upload-{0}-{1}" -f $env:RID, $env:MODE)
+          if (Test-Path -LiteralPath $uploadDir) {
+            Remove-Item -LiteralPath $uploadDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $uploadDir -Force | Out-Null
+          Move-Item -LiteralPath $publishDir -Destination (Join-Path $uploadDir "publish")
+          Move-Item -LiteralPath $evidencePath -Destination (Join-Path $uploadDir "evidence.json")
+
+          "PUBLISH_UPLOAD_DIR=$uploadDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SYMBOLS_ZIP=$($symbolsZip.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-${{ matrix.rid }}-${{ matrix.mode }}
-          path: ${{ env.RELEASE_DIR }}
+          name: unsigned-publish-${{ matrix.rid }}-${{ matrix.mode }}
+          path: ${{ env.PUBLISH_UPLOAD_DIR }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
-      # package-velopack produces a version- and RID-bound symbols archive next
-      # to the app artifact, deliberately kept out of Setup.exe and the nupkg.
-      # It is the only way to symbolicate a crash dump from a shipped build, so
-      # letting it die with the runner would make that whole mechanism do
-      # nothing for exactly the binaries it exists for.
-      #
-      # A workflow artifact rather than a release asset: it carries PDBs, which
-      # belong with whoever is diagnosing a crash, not on a public download
-      # page. Retention outlives the release-set artifacts above because those
-      # are consumed minutes later by publish, while these are wanted the first
-      # time someone reports a crash.
-      - name: Locate symbols archive
-        shell: pwsh
-        run: |
-          $root = Join-Path $env:RUNNER_TEMP "rel-${{ matrix.mode }}-${{ matrix.rid }}"
-          $zip = Get-ChildItem -LiteralPath (Join-Path $root 'app-artifact') -Recurse -Filter 'Syrtis-Symbols-*.zip' -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-          if ($null -eq $zip) { throw "symbols archive missing under $root/app-artifact" }
-          "  {0}  {1:N0} bytes" -f $zip.Name, $zip.Length
-          "SYMBOLS_ZIP=$($zip.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      - uses: actions/upload-artifact@v4
+      # Symbols archive stays a workflow artifact (not a public release asset)
+      # so crash dumps from shipped builds remain symbolicated.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: symbols-${{ matrix.rid }}-${{ matrix.mode }}
           path: ${{ env.SYMBOLS_ZIP }}
           if-no-files-found: error
           retention-days: 90
 
-  publish:
-    needs: [resolve, package]
+  # Build the pinned ebourg/jsign JAR in an isolated zero-permission job and
+  # verify its SHA-256 bit-identically against the committed expected digest.
+  build-jsign:
+    needs: resolve
     runs-on: ubuntu-latest
-    # The only job that writes anything. Scoped here rather than at workflow
-    # level so the four package jobs, which run third-party actions, never hold
-    # a write token.
+    permissions: {}
+    outputs:
+      jar_sha256: ${{ steps.build.outputs.jar_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ebourg/jsign
+          ref: 524d7dcdb5e6ece2eb6318cb392683fb6a5828ba
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v4
+        with:
+          distribution: temurin
+          java-version: "21.0.7"
+
+      - name: Build and verify pinned jsign JAR
+        id: build
+        env:
+          JSIGN_EXPECTED_SHA256: "9741050bb510536500d0eda6056f0b08c3aa047d10a7eab7e5f6e4214ac60b40"
+        run: |
+          set -euo pipefail
+          mvn -B -ntp clean package -pl jsign -am -DskipTests -Dmaven.javadoc.skip=true -Dproject.build.outputTimestamp=2026-07-16T08:44:33Z
+          JAR="jsign/target/jsign-8.0-SNAPSHOT.jar"
+          if [ ! -f "$JAR" ]; then
+            echo "Expected jsign JAR not found: $JAR" >&2
+            exit 1
+          fi
+          ACTUAL_SHA256="$(sha256sum "$JAR" | awk '{print $1}')"
+          echo "jsign JAR SHA-256: $ACTUAL_SHA256"
+          if [ "$ACTUAL_SHA256" != "$JSIGN_EXPECTED_SHA256" ]; then
+            echo "jsign JAR SHA-256 mismatch: expected $JSIGN_EXPECTED_SHA256, got $ACTUAL_SHA256" >&2
+            exit 1
+          fi
+          printf 'jar_sha256=%s\n' "$ACTUAL_SHA256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: jsign-jar
+          path: jsign/target/jsign-8.0-SNAPSHOT.jar
+          if-no-files-found: error
+          retention-days: 1
+
+  # Protected by the 'release' GitHub Environment (single manual Approve).
+  # Signing secrets are injected strictly into Step B's env block; Step A
+  # (tool/package restore + digest checks), Step C (post-pack verification +
+  # SHA256SUMS.txt), and Step D (cache cleanup) receive zero signing secrets.
+  sign-and-package:
+    needs: [resolve, build-app, build-jsign]
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      sums_sha256: ${{ steps.verify_and_bundle.outputs.sums_sha256 }}
+    steps:
+      # --- Step A: No-secrets validation, artifact download & NuGet restore ---
+      - name: Re-validate pinned tag and commit SHA
+        shell: pwsh
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          if ($env:TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag: '$($env:TAG)'"
+          }
+          if ($env:SHA -cnotmatch '^[0-9a-f]{40}$') {
+            throw "Invalid commit SHA: '$($env:SHA)'"
+          }
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.301
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v4
+        with:
+          distribution: temurin
+          java-version: "21.0.7"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: jsign-jar
+          path: ${{ runner.temp }}/jsign
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: unsigned-publish-*
+          path: ${{ runner.temp }}/unsigned
+          merge-multiple: false
+
+      - name: Verify downloaded artifacts and pre-restore pinned NuGet tools
+        shell: pwsh
+        env:
+          JSIGN_EXPECTED_SHA256: "9741050bb510536500d0eda6056f0b08c3aa047d10a7eab7e5f6e4214ac60b40"
+          BUILD_JSIGN_SHA256: ${{ needs.build-jsign.outputs.jar_sha256 }}
+          VPK_EXPECTED_SHA512: "964bc46dd06ca7ac36c3622137e0d7ac217818c71f6e2cc9a47f3f8a95e68f7dd292c2e005f15fce49c0613c60514a4c747a12d88256553f1a011988201d1439"
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          $jsignJar = Join-Path $env:RUNNER_TEMP "jsign\jsign-8.0-SNAPSHOT.jar"
+          if (-not (Test-Path -LiteralPath $jsignJar -PathType Leaf)) {
+            throw "Downloaded jsign JAR is missing: $jsignJar"
+          }
+          $actualJarSha256 = (Get-FileHash -LiteralPath $jsignJar -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualJarSha256 -cne $env:JSIGN_EXPECTED_SHA256) {
+            throw "Downloaded jsign JAR SHA-256 mismatch against pinned constant: expected $($env:JSIGN_EXPECTED_SHA256), got $actualJarSha256"
+          }
+          if ($env:BUILD_JSIGN_SHA256 -cnotmatch '^[0-9a-f]{64}$' -or $actualJarSha256 -cne $env:BUILD_JSIGN_SHA256) {
+            throw "Downloaded jsign JAR SHA-256 mismatch against build-jsign output: expected $($env:BUILD_JSIGN_SHA256), got $actualJarSha256"
+          }
+          Write-Output "Double-verified jsign JAR SHA-256: $actualJarSha256"
+
+          foreach ($leg in @(
+            @{ Rid = "win-x64"; Mode = "Full" },
+            @{ Rid = "win-x64"; Mode = "Lite" },
+            @{ Rid = "win-arm64"; Mode = "Full" },
+            @{ Rid = "win-arm64"; Mode = "Lite" }
+          )) {
+            $legDir = Join-Path $env:RUNNER_TEMP ("unsigned\unsigned-publish-{0}-{1}" -f $leg.Rid, $leg.Mode)
+            if (-not (Test-Path -LiteralPath (Join-Path $legDir "publish") -PathType Container) -or
+                -not (Test-Path -LiteralPath (Join-Path $legDir "evidence.json") -PathType Leaf)) {
+              throw "Downloaded unsigned app artifact is incomplete: $legDir"
+            }
+          }
+
+          $nugetDir = Join-Path $env:RUNNER_TEMP "nuget-pkgs"
+          if (Test-Path -LiteralPath $nugetDir) {
+            Remove-Item -LiteralPath $nugetDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $nugetDir -Force | Out-Null
+          $env:NUGET_PACKAGES = $nugetDir
+          "NUGET_PACKAGES=$nugetDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          & dotnet tool restore
+          if ($LASTEXITCODE -ne 0) {
+            throw "dotnet tool restore failed (exit code $LASTEXITCODE)."
+          }
+
+          $vpkNupkg = Join-Path $nugetDir "vpk\1.2.0\vpk.1.2.0.nupkg"
+          if (-not (Test-Path -LiteralPath $vpkNupkg -PathType Leaf)) {
+            throw "Expected vpk 1.2.0 nupkg missing from isolated NUGET_PACKAGES: $vpkNupkg"
+          }
+          $actualVpkSha512 = (Get-FileHash -LiteralPath $vpkNupkg -Algorithm SHA512).Hash.ToLowerInvariant()
+          if ($actualVpkSha512 -cne $env:VPK_EXPECTED_SHA512) {
+            throw "vpk.1.2.0.nupkg SHA-512 mismatch: expected $($env:VPK_EXPECTED_SHA512), got $actualVpkSha512"
+          }
+          Write-Output "Verified vpk.1.2.0.nupkg SHA-512: $actualVpkSha512"
+
+          & dotnet restore src/Syrtis.Installer/Syrtis.Installer.csproj --locked-mode
+          if ($LASTEXITCODE -ne 0) {
+            throw "Locked restore of Syrtis.Installer failed (exit code $LASTEXITCODE)."
+          }
+
+      # --- Step B: Signing secrets strictly scoped to this step's env ONLY ---
+      - name: Sign and package all four channels
+        shell: pwsh
+        env:
+          WIN_SIGN_EMAIL: ${{ secrets.WIN_SIGN_EMAIL }}
+          WIN_SIGN_TOTP_SECRET: ${{ secrets.WIN_SIGN_TOTP_SECRET }}
+          WIN_SIGN_CARD: ${{ secrets.WIN_SIGN_CARD }}
+          WIN_SIGN_CERT_SHA1: ${{ vars.WIN_SIGN_CERT_SHA1 }}
+          WIN_SIGN_STORETYPE: ${{ vars.WIN_SIGN_STORETYPE }}
+          WIN_SIGN_TSA_URLS: ${{ vars.WIN_SIGN_TSA_URLS }}
+          EXPECTED_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          . ./scripts/lib/Authenticode.ps1
+
+          $rawEmail = [System.Environment]::GetEnvironmentVariable("WIN_SIGN_EMAIL")
+          $rawSeed = [System.Environment]::GetEnvironmentVariable("WIN_SIGN_TOTP_SECRET")
+          $rawCard = [System.Environment]::GetEnvironmentVariable("WIN_SIGN_CARD")
+          $email = ""
+          $seed = ""
+          $storePass = ""
+          $validatedCard = ""
+
+          try {
+            if (-not [string]::IsNullOrEmpty($rawEmail)) {
+              Write-WorkflowMask -Value $rawEmail
+            }
+            if (-not [string]::IsNullOrEmpty($rawSeed)) {
+              Write-WorkflowMask -Value $rawSeed
+            }
+            if (-not [string]::IsNullOrEmpty($rawCard)) {
+              Write-WorkflowMask -Value $rawCard
+            }
+
+            $expectedSha = Assert-ValidGitSha -GitSha ([string]$env:EXPECTED_SHA)
+            $certSha1 = Assert-ValidCertSha1 -CertSha1 ([string]$env:WIN_SIGN_CERT_SHA1)
+            $storeType = Assert-ValidSignStoreType -StoreType ([string]$env:WIN_SIGN_STORETYPE)
+            $validatedTsas = Get-ValidatedTsaUrls -TsaUrls @([string]$env:WIN_SIGN_TSA_URLS)
+
+            if (-not [string]::IsNullOrWhiteSpace($rawCard)) {
+              $validatedCard = Assert-ValidSignCardNumber -CardNumber $rawCard.Trim()
+              Write-WorkflowMask -Value $validatedCard
+              [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $validatedCard)
+            }
+            else {
+              [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $null)
+            }
+
+            if ([string]::IsNullOrWhiteSpace($rawEmail)) {
+              throw "WIN_SIGN_EMAIL secret is required."
+            }
+            if ([string]::IsNullOrWhiteSpace($rawSeed)) {
+              throw "WIN_SIGN_TOTP_SECRET secret is required."
+            }
+
+            $email = $rawEmail.Trim()
+            $seed = ($rawSeed -replace '\s+', '').ToUpperInvariant()
+            if ([string]::IsNullOrWhiteSpace($seed)) {
+              throw "WIN_SIGN_TOTP_SECRET secret is empty after normalization."
+            }
+            $storePass = ("{0}|{1}" -f $email, $seed)
+
+            Write-WorkflowMask -Value $email
+            Write-WorkflowMask -Value $seed
+            Write-WorkflowMask -Value $storePass
+
+            $jsignCacheDir = Join-Path $env:RUNNER_TEMP "jsign-cache"
+            Set-OwnerOnlyDirectoryAcl -Path $jsignCacheDir
+            $jsignJarPath = Join-Path $env:RUNNER_TEMP "jsign\jsign-8.0-SNAPSHOT.jar"
+
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_STOREPASS", $storePass)
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_EMAIL", $null)
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_TOTP_SECRET", $null)
+
+            $channels = @(
+              @{ Rid = "win-x64";   Mode = "Full" },
+              @{ Rid = "win-x64";   Mode = "Lite" },
+              @{ Rid = "win-arm64"; Mode = "Full" },
+              @{ Rid = "win-arm64"; Mode = "Lite" }
+            )
+            foreach ($ch in $channels) {
+              $existingRoot = Join-Path $env:RUNNER_TEMP ("unsigned\unsigned-publish-{0}-{1}" -f $ch.Rid, $ch.Mode)
+              $outRoot = Join-Path $env:RUNNER_TEMP ("signed\{0}-{1}" -f $ch.Rid, $ch.Mode)
+              Write-Output ("=== Signing and packaging {0} / {1} ===" -f $ch.Rid, $ch.Mode)
+              ./scripts/package-velopack.ps1 `
+                -Rid $ch.Rid `
+                -OutputRoot $outRoot `
+                -DeploymentMode $ch.Mode `
+                -ExistingAppArtifactRoot $existingRoot `
+                -ExpectedGitSha $expectedSha `
+                -SkipToolRestore `
+                -SkipInstallerRestore `
+                -RequireSigned `
+                -SignProvider JsignCloud `
+                -SignStoreType $storeType `
+                -ExpectedCertSha1 $certSha1 `
+                -JsignJar $jsignJarPath `
+                -JsignCacheDir $jsignCacheDir `
+                -TsaUrls $validatedTsas
+            }
+          }
+          catch {
+            $safeMessage = Protect-SanitizedErrorMessage `
+              -Message $_.Exception.Message `
+              -ExtraSecrets @($rawEmail, $rawSeed, $rawCard, $email, $seed, $storePass, $validatedCard)
+            throw $safeMessage
+          }
+          finally {
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_EMAIL", $null)
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_TOTP_SECRET", $null)
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_STOREPASS", $null)
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $null)
+          }
+
+      # --- Step C: No-secrets post-pack verification & SHA256SUMS.txt bundle ---
+      - name: Verify signed releases and build release bundle
+        id: verify_and_bundle
+        shell: pwsh
+        env:
+          WIN_SIGN_CERT_SHA1: ${{ vars.WIN_SIGN_CERT_SHA1 }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          WORKFLOW_NAME: ${{ github.workflow }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          . ./scripts/lib/Authenticode.ps1
+
+          $tag = [string]$env:TAG
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag: '$tag'"
+          }
+          $version = $tag -replace '^v', ''
+
+          $sha = [string]$env:SHA
+          if ($sha -cnotmatch '^[0-9a-f]{40}$') {
+            throw "Invalid commit SHA: '$sha'"
+          }
+
+          $certSha1 = Assert-ValidCertSha1 -CertSha1 ([string]$env:WIN_SIGN_CERT_SHA1)
+          $workflowName = ([string]$env:WORKFLOW_NAME).Trim()
+          $runId = ([string]$env:RUN_ID).Trim()
+          if ([string]::IsNullOrWhiteSpace($workflowName) -or $workflowName -match '[\r\n]') {
+            throw "Invalid WORKFLOW_NAME."
+          }
+          if ($runId -cnotmatch '^[0-9]+$') {
+            throw "Invalid RUN_ID: '$runId'"
+          }
+
+          $bundleDir = Join-Path $env:RUNNER_TEMP "signed-release-bundle"
+          if (Test-Path -LiteralPath $bundleDir) {
+            Remove-Item -LiteralPath $bundleDir -Recurse -Force
+          }
+          $uploadDir = Join-Path $bundleDir "upload"
+          New-Item -ItemType Directory -Path $uploadDir -Force | Out-Null
+
+          $channels = @(
+            @{ Rid = "win-x64";   Mode = "Full"; Channel = "win-x64";        Framework = "" },
+            @{ Rid = "win-x64";   Mode = "Lite"; Channel = "win-x64-lite";   Framework = "net10-x64-runtime" },
+            @{ Rid = "win-arm64"; Mode = "Full"; Channel = "win-arm64";      Framework = "" },
+            @{ Rid = "win-arm64"; Mode = "Lite"; Channel = "win-arm64-lite"; Framework = "net10-arm64-runtime" }
+          )
+
+          foreach ($ch in $channels) {
+            $outRoot = Join-Path $env:RUNNER_TEMP ("signed\{0}-{1}" -f $ch.Rid, $ch.Mode)
+            $releasesRoot = Join-Path $outRoot "releases"
+            $innerShaPath = Join-Path $outRoot "inner-setup.sha256"
+            $evidenceOut = Join-Path $outRoot "package-evidence.json"
+
+            $verifyParams = @{
+              ReleasesRoot = $releasesRoot
+              Rid = $ch.Rid
+              DeploymentMode = $ch.Mode
+              ExpectedCertSha1 = $certSha1
+              InnerSetupSha256Path = $innerShaPath
+              PackageEvidenceOutputJson = $evidenceOut
+            }
+            if (-not [string]::IsNullOrWhiteSpace($ch.Framework)) {
+              $verifyParams.ExpectedFramework = $ch.Framework
+            }
+
+            Write-Output ("=== Post-pack verification for {0} / {1} ===" -f $ch.Rid, $ch.Mode)
+            ./scripts/verify-signed-release.ps1 @verifyParams
+
+            $expectedNames = @(
+              ("Nyanako.Syrtis-{0}-{1}-full.nupkg" -f $version, $ch.Channel),
+              ("Nyanako.Syrtis-{0}-Setup.exe" -f $ch.Channel),
+              ("releases.{0}.json" -f $ch.Channel),
+              ("RELEASES-{0}" -f $ch.Channel)
+            )
+            foreach ($fileName in $expectedNames) {
+              $srcPath = Join-Path $releasesRoot $fileName
+              if (-not (Test-Path -LiteralPath $srcPath -PathType Leaf)) {
+                throw "Missing expected publishable asset for $($ch.Channel): $fileName"
+              }
+              Copy-Item -LiteralPath $srcPath -Destination (Join-Path $uploadDir $fileName) -Force
+            }
+          }
+
+          $uploadFiles = @(Get-ChildItem -LiteralPath $uploadDir -File)
+          if ($uploadFiles.Count -ne 16) {
+            throw "Expected exactly 16 publishable files in $uploadDir, found $($uploadFiles.Count)."
+          }
+
+          $sortedNames = [string[]]@($uploadFiles | ForEach-Object { $_.Name })
+          [System.Array]::Sort($sortedNames, [System.StringComparer]::Ordinal)
+
+          $lines = [System.Collections.Generic.List[string]]::new()
+          [void]$lines.Add(("# Syrtis {0}" -f $tag))
+          [void]$lines.Add(("# built from {0} by {1} run {2}" -f $sha, $workflowName, $runId))
+          [void]$lines.Add("")
+          foreach ($name in $sortedNames) {
+            if ($name -cnotmatch '^[A-Za-z0-9._-]+$') {
+              throw "Unsafe filename in release bundle: '$name'"
+            }
+            $fullPath = Join-Path $uploadDir $name
+            $hash = (Get-FileHash -LiteralPath $fullPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            [void]$lines.Add(("{0}  {1}" -f $hash, $name))
+          }
+
+          $sumsPath = Join-Path $bundleDir "SHA256SUMS.txt"
+          $content = ($lines -join "`n") + "`n"
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText($sumsPath, $content, $utf8NoBom)
+
+          $sumsSha256 = (Get-FileHash -LiteralPath $sumsPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "Generated SHA256SUMS.txt (sha256=$sumsSha256):"
+          Write-Output $content
+
+          [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, ("sums_sha256={0}`n" -f $sumsSha256), $utf8NoBom)
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, ("BUNDLE_DIR={0}`n" -f $bundleDir), $utf8NoBom)
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-release-bundle
+          path: ${{ env.BUNDLE_DIR }}
+          if-no-files-found: error
+          retention-days: 7
+
+      # --- Step D: Always wipe jsign cache and staging directories ---
+      - name: Clean up signing cache and staging directories
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          $jsignCacheDir = Join-Path $env:RUNNER_TEMP "jsign-cache"
+          $pathsToRemove = @(
+            $jsignCacheDir,
+            (Join-Path $env:RUNNER_TEMP "unsigned"),
+            (Join-Path $env:RUNNER_TEMP "signed"),
+            (Join-Path $env:RUNNER_TEMP "signed-release-bundle")
+          )
+          $defaultCacheDir = ""
+          if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            $defaultCacheDir = Join-Path $env:LOCALAPPDATA "cache\jsign"
+            $pathsToRemove += $defaultCacheDir
+          }
+
+          foreach ($p in $pathsToRemove) {
+            if (Test-Path -LiteralPath $p) {
+              Remove-Item -LiteralPath $p -Recurse -Force
+            }
+          }
+
+          if (Test-Path -LiteralPath $jsignCacheDir) {
+            throw "Failed to remove jsign cache directory: $jsignCacheDir"
+          }
+          if (-not [string]::IsNullOrWhiteSpace($defaultCacheDir) -and (Test-Path -LiteralPath $defaultCacheDir)) {
+            throw "Failed to remove default jsign cache directory: $defaultCacheDir"
+          }
+          Write-Output "Cleaned signing cache and staging directories."
+
+  # The only job holding contents: write. Verifies SHA256SUMS.txt integrity
+  # against sums_sha256 and all 16 assets via sha256sum -c --strict before
+  # creating or updating the Draft Release.
+  publish:
+    needs: [resolve, sign-and-package]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: release-*
-          path: staging
-          merge-multiple: true
+          name: signed-release-bundle
+          path: bundle
 
-      # Name every publishable file rather than counting what landed. The
-      # first attempt asserted "16 files in staging" and failed on a correct
-      # build: vpk also emits <channel>-Portable.zip and assets.<channel>.json,
-      # so a channel produces six files, not four. That 16 came from counting
-      # what v0.2.1 happened to publish — a human's earlier selection mistaken
-      # for the tool's contract — and would have broken again the next time
-      # Velopack added an output.
-      #
-      # Excluded on purpose, not overlooked:
-      #   *-Portable.zip        v0.2.1 states the installer is the supported
-      #                         form; publishing both invites installing one
-      #                         and updating the other.
-      #   assets.<ch>.json      a local build manifest listing what the pack
-      #                         produced. UpdateFlow never reads it, and v0.2.1
-      #                         shipped without it through a verified update.
-      - name: Select the publishable assets
+      - name: Verify SHA256SUMS.txt and all 16 signed release assets
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          EXPECTED_SUMS_SHA256: ${{ needs.sign-and-package.outputs.sums_sha256 }}
         run: |
-          VERSION="${{ needs.resolve.outputs.tag }}"
-          VERSION="${VERSION#v}"
-          mkdir -p upload
-          for ch in win-x64 win-x64-lite win-arm64 win-arm64-lite; do
-            for f in "Nyanako.Syrtis-${VERSION}-${ch}-full.nupkg" \
-                     "Nyanako.Syrtis-${ch}-Setup.exe" \
-                     "releases.${ch}.json" \
-                     "RELEASES-${ch}"; do
-              if [ ! -f "staging/$f" ]; then
-                echo "missing publishable asset: $f" >&2
-                echo "staging holds:" >&2
-                ls -1 staging >&2
-                exit 1
-              fi
-              cp "staging/$f" upload/
-            done
-          done
-          count=$(ls -1 upload | wc -l)
-          if [ "$count" -ne 16 ]; then
-            echo "selected $count assets, expected 16" >&2
+          set -euo pipefail
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: '$TAG'" >&2
             exit 1
           fi
-          ls -l upload
-
-      # The feed a client reads carries the SHA256 of the package it will
-      # download, so a corrupted upload fails closed on the client. This file
-      # is for a human checking a Setup.exe before running it, which the feed
-      # does not cover.
-      #
-      # The commit recorded here is the checked-out HEAD, not github.sha. Under
-      # workflow_dispatch, github.sha is the ref the run was dispatched from —
-      # usually the default branch — while both jobs check out inputs.tag. The
-      # header would then name a commit the assets were not built from, in the
-      # one file whose only purpose is provenance.
-      - name: Generate SHA256SUMS.txt
-        run: |
-          built_sha="$(git rev-parse HEAD)"
-          pinned="${{ needs.resolve.outputs.sha }}"
-          if [ "$built_sha" != "$pinned" ]; then
-            echo "checkout HEAD $built_sha does not match pinned $pinned" >&2
+          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid commit SHA: '$SHA'" >&2
             exit 1
           fi
-          echo "built from: $built_sha"
-          cd upload
-          {
-            echo "# Syrtis ${{ needs.resolve.outputs.tag }}"
-            echo "# built from ${built_sha} by ${{ github.workflow }} run ${{ github.run_id }}"
-            echo
-            sha256sum * | sort -k2
-          } > ../SHA256SUMS.txt
-          cat ../SHA256SUMS.txt
+          if [[ ! "$EXPECTED_SUMS_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid expected sums_sha256: '$EXPECTED_SUMS_SHA256'" >&2
+            exit 1
+          fi
 
-      # Draft, always. The tag authorises building the assets; a person still
-      # decides whether they reach anyone.
-      #
-      # --verify-tag because gh creates a missing tag from the default branch
-      # rather than failing. A workflow_dispatch input naming something that is
-      # not a tag — a same-named branch, a typo — checks out fine and can pass
-      # the version guard, and gh would then mint a tag at the default branch
-      # head while the attached binaries came from somewhere else. This
-      # workflow only ever builds tags that already exist.
-      # Creating the release and uploading its assets are separate API calls,
-      # so ~480 MB of uploads can fail partway and leave a draft holding some
-      # of them. A rerun would then hit "release already exists" and the only
-      # recovery would be deleting the draft by hand. Transient upload failure
-      # is ordinary, not adversarial, so the rerun path is the one that has to
-      # work: an existing draft is topped up with --clobber instead.
-      #
-      # A published release is never touched. Retry is meaningful for a draft
-      # nobody has seen; replacing assets under something already distributed
-      # is a different act and this workflow does not get to perform it.
+          BUILT_SHA="$(git rev-parse HEAD)"
+          if [ "$BUILT_SHA" != "$SHA" ]; then
+            echo "Checkout HEAD $BUILT_SHA does not match pinned $SHA" >&2
+            exit 1
+          fi
+
+          SUMS="bundle/SHA256SUMS.txt"
+          UPLOAD_DIR="bundle/upload"
+          if [ ! -f "$SUMS" ] || [ -L "$SUMS" ]; then
+            echo "Missing or non-regular SHA256SUMS.txt: $SUMS" >&2
+            exit 1
+          fi
+          if [ ! -d "$UPLOAD_DIR" ] || [ -L "$UPLOAD_DIR" ]; then
+            echo "Missing or non-directory upload folder: $UPLOAD_DIR" >&2
+            exit 1
+          fi
+
+          ACTUAL_SUMS_SHA256="$(sha256sum "$SUMS" | awk '{print $1}')"
+          if [ "$ACTUAL_SUMS_SHA256" != "$EXPECTED_SUMS_SHA256" ]; then
+            echo "SHA256SUMS.txt digest mismatch: expected $EXPECTED_SUMS_SHA256, got $ACTUAL_SUMS_SHA256" >&2
+            exit 1
+          fi
+
+          FIRST_3_HEX="$(head -c 3 "$SUMS" | od -An -tx1 | tr -d ' \n')"
+          if [ "$FIRST_3_HEX" = "efbbbf" ]; then
+            echo "SHA256SUMS.txt must not contain a UTF-8 BOM" >&2
+            exit 1
+          fi
+          if LC_ALL=C grep -q $'\r' "$SUMS"; then
+            echo "SHA256SUMS.txt must use LF line endings (CR detected)" >&2
+            exit 1
+          fi
+          LAST_BYTE_HEX="$(tail -c 1 "$SUMS" | od -An -tx1 | tr -d ' \n')"
+          if [ "$LAST_BYTE_HEX" != "0a" ]; then
+            echo "SHA256SUMS.txt must end with LF" >&2
+            exit 1
+          fi
+
+          TOTAL_LINES="$(wc -l < "$SUMS" | tr -d ' ')"
+          if [ "$TOTAL_LINES" -ne 19 ]; then
+            echo "Expected 19 lines in SHA256SUMS.txt (3 header + 16 entries), got $TOTAL_LINES" >&2
+            exit 1
+          fi
+
+          LINE1="$(sed -n '1p' "$SUMS")"
+          LINE2="$(sed -n '2p' "$SUMS")"
+          LINE3="$(sed -n '3p' "$SUMS")"
+          if [ "$LINE1" != "# Syrtis ${TAG}" ]; then
+            echo "Unexpected SHA256SUMS.txt header line 1: '$LINE1'" >&2
+            exit 1
+          fi
+          if [[ ! "$LINE2" =~ ^#\ built\ from\ ([0-9a-f]{40})\ by\ .+\ run\ [0-9]+$ ]] || [ "${BASH_REMATCH[1]}" != "$SHA" ]; then
+            echo "Unexpected SHA256SUMS.txt header line 2: '$LINE2'" >&2
+            exit 1
+          fi
+          if [ -n "$LINE3" ]; then
+            echo "SHA256SUMS.txt header line 3 must be empty" >&2
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          EXPECTED_LIST="$(
+            for ch in win-x64 win-x64-lite win-arm64 win-arm64-lite; do
+              printf '%s\n' \
+                "Nyanako.Syrtis-${VERSION}-${ch}-full.nupkg" \
+                "Nyanako.Syrtis-${ch}-Setup.exe" \
+                "releases.${ch}.json" \
+                "RELEASES-${ch}"
+            done | LC_ALL=C sort
+          )"
+
+          ENTRIES="$(tail -n +4 "$SUMS")"
+          ENTRY_COUNT=0
+          ACTUAL_NAMES_RAW=""
+          while IFS= read -r line; do
+            if [[ ! "$line" =~ ^[0-9a-f]{64}\ \ [A-Za-z0-9._-]+$ ]]; then
+              echo "Malformed SHA256SUMS.txt entry: '$line'" >&2
+              exit 1
+            fi
+            fname="${line#*  }"
+            ACTUAL_NAMES_RAW+="${fname}"$'\n'
+            ENTRY_COUNT=$((ENTRY_COUNT + 1))
+          done <<< "$ENTRIES"
+
+          if [ "$ENTRY_COUNT" -ne 16 ]; then
+            echo "Expected 16 checksum entries, got $ENTRY_COUNT" >&2
+            exit 1
+          fi
+
+          ACTUAL_NAMES_SORTED="$(printf '%s' "$ACTUAL_NAMES_RAW" | LC_ALL=C sort)"
+          if [ "$ACTUAL_NAMES_SORTED" != "$EXPECTED_LIST" ]; then
+            echo "SHA256SUMS.txt filenames do not match the exact 16 expected release assets." >&2
+            diff -u <(printf '%s\n' "$EXPECTED_LIST") <(printf '%s\n' "$ACTUAL_NAMES_SORTED") >&2 || true
+            exit 1
+          fi
+
+          NON_REGULAR="$(find "$UPLOAD_DIR" -mindepth 1 ! -type f)"
+          if [ -n "$NON_REGULAR" ]; then
+            echo "bundle/upload contains non-regular entries:" >&2
+            echo "$NON_REGULAR" >&2
+            exit 1
+          fi
+
+          UPLOAD_NAMES_SORTED="$(find "$UPLOAD_DIR" -mindepth 1 -maxdepth 1 -type f -exec basename {} \; | LC_ALL=C sort)"
+          if [ "$UPLOAD_NAMES_SORTED" != "$EXPECTED_LIST" ]; then
+            echo "bundle/upload file set does not match the exact 16 expected release assets." >&2
+            diff -u <(printf '%s\n' "$EXPECTED_LIST") <(printf '%s\n' "$UPLOAD_NAMES_SORTED") >&2 || true
+            exit 1
+          fi
+
+          (cd "$UPLOAD_DIR" && tail -n +4 ../SHA256SUMS.txt | sha256sum -c --strict -)
+          echo "Verified SHA256SUMS.txt ($ACTUAL_SUMS_SHA256) and all 16 signed release assets."
+
       - name: Create or update draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          TAG="${{ needs.resolve.outputs.tag }}"
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: '$TAG'" >&2
+            exit 1
+          fi
+
           NOTES=".github/release-notes/${TAG}.md"
           if [ -f "$NOTES" ]; then
             NOTES_ARG=(--notes-file "$NOTES")
           else
             NOTES_ARG=(--notes "Draft. Release notes were not committed at .github/release-notes/${TAG}.md; fill these in before publishing.")
+          fi
+
+          ASSETS=(bundle/upload/* bundle/SHA256SUMS.txt)
+          if [ "${#ASSETS[@]}" -ne 17 ]; then
+            echo "Expected 17 release assets (16 channel files + SHA256SUMS.txt), got ${#ASSETS[@]}" >&2
+            exit 1
           fi
 
           if existing_draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
@@ -303,20 +858,15 @@ jobs:
               exit 1
             fi
             echo "draft $TAG exists — replacing its assets"
-            gh release upload "$TAG" upload/* SHA256SUMS.txt --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
             gh release edit "$TAG" --draft --title "Syrtis for Windows ${TAG#v}" "${NOTES_ARG[@]}"
           else
-            # --verify-tag: gh otherwise creates a missing tag from the default
-            # branch. A dispatch input naming something that is not a tag — a
-            # same-named branch, a typo — checks out fine and can pass the
-            # version guard, and gh would then mint a tag at the default branch
-            # head while the binaries came from elsewhere.
             gh release create "$TAG" \
               --draft \
               --verify-tag \
               --title "Syrtis for Windows ${TAG#v}" \
               "${NOTES_ARG[@]}" \
-              upload/* SHA256SUMS.txt
+              "${ASSETS[@]}"
           fi
 
           gh release view "$TAG" --json isDraft,assets \
