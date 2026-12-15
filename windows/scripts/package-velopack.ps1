@@ -2,13 +2,16 @@
 
 <#
 .SYNOPSIS
-  Build and verify one private, unsigned Velopack release package.
+  Build and verify one Velopack release package (unsigned by default, or
+  opt-in fail-closed Authenticode signed).
 
 .DESCRIPTION
-  The command is intentionally fail-closed. It delegates App structure and
-  version checks to build-app-artifact.ps1, restores the repository-owned vpk
-  tool, packs one RID-specific channel, and verifies the resulting nuspec and
-  application entry. It never signs, uploads, or publishes an artifact.
+  The command is intentionally fail-closed. By default it delegates App
+  structure and version checks to build-app-artifact.ps1, restores the
+  repository-owned vpk tool, packs one RID-specific channel, and verifies the
+  resulting nuspec and application entry without signing. When -RequireSigned
+  is supplied, it executes the 3-layer Authenticode signing pipeline and
+  fail-closed verification gates. It never uploads or publishes an artifact.
 #>
 [CmdletBinding()]
 param(
@@ -21,13 +24,50 @@ param(
 
     [Parameter(Mandatory = $false)]
     [ValidateSet("Full", "Lite")]
-    [string]$DeploymentMode = "Full"
+    [string]$DeploymentMode = "Full",
+
+    [Parameter(Mandatory = $false)]
+    [string]$ExistingAppArtifactRoot = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$ExpectedGitSha = "",
+
+    [Parameter(Mandatory = $false)]
+    [switch]$SkipToolRestore,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$SkipInstallerRestore,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$RequireSigned,
+
+    [Parameter(Mandatory = $false)]
+    [ValidateSet("", "JsignCloud", "SignToolCertStore")]
+    [string]$SignProvider = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$SignStoreType = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$ExpectedCertSha1 = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$JsignJar = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$JsignCacheDir = "",
+
+    [Parameter(Mandatory = $false)]
+    [AllowEmptyCollection()]
+    [string[]]$TsaUrls = @()
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 . (Join-Path $PSScriptRoot "lib\RuntimeConfig.ps1")
+. (Join-Path $PSScriptRoot "lib\InstallerPayload.ps1")
+. (Join-Path $PSScriptRoot "lib\Authenticode.ps1")
 
 function Get-RepoProperty {
     param(
@@ -87,6 +127,194 @@ function Invoke-Captured {
     if ($LASTEXITCODE -ne 0) {
         throw "$FailureMessage (exit code $LASTEXITCODE)."
     }
+}
+
+function Invoke-DotnetScrubbed {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [Parameter(Mandatory = $true)][string]$FailureMessage,
+        [Parameter(Mandatory = $false)][string]$WorkingDirectory = ""
+    )
+
+    $dotnetCmd = Get-Command "dotnet" -ErrorAction SilentlyContinue
+    if ($null -eq $dotnetCmd -or [string]::IsNullOrWhiteSpace($dotnetCmd.Source)) {
+        throw "Unable to locate 'dotnet' on PATH."
+    }
+
+    $res = Invoke-NativeProcessCaptured `
+        -FileName $dotnetCmd.Source `
+        -Arguments $Arguments `
+        -WorkingDirectory $WorkingDirectory `
+        -ScrubEnvPrefixes @("WIN_SIGN_")
+
+    $safeOut = Protect-SanitizedErrorMessage -Message $res.StdOut
+    $safeErr = Protect-SanitizedErrorMessage -Message $res.StdErr
+    if (-not [string]::IsNullOrWhiteSpace($safeOut)) {
+        Write-Output $safeOut.TrimEnd()
+    }
+    if ($res.ExitCode -ne 0) {
+        $detail = if (-not [string]::IsNullOrWhiteSpace($safeErr)) { $safeErr.Trim() } else { $safeOut.Trim() }
+        throw ("{0} (exit code {1}): {2}" -f $FailureMessage, $res.ExitCode, $detail)
+    }
+}
+
+function Resolve-VerifiedExistingAppPublish {
+    param(
+        [Parameter(Mandatory = $true)][string]$ExistingRoot,
+        [Parameter(Mandatory = $true)][string]$ArtifactName,
+        [Parameter(Mandatory = $true)][string]$ExpectedProductName,
+        [Parameter(Mandatory = $true)][string]$ExpectedSemanticVersion,
+        [Parameter(Mandatory = $true)][string]$Rid,
+        [Parameter(Mandatory = $true)][string]$DeploymentMode,
+        [Parameter(Mandatory = $false)][string]$ExpectedGitSha = "",
+        [Parameter(Mandatory = $true)][string]$OutputRootResolved
+    )
+
+    if (-not (Test-Path -LiteralPath $ExistingRoot -PathType Container)) {
+        throw "ExistingAppArtifactRoot does not exist or is not a directory: $ExistingRoot"
+    }
+    $ExistingRoot = (Resolve-Path -LiteralPath $ExistingRoot).ProviderPath
+    Assert-NoReparsePoint -Path $ExistingRoot
+
+    $directEvidence = Join-Path $ExistingRoot "evidence.json"
+    $directPublish = Join-Path $ExistingRoot "publish"
+    $nestedBase = Join-Path $ExistingRoot $ArtifactName
+    $nestedEvidence = Join-Path $nestedBase "evidence.json"
+    $nestedPublish = Join-Path $nestedBase "publish"
+
+    if ((Test-Path -LiteralPath $directEvidence -PathType Leaf) -and
+        (Test-Path -LiteralPath $directPublish -PathType Container)) {
+        $evidencePath = $directEvidence
+        $sourcePublishRoot = $directPublish
+    }
+    elseif ((Test-Path -LiteralPath $nestedEvidence -PathType Leaf) -and
+        (Test-Path -LiteralPath $nestedPublish -PathType Container)) {
+        Assert-NoReparsePoint -Path $nestedBase
+        $evidencePath = $nestedEvidence
+        $sourcePublishRoot = $nestedPublish
+    }
+    else {
+        throw "ExistingAppArtifactRoot does not contain evidence.json and publish/ (checked direct and '$ArtifactName'): $ExistingRoot"
+    }
+
+    Assert-NoReparsePoint -Path $evidencePath
+    Assert-NoReparsePoint -Path $sourcePublishRoot
+
+    try {
+        $evidence = Get-Content -LiteralPath $evidencePath -Raw | ConvertFrom-Json
+    }
+    catch {
+        throw "Existing app evidence.json is not valid JSON ($evidencePath): $($_.Exception.Message)"
+    }
+
+    if ([string]$evidence.productName -cne $ExpectedProductName) {
+        throw "Existing app evidence.productName mismatch: expected '$ExpectedProductName', got '$($evidence.productName)'."
+    }
+    if ([string]$evidence.semanticVersion -cne $ExpectedSemanticVersion) {
+        throw "Existing app evidence.semanticVersion mismatch: expected '$ExpectedSemanticVersion', got '$($evidence.semanticVersion)'."
+    }
+    if ([string]$evidence.rid -cne $Rid) {
+        throw "Existing app evidence.rid mismatch: expected '$Rid', got '$($evidence.rid)'."
+    }
+    if ([string]$evidence.deploymentMode -cne $DeploymentMode) {
+        throw "Existing app evidence.deploymentMode mismatch: expected '$DeploymentMode', got '$($evidence.deploymentMode)'."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedGitSha)) {
+        $evidenceGitSha = if ($null -eq $evidence.PSObject.Properties["gitSha"]) { "" } else { [string]$evidence.gitSha }
+        if ([string]::IsNullOrWhiteSpace($evidenceGitSha) -or
+            -not [string]::Equals($evidenceGitSha.Trim(), $ExpectedGitSha, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Existing app evidence.gitSha mismatch: expected '$ExpectedGitSha', got '$evidenceGitSha'."
+        }
+    }
+
+    $inventoryProp = $evidence.PSObject.Properties["inventory"]
+    if ($null -eq $inventoryProp -or $null -eq $inventoryProp.Value) {
+        throw "Existing app evidence.json is missing inventory."
+    }
+    $inventoryEntries = @($inventoryProp.Value)
+    if ($inventoryEntries.Count -lt 1) {
+        throw "Existing app evidence.json inventory is empty."
+    }
+
+    Assert-SafeDirectoryTree -RootPath $sourcePublishRoot
+
+    $expectedMap = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $inventoryEntries) {
+        $relPath = [string]$entry.path
+        Assert-SafeRelativePath -RelativePath $relPath
+        if ($expectedMap.ContainsKey($relPath)) {
+            throw "Duplicate path in existing app evidence.json inventory: '$relPath'"
+        }
+        $shaHex = Assert-ValidSha256Hex -Sha256 ([string]$entry.sha256) -Label "evidence.inventory[$relPath].sha256"
+        [int64]$expectedBytes = [int64]$entry.bytes
+        if ($expectedBytes -lt 0) {
+            throw "Negative byte length in evidence.json inventory for '$relPath'."
+        }
+        $expectedMap[$relPath] = [pscustomobject]@{
+            Path = $relPath
+            Bytes = $expectedBytes
+            Sha256Lower = $shaHex.ToLowerInvariant()
+        }
+    }
+
+    $sourcePublishFull = [System.IO.Path]::GetFullPath($sourcePublishRoot).TrimEnd('\', '/')
+    $sourcePublishPrefix = $sourcePublishFull + [System.IO.Path]::DirectorySeparatorChar
+    $sourceFiles = @(Get-ChildItem -LiteralPath $sourcePublishFull -Recurse -File -Force | Sort-Object FullName)
+
+    # Copy into controlled staging first so all byte, SHA-256, and PE-architecture
+    # checks bind directly to the staged copies that signing and packing consume
+    # (eliminates source-to-staging TOCTOU while leaving the input artifact read-only).
+    $stagedPublishRoot = Join-Path $OutputRootResolved "staged-publish"
+    New-Item -ItemType Directory -Path $stagedPublishRoot -Force | Out-Null
+    foreach ($file in $sourceFiles) {
+        $relNorm = $file.FullName.Substring($sourcePublishPrefix.Length).Replace('\', '/')
+        Assert-SafeRelativePath -RelativePath $relNorm
+        if (-not $expectedMap.ContainsKey($relNorm)) {
+            throw "Existing publish directory contains unexpected file not listed in evidence.json: '$relNorm'"
+        }
+        $dest = Join-Path $stagedPublishRoot ($relNorm.Replace('/', '\'))
+        $destDir = Split-Path -Parent $dest
+        if (-not (Test-Path -LiteralPath $destDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+        }
+        Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
+    }
+
+    Assert-SafeDirectoryTree -RootPath $stagedPublishRoot
+    $stagedPublishFull = [System.IO.Path]::GetFullPath($stagedPublishRoot).TrimEnd('\', '/')
+    $stagedPublishPrefix = $stagedPublishFull + [System.IO.Path]::DirectorySeparatorChar
+    $stagedFiles = @(Get-ChildItem -LiteralPath $stagedPublishFull -Recurse -File -Force | Sort-Object FullName)
+    $seenRelPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($file in $stagedFiles) {
+        $rel = $file.FullName.Substring($stagedPublishPrefix.Length).Replace('\', '/')
+        Assert-SafeRelativePath -RelativePath $rel
+        if (-not $expectedMap.ContainsKey($rel)) {
+            throw "Staged publish directory contains unexpected file not listed in evidence.json: '$rel'"
+        }
+
+        $exp = $expectedMap[$rel]
+        if ([int64]$file.Length -ne $exp.Bytes) {
+            throw "Staged publish file size mismatch for '$rel': expected $($exp.Bytes) bytes, got $($file.Length) bytes."
+        }
+        $actualSha = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualSha -cne $exp.Sha256Lower) {
+            throw "Staged publish file SHA-256 mismatch for '$rel': expected $($exp.Sha256Lower), got $actualSha."
+        }
+        [void]$seenRelPaths.Add($rel)
+    }
+
+    foreach ($relKey in $expectedMap.Keys) {
+        if (-not $seenRelPaths.Contains($relKey)) {
+            throw "Staged publish directory is missing file listed in evidence.json: '$relKey'"
+        }
+    }
+
+    $exeName = "{0}.App.exe" -f $ExpectedProductName
+    Assert-PeMachineArchitecture -Path (Join-Path $stagedPublishFull $exeName) -Rid $Rid
+    Assert-PeMachineArchitecture -Path (Join-Path $stagedPublishFull "tb_core_ffi.dll") -Rid $Rid
+
+    return $stagedPublishRoot
 }
 
 function Assert-NewOutputRoot {
@@ -245,6 +473,7 @@ function Assert-VelopackPackage {
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $propsPath = Join-Path $repoRoot "Directory.Build.props"
 $buildScript = Join-Path $repoRoot "scripts\build-app-artifact.ps1"
+$signWrapperScript = Join-Path $repoRoot "scripts\invoke-authenticode-sign.ps1"
 $outputRootResolved = Assert-NewOutputRoot -Path $OutputRoot
 $packProperties = Read-PackProperties -Path $propsPath
 # Keep the update identity stable across product renames so installed clients
@@ -258,22 +487,221 @@ $requiredLiteFramework = if ($Rid -eq "win-x64") {
     "net10-arm64-runtime"
 }
 $channel = if ($DeploymentMode -eq "Lite") { "$Rid-lite" } else { $Rid }
+$expectedSetupName = "{0}-{1}-Setup.exe" -f $packId, $channel
 
-# Keep build artifacts separate from channel-scoped release files so the
-# publish directory passed to vpk remains the one verified by the build step.
-$buildOutputRoot = Join-Path $outputRootResolved "app-artifact"
-# Called directly rather than through Invoke-Captured: that helper exists for
-# native commands and checks $LASTEXITCODE, which a PowerShell script does not
-# set. Splatting an argument array at a script also binds "-Rid" positionally
-# instead of as a parameter name. This script throws on failure and
-# $ErrorActionPreference is Stop, so a failure propagates on its own.
-& $buildScript -Rid $Rid -OutputRoot $buildOutputRoot -DeploymentMode $DeploymentMode
+if (-not [string]::IsNullOrWhiteSpace($SignProvider) -and -not $RequireSigned) {
+    throw "SignProvider '$SignProvider' cannot be specified without -RequireSigned."
+}
+if (-not [string]::IsNullOrWhiteSpace($SignStoreType) -and -not $RequireSigned) {
+    throw "SignStoreType cannot be specified without -RequireSigned."
+}
+
+$normalizedExpectedGitSha = ""
+if (-not [string]::IsNullOrWhiteSpace($ExpectedGitSha)) {
+    if ([string]::IsNullOrWhiteSpace($ExistingAppArtifactRoot)) {
+        throw "-ExpectedGitSha is only valid together with -ExistingAppArtifactRoot."
+    }
+    $normalizedExpectedGitSha = Assert-ValidGitSha -GitSha $ExpectedGitSha
+}
+
+$normalizedCertSha1 = ""
+$validatedTsaUrls = @()
+$validatedStoreType = ""
+if ($RequireSigned) {
+    if ([string]::IsNullOrWhiteSpace($SignProvider)) {
+        throw "-RequireSigned requires -SignProvider ('JsignCloud' or 'SignToolCertStore')."
+    }
+    $normalizedCertSha1 = Assert-ValidCertSha1 -CertSha1 $ExpectedCertSha1
+    $validatedTsaUrls = Get-ValidatedTsaUrls -TsaUrls $TsaUrls
+
+    Assert-SafeCommandPath -Path $outputRootResolved -Label "OutputRoot"
+    Assert-SafeCommandPath -Path $signWrapperScript -Label "SignWrapperScript"
+    if (-not (Test-Path -LiteralPath $signWrapperScript -PathType Leaf)) {
+        throw "Signing wrapper script is missing: $signWrapperScript"
+    }
+    Assert-NoReparsePoint -Path $signWrapperScript
+
+    if ($SignProvider -eq "JsignCloud") {
+        $validatedStoreType = Assert-ValidSignStoreType -StoreType $SignStoreType
+
+        if ([string]::IsNullOrWhiteSpace($JsignJar)) {
+            throw "-SignProvider JsignCloud requires -JsignJar."
+        }
+        Assert-SafeCommandPath -Path $JsignJar -Label "JsignJar"
+        if (-not (Test-Path -LiteralPath $JsignJar -PathType Leaf)) {
+            throw "JsignJar does not exist: $JsignJar"
+        }
+        Assert-NoReparsePoint -Path $JsignJar
+
+        if ([string]::IsNullOrWhiteSpace($JsignCacheDir)) {
+            throw "-SignProvider JsignCloud requires -JsignCacheDir."
+        }
+        Assert-SafeCommandPath -Path $JsignCacheDir -Label "JsignCacheDir"
+
+        if ([string]::IsNullOrWhiteSpace([System.Environment]::GetEnvironmentVariable("WIN_SIGN_STOREPASS"))) {
+            throw "-SignProvider JsignCloud requires WIN_SIGN_STOREPASS in the environment."
+        }
+        $rawCard = [System.Environment]::GetEnvironmentVariable("WIN_SIGN_CARD")
+        if (-not [string]::IsNullOrEmpty($rawCard)) {
+            [void](Assert-ValidSignCardNumber -CardNumber $rawCard)
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ExistingAppArtifactRoot) -and
+        [string]::IsNullOrWhiteSpace($normalizedExpectedGitSha)) {
+        throw "-ExistingAppArtifactRoot with -RequireSigned requires a valid 40-character -ExpectedGitSha."
+    }
+}
 
 # Must match scripts/build-app-artifact.ps1 naming (includes DeploymentMode).
 $artifactName = "{0}-App-{1}-{2}-{3}" -f $packProperties.ProductName, $packProperties.SemanticVersion, $Rid, $DeploymentMode
-$publishRoot = Join-Path $buildOutputRoot (Join-Path $artifactName "publish")
-if (-not (Test-Path -LiteralPath $publishRoot -PathType Container)) {
-    throw "Verified publish directory is missing: $publishRoot"
+
+if (-not [string]::IsNullOrWhiteSpace($ExistingAppArtifactRoot)) {
+    $publishRoot = Resolve-VerifiedExistingAppPublish `
+        -ExistingRoot $ExistingAppArtifactRoot `
+        -ArtifactName $artifactName `
+        -ExpectedProductName $packProperties.ProductName `
+        -ExpectedSemanticVersion $packProperties.SemanticVersion `
+        -Rid $Rid `
+        -DeploymentMode $DeploymentMode `
+        -ExpectedGitSha $normalizedExpectedGitSha `
+        -OutputRootResolved $outputRootResolved
+    Write-Output ("Verified and staged existing app artifact ({0}/{1}) into staged-publish." -f `
+        $DeploymentMode, $Rid)
+}
+else {
+    # Keep build artifacts separate from channel-scoped release files so the
+    # publish directory passed to vpk remains the one verified by the build step.
+    $buildOutputRoot = Join-Path $outputRootResolved "app-artifact"
+    if ($RequireSigned) {
+        # Isolate build-app-artifact.ps1 (Cargo/MSBuild) from any WIN_SIGN_* env vars.
+        $pwshCmd = Get-Command "pwsh" -ErrorAction SilentlyContinue
+        if ($null -eq $pwshCmd -or [string]::IsNullOrWhiteSpace($pwshCmd.Source)) {
+            throw "Unable to locate 'pwsh' on PATH."
+        }
+        $buildRes = Invoke-NativeProcessCaptured `
+            -FileName $pwshCmd.Source `
+            -Arguments @(
+                "-NoProfile", "-NonInteractive", "-File", $buildScript,
+                "-Rid", $Rid, "-OutputRoot", $buildOutputRoot, "-DeploymentMode", $DeploymentMode
+            ) `
+            -WorkingDirectory $repoRoot `
+            -ScrubEnvPrefixes @("WIN_SIGN_") `
+            -TimeoutSeconds 1200
+        $safeBuildOut = Protect-SanitizedErrorMessage -Message $buildRes.StdOut
+        $safeBuildErr = Protect-SanitizedErrorMessage -Message $buildRes.StdErr
+        if (-not [string]::IsNullOrWhiteSpace($safeBuildOut)) {
+            Write-Output $safeBuildOut.TrimEnd()
+        }
+        if ($buildRes.ExitCode -ne 0) {
+            $detail = if (-not [string]::IsNullOrWhiteSpace($safeBuildErr)) { $safeBuildErr.Trim() } else { $safeBuildOut.Trim() }
+            throw ("App artifact build failed (exit code {0}): {1}" -f $buildRes.ExitCode, $detail)
+        }
+    }
+    else {
+        # Called directly rather than through Invoke-Captured: that helper exists for
+        # native commands and checks $LASTEXITCODE, which a PowerShell script does not
+        # set. Splatting an argument array at a script also binds "-Rid" positionally
+        # instead of as a parameter name. This script throws on failure and
+        # $ErrorActionPreference is Stop, so a failure propagates on its own.
+        & $buildScript -Rid $Rid -OutputRoot $buildOutputRoot -DeploymentMode $DeploymentMode
+    }
+
+    $publishRoot = Join-Path $buildOutputRoot (Join-Path $artifactName "publish")
+    if (-not (Test-Path -LiteralPath $publishRoot -PathType Container)) {
+        throw "Verified publish directory is missing: $publishRoot"
+    }
+}
+
+if ($RequireSigned) {
+    Assert-SafeDirectoryTree -RootPath $publishRoot
+
+    # Pre-check: all 5 first-party binaries must be unsigned prior to Layer 1a.
+    foreach ($fpName in (Get-FirstPartyBinaryNames)) {
+        $fpPath = Join-Path $publishRoot $fpName
+        if (-not (Test-Path -LiteralPath $fpPath -PathType Leaf)) {
+            throw "Required first-party binary missing from publish directory: $fpName"
+        }
+        if (Test-HasEmbeddedPeCertificateTable -FilePath $fpPath) {
+            throw "First-party binary '$fpName' must be unsigned before Layer 1a signing, but already carries an embedded certificate table."
+        }
+        $existingSig = Get-AuthenticodeSignature -LiteralPath $fpPath
+        if ($null -ne $existingSig -and $existingSig.Status -ne "NotSigned") {
+            throw "First-party binary '$fpName' must be unsigned before Layer 1a signing (status=$($existingSig.Status))."
+        }
+    }
+
+    # Layer 1a: batch-sign all mandatory + unsigned third-party PEs in $publishRoot,
+    # preserving only validly embedded-signed non-mandatory vendor DLLs.
+    $peFiles = @(
+        Get-ChildItem -LiteralPath $publishRoot -Recurse -File -Force |
+            Where-Object { $_.Extension -ieq ".exe" -or $_.Extension -ieq ".dll" } |
+            Sort-Object FullName
+    )
+    $layer1aUnsigned = [System.Collections.Generic.List[string]]::new()
+    $layer1aReplace = [System.Collections.Generic.List[string]]::new()
+    $layer1aPreserved = [System.Collections.Generic.List[string]]::new()
+    foreach ($pe in $peFiles) {
+        if (Test-MandatoryOurCertTarget -FilePath $pe.FullName -SetupFileName $expectedSetupName) {
+            if (Test-HasEmbeddedPeCertificateTable -FilePath $pe.FullName) {
+                [void]$layer1aReplace.Add($pe.FullName)
+            }
+            else {
+                [void]$layer1aUnsigned.Add($pe.FullName)
+            }
+        }
+        elseif (Test-PreservedVendorDllSignature -FilePath $pe.FullName -SetupFileName $expectedSetupName) {
+            [void]$layer1aPreserved.Add($pe.Name)
+        }
+        else {
+            if (Test-HasEmbeddedPeCertificateTable -FilePath $pe.FullName) {
+                [void]$layer1aReplace.Add($pe.FullName)
+            }
+            else {
+                [void]$layer1aUnsigned.Add($pe.FullName)
+            }
+        }
+    }
+
+    $layer1aToSign = [System.Collections.Generic.List[string]]::new()
+    foreach ($p in $layer1aUnsigned) { [void]$layer1aToSign.Add($p) }
+    foreach ($p in $layer1aReplace) { [void]$layer1aToSign.Add($p) }
+
+    if ($layer1aToSign.Count -lt 1) {
+        throw "Layer 1a found no PE binaries to sign under $publishRoot."
+    }
+
+    Write-Output ("Layer 1a: signing {0} PE file(s) ({1} unsigned, {2} replace) with {3}, preserving {4} vendor-signed DLL(s)." -f `
+        $layer1aToSign.Count, $layer1aUnsigned.Count, $layer1aReplace.Count, $SignProvider, $layer1aPreserved.Count)
+
+    if ($layer1aUnsigned.Count -gt 0) {
+        Invoke-AuthenticodeSignBatch `
+            -Provider $SignProvider `
+            -FilePaths @($layer1aUnsigned) `
+            -ExpectedCertSha1 $normalizedCertSha1 `
+            -TsaUrls $validatedTsaUrls `
+            -SignStoreType $validatedStoreType `
+            -JsignJar $JsignJar `
+            -JsignCacheDir $JsignCacheDir
+    }
+    if ($layer1aReplace.Count -gt 0) {
+        Invoke-AuthenticodeSignBatch `
+            -Provider $SignProvider `
+            -FilePaths @($layer1aReplace) `
+            -ExpectedCertSha1 $normalizedCertSha1 `
+            -TsaUrls $validatedTsaUrls `
+            -SignStoreType $validatedStoreType `
+            -JsignJar $JsignJar `
+            -JsignCacheDir $JsignCacheDir `
+            -Replace
+    }
+
+    foreach ($signedFile in $layer1aToSign) {
+        Assert-AuthenticodeSignedFile `
+            -FilePath $signedFile `
+            -ExpectedCertSha1 $normalizedCertSha1 `
+            -Label ("Layer 1a " + [System.IO.Path]::GetFileName($signedFile))
+    }
 }
 
 $appAssemblyName = "{0}.App" -f $packProperties.ProductName
@@ -312,9 +740,12 @@ else {
 
 Push-Location $repoRoot
 try {
-    Invoke-Captured -Command "dotnet" -Arguments @(
-        "tool", "restore"
-    ) -FailureMessage "Local .NET tool restore failed"
+    if (-not $SkipToolRestore) {
+        Invoke-DotnetScrubbed `
+            -Arguments @("tool", "restore") `
+            -WorkingDirectory $repoRoot `
+            -FailureMessage "Local .NET tool restore failed"
+    }
 
     $vpkArgs = @(
         "vpk", "pack",
@@ -335,7 +766,64 @@ try {
         $vpkArgs += @("--releaseNotes", $releaseNotesPath)
     }
 
-    Invoke-Captured -Command "dotnet" -Arguments $vpkArgs -FailureMessage "Velopack pack failed"
+    if ($RequireSigned) {
+        $vpkTempDir = Join-Path $outputRootResolved "vpk-tmp"
+        New-Item -ItemType Directory -Path $vpkTempDir -Force | Out-Null
+        Assert-SafeCommandPath -Path $vpkTempDir -Label "VpkTempDir"
+
+        $tsaJoined = $validatedTsaUrls -join ","
+        $templateParts = [System.Collections.Generic.List[string]]::new()
+        foreach ($token in @(
+            "pwsh", "-NoProfile", "-NonInteractive",
+            "-File", $signWrapperScript,
+            "-Provider", $SignProvider,
+            "-AllowedRoot", $outputRootResolved,
+            "-ExpectedCertSha1", $normalizedCertSha1,
+            "-TsaUrls", $tsaJoined,
+            "-SetupFileName", $expectedSetupName
+        )) {
+            [void]$templateParts.Add($token)
+        }
+        if ($SignProvider -eq "JsignCloud") {
+            [void]$templateParts.Add("-SignStoreType")
+            [void]$templateParts.Add($validatedStoreType)
+            [void]$templateParts.Add("-JsignJar")
+            [void]$templateParts.Add($JsignJar)
+            [void]$templateParts.Add("-JsignCacheDir")
+            [void]$templateParts.Add($JsignCacheDir)
+        }
+        # Bare {{file}}: vpk 1.2.0 QuoteFileArgsWindows quotes {{file}} itself.
+        [void]$templateParts.Add("-TargetPath")
+        [void]$templateParts.Add("{{file}}")
+
+        $signTemplate = ($templateParts.ToArray()) -join " "
+        $vpkArgs += @("--signTemplate", $signTemplate, "--signParallel", "1")
+
+        $prevTemp = [System.Environment]::GetEnvironmentVariable("TEMP")
+        $prevTmp = [System.Environment]::GetEnvironmentVariable("TMP")
+        $env:TEMP = $vpkTempDir
+        $env:TMP = $vpkTempDir
+        try {
+            Invoke-Captured -Command "dotnet" -Arguments $vpkArgs -FailureMessage "Velopack pack failed"
+        }
+        finally {
+            if ($null -eq $prevTemp) {
+                Remove-Item Env:TEMP -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:TEMP = $prevTemp
+            }
+            if ($null -eq $prevTmp) {
+                Remove-Item Env:TMP -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:TMP = $prevTmp
+            }
+        }
+    }
+    else {
+        Invoke-Captured -Command "dotnet" -Arguments $vpkArgs -FailureMessage "Velopack pack failed"
+    }
 }
 finally {
     Pop-Location
@@ -492,10 +980,18 @@ if (-not $nupkgSetupBudgetByModeRid.ContainsKey($nupkgKey)) {
 Assert-SizeBudget -Label "nupkg" -Measured $nupkgBytes -Budget ([int64]$nupkgSetupBudgetByModeRid[$nupkgKey])
 
 # Pin the channel-scoped Setup identity (same contract as write-package-evidence.ps1).
-$expectedSetupName = "{0}-{1}-Setup.exe" -f $packId, $channel
 $setupPath = Join-Path $releasesRoot $expectedSetupName
 if (-not (Test-Path -LiteralPath $setupPath -PathType Leaf)) {
     throw "Velopack releases missing expected Setup.exe: $expectedSetupName"
+}
+
+if ($RequireSigned) {
+    # Pre-embed gate: inner Velopack Setup.exe MUST pass our-cert verification
+    # BEFORE capturing its SHA-256 and embedding it into Syrtis.Installer.exe.
+    Assert-AuthenticodeSignedFile `
+        -FilePath $setupPath `
+        -ExpectedCertSha1 $normalizedCertSha1 `
+        -Label "inner Velopack $expectedSetupName"
 }
 
 # Build the install wizard with THIS INVOCATION's Velopack Setup.exe embedded,
@@ -507,76 +1003,72 @@ if (-not (Test-Path -LiteralPath $setupPath -PathType Leaf)) {
 #
 # The SHA-256 of the just-produced Velopack Setup.exe is captured BEFORE the
 # build, from $setupPath, which nothing has touched yet.
-$velopackSetupSha256 = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash
+$velopackSetupSha256 = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToUpperInvariant()
+if ($RequireSigned) {
+    # Written strictly outside $releasesRoot so write-package-evidence.ps1 enumeration is unaffected.
+    $innerSetupSha256Path = Join-Path $outputRootResolved "inner-setup.sha256"
+    Set-Content -LiteralPath $innerSetupSha256Path -Value $velopackSetupSha256 -Encoding ascii -NoNewline
+}
 
 $wrapperProject = Join-Path $repoRoot "src\Syrtis.Installer\Syrtis.Installer.csproj"
 $wrapperBuildDir = Join-Path $outputRootResolved ("installer-wrapper\{0}" -f $channel)
-Invoke-Captured -Command "dotnet" -Arguments @(
+if (-not $SkipInstallerRestore) {
+    Invoke-DotnetScrubbed -Arguments @(
+        "restore", $wrapperProject,
+        "--locked-mode"
+    ) -FailureMessage "Install wizard wrapper locked restore failed" -WorkingDirectory $repoRoot
+}
+
+Invoke-DotnetScrubbed -Arguments @(
     "build", $wrapperProject,
     "-c", "Release",
+    "--no-restore",
     "-p:SyrtisPayloadPath=$setupPath",
     "-o", $wrapperBuildDir
-) -FailureMessage "Install wizard wrapper build failed"
+) -FailureMessage "Install wizard wrapper build failed" -WorkingDirectory $repoRoot
 
 $wrapperExePath = Join-Path $wrapperBuildDir "Syrtis.Installer.exe"
 if (-not (Test-Path -LiteralPath $wrapperExePath -PathType Leaf)) {
     throw "Install wizard wrapper build did not produce: $wrapperExePath"
 }
 
-# Nothing else in the pipeline would catch a stale or cross-channel payload:
-# write-package-evidence.ps1 validates the Setup.exe by name and size only,
-# and (measured) the Full/win-x64 Setup at 83,721,388 bytes fits under the
-# Full/win-arm64 budget of 87,104,109 -- so an arm64-named installer carrying
-# the x64 payload would pass every existing gate. Load the just-built wrapper
-# by reflection, from the intermediate directory (never from $setupPath, so
-# nothing here locks the file this script is about to overwrite), and refuse
-# to ship unless its embedded payload is byte-for-byte this invocation's own
-# Velopack Setup.exe.
-#
-# The read happens in a CHILD PROCESS, and that is not incidental. Every
-# wrapper this script builds has the same assembly identity
-# ("Syrtis.Installer, Version=<repo version>"), and Assembly.LoadFrom loads
-# into the process-wide default context. Packing two RIDs from one PowerShell
-# session therefore failed the second one -- measured on the host:
-#
-#   Could not load file or assembly 'Syrtis.Installer, Version=0.2.2.0,
-#   Culture=neutral, PublicKeyToken=null'. Assembly with same name is
-#   already loaded
-#
-# A guard whose whole purpose is to catch a cross-channel payload was
-# rejecting a correct package for a reason that had nothing to do with it.
-# A fresh process cannot collide with anything; a collectible
-# AssemblyLoadContext would also work and is more moving parts for the same
-# answer.
-$readPayloadHash = @'
-param([string]$WrapperPath)
-$ErrorActionPreference = "Stop"
-$asm = [Reflection.Assembly]::LoadFrom($WrapperPath)
-$stream = $asm.GetManifestResourceStream("Syrtis.Installer.payload.setup.exe")
-if ($null -eq $stream) { exit 2 }
-$sha = [System.Security.Cryptography.SHA256]::Create()
-try { $bytes = $sha.ComputeHash($stream) } finally { $sha.Dispose(); $stream.Dispose() }
-[System.BitConverter]::ToString($bytes).Replace("-", "")
-'@
-$readerScript = Join-Path $wrapperBuildDir "read-payload-hash.ps1"
-Set-Content -LiteralPath $readerScript -Value $readPayloadHash -Encoding utf8
-$payloadSha256 = (& pwsh -NoProfile -NonInteractive -File $readerScript -WrapperPath $wrapperExePath) | Select-Object -Last 1
-if ($LASTEXITCODE -eq 2) {
-    throw "Install wizard wrapper carries no embedded payload resource: $wrapperExePath"
-}
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($payloadSha256)) {
-    throw "Could not read the embedded payload from $wrapperExePath (exit $LASTEXITCODE)."
-}
-$payloadSha256 = $payloadSha256.Trim()
-if ($payloadSha256 -ne $velopackSetupSha256) {
-    throw ("Embedded payload SHA-256 mismatch: wrapper carries {0}, this invocation's Velopack Setup.exe is {1}. " -f `
+# Verify the embedded payload via inert PEReader metadata inspection (never loads
+# the wrapper into the CLR) so we refuse to ship a stale or cross-channel payload.
+$payloadSha256 = Get-EmbeddedPayloadSha256 -PePath $wrapperExePath
+if (-not [string]::Equals($payloadSha256, $velopackSetupSha256, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw (("Embedded payload SHA-256 mismatch: wrapper carries {0}, this invocation's Velopack Setup.exe is {1}. " -f `
         $payloadSha256, $velopackSetupSha256) + `
-        "Refusing to ship a stale or cross-channel payload."
+        "Refusing to ship a stale or cross-channel payload.")
 }
-Write-Output ("Embedded payload verified: SHA-256 {0} matches this invocation's Velopack Setup.exe" -f $payloadSha256)
+Write-Output ("Embedded payload verified via PEReader: SHA-256 {0} matches this invocation's Velopack Setup.exe" -f $payloadSha256)
 
 Copy-Item -LiteralPath $wrapperExePath -Destination $setupPath -Force
 Write-Output ("Replaced {0} with the install wizard wrapper ({1} bytes)." -f $expectedSetupName, (Get-Item -LiteralPath $setupPath).Length)
+
+if ($RequireSigned) {
+    # Layer 3: sign outer Syrtis.Installer Setup.exe and run full fail-closed release verification.
+    Invoke-AuthenticodeSignBatch `
+        -Provider $SignProvider `
+        -FilePaths @($setupPath) `
+        -ExpectedCertSha1 $normalizedCertSha1 `
+        -TsaUrls $validatedTsaUrls `
+        -SignStoreType $validatedStoreType `
+        -JsignJar $JsignJar `
+        -JsignCacheDir $JsignCacheDir
+
+    $signedSummary = Assert-VelopackReleaseSignatures `
+        -ReleasesRoot $releasesRoot `
+        -Rid $Rid `
+        -DeploymentMode $DeploymentMode `
+        -ExpectedCertSha1 $normalizedCertSha1 `
+        -ExpectedInnerSetupSha256 $velopackSetupSha256 `
+        -ExpectedVersion $packProperties.SemanticVersion `
+        -PackId $packId
+
+    Write-Output ("Post-pack signed release verified: outer={0}, innerSha256={1}, nupkgPEs={2} (ourCert={3}, preservedVendor={4})" -f `
+        $signedSummary.OuterSetup, $signedSummary.InnerSetupSha256, `
+        $signedSummary.NupkgPeCount, $signedSummary.OurCertSignedCount, $signedSummary.PreservedVendorCount)
+}
 
 $setupBytes = [int64](Get-Item -LiteralPath $setupPath).Length
 $setupKey = "{0}|{1}|setup" -f $DeploymentMode, $Rid
