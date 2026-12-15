@@ -588,3 +588,16 @@ jobs:
             ${{ runner.temp }}/tb-vpk-${{ matrix.mode }}-${{ matrix.rid }}/package-evidence.json
           if-no-files-found: error
           retention-days: 3
+
+  # Self-contained Windows Authenticode signing & verification dry-run using
+  # ephemeral self-signed certs (no real signing secrets; keeps deployment-matrix unsigned).
+  signing-selftest:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.301
+      - name: Authenticode signing and verification self-test
+        shell: pwsh
+        run: pwsh -File ./scripts/tests/test-authenticode-signing.ps1
