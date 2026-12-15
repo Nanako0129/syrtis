@@ -593,6 +593,7 @@ jobs:
   # ephemeral self-signed certs (no real signing secrets; keeps deployment-matrix unsigned).
   signing-selftest:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-dotnet@v5

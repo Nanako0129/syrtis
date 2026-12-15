@@ -173,6 +173,7 @@ function Resolve-VerifiedExistingAppPublish {
     if (-not (Test-Path -LiteralPath $ExistingRoot -PathType Container)) {
         throw "ExistingAppArtifactRoot does not exist or is not a directory: $ExistingRoot"
     }
+    $ExistingRoot = (Resolve-Path -LiteralPath $ExistingRoot).ProviderPath
     Assert-NoReparsePoint -Path $ExistingRoot
 
     $directEvidence = Join-Path $ExistingRoot "evidence.json"
@@ -258,7 +259,7 @@ function Resolve-VerifiedExistingAppPublish {
 
     $sourcePublishFull = [System.IO.Path]::GetFullPath($sourcePublishRoot).TrimEnd('\', '/')
     $sourcePublishPrefix = $sourcePublishFull + [System.IO.Path]::DirectorySeparatorChar
-    $sourceFiles = @(Get-ChildItem -LiteralPath $sourcePublishFull -Recurse -File | Sort-Object FullName)
+    $sourceFiles = @(Get-ChildItem -LiteralPath $sourcePublishFull -Recurse -File -Force | Sort-Object FullName)
 
     # Copy into controlled staging first so all byte, SHA-256, and PE-architecture
     # checks bind directly to the staged copies that signing and packing consume
@@ -282,7 +283,7 @@ function Resolve-VerifiedExistingAppPublish {
     Assert-SafeDirectoryTree -RootPath $stagedPublishRoot
     $stagedPublishFull = [System.IO.Path]::GetFullPath($stagedPublishRoot).TrimEnd('\', '/')
     $stagedPublishPrefix = $stagedPublishFull + [System.IO.Path]::DirectorySeparatorChar
-    $stagedFiles = @(Get-ChildItem -LiteralPath $stagedPublishFull -Recurse -File | Sort-Object FullName)
+    $stagedFiles = @(Get-ChildItem -LiteralPath $stagedPublishFull -Recurse -File -Force | Sort-Object FullName)
     $seenRelPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
     foreach ($file in $stagedFiles) {
@@ -497,6 +498,9 @@ if (-not [string]::IsNullOrWhiteSpace($SignStoreType) -and -not $RequireSigned) 
 
 $normalizedExpectedGitSha = ""
 if (-not [string]::IsNullOrWhiteSpace($ExpectedGitSha)) {
+    if ([string]::IsNullOrWhiteSpace($ExistingAppArtifactRoot)) {
+        throw "-ExpectedGitSha is only valid together with -ExistingAppArtifactRoot."
+    }
     $normalizedExpectedGitSha = Assert-ValidGitSha -GitSha $ExpectedGitSha
 }
 
@@ -582,7 +586,8 @@ else {
                 "-Rid", $Rid, "-OutputRoot", $buildOutputRoot, "-DeploymentMode", $DeploymentMode
             ) `
             -WorkingDirectory $repoRoot `
-            -ScrubEnvPrefixes @("WIN_SIGN_")
+            -ScrubEnvPrefixes @("WIN_SIGN_") `
+            -TimeoutSeconds 1200
         $safeBuildOut = Protect-SanitizedErrorMessage -Message $buildRes.StdOut
         $safeBuildErr = Protect-SanitizedErrorMessage -Message $buildRes.StdErr
         if (-not [string]::IsNullOrWhiteSpace($safeBuildOut)) {

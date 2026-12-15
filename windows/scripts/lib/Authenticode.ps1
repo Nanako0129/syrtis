@@ -363,8 +363,13 @@ function Invoke-NativeProcessCaptured {
         [Parameter(Mandatory = $true)][string]$FileName,
         [Parameter(Mandatory = $true)][string[]]$Arguments,
         [Parameter(Mandatory = $false)][string]$WorkingDirectory = "",
-        [Parameter(Mandatory = $false)][string[]]$ScrubEnvPrefixes = @()
+        [Parameter(Mandatory = $false)][string[]]$ScrubEnvPrefixes = @(),
+        [Parameter(Mandatory = $false)][int]$TimeoutSeconds = 300
     )
+
+    if ($TimeoutSeconds -lt 1) {
+        throw "TimeoutSeconds must be positive: $TimeoutSeconds"
+    }
 
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $FileName
@@ -400,6 +405,15 @@ function Invoke-NativeProcessCaptured {
     try {
         $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
         $stderrTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+            try {
+                $proc.Kill($true)
+            }
+            catch {
+                # Best effort on already-exiting process tree
+            }
+            throw ("Process timed out after {0}s: {1}" -f $TimeoutSeconds, $FileName)
+        }
         $proc.WaitForExit()
         $stdout = $stdoutTask.GetAwaiter().GetResult()
         $stderr = $stderrTask.GetAwaiter().GetResult()
@@ -755,6 +769,7 @@ function New-JsignArgFile {
     $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
     $fs = $null
     $writer = $null
+    $completed = $false
     try {
         $fs = [System.IO.File]::Open(
             $argFilePath,
@@ -768,6 +783,7 @@ function New-JsignArgFile {
             $writer.WriteLine($line)
         }
         $writer.Flush()
+        $completed = $true
     }
     finally {
         if ($null -ne $writer) {
@@ -775,6 +791,9 @@ function New-JsignArgFile {
         }
         if ($null -ne $fs) {
             $fs.Dispose()
+        }
+        if (-not $completed -and (Test-Path -LiteralPath $argFilePath)) {
+            Remove-JsignArgFile -ArgFilePath $argFilePath
         }
     }
 
@@ -1164,6 +1183,10 @@ function Test-PreservedVendorDllSignature {
         [Parameter(Mandatory = $true)][string]$FilePath,
         [Parameter(Mandatory = $false)][string]$SetupFileName = ""
     )
+
+    if (-not [string]::Equals([System.IO.Path]::GetExtension($FilePath), ".dll", [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
 
     if (Test-MandatoryOurCertTarget -FilePath $FilePath -SetupFileName $SetupFileName) {
         return $false
