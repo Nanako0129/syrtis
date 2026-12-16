@@ -1009,6 +1009,83 @@ enum SelfTest {
             }
         }
 
+        // Tray graph refresh (#636)
+        do {
+            func fixture(_ visible: Int64, codex: Int64 = 0) -> UsagePayload {
+                let total = visible + codex
+                let json = """
+                {"meta":{"generatedAt":"now","version":"1","dateRange":{"start":"2026-07-01","end":"2026-07-01"}},
+                 "summary":{"totalTokens":\(total),"totalCost":0,"totalDays":1,"activeDays":1,
+                    "averagePerDay":0,"maxCostInSingleDay":0,"clients":["claude","codex"],"models":[]},
+                 "years":[],"contributions":[
+                   {"date":"2026-07-01","totals":{"tokens":\(total),"cost":0,"messages":2},"intensity":1,
+                    "tokenBreakdown":{"input":\(total),"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0},
+                    "clients":[
+                      {"client":"claude","modelId":"m","providerId":"p","cost":0,"messages":1,
+                       "tokens":{"input":\(visible),"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0}},
+                      {"client":"codex","modelId":"m","providerId":"p","cost":0,"messages":1,
+                       "tokens":{"input":\(codex),"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0}}]}]}
+                """
+                return try! JSONDecoder().decode(UsagePayload.self, from: Data(json.utf8))
+            }
+            var tray = TrayGraphRefresh()
+            var total: Int64? { tray.lastGraph?.summary.totalTokens }
+            func submit(_ value: Int64) {
+                tray.receive(fixture(value), roots: "a", currentRoots: "a", hidden: [])
+            }
+            tray.receive(fixture(100), roots: "old", currentRoots: "a", hidden: [])
+            expect(total == 100, "tray shows first graph despite a mid-scan root change")
+            tray.receive(fixture(200), roots: "old", currentRoots: "a", hidden: [])
+            expect(total == 100, "tray ignores stale roots once populated")
+            submit(50)
+            expect(total == 50 && !tray.needsFullScan, "tray accepts changed roots immediately")
+
+            submit(22_000_000_000)
+            submit(18_000_000_000)
+            expect(total == 22_000_000_000 && tray.needsFullScan, "tray holds transient drop")
+            tray.receive(nil, roots: "a", currentRoots: "a", hidden: [])
+            expect(tray.needsFullScan, "failed retry still requires a full scan")
+            submit(20_000_000_000)
+            expect(total == 22_000_000_000 && tray.needsFullScan, "tray holds second partial scan")
+            submit(20_900_000_000)
+            expect(total == 20_900_000_000 && !tray.needsFullScan, "tray confirms against latest low")
+
+            for low in [18, 15, 12] {
+                submit(Int64(low) * 1_000_000_000)
+                expect(total == 20_900_000_000 && tray.needsFullScan, "tray holds distinct low \(low)B")
+            }
+            submit(9_000_000_000)
+            expect(total == 9_000_000_000 && !tray.needsFullScan, "tray stops after three holds")
+            submit(0)
+            submit(0)
+            expect(total == 0 && !tray.needsFullScan, "tray accepts confirmed empty history")
+            submit(100)
+            submit(95)
+            expect(total == 100 && tray.needsFullScan, "tray holds exactly five percent")
+            submit(96)
+            submit(92)
+            expect(total == 92 && !tray.needsFullScan, "tray accepts fractional threshold recovery")
+            submit(0)
+            expect(total == 92 && tray.needsFullScan, "tray holds isolated zero")
+            submit(90)
+            expect(total == 90 && !tray.needsFullScan, "tray accepts recovery near previous total")
+
+            submit(40)
+            submit(42)
+            expect(total == 90 && tray.needsFullScan, "exactly five percent above held low needs confirmation")
+            submit(43)
+            expect(total == 43 && !tray.needsFullScan, "nearby low confirms a real decline")
+
+            let hidden: Set<String> = ["codex"]
+            tray.receive(fixture(100, codex: 19900), roots: "a", currentRoots: "a", hidden: [])
+            tray.receive(fixture(100, codex: 9800), roots: "a", currentRoots: "a", hidden: hidden)
+            expect(total == 9900 && !tray.needsFullScan
+                && tray.lastGraph?.trayTotals(hidden: hidden, today: "").totalTokens == 100,
+                "tray applies visibility changes without holding the new graph")
+            tray.receive(fixture(0, codex: 9800), roots: "a", currentRoots: "a", hidden: hidden)
+            expect(total == 9900 && tray.needsFullScan, "hidden majority cannot mask visible loss")
+        }
+
         func awaitValue<Value: Sendable>(
             _ operation: @escaping @Sendable () async throws -> Value
         ) -> Value? {

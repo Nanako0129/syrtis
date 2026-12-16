@@ -4,7 +4,7 @@ id: kb-architecture
 kind: canonical
 scope: repository
 read_when: changing Rust parsing, the C ABI, Swift models, reports, cache, or filters
-last_verified: 2026-12-14
+last_verified: 2026-12-16
 sources: [".gitmodules", "Package.swift", "Makefile", "Sources/CTB/include/ctb.h", "crates/tb_core_ffi", "crates/tb_core_ffi/src/agent_account_scope.rs", "crates/tb_core_ffi/src/agent_quota_duration.rs", "crates/tb_core_ffi/src/agent_quota_history.rs", "Sources/TokenBarCore", "Sources/Syrtis", "docs/knowledge/plans/provider-quota-pace.md", "vendor/README.md", "public tokscale-core commit bb9a2a9", "public Syrtis PR #114", "public TokenBar-Windows PR #12", "public TokenBar-Windows PR #20", "Sources/Syrtis/ExtraScanRoots.swift", "crates/tb_core_ffi/src/remote_agent.rs", "crates/tb_core_ffi/src/remote_pages.rs"]
 ---
 
@@ -280,6 +280,8 @@ Pricing metadata is refreshable rather than frozen for the process lifetime; the
 OpenCode v2 的憑證選擇保留既有的資料庫優先序；同一資料庫、同一 integration 內依 `active`、`time_created`、`id` 由大到小選取，與 [OpenCode 的 credential 選取順序](https://github.com/anomalyco/opencode/blob/ba06ff9e0bf2dcefbbbc3a1d6094f3572d77c84e/packages/core/src/credential.ts) 一致。`time_updated` 不參與選取：重新命名或更新較舊的憑證不代表切換帳號，也不得改變 quota loader 或 `opencodeSubscriptions` 的來源。
 
 ## Swift presentation layer
+
+選單列固定取本機全年度圖表。首次成功掃描即使途中換了根目錄也先顯示，已有圖表時則略過途中換根目錄的結果。新根目錄的圖表直接採用。根目錄相同時，[TrayGraphRefresh](../../Sources/Syrtis/TrayGraphRefresh.swift) 以目前的隱藏設定重算各圖的可見 token 總數。若比已採用值下降至少 5%，先保留舊圖並在下一輪強制重掃。若新值與最近一次暫緩採用的低值相差不到 5%，或相對已採用值的降幅已小於 5%，就採用新圖。最多連續保留三次，第四次成功掃描一律採用。隱藏設定立即生效。儀表板切換年度與手動刷新獨立運作，不會直接改寫選單列的圖表。
 
 [`ContributionGraphView`](../../Sources/Syrtis/Charts/ContributionGraph3D.swift) 在手勢開始時決定頁面捲動或 ⌘＋縮放，沿用至慣性結束；沒有 phase 的滑鼠滾輪逐事件判斷。轉發頁面捲動前清除 hover 與日期提示，三語縮放提示顯示在圖表左上、與 Fit／Reset 同一列，縮放（捏合或 ⌘＋捲動）時淡出，閒置 `ZoomHint.idleDelay` 後淡入；Fit／Reset 的 help 說明按鈕本身的作用。捏合、拖曳與平移沿用既有 handler，沒有點擊啟用狀態。macOS 27+ 的 [`GlassPanelPresenter`](../../Sources/Syrtis/GlassPanelPresenter.swift) 保留 `.nonactivatingPanel` 樣式，但顯示時明確啟用應用程式，讓 AppKit 投遞捏合事件。Presenter 記錄原前景應用程式，正常關閉後歸還焦點；Settings 或既有自有視窗交接保留啟用，使用者已切到外部應用程式時不搶回。狀態列項目交接保留原返回目標（依程式碼；新舊項目 session 回呼的先後未經實機驗證），generation guard 取消快速重開後的舊歸還。實機驗收另行確認事件傳遞與焦點，無介面夾具只驗證 handler 路由。
 
