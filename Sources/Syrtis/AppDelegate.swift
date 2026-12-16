@@ -15,7 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var defaultsObserver: NSObjectProtocol?
     private var defaultsApplyScheduled = false
     // Last good fetches — a failed refresh keeps showing these.
-    private var lastGraph: UsagePayload?
+    private var trayRefresh = TrayGraphRefresh()
+    private var lastGraph: UsagePayload? { trayRefresh.lastGraph }
     private var lastRate: Double?
     // Forced-refresh clock. An instance property (not a Task-local) so a loop
     // restart to pick up a new interval does NOT reset it to distantPast and
@@ -753,7 +754,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { break }
                 let mode = TrayMode.current
                 let intervalMin = self.refreshIntervalMin
-                let forceRefresh = Date().timeIntervalSince(self.lastFullRefresh) >= Double(intervalMin) * 60
+                let roots = ClaudeExtraRoots.appliedPayloadJSON
+                let forceRefresh = self.trayRefresh.needsFullScan
+                    || Date().timeIntervalSince(self.lastFullRefresh) >= Double(intervalMin) * 60
                 let graph: UsagePayload?
                 if forceRefresh {
                     graph = try? await self.usageSource.refreshGraph(
@@ -762,10 +765,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     graph = try? await self.usageSource.graph(
                         year: nil, priority: .utility)
                 }
-                if forceRefresh && graph != nil { self.lastFullRefresh = Date() }
-                // Failed refreshes keep the last good numbers — the title
-                // must never blank/zero out on a transient error.
-                if let graph { self.lastGraph = graph }
+                guard !Task.isCancelled else { break }
+                let currentRoots = ClaudeExtraRoots.appliedPayloadJSON
+                self.trayRefresh.receive(
+                    graph, roots: roots, currentRoots: currentRoots,
+                    hidden: ClientRegistry.hiddenTabClients())
+                if forceRefresh && graph != nil && roots == currentRoots {
+                    self.lastFullRefresh = Date()
+                }
                 if mode == .tokensPerMin {
                     let rate = try? await LiveRate.current(source: self.usageSource)
                     if let rate { self.lastRate = rate }
