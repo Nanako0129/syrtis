@@ -543,9 +543,15 @@ const AGY_PAUSED_MESSAGE: &str =
 const AGY_TIMED_OUT_MESSAGE: &str =
     "Antigravity CLI quota check timed out; agy was probably waiting for a sign-in. Sign in to agy again, or restart Syrtis, to retry.";
 
-/// agy's own login. Syrtis only ever reads it: the poll path for `LastWritten`,
-/// and the captured-account path (`agy_read_call`) for the blob.
-const AGY_CREDENTIAL_TARGET: &str = "gemini:antigravity";
+/// agy's own login, in lookup order. Syrtis only ever reads it: the poll path
+/// for `LastWritten`, and the captured-account path (`read_agy_blob`) for the
+/// blob. Newer agy keeps it under `gemini:antigravity-unified` (measured on
+/// agy 1.5.30, 2026-12-20: the old target was gone, the new blob has the 1.4.x
+/// shape `{token:{refresh_token,…}, id_token_email, auth_method}` plus
+/// `unified` and `writer_id`; the first version that switched was not pinned
+/// down); older agy used `gemini:antigravity`. The first target that exists
+/// wins.
+const AGY_CREDENTIAL_TARGETS: [&str; 2] = ["gemini:antigravity-unified", "gemini:antigravity"];
 
 #[cfg(windows)]
 const AGY_STDOUT_CAP: u64 = 1 << 20;
@@ -955,12 +961,34 @@ async fn fetch_agy_cli(_now: DateTime<Utc>) -> Result<Fetched, AgyFailure> {
 /// keyring crate and no `Debug` type touches it, so nothing can format it.
 #[cfg(windows)]
 fn read_agy_credential_last_written() -> Result<Option<u64>, CredentialUnreadable> {
+    first_existing_target(AGY_CREDENTIAL_TARGETS, read_credential_last_written)
+}
+
+/// Runs `read` over `targets` in order and returns the first answer that is
+/// not "absent": a target that exists, or one that could not be read (a newer
+/// target that cannot be read must not be bypassed by an older, stale one).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn first_existing_target<E>(
+    targets: [&str; 2],
+    mut read: impl FnMut(&str) -> Result<Option<u64>, E>,
+) -> Result<Option<u64>, E> {
+    for target in targets {
+        match read(target) {
+            Ok(None) => continue,
+            other => return other,
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn read_credential_last_written(target: &str) -> Result<Option<u64>, CredentialUnreadable> {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
     use windows_sys::Win32::Security::Credentials::{
         CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
     };
 
-    let target: Vec<u16> = AGY_CREDENTIAL_TARGET
+    let target: Vec<u16> = target
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -3179,7 +3207,7 @@ fn gemini_home_from(
 // is no refresh lock, no lineage binding and no compare-and-swap.
 //
 // What crosses each boundary:
-// - agy's own credential (`gemini:antigravity`) is read (`agy_read_call`) when
+// - agy's own credential (`AGY_CREDENTIAL_TARGETS`) is read (`read_agy_blob`) when
 //   the user presses Capture, or once per login change while automatic capture
 //   is on (`auto_capture_with`), and never written or deleted: no builder
 //   produces a write or delete for it. The poll path reads only its
@@ -3366,12 +3394,27 @@ pub(crate) enum CredOutcome {
     Failed,
 }
 
-/// agy's login, read only. There is no write or delete builder for it.
-fn agy_read_call() -> CredCall {
-    CredCall::Read {
-        target: AGY_CREDENTIAL_TARGET.to_string(),
-        cred_type: CRED_TYPE_GENERIC,
+/// agy's login, read only, one call per target in lookup order. There is no
+/// write or delete builder for it.
+fn agy_read_calls() -> impl Iterator<Item = CredCall> {
+    AGY_CREDENTIAL_TARGETS
+        .into_iter()
+        .map(|target| CredCall::Read {
+            target: target.to_string(),
+            cred_type: CRED_TYPE_GENERIC,
+        })
+}
+
+/// agy's login blob from the first target that exists. A read that fails
+/// stops the lookup, as in `first_existing_target`.
+fn read_agy_blob<I: CapturedIo>(io: &I) -> CredOutcome {
+    for call in agy_read_calls() {
+        match io.credential(call) {
+            CredOutcome::NotFound => continue,
+            outcome => return outcome,
+        }
     }
+    CredOutcome::NotFound
 }
 
 fn read_item_call(key: &str) -> Option<CredCall> {
@@ -4665,7 +4708,7 @@ impl CaptureError {
 /// (absent, not a JWT, no `sub`) says nothing about the account, so it is
 /// `InvalidCredentialFormat`, and nothing is written either way.
 async fn capture_with<I: CapturedIo>(io: &I) -> Result<CapturedAccount, CaptureError> {
-    let CredOutcome::Ok(agy_blob) = io.credential(agy_read_call()) else {
+    let CredOutcome::Ok(agy_blob) = read_agy_blob(io) else {
         return Err(CaptureError::AgyNotSignedIn);
     };
     let login = parse_agy_login(&agy_blob)?;
@@ -4860,7 +4903,7 @@ async fn auto_capture_with<I: CapturedIo>(
     io: &I,
     removed_keys: &[String],
 ) -> Result<AutoCaptured, CaptureError> {
-    let agy_blob = match io.credential(agy_read_call()) {
+    let agy_blob = match read_agy_blob(io) {
         CredOutcome::Ok(blob) => blob,
         CredOutcome::NotFound => return Err(CaptureError::NotSignedIn),
         CredOutcome::Failed => return Err(CaptureError::Paused),
@@ -8087,6 +8130,9 @@ pub(crate) mod captured_test_support {
         pub agy_item: Option<Vec<u8>>,
         /// When set, agy's read ends this way instead of following `agy_item`.
         pub agy_read: Option<AgyRead>,
+        /// The target `agy_item` / `agy_read` answer for; agy's other targets
+        /// are absent. Defaults to the current agy's target.
+        pub agy_target: &'static str,
         pub agy_last_written: Result<Option<u64>, ()>,
         pub artifacts: Vec<Vec<u8>>,
         /// The fake Credential Manager: key (target minus prefix) → blob.
@@ -8122,6 +8168,7 @@ pub(crate) mod captured_test_support {
             Self {
                 agy_item: None,
                 agy_read: None,
+                agy_target: "gemini:antigravity-unified",
                 agy_last_written: Ok(None),
                 artifacts: Vec::new(),
                 items: RefCell::new(BTreeMap::new()),
@@ -8199,7 +8246,10 @@ pub(crate) mod captured_test_support {
                 CredCall::Read { target, cred_type } => {
                     assert_eq!(cred_type, WIN32_CRED_TYPE_GENERIC, "read of {target}");
                     self.event(format!("read {target}"));
-                    if target == "gemini:antigravity" {
+                    if AGY_CREDENTIAL_TARGETS.contains(&target.as_str()) {
+                        if target != self.agy_target {
+                            return CredOutcome::NotFound;
+                        }
                         return match (self.agy_read, &self.agy_item) {
                             (Some(AgyRead::NotFound), _) | (None, None) => CredOutcome::NotFound,
                             (Some(AgyRead::Failed), _) => CredOutcome::Failed,
@@ -8354,6 +8404,72 @@ mod captured_account_tests {
         json!({ "sub": sub, "aud": aud, "email": email })
     }
 
+    /// Newer agy keeps its login under `gemini:antigravity-unified`; the read
+    /// tries that first and falls back to the older target.
+    #[test]
+    fn agy_blob_falls_back_to_the_older_target() {
+        let mut io = FakeIo::new("agy-legacy-target");
+        io.agy_target = "gemini:antigravity";
+        io.agy_item = Some(b"legacy".to_vec());
+        assert!(matches!(read_agy_blob(&io), CredOutcome::Ok(ref b) if b.0 == b"legacy"));
+        assert_eq!(
+            *io.events.borrow(),
+            ["read gemini:antigravity-unified", "read gemini:antigravity"]
+        );
+    }
+
+    #[test]
+    fn agy_blob_prefers_the_unified_target_and_stops_there() {
+        let mut io = FakeIo::new("agy-unified-target");
+        io.agy_item = Some(b"unified".to_vec());
+        assert!(matches!(read_agy_blob(&io), CredOutcome::Ok(ref b) if b.0 == b"unified"));
+        assert_eq!(*io.events.borrow(), ["read gemini:antigravity-unified"]);
+    }
+
+    /// A failed read of the current target is not papered over by an older,
+    /// possibly stale login.
+    #[test]
+    fn agy_blob_failed_unified_read_does_not_fall_back() {
+        let mut io = FakeIo::new("agy-unified-failed");
+        io.agy_read = Some(AgyRead::Failed);
+        assert!(matches!(read_agy_blob(&io), CredOutcome::Failed));
+        assert_eq!(*io.events.borrow(), ["read gemini:antigravity-unified"]);
+    }
+
+    #[test]
+    fn agy_blob_absent_everywhere_is_not_found() {
+        let io = FakeIo::new("agy-absent");
+        assert!(matches!(read_agy_blob(&io), CredOutcome::NotFound));
+    }
+
+    #[test]
+    fn last_written_uses_the_first_existing_target() {
+        let mut seen = Vec::new();
+        let got: Result<Option<u64>, ()> = first_existing_target(AGY_CREDENTIAL_TARGETS, |target| {
+            seen.push(target.to_string());
+            Ok(if target == "gemini:antigravity" {
+                Some(7)
+            } else {
+                None
+            })
+        });
+        assert_eq!(got, Ok(Some(7)));
+        assert_eq!(seen, ["gemini:antigravity-unified", "gemini:antigravity"]);
+
+        let got: Result<Option<u64>, ()> = first_existing_target(AGY_CREDENTIAL_TARGETS, |t| {
+            if t == "gemini:antigravity-unified" {
+                Err(())
+            } else {
+                Ok(Some(1))
+            }
+        });
+        assert_eq!(got, Err(()));
+
+        let got: Result<Option<u64>, ()> =
+            first_existing_target(AGY_CREDENTIAL_TARGETS, |_| Ok(None));
+        assert_eq!(got, Ok(None));
+    }
+
     fn now() -> DateTime<Utc> {
         DateTime::parse_from_rfc3339("2026-10-02T06:00:00Z")
             .unwrap()
@@ -8429,7 +8545,7 @@ mod captured_account_tests {
                 capture_with(&io).await.err(),
                 Some(CaptureError::AgyLoginMissingIdentity)
             );
-            assert_eq!(*io.events.borrow(), ["read gemini:antigravity"]);
+            assert_eq!(*io.events.borrow(), ["read gemini:antigravity-unified"]);
             assert!(io.writes().is_empty());
             assert_eq!(io.network_calls(), 0);
         }
@@ -8480,7 +8596,7 @@ mod captured_account_tests {
         assert_eq!(
             *io.events.borrow(),
             [
-                "read gemini:antigravity".to_string(),
+                "read gemini:antigravity-unified".to_string(),
                 "scan".to_string(),
                 "token".to_string(),
                 format!("write {target}"),
@@ -8678,6 +8794,7 @@ mod captured_account_tests {
             key[..63].to_string(),
             format!("{key}0"),
             "gemini:antigravity".to_string(),
+            "gemini:antigravity-unified".to_string(),
             format!("../{}", &key[..61]),
         ];
         for bad in &bad_keys {
@@ -8719,11 +8836,18 @@ mod captured_account_tests {
             &calls[1],
             CredCall::Write { persist, .. } if *persist == WIN32_CRED_PERSIST_LOCAL_MACHINE
         ));
-        assert!(matches!(
-            agy_read_call(),
-            CredCall::Read { ref target, cred_type }
-                if target == "gemini:antigravity" && cred_type == WIN32_CRED_TYPE_GENERIC
-        ));
+        let agy_reads: Vec<CredCall> = agy_read_calls().collect();
+        assert_eq!(agy_reads.len(), 2);
+        for (call, expected) in agy_reads
+            .iter()
+            .zip(["gemini:antigravity-unified", "gemini:antigravity"])
+        {
+            assert!(matches!(
+                call,
+                CredCall::Read { target, cred_type }
+                    if target == expected && *cred_type == WIN32_CRED_TYPE_GENERIC
+            ));
+        }
     }
 
     /// Acceptance 3: a malformed key reaches no Credential Manager call and no
@@ -8732,7 +8856,15 @@ mod captured_account_tests {
     async fn malformed_key_reaches_no_credential_call() {
         let io = FakeIo::new("malformed-key");
         let cache = new_token_cache();
-        for bad in ["a b", "a\"b", "a\nb", "ZZ", "gemini:antigravity", ""] {
+        for bad in [
+            "a b",
+            "a\"b",
+            "a\nb",
+            "ZZ",
+            "gemini:antigravity",
+            "gemini:antigravity-unified",
+            "",
+        ] {
             assert_eq!(
                 remove_with(&io, &cache, bad).err(),
                 Some(CaptureError::InvalidKey)
@@ -8842,7 +8974,7 @@ mod captured_account_tests {
         });
         assert_eq!(answer, ItemPresence::Present);
         assert_eq!(*seen.borrow(), [format!("{PREFIX}{key}")]);
-        for bad in ["", "gemini:antigravity", "ZZ", &key[..63]] {
+        for bad in ["", "gemini:antigravity", "gemini:antigravity-unified", "ZZ", &key[..63]] {
             let answer = captured_item_presence_with(bad, |_| panic!("probed {bad:?}"));
             assert_eq!(answer, ItemPresence::Absent);
         }
@@ -9416,7 +9548,7 @@ mod captured_account_tests {
             auto_capture_with(&io, &[]).await,
             Err(CaptureError::NotSignedIn)
         );
-        assert_eq!(io.cred_calls.borrow().len(), 1);
+        assert_eq!(io.cred_calls.borrow().len(), 2, "both agy targets, nothing else");
         assert_eq!(io.network_calls(), 0);
         assert_eq!(
             [
