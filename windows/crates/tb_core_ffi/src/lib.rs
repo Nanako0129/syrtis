@@ -1475,10 +1475,11 @@ pub unsafe extern "C" fn tb_set_antigravity_captured_accounts_enabled(
 
 /// Copy agy's current Google login into a Syrtis-owned Credential Manager
 /// generic credential (target `com.nyanako.tokenbar.antigravity-account:<key>`,
-/// persist local machine). Reads agy's `gemini:antigravity` credential once and
-/// never writes it, starts no process, and proves the token with a refresh at
-/// Google. With a stored `id_token`, the client named by its `aud` is used,
-/// the secrets found next to that client id tried until one is accepted; any
+/// persist local machine). Reads agy's credential (`gemini:antigravity-unified`,
+/// else the older `gemini:antigravity`) once and never writes it, starts no
+/// process, and proves the token with a refresh at Google. With a stored
+/// `id_token`, the client named by its `aud` is used, the secrets found next
+/// to that client id tried until one is accepted; any
 /// other refusal, a non-OAuth answer included, is `refresh_rejected` (every
 /// secret answering invalid_client or unauthorized_client is
 /// `oauth_client_rejected`). For agy
@@ -1520,9 +1521,10 @@ pub extern "C" fn tb_antigravity_capture() -> *mut c_char {
 }
 
 /// agy's login marker for automatic capture: the `LastWritten` FILETIME of
-/// its `gemini:antigravity` credential as a decimal string, or `"absent"`
-/// when agy has no login. Success data is `{"marker":"..."}`; an unreadable
-/// credential is the error `marker_unavailable`. The blob is zeroed unread.
+/// its credential (`gemini:antigravity-unified`, else `gemini:antigravity`) as
+/// a decimal string, or `"absent"` when agy has no login. Success data is
+/// `{"marker":"..."}`; an unreadable credential is the error
+/// `marker_unavailable`. The blob is zeroed unread.
 #[no_mangle]
 pub extern "C" fn tb_antigravity_login_marker() -> *mut c_char {
     guarded("tb_antigravity_login_marker", || {
@@ -2570,6 +2572,7 @@ mod tests {
         for bad in [
             format!("{} x", &key[..56]),
             "gemini:antigravity".to_string(),
+            "gemini:antigravity-unified".to_string(),
         ] {
             let bad = CString::new(bad).unwrap();
             let s = unsafe { take(tb_antigravity_remove(bad.as_ptr())) };
@@ -2580,9 +2583,11 @@ mod tests {
         // Credential Manager is called.
         let s = unsafe { take(tb_antigravity_account_presence(std::ptr::null())) };
         assert_eq!(s, r#"{"data":{"presence":"absent"},"ok":true}"#);
-        let bad = CString::new("gemini:antigravity").unwrap();
-        let s = unsafe { take(tb_antigravity_account_presence(bad.as_ptr())) };
-        assert_eq!(s, r#"{"data":{"presence":"absent"},"ok":true}"#);
+        for bad in ["gemini:antigravity", "gemini:antigravity-unified"] {
+            let bad = CString::new(bad).unwrap();
+            let s = unsafe { take(tb_antigravity_account_presence(bad.as_ptr())) };
+            assert_eq!(s, r#"{"data":{"presence":"absent"},"ok":true}"#);
+        }
 
         // A NULL or non-array removed list is refused before agy's credential is read.
         let s = unsafe { take(tb_antigravity_auto_capture(std::ptr::null())) };
