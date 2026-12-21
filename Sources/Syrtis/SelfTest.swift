@@ -1060,6 +1060,39 @@ enum SelfTest {
                     + "(mutations: omitting the key, a blank string, or a non-string value)")
         }
 
+        let tooltipSuite = "com.tokenbar.selftest.tooltips.\(UUID().uuidString)"
+        if let defaults = UserDefaults(suiteName: tooltipSuite) {
+            defer { defaults.removePersistentDomain(forName: tooltipSuite) }
+            for (item, initial, latest) in [("main", "Syrtis", "Syrtis"),
+                                            ("client", "Example 5m", "Example 4m")] {
+                defaults.removeObject(forKey: MenuBarTooltips.key)
+                var current: String?
+                var writes = 0
+                func refresh(_ text: String) {
+                    MenuBarTooltips(defaults: defaults).update(current: current, text: text) {
+                        current = $0
+                        writes += 1
+                    }
+                }
+                refresh(initial)
+                expect(current == initial, "\(item) tooltip defaults on")
+                refresh(initial)
+                expect(writes == 1, "\(item) unchanged tooltip skips assignment")
+                defaults.set(false, forKey: MenuBarTooltips.key)
+                refresh(initial)
+                refresh(latest)
+                expect(current == nil && writes == 2, "\(item) disabled tooltip clears once")
+                defaults.set(true, forKey: MenuBarTooltips.key)
+                refresh(latest)
+                expect(current == latest && writes == 3, "\(item) tooltip restores latest text")
+                refresh(initial)
+                expect(current == initial && writes == (initial == latest ? 3 : 4),
+                    "\(item) tooltip only writes changed text")
+            }
+        } else {
+            expect(false, "isolated tooltip defaults available")
+        }
+
         // Per-level overrides survive reopening; Automatic restores the
         // original quota/native policy without discarding any saved colors.
         let textColorSuite = "com.tokenbar.selftest.menu-bar-text-color"
