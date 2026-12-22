@@ -653,7 +653,7 @@ impl BoundOAuth {
 pub(crate) async fn live_agy_marker() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        agy_login_marker().await
+        agy_login_marker(&SystemCapturedIo).await
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -856,13 +856,19 @@ fn lock_agy_latch(latch: &std::sync::Mutex<AgyLatch>) -> std::sync::MutexGuard<'
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The Keychain lookup that answers "is `agy` signed in" — the login keychain
-/// generic-password item `gemini` / `antigravity`. Measured on macOS: exit 0
-/// while signed in, exit 44 after `agy`'s `/logout`, with no access prompt.
+/// The Keychain lookups that answer "is `agy` signed in", in the order
+/// `first_agy_item` tries them. `agy` keeps its login in the login keychain
+/// under service `gemini`, account `antigravity-unified` or `antigravity`; it
+/// may use either. Measured on macOS: only the first existed on a Mac whose
+/// agy logs say "unified token" (2026-12-22); for the second, exit 0 while
+/// signed in and exit 44 after `agy`'s `/logout`, with no access prompt.
 ///
 /// Attributes only. Neither `-w` nor `-g` is passed, so the secret is never
-/// requested; a test pins this exact slice so neither can be added silently.
-const AGY_KEYCHAIN_QUERY: &[&str] = &["find-generic-password", "-s", "gemini", "-a", "antigravity"];
+/// requested; tests pin the exact arguments so neither can be added silently.
+const AGY_KEYCHAIN_QUERIES: [&[&str]; 2] = [
+    &["find-generic-password", "-s", "gemini", "-a", "antigravity-unified"],
+    &["find-generic-password", "-s", "gemini", "-a", "antigravity"],
+];
 
 /// The value of the `"mdat"<timedate>=` attribute line (modification date) in
 /// `security find-generic-password` output, trimmed. A re-login rewrites the
@@ -878,29 +884,16 @@ fn parse_keychain_mdat(stdout: &str) -> Option<String> {
 }
 
 /// `Some(marker)` when `agy`'s Keychain login item exists, `None` otherwise
-/// (exit 44, any other exit, spawn failure or timeout — all read as "do not
-/// spawn `agy`"). The marker is the item's modification date, or the fixed
-/// `"present"` when that cannot be parsed, so the latch still applies; with the
-/// sentinel only an app restart re-arms a latched route.
-///
-/// stdout is parsed and dropped here, never logged.
-#[cfg(target_os = "macos")]
-async fn agy_login_marker() -> Option<String> {
-    let future = tokio::process::Command::new("/usr/bin/security")
-        .args(AGY_KEYCHAIN_QUERY)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let output = tokio::time::timeout(std::time::Duration::from_secs(3), future)
+/// (exit 44 for both names, any other exit, spawn failure or timeout — all read
+/// as "do not spawn `agy`"). The marker is `login_marker_with`'s: the item's
+/// modification date, or the fixed `"present"` when that cannot be parsed, so
+/// the latch still applies; with the sentinel only an app restart re-arms a
+/// latched route.
+#[cfg(any(target_os = "macos", test))]
+async fn agy_login_marker<I: CapturedIo>(io: &I) -> Option<String> {
+    login_marker_with(io)
         .await
-        .ok()?
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let marker = parse_keychain_mdat(&String::from_utf8_lossy(&output.stdout));
-    Some(marker.unwrap_or_else(|| "present".to_string()))
+        .filter(|marker| marker != AGY_MARKER_ABSENT)
 }
 
 #[cfg(target_os = "macos")]
@@ -912,7 +905,7 @@ async fn fetch_agy_cli(now: DateTime<Utc>) -> Result<Fetched, ProviderFetchFailu
     let endpoint_resolves = oauth_endpoint_resolves().await;
     // The Keychain is not consulted when the gate has already closed.
     let marker = if endpoint_resolves {
-        agy_login_marker().await
+        agy_login_marker(&SystemCapturedIo).await
     } else {
         None
     };
@@ -3012,7 +3005,7 @@ fn gemini_home_from(
 // refresh lock, no lineage binding and no compare-and-swap.
 //
 // What crosses each boundary:
-// - agy's own item (`gemini` / `antigravity`) is read through
+// - agy's own item (`AGY_ITEM_READS`) is read through
 //   `/usr/bin/security -w` when the user presses Capture, or once per login
 //   change while automatic capture is on (`auto_capture_with`), and never
 //   written. The poll path reads only its attributes (`login_marker_with`).
@@ -3042,16 +3035,13 @@ const AGY_ITEM_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 const CAPTURED_ITEM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const CAPTURED_FALLBACK_LABEL: &str = "Antigravity account";
 
-/// agy's login item, read with `-w` (the secret): when the user presses
-/// Capture, or once per login change while automatic capture is on. Never on
-/// a quota poll, which reads only `AGY_KEYCHAIN_QUERY`'s attributes.
-const AGY_ITEM_READ: &[&str] = &[
-    "find-generic-password",
-    "-s",
-    "gemini",
-    "-a",
-    "antigravity",
-    "-w",
+/// agy's login item, read with `-w` (the secret), under the names and in the
+/// order of `AGY_KEYCHAIN_QUERIES`: when the user presses Capture, or once per
+/// login change while automatic capture is on. Never on a quota poll, which
+/// reads only the attributes.
+const AGY_ITEM_READS: [&[&str]; 2] = [
+    &["find-generic-password", "-s", "gemini", "-a", "antigravity-unified", "-w"],
+    &["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"],
 ];
 
 const CAPTURED_REFRESH_RETRY: &str = "Antigravity token refresh failed. Retrying automatically.";
@@ -4184,6 +4174,30 @@ impl CaptureError {
     }
 }
 
+/// Runs `lookups` in order and returns the first answer other than "item not
+/// found" (exit 44), or that answer when both names are absent. Any other
+/// outcome (denied, locked, timeout, a cancelled dialog) ends the lookup: an
+/// unreadable current login must not be replaced by an older one, and a refused
+/// dialog must not raise a second one for the other name. `timeout` is per call.
+async fn first_agy_item<I: CapturedIo>(
+    io: &I,
+    lookups: [&[&str]; 2],
+    timeout: std::time::Duration,
+) -> Option<SecurityExit> {
+    let mut answer = None;
+    for args in lookups {
+        let call = SecurityCall {
+            argv: security_argv(args),
+            stdin: None,
+        };
+        answer = io.security(call, timeout).await;
+        if !matches!(&answer, Some(exit) if exit.code == Some(SECURITY_ITEM_NOT_FOUND)) {
+            break;
+        }
+    }
+    answer
+}
+
 /// Copy agy's current login into a Syrtis-owned item and return its key and
 /// label. Nothing is written unless the token refreshed at Google and the
 /// response's `id_token` passes `verified_identity`: agy's item is local and
@@ -4197,14 +4211,7 @@ async fn capture_with<I: CapturedIo>(
     io: &I,
     cache: &CapturedTokenCache,
 ) -> Result<CapturedAccount, CaptureError> {
-    let agy_item = io
-        .security(
-            SecurityCall {
-                argv: security_argv(AGY_ITEM_READ),
-                stdin: None,
-            },
-            AGY_ITEM_READ_TIMEOUT,
-        )
+    let agy_item = first_agy_item(io, AGY_ITEM_READS, AGY_ITEM_READ_TIMEOUT)
         .await
         .filter(|exit| exit.code == Some(0))
         .ok_or(CaptureError::AgyNotSignedIn)?;
@@ -4374,7 +4381,7 @@ pub(crate) enum AutoCaptured {
 /// The automatic counterpart of `capture_with`, run once per agy login change
 /// while automatic capture is on. Stricter than the manual path, because
 /// nobody pressed a button:
-/// 1. agy's item: exit 0 continues, 44 is `NotSignedIn`, anything else
+/// 1. agy's item: exit 0 continues, 44 for both names is `NotSignedIn`, anything else
 ///    (timeout, a cancelled Keychain dialog) is `Paused`, which stops further
 ///    automatic attempts until the user acts;
 /// 2. with a stored `id_token`: a key (from its `sub`) in `removed_keys` is
@@ -4394,16 +4401,7 @@ async fn auto_capture_with<I: CapturedIo>(
     cache: &CapturedTokenCache,
     removed_keys: &[String],
 ) -> Result<AutoCaptured, CaptureError> {
-    let agy_item = match io
-        .security(
-            SecurityCall {
-                argv: security_argv(AGY_ITEM_READ),
-                stdin: None,
-            },
-            AGY_ITEM_READ_TIMEOUT,
-        )
-        .await
-    {
+    let agy_item = match first_agy_item(io, AGY_ITEM_READS, AGY_ITEM_READ_TIMEOUT).await {
         Some(SecurityExit {
             code: Some(0),
             stdout,
@@ -4475,27 +4473,23 @@ async fn holds_refresh_token<I: CapturedIo>(io: &I, key: &str, refresh_token: &s
 /// for it (no secret is requested), so a slow answer is a failure.
 const AGY_MARKER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// agy's login marker for the automatic-capture trigger: the item's
-/// modification date, `"present"` when it cannot be parsed, or `"absent"`
-/// (exit 44). Runs only the pinned attributes-only `AGY_KEYCHAIN_QUERY`, so no
+/// `login_marker_with`'s answer when agy has no login item under either name.
+const AGY_MARKER_ABSENT: &str = "absent";
+
+/// agy's login marker, for the automatic-capture trigger and (through
+/// `agy_login_marker`) the agy route's gate: the item's modification date,
+/// `"present"` when it cannot be parsed, or `"absent"` (exit 44 for both
+/// names). Runs only the pinned attributes-only `AGY_KEYCHAIN_QUERIES`, so no
 /// secret is requested; stdout is parsed for the `mdat` line and dropped.
 /// Any other outcome is `None`, and the caller does nothing that poll.
 async fn login_marker_with<I: CapturedIo>(io: &I) -> Option<String> {
-    let exit = io
-        .security(
-            SecurityCall {
-                argv: security_argv(AGY_KEYCHAIN_QUERY),
-                stdin: None,
-            },
-            AGY_MARKER_TIMEOUT,
-        )
-        .await?;
+    let exit = first_agy_item(io, AGY_KEYCHAIN_QUERIES, AGY_MARKER_TIMEOUT).await?;
     match exit.code {
         Some(0) => Some(
             parse_keychain_mdat(&String::from_utf8_lossy(&exit.stdout))
                 .unwrap_or_else(|| "present".to_string()),
         ),
-        Some(SECURITY_ITEM_NOT_FOUND) => Some("absent".to_string()),
+        Some(SECURITY_ITEM_NOT_FOUND) => Some(AGY_MARKER_ABSENT.to_string()),
         _ => None,
     }
 }
@@ -7424,15 +7418,6 @@ mod tests {
         assert_eq!(runs.get(), 2);
     }
 
-    // Pins that neither `-w` nor `-g` (which would request the secret) is added.
-    #[test]
-    fn keychain_query_requests_attributes_only() {
-        assert_eq!(
-            AGY_KEYCHAIN_QUERY,
-            &["find-generic-password", "-s", "gemini", "-a", "antigravity"]
-        );
-    }
-
     #[test]
     fn keychain_mdat_is_parsed_from_attribute_output() {
         let with_mdat = "keychain: \"/Users/x/Library/Keychains/login.keychain-db\"\n\
@@ -7558,6 +7543,11 @@ pub(crate) mod captured_test_support {
 
     pub(crate) struct FakeIo {
         pub agy_item: Option<Vec<u8>>,
+        /// The Keychain account `agy_item`, `agy_read_exit`, `agy_query_exit`
+        /// and `agy_attributes` answer for.
+        pub agy_account: &'static str,
+        /// `(item, attributes)` under agy's other account name; `None`: absent.
+        pub agy_other: Option<(Vec<u8>, String)>,
         pub artifacts: Vec<Vec<u8>>,
         /// The fake keychain: account (key) → value.
         pub items: RefCell<BTreeMap<String, String>>,
@@ -7572,6 +7562,8 @@ pub(crate) mod captured_test_support {
         /// When set, agy's `-w` read ends with this exit code instead of
         /// following `agy_item`; `Some(None)` is a timeout or a signal.
         pub agy_read_exit: Option<Option<i32>>,
+        /// `agy_read_exit`, for the attributes-only marker query.
+        pub agy_query_exit: Option<Option<i32>>,
         /// stdout of the attributes-only marker query while `agy_item` is set.
         pub agy_attributes: String,
         pub quota_calls: Cell<usize>,
@@ -7615,6 +7607,8 @@ pub(crate) mod captured_test_support {
                 remove_during_write: None,
                 registered_accounts: Vec::new(),
                 agy_item: None,
+                agy_account: "antigravity-unified",
+                agy_other: None,
                 artifacts: Vec::new(),
                 items: RefCell::new(BTreeMap::new()),
                 write_status: 0,
@@ -7624,6 +7618,7 @@ pub(crate) mod captured_test_support {
                 artifact_calls: Cell::new(0),
                 artifact_throttles: RefCell::new(Vec::new()),
                 agy_read_exit: None,
+                agy_query_exit: None,
                 agy_attributes: String::new(),
                 quota_calls: Cell::new(0),
                 quota_terminal: None,
@@ -7705,18 +7700,31 @@ pub(crate) mod captured_test_support {
                     }
                     exit(self.write_status, Vec::new())
                 }
-                ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"] => {
-                    if let Some(code) = self.agy_read_exit {
+                ["find-generic-password", "-s", "gemini", "-a", account @ ("antigravity-unified" | "antigravity"), secret @ ..]
+                    if matches!(secret, [] | ["-w"]) =>
+                {
+                    let attributes_only = secret.is_empty();
+                    let primary = *account == self.agy_account;
+                    let forced = if attributes_only {
+                        self.agy_query_exit
+                    } else {
+                        self.agy_read_exit
+                    };
+                    if let Some(code) = forced.filter(|_| primary) {
                         return code.and_then(|code| exit(code, Vec::new()));
                     }
-                    match &self.agy_item {
-                        Some(item) => exit(0, item.clone()),
-                        None => exit(SECURITY_ITEM_NOT_FOUND, Vec::new()),
-                    }
-                }
-                ["find-generic-password", "-s", "gemini", "-a", "antigravity"] => {
-                    match &self.agy_item {
-                        Some(_) => exit(0, self.agy_attributes.clone().into_bytes()),
+                    let held = if primary {
+                        self.agy_item
+                            .clone()
+                            .map(|item| (item, self.agy_attributes.clone()))
+                    } else {
+                        self.agy_other.clone()
+                    };
+                    match held {
+                        Some((_, attributes)) if attributes_only => {
+                            exit(0, attributes.into_bytes())
+                        }
+                        Some((item, _)) => exit(0, item),
                         None => exit(SECURITY_ITEM_NOT_FOUND, Vec::new()),
                     }
                 }
@@ -9484,7 +9492,11 @@ mod captured_account_tests {
             auto_capture_with(&io, &new_token_cache(), &[]).await,
             Err(CaptureError::NotSignedIn)
         );
-        assert_eq!(io.security_calls.borrow().len(), 1);
+        assert_eq!(
+            io.security_calls.borrow().len(),
+            2,
+            "both agy names, nothing else"
+        );
         assert_eq!(io.network_calls(), 0);
         assert_eq!(
             [CaptureError::Paused.code(), CaptureError::NotSignedIn.code()],
@@ -9954,7 +9966,7 @@ mod captured_account_tests {
         assert!(!marker.contains("1//rt-a") && !marker.contains("go-keyring"));
         let calls = io.security_calls.borrow().clone();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].argv, security_argv(AGY_KEYCHAIN_QUERY));
+        assert_eq!(calls[0].argv, query_argv(NEW_ITEM));
         assert!(!calls[0].argv.iter().any(|arg| arg == "-w" || arg == "-g"));
         assert_eq!(io.network_calls(), 0);
 
@@ -9962,6 +9974,155 @@ mod captured_account_tests {
         assert_eq!(login_marker_with(&io).await.as_deref(), Some("present"));
         io.agy_item = None;
         assert_eq!(login_marker_with(&io).await.as_deref(), Some("absent"));
+    }
+
+    // ── agy's two Keychain account names ──
+
+    const NEW_ITEM: &str = "antigravity-unified";
+    const OLD_ITEM: &str = "antigravity";
+
+    /// The exact attributes-only query. Literal on purpose: it pins that the
+    /// poll path passes neither `-w` nor `-g`, which would request the secret.
+    fn query_argv(account: &str) -> Vec<String> {
+        security_argv(&["find-generic-password", "-s", "gemini", "-a", account])
+    }
+
+    fn read_argv(account: &str) -> Vec<String> {
+        security_argv(&["find-generic-password", "-s", "gemini", "-a", account, "-w"])
+    }
+
+    /// The argv of every `security` call on agy's items since the last take.
+    fn take_agy_argvs(io: &FakeIo) -> Vec<Vec<String>> {
+        io.security_calls
+            .borrow_mut()
+            .drain(..)
+            .map(|call| call.argv)
+            .filter(|argv| argv.iter().any(|arg| arg == "gemini"))
+            .collect()
+    }
+
+    fn mdat(digits: &str) -> String {
+        format!("0x3230  \"{digits}Z\\000\"")
+    }
+
+    fn attributes(digits: &str) -> String {
+        format!("attributes:\n    \"mdat\"<timedate>={}\n", mdat(digits))
+    }
+
+    /// agy signed in to `sub-a` with its item under `account` only.
+    fn io_with_item_under(account: &'static str) -> FakeIo {
+        let mut io = auto_io("agy-item-names");
+        io.agy_account = account;
+        io.agy_attributes = attributes("20261222010101");
+        io
+    }
+
+    /// A different, older login under the other name.
+    fn stale_login() -> Option<(Vec<u8>, String)> {
+        Some((
+            agy_item(
+                "1//rt-stale",
+                Some(claims("sub-stale", AUD, "old@example.com")),
+            ),
+            attributes("20260101010101"),
+        ))
+    }
+
+    /// Manual then automatic capture: the error of each (`None`: success) and
+    /// the names each read, in order.
+    async fn assert_captures(
+        io: &FakeIo,
+        manual: Option<CaptureError>,
+        auto: Option<CaptureError>,
+        names: &[&str],
+    ) {
+        let reads: Vec<Vec<String>> = names.iter().map(|name| read_argv(name)).collect();
+        take_agy_argvs(io);
+        let outcome = capture_with(io, &new_token_cache()).await;
+        assert_eq!(outcome.err(), manual, "manual");
+        assert_eq!(take_agy_argvs(io), reads, "manual reads");
+        let outcome = auto_capture_with(io, &new_token_cache(), &[]).await;
+        assert_eq!(outcome.err(), auto, "auto");
+        assert_eq!(take_agy_argvs(io), reads, "auto reads");
+    }
+
+    /// The marker as automatic capture's trigger sees it, where "absent" is an
+    /// answer, and as the agy route's gate does, where that is `None`.
+    async fn assert_marker(io: &FakeIo, trigger: Option<&str>, gate: Option<&str>, names: &[&str]) {
+        let queries: Vec<Vec<String>> = names.iter().map(|name| query_argv(name)).collect();
+        take_agy_argvs(io);
+        assert_eq!(login_marker_with(io).await.as_deref(), trigger, "trigger");
+        assert_eq!(take_agy_argvs(io), queries, "trigger queries");
+        assert_eq!(agy_login_marker(io).await.as_deref(), gate, "gate");
+        assert_eq!(take_agy_argvs(io), queries, "gate queries");
+    }
+
+    #[tokio::test]
+    async fn agy_item_only_under_the_unified_name_is_used() {
+        let io = io_with_item_under(NEW_ITEM);
+        let marker = mdat("20261222010101");
+        assert_marker(&io, Some(&marker), Some(&marker), &[NEW_ITEM]).await;
+        assert_captures(&io, None, None, &[NEW_ITEM]).await;
+        assert!(io.items.borrow().contains_key(&captured_key("sub-a")));
+    }
+
+    #[tokio::test]
+    async fn agy_item_only_under_the_older_name_is_found_second() {
+        let io = io_with_item_under(OLD_ITEM);
+        let marker = mdat("20261222010101");
+        assert_marker(&io, Some(&marker), Some(&marker), &[NEW_ITEM, OLD_ITEM]).await;
+        assert_captures(&io, None, None, &[NEW_ITEM, OLD_ITEM]).await;
+        assert!(io.items.borrow().contains_key(&captured_key("sub-a")));
+    }
+
+    /// Both present: the unified one wins and the older is not even queried.
+    #[tokio::test]
+    async fn agy_unified_item_wins_over_the_older_one() {
+        let mut io = io_with_item_under(NEW_ITEM);
+        io.agy_other = stale_login();
+        let marker = mdat("20261222010101");
+        assert_marker(&io, Some(&marker), Some(&marker), &[NEW_ITEM]).await;
+        assert_captures(&io, None, None, &[NEW_ITEM]).await;
+        let items = io.items.borrow();
+        assert_eq!(items.keys().collect::<Vec<_>>(), [&captured_key("sub-a")]);
+    }
+
+    /// A unified item that cannot be read (denied, locked, cancelled, timed
+    /// out) is not replaced by the older login, and the older name is not
+    /// asked for, so a refused dialog is not followed by a second one.
+    #[tokio::test]
+    async fn an_unreadable_unified_item_does_not_fall_back() {
+        for code in [Some(1), Some(36), Some(51), Some(128), None] {
+            let mut io = io_with_item_under(NEW_ITEM);
+            io.agy_read_exit = Some(code);
+            io.agy_query_exit = Some(code);
+            io.agy_other = stale_login();
+            assert_marker(&io, None, None, &[NEW_ITEM]).await;
+            assert_captures(
+                &io,
+                Some(CaptureError::AgyNotSignedIn),
+                Some(CaptureError::Paused),
+                &[NEW_ITEM],
+            )
+            .await;
+            assert_eq!(io.network_calls(), 0, "{code:?}");
+            assert!(io.items.borrow().is_empty(), "{code:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_agy_item_under_either_name_is_not_signed_in() {
+        let mut io = io_with_item_under(NEW_ITEM);
+        io.agy_item = None;
+        assert_marker(&io, Some("absent"), None, &[NEW_ITEM, OLD_ITEM]).await;
+        assert_captures(
+            &io,
+            Some(CaptureError::AgyNotSignedIn),
+            Some(CaptureError::NotSignedIn),
+            &[NEW_ITEM, OLD_ITEM],
+        )
+        .await;
+        assert_eq!(io.network_calls(), 0);
     }
 
     /// The maintainer's real round trip (S2 merge gate). It touches the login
