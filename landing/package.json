@@ -9,11 +9,11 @@
     "preview": "astro preview"
   },
   "dependencies": {
-    "@astrojs/sitemap": "^3.7.7",
-    "@fontsource/gfs-didot": "^5.3.0",
-    "@fontsource/noto-serif-tc": "^5.3.1",
-    "@fontsource-variable/hanken-grotesk": "^5.3.0",
-    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@astrojs/sitemap": "^3.7.8",
+    "@fontsource/gfs-didot": "^5.3.1",
+    "@fontsource/noto-serif-tc": "^5.3.2",
+    "@fontsource-variable/hanken-grotesk": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "astro": "^5.13.0"
   }
 }
