@@ -347,11 +347,11 @@ struct SettingsPanel: View {
                         }
                     }
                 }
+                hint("Colors follow the quota left. A stale reading turns gray.")
             }
-            hint("Custom colors follow remaining quota: normal above 25%, low at 25% or less, very low at 10% or less. A stale reading always turns grey.")
         }
 
-        section("Menubar icon") {
+        section("Menu-bar icon") {
             radioGroup(
                 selection: $animationStyle,
                 options: TrayAnimator.iconStyleOptions)
@@ -362,21 +362,21 @@ struct SettingsPanel: View {
                         selection: $animationPaceRaw,
                         options: AnimationPace.allCases.map { ($0.rawValue, $0.label) })
                     hint((AnimationPace(rawValue: animationPaceRaw) ?? .default).detail)
-                    hint("The cat and parrot speed up and the sand gets busier as the live token rate climbs. The pace sets how much traffic reaches the top: Light at 600K tokens/min, Moderate at 3M, Heavy at 10M.")
+                    hint("Fastest at: Light 600K tokens/min, Moderate 3M, Heavy 10M.")
                 }
             } else {
                 radioGroup(
                     selection: $iconColoringRaw,
                     options: IconColoring.allCases.map { ($0.rawValue, $0.label) })
-                hint("Gauge icons empty as quota is used. \"Color on warning only\" keeps one color until 25% is left, then amber, and red at 10%.")
+                hint("\"Color on warning only\" stays one color, then amber at 25% left and red at 10%.")
                 toggleRow("Show window length letter", isOn: $showsWindowLetter)
-                hint("A letter before the gauge names the window it follows: H for 5 hours, D for a day, W for a week, M for a month. No letter while the window's length is unknown.")
+                hint("H is 5 hours, D a day, W a week, M a month. No letter if the length is unknown.")
             }
         }
 
         section("Quota source") {
             quotaSourcePicker()
-            hint("Which quota the gauge icon and the \"Quota left\" title follow. Auto follows whichever window, across all your agents, has the least left.")
+            hint("For the gauge icon and the \"Quota left\" title. Auto follows the window with the least left, across all agents.")
         }
 
         individualItemsSection()
@@ -395,7 +395,7 @@ struct SettingsPanel: View {
 
         section("Individual items") {
             toggleRow("Hide main menu bar item", isOn: $hideMainItem)
-            hint("The main item stays visible when all individual items are disabled or hidden.")
+            hint("The main item still shows if no individual item is visible.")
             row("Individual item display") {
                 Picker("Individual item display", selection: $individualDisplayStyle) {
                     ForEach(ClientTray.DisplayStyle.allCases, id: \.rawValue) { style in
@@ -407,7 +407,7 @@ struct SettingsPanel: View {
                 .frame(maxWidth: 210)
                 .accessibilityLabel("Individual item display".localized)
             }
-            hint("Add a separate menu bar item for a client, showing one of its quota windows. Auto shows the one with the least left.")
+            hint("One extra menu bar item per client. Auto shows its window with the least left.")
             if rows.isEmpty, isLoading {
                 LoadingLine(title: "Looking for eligible clients…")
             } else if rows.isEmpty {
@@ -522,20 +522,19 @@ struct SettingsPanel: View {
     ) -> some View {
         section("Agent limits") {
             toggleRow("Show Agent limits card", isOn: $limitsEnabled)
-            hint("Off hides the quota card on Overview and on every client tab.")
+            hint("Applies to Overview and every client tab.")
 
             if limitsEnabled {
                 toggleRow("Show as used", isOn: $limitsAsUsed)
-                hint("On: bars show how much you've used. Off: bars show what's left.")
                 radioGroup(
                     selection: $layoutRaw,
                     options: LimitsLayout.allCases.map { ($0.rawValue, "Layout: \($0.rawValue.capitalized)") })
-                hint("Full: bar with a pace marker. Classic: compact bar, no pace. Chart: quota over time, with pace as a second line; windows without history show a bar.")
+                hint("Full: bar with a pace marker. Classic: bar only. Chart: quota over time with a pace line, or a bar when there is no history.")
                 if LimitsLayout(rawValue: layoutRaw) != .classic {
                     radioGroup(
                         selection: $paceModeRaw,
                         options: PaceMode.allCases.map { ($0.rawValue, "Pace: \($0.rawValue.capitalized)") })
-                    hint("Shows whether you're using quota faster or slower than expected. Historical compares with your past windows and uses Linear until it has enough history. Linear assumes even use until the reset.")
+                    hint("Pace shows whether you use quota faster or slower than expected. Historical: past windows (Linear until there is enough history). Linear: even use until the reset.")
                 }
 
                 if !limitOrdered.isEmpty {
@@ -578,7 +577,7 @@ struct SettingsPanel: View {
                         }
                     }
                     .glassCard(cornerRadius: 8)
-                    hint("Hide one client's quota card and keep its tab. Grayed out when the tab is hidden, which already hides the card.")
+                    hint("Hides the card, keeps the tab. Gray means the tab is hidden, so the card is too.")
                 }
             }
         }
@@ -609,7 +608,7 @@ struct SettingsPanel: View {
                 }
             }
             .glassCard(cornerRadius: 8)
-            hint("Choose which cards Overview shows. The usage chart always stays.")
+            hint("The usage chart always stays.")
         }
 
         section("View tabs") {
@@ -637,7 +636,6 @@ struct SettingsPanel: View {
                 }
             }
             .glassCard(cornerRadius: 8)
-            hint("Hide views you don't use from the tab row.")
         }
 
         section("Client tabs (top bar)") {
@@ -649,10 +647,6 @@ struct SettingsPanel: View {
                     .foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Drag to order tabs and quota cards. The switch hides a client's tab and its quota card.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-
                     VStack(spacing: 1) {
                         ForEach(tabsUniverse, id: \.self) { id in
                             let isVisible = !hiddenSet.contains(id)
@@ -722,12 +716,12 @@ struct SettingsPanel: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            hint("Drag to order tabs and quota cards. The switch hides a client's tab and its quota card. Rows marked (quota card only) have no tab of their own; moving one also moves the tab it belongs to, because the first row of a group sets that group's tab position.")
+            hint("Drag to reorder tabs and quota cards; the switch hides both. A row marked (quota card only) has no tab of its own, and moving it also moves the tab it belongs to.")
         }
 
         section("Live trace") {
             toggleRow("Split by agent / model", isOn: $detailedTrace)
-            hint("On: the live session card gives each agent and model its own row. Off: one row per app.")
+            hint("One row per agent and model instead of one per app.")
         }
 
         section("Popover size") {
@@ -757,7 +751,7 @@ struct SettingsPanel: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .glassCard(cornerRadius: 8)
-            hint("You can also drag the bottom edge of the popover. Auto uses about 60% of your screen height.")
+            hint("Auto is about 60% of the screen height. You can also drag the popover's bottom edge.")
         }
 
         if GlassTintSlider.glassAvailable {
@@ -766,7 +760,7 @@ struct SettingsPanel: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .glassCard(cornerRadius: 8)
-                hint("Makes the popover's glass less see-through, so its text stays readable over the windows behind it.")
+                hint("Makes the glass less see-through, so text is easier to read over other windows.")
             }
         }
     }
@@ -787,9 +781,11 @@ struct SettingsPanel: View {
             suggestions: suggestions)
         let suggestedRows = rows.filter { $0.suggestedState != nil }
 
-        section(UsageAttributionSettings.Copy.section) {
-            hint(UsageAttributionSettings.Copy.classifyHint)
-            hint(UsageAttributionSettings.Copy.canonicalizationHint)
+        infoSection(
+            UsageAttributionSettings.Copy.section,
+            summary: UsageAttributionSettings.Copy.classifyHint,
+            details: { hint(UsageAttributionSettings.Copy.canonicalizationHint) }
+        ) {
 
             if let attributionNotice {
                 Text(attributionNotice.localized)
@@ -809,7 +805,6 @@ struct SettingsPanel: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                hint(UsageAttributionSettings.Copy.suggestionsHint)
             }
 
             switch UsageAttributionSettings.pageState(
@@ -986,7 +981,7 @@ struct SettingsPanel: View {
         if AutostartService.isAvailable {
             section("Startup") {
                 toggleRow(
-                    "Launch at login",
+                    "Start at login",
                     isOn: Binding(
                         get: { autostartEnabled },
                         set: { next in
@@ -1006,7 +1001,7 @@ struct SettingsPanel: View {
                 options: Self.refreshIntervalOptions.map {
                     (String($0), $0 == 60 ? "Every hour" : "Every %lld min".localized($0))
                 })
-            hint("How often Syrtis rereads all logs in full. In between, new activity still shows up within 5 minutes.")
+            hint("How often all logs are reread in full. New activity still shows within 5 minutes.")
         }
 
         section("Discord") {
@@ -1031,7 +1026,7 @@ struct SettingsPanel: View {
             // as it stays empty.
             hint("Untick everything to show nothing.")
             toggleRow("Include other devices selected in the dashboard", isOn: $discordIncludeDevices)
-            hint("Other devices' usage for today updates about every 5 minutes.")
+            hint("Updates about every 5 minutes.")
             // Read here, not inside the options expression: `selection()` goes
             // to UserDefaults and registers no SwiftUI dependency, so the list
             // would keep a de-listed selection visible after the user picked
@@ -1067,12 +1062,12 @@ struct SettingsPanel: View {
             // Two consequences, and neither is obvious from the control. The
             // first reads as a bug when it is a decision; the second is the one
             // that compounds with the switch below it.
-            hint("Picking one client shows only its usage and spend, so the numbers may not match the menu bar.")
+            hint("Shows only that client's numbers, so they may not match the menu bar.")
             toggleRow("Show cost as a figure instead of a range", isOn: $discordWholeDollars)
             // Says what the trade is, not that there is one. A range puts you
             // in a group; a figure is closer to a value only you have, and a
             // sequence of them across weeks is closer still.
-            hint("A range is shared by many people. A whole-dollar amount says more about you.")
+            hint("A whole-dollar amount says more about you than a range.")
         }
         .id(SettingsWindowController.Destination.discordAnchor)
 
@@ -1898,7 +1893,7 @@ struct SettingsPanel: View {
                         }
                 }
             }
-            hint("Syrtis started as a fork of tokcat by handlecusion. Log parsing and pricing come from tokscale by Junho Yeo, the menu bar design draws on CodexBar by Peter Steinberger, and the running cat comes from RunCat by Takuto Nakamura. MIT licensed.")
+            hint("Forked from tokcat by handlecusion. Log parsing and pricing: tokscale by Junho Yeo. Menu bar design draws on CodexBar by Peter Steinberger. Running cat: RunCat by Takuto Nakamura. MIT licensed.")
         }
     }
 
@@ -2261,13 +2256,13 @@ enum AccountsCopy {
     static let pi = "Pi"
     static let piSummary = "Add another Pi sessions folder; its usage joins your totals."
     static let piDetails = [
-        "Directories of Pi session-format JSONL files. Usage-only exports from headless runners are counted, and full Pi sessions also work.",
-        "Only assistant usage contributes. Roots merge into the Pi total; there is no per-root breakdown.",
+        "Folders of Pi session JSONL files. Usage-only exports from headless runs count too.",
+        "Only assistant usage counts. Folders aren't shown separately.",
     ]
     /// The registry's display name, so the header follows the product name.
     static var dsh: String { ClientRegistry.style("dsh").displayName }
     static let dshSummary = "Add another DSH home's sessions folder; its usage joins your totals."
-    static let dshDetails = "Add the sessions folder of another DeepSeek Harness home, such as <DSH_HOME>/sessions. Its usage joins your DSH totals; homes aren't shown separately, and a session found in two folders counts once."
+    static let dshDetails = "Example: <DSH_HOME>/sessions. Homes aren't shown separately, and a session found in two folders counts once."
     static let cursor = "Cursor"
     static let cursorSummary = "Sync usage from the Cursor app."
     static let antigravity = "Antigravity"

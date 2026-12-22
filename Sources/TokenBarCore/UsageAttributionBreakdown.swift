@@ -5,7 +5,7 @@ public enum UsageAttributionBreakdown {
     public enum Copy {
         public static let title = "API-list-price equivalent"
         public static let hint =
-            "Nothing is classified yet. Classify sources in Settings → Usage attribution."
+            "Nothing is classified yet. Classify sources in Settings › Usage attribution."
         public static let noUsage = "No attributed usage in this range."
         /// The report request finished without one. Distinct from `noUsage`,
         /// which is a real answer about a real report.

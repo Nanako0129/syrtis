@@ -618,7 +618,7 @@ struct AgentLimitsCard: View {
                 // answer, not an empty one.
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text("Checking agent limits…".localized)
+                    Text("Loading quotas…".localized)
                 }
                 .font(.caption)
                 .foregroundStyle(.tertiary)

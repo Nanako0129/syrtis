@@ -32,19 +32,17 @@
 "Session window" = "Session window";
 "Loading" = "Loading";
 "Waiting for quota…" = "Waiting for quota…";
-"Waiting for quota" = "Waiting for quota";
 "%@ window" = "%@ window";
 "No quota history" = "No quota history";
-"This window has no recorded quota history, so there is no line to draw." = "This window has no recorded quota history, so there is no line to draw.";
+"The line appears once Syrtis has recorded readings." = "The line appears once Syrtis has recorded readings.";
 "Remaining" = "Remaining";
 "Used" = "Used";
 "Placing the window…" = "Placing the window…";
-"Placing the window" = "Placing the window";
 "Inferred window · resets in %@" = "Inferred window · resets in %@";
 "No window running" = "No window running";
 "Window unavailable" = "Window unavailable";
-"The last window ended and nothing has been used since — no window is running." = "The last window ended and nothing has been used since — no window is running.";
-"This subscription did not report a usable reset time, so the window cannot be placed." = "This subscription did not report a usable reset time, so the window cannot be placed.";
+"Nothing used since the last window ended." = "Nothing used since the last window ended.";
+"This subscription didn't report a usable reset time." = "This subscription didn't report a usable reset time.";
 "used" = "used";
 "remaining" = "remaining";
 "No quota reading in this window" = "No quota reading in this window";
@@ -53,7 +51,6 @@
 "Quota" = "Quota";
 "Usage" = "Usage";
 "No sample" = "No sample";
-"No usage in this interval" = "No usage in this interval";
 "No quota reading in this interval" = "No quota reading in this interval";
 "Quota %@%% %@" = "Quota %@%% %@";
 "%@%@%% this interval" = "%@%@%% this interval";
@@ -62,26 +59,20 @@
 "Quota has not moved yet" = "Quota has not moved yet";
 "Quota moved %@%%, none of it recorded on this machine" = "Quota moved %@%%, none of it recorded on this machine";
 "Not enough quota readings yet" = "Not enough quota readings yet";
-"The Agent limits card is turned off in Settings." = "The Agent limits card is turned off in Settings.";
 
 /* ===== window history ===== */
 "Window history" = "Window history";
+"1 window" = "1 window";
 "%@ windows" = "%@ windows";
 "No earlier windows recorded yet. They accumulate as Syrtis runs." = "No earlier windows recorded yet. They accumulate as Syrtis runs.";
 "Syrtis observed %@%% of this window, so its usage figure is a floor." = "Syrtis observed %@%% of this window, so its usage figure is a floor.";
 "Nothing in this window was charged to this subscription." = "Nothing in this window was charged to this subscription.";
-"Other subscriptions in the same hours: %@ · %@" = "Other subscriptions in the same hours: %@ · %@";
-"Amounts are API list-price equivalents for usage you declared as %@ — not what the subscription charged." = "Amounts are API list-price equivalents for usage you declared as %@ — not what the subscription charged.";
+"API list-price equivalent of usage you declared as %@, not what you were charged." = "API list-price equivalent of usage you declared as %@, not what you were charged.";
 
 /* ===== cross-subscription summary ===== */
-"Tightest right now: " = "Tightest right now: ";
-" at %lld%% left" = " at %lld%% left";
 "%lld other windows, all above %lld%%" = "%lld other windows, all above %lld%%";
 "%lld of %lld other windows are below %lld%%" = "%lld of %lld other windows are below %lld%%";
 "No subscription is reporting a usage window right now." = "No subscription is reporting a usage window right now.";
-"Burning fastest: " = "Burning fastest: ";
-" · %lld%% ahead of pace" = " · %lld%% ahead of pace";
-"Today: %@ tokens · %@" = "Today: %@ tokens · %@";
 "Tightest" = "Tightest";
 "Burning fastest" = "Burning fastest";
 "Today" = "Today";
@@ -94,21 +85,15 @@
 /* ===== daily trend by subscription ===== */
 "Daily by subscription" = "Daily by subscription";
 "since %@" = "since %@";
-"No usage recorded in this range." = "No usage recorded in this range.";
 "Reading daily usage…" = "Reading daily usage…";
 "Unclassified" = "Unclassified";
 "Tokens" = "Tokens";
 /* ===== quota window trend ===== */
-"%lld%%" = "%lld%%";
-"Recent trend, projected %lld%% by reset" = "Recent trend, projected %lld%% by reset";
 
 /* ===== past windows ===== */
 "Past windows" = "Past windows";
 "never exhausted" = "never exhausted";
-"No completed windows recorded yet. They accumulate as Syrtis runs." = "No completed windows recorded yet. They accumulate as Syrtis runs.";
 "Reading quota history…" = "Reading quota history…";
-"Heaviest %@%% · never ran out" = "Heaviest %@%% · never ran out";
-"Heaviest %@%% · ran out at least once" = "Heaviest %@%% · ran out at least once";
 "Pace" = "Pace";
 "Every measured window is under its expected pace" = "Every measured window is under its expected pace";
 "10%% of quota ~ %@-%@ · %@-%@ API-equivalent" = "10%% of quota ~ %@-%@ · %@-%@ API-equivalent";
@@ -120,15 +105,12 @@
 "Chart" = "Chart";
 "Trace" = "Trace";
 "Streaks" = "Streaks";
-"Choose which cards Overview shows. The usage chart always stays." = "Choose which cards Overview shows. The usage chart always stays.";
-"by reset %lld%%" = "by reset %lld%%";
+"The usage chart always stays." = "The usage chart always stays.";
 "No usage this day" = "No usage this day";
 "Most recent window" = "Most recent window";
 "%@ windows ago" = "%@ windows ago";
 "Consumed %@%% of the allowance" = "Consumed %@%% of the allowance";
 "Ran out" = "Ran out";
-"Consuming now · at this rate it runs out before reset (projected %lld%% used)" = "Consuming now · at this rate it runs out before reset (projected %lld%% used)";
-"Consuming now · at this rate it reaches %lld%% used by reset" = "Consuming now · at this rate it reaches %lld%% used by reset";
 "Recent consumption" = "Recent consumption";
 "At this rate it runs out before reset · projected %lld%% used" = "At this rate it runs out before reset · projected %lld%% used";
 "At this rate it reaches %lld%% used by reset" = "At this rate it reaches %lld%% used by reset";
@@ -154,8 +136,7 @@
 "Sat" = "Sat";
 "Sun" = "Sun";
 "Classify your usage in Settings to see what this window is worth" = "Classify your usage in Settings to see what this window is worth";
-"Nothing is classified yet. Settings › Usage attribution splits this by subscription." = "Nothing is classified yet. Settings › Usage attribution splits this by subscription.";
-"Nothing is classified yet. Classify sources in Settings → Usage attribution." = "Nothing is classified yet. Classify sources in Settings → Usage attribution.";
+"Nothing is classified yet. Classify sources in Settings › Usage attribution." = "Nothing is classified yet. Classify sources in Settings › Usage attribution.";
 
 /* Usage-attribution onboarding card (Overview lens) */
 "Attribute usage to subscriptions" = "Attribute usage to subscriptions";
@@ -165,7 +146,6 @@
 "Set up manually…" = "Set up manually…";
 "Apply suggestions" = "Apply suggestions";
 "%@ of %@ windows recorded — the estimate needs that many" = "%@ of %@ windows recorded — the estimate needs that many";
-"runs out at this rate" = "runs out at this rate";
 "Peaked at %@%% · never ran out" = "Peaked at %@%% · never ran out";
 "Peaked at %@%% · ran out at least once" = "Peaked at %@%% · ran out at least once";
 "Quota could not be loaded." = "Quota could not be loaded.";
@@ -180,40 +160,39 @@
 "Loading Grok Bot limits…" = "Loading Grok Bot limits…";
 "Sign in to Grok Bot on this Mac, then refresh to see its weekly limits." = "Sign in to Grok Bot on this Mac, then refresh to see its weekly limits.";
 "No local usage records in this range." = "No local usage records in this range.";
-"The tokens and amounts below stay at 0 until usage is attributed to this subscription." = "The tokens and amounts below stay at 0 until usage is attributed to this subscription.";
+"Tokens and amounts stay at 0 until usage is attributed to this subscription." = "Tokens and amounts stay at 0 until usage is attributed to this subscription.";
 "Set up usage attribution…" = "Set up usage attribution…";
 
 "Without a suggestion: %lld — set them in Settings." = "Without a suggestion: %lld — set them in Settings.";
 "Sand shoal" = "Sand shoal";
 "Occasional use, or a plan like Claude Pro" = "Occasional use, or a plan like Claude Pro";
 "How busy are your agents?" = "How busy are your agents?";
-"The menu-bar animation follows your live token rate. Pick the range that fits how you work; you can change it later in Settings." = "The menu-bar animation follows your live token rate. Pick the range that fits how you work; you can change it later in Settings.";
+"The menu-bar animation follows your live token rate. Pick the range that fits how you work." = "The menu-bar animation follows your live token rate. Pick the range that fits how you work.";
 "Light pace" = "Light";
 "Moderate pace" = "Moderate";
 "Heavy pace" = "Heavy";
 "Most people: Moderate" = "Most people: Moderate";
-"The cat and parrot speed up and the sand gets busier as the live token rate climbs. The pace sets how much traffic reaches the top: Light at 600K tokens/min, Moderate at 3M, Heavy at 10M." = "The cat and parrot speed up and the sand gets busier as the live token rate climbs. The pace sets how much traffic reaches the top: Light at 600K tokens/min, Moderate at 3M, Heavy at 10M.";
+"Fastest at: Light 600K tokens/min, Moderate 3M, Heavy 10M." = "Fastest at: Light 600K tokens/min, Moderate 3M, Heavy 10M.";
 "A few agents at once, or a plan like Claude Max 5x" = "A few agents at once, or a plan like Claude Max 5x";
 "Lots of agents at once, such as Claude Code's ultracode, or a plan like Claude Max 20x" = "Lots of agents at once, such as Claude Code's ultracode, or a plan like Claude Max 20x";
 "Set up Syrtis" = "Set up Syrtis";
 "%lld left · everything here is also in Settings" = "%lld left · everything here is also in Settings";
 "Skip setup" = "Skip setup";
 "Agents on this Mac" = "Agents on this Mac";
-"Syrtis found these agents on this Mac. Choose which ones get a tab, or keep them all." = "Syrtis found these agents on this Mac. Choose which ones get a tab, or keep them all.";
+"Choose which agents get a tab, or keep them all." = "Choose which agents get a tab, or keep them all.";
 "No agents found yet. A tab appears once an agent writes its logs or reports a limit." = "No agents found yet. A tab appears once an agent writes its logs or reports a limit.";
 "Choose tabs…" = "Choose tabs…";
 "Looks good" = "Looks good";
 "Menu-bar icon" = "Menu-bar icon";
-"Animated icons follow your token rate; gauges drain as a quota window empties." = "Animated icons follow your token rate; gauges drain as a quota window empties.";
+"Animated icons follow your token rate; gauges show the quota left." = "Animated icons follow your token rate; gauges show the quota left.";
 "Menu-bar text" = "Menu-bar text";
-"What shows next to the icon." = "What shows next to the icon.";
 "Start at login" = "Start at login";
-"Open Syrtis when you log in to your Mac, so your usage is always in the menu bar." = "Open Syrtis when you log in to your Mac, so your usage is always in the menu bar.";
+"Keeps your usage in the menu bar after you log in." = "Keeps your usage in the menu bar after you log in.";
 "Syrtis already starts at login." = "Syrtis already starts at login.";
-"Your Discord profile can show today's usage. It is off unless you turn it on, and Settings shows exactly what would appear." = "Your Discord profile can show today's usage. It is off unless you turn it on, and Settings shows exactly what would appear.";
+"Show today's usage on your Discord profile. Off unless you turn it on; Settings lists exactly what would appear." = "Show today's usage on your Discord profile. Off unless you turn it on; Settings lists exactly what would appear.";
 "Set up in Settings…" = "Set up in Settings…";
 "Done" = "Done";
-"Discord is showing your usage. Settings has what appears and how to stop it." = "Discord is showing your usage. Settings has what appears and how to stop it.";
+"Discord is showing your usage. Change or stop it in Settings." = "Discord is showing your usage. Change or stop it in Settings.";
 "macOS did not add Syrtis to your login items. Check System Settings → General → Login Items." = "macOS did not add Syrtis to your login items. Check System Settings → General → Login Items.";
 
 "Pinch or ⌘ + scroll to zoom" = "Pinch or ⌘ + scroll to zoom";
@@ -222,7 +201,7 @@
 
 /* Individual menu-bar display options */
 "Hide main menu bar item" = "Hide main menu bar item";
-"The main item stays visible when all individual items are disabled or hidden." = "The main item stays visible when all individual items are disabled or hidden.";
+"The main item still shows if no individual item is visible." = "The main item still shows if no individual item is visible.";
 "Individual item display" = "Individual item display";
 "Percentage only" = "Percentage only";
 "Percentage and reset time" = "Percentage and reset time";

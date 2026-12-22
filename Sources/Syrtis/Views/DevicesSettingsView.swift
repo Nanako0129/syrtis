@@ -87,13 +87,8 @@ struct DevicesSettingsView: View {
 
     @ViewBuilder
     private func shareSection() -> some View {
-        panel.infoSection(
-            DevicesCopy.shareSection, summary: DevicesCopy.shareSummary,
-            details: {
-                panel.hint(DevicesCopy.shareOffNote)
-                panel.hint(DevicesCopy.approveEffect)
-            }
-        ) {
+        panel.section(DevicesCopy.shareSection) {
+            panel.hint(DevicesCopy.shareSummary)
             panel.row(DevicesCopy.service) {
                 Text((model.running ? DevicesCopy.serviceRunning : DevicesCopy.serviceStopped).localized)
                     .font(.caption)
@@ -323,10 +318,8 @@ struct DevicesSettingsView: View {
 
     @ViewBuilder
     private func linkedSection() -> some View {
-        panel.infoSection(
-            DevicesCopy.linkedSection, summary: DevicesCopy.linkedSummary,
-            details: { panel.hint(DevicesCopy.removeMessage) }
-        ) {
+        panel.section(DevicesCopy.linkedSection) {
+            panel.hint(DevicesCopy.linkedSummary)
             let linked = SSHPeerNames.linked(model.peers, machines: sshModel.rows.map(\.machine))
             if linked.isEmpty { panel.hint(DevicesCopy.noLinked) }
             ForEach(linked, id: \.producerStatic) { peer in

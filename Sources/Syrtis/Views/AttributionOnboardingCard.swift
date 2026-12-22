@@ -36,7 +36,7 @@ enum AttributionOnboardingCard {
         /// Under the window history, where every row reads 0 / $0.00 until
         /// something is attributed: the zeros are the missing attribution,
         /// not a quiet window.
-        static let historyZeroNote = "The tokens and amounts below stay at 0 until usage is attributed to this subscription."
+        static let historyZeroNote = "Tokens and amounts stay at 0 until usage is attributed to this subscription."
         static let setUpLink = "Set up usage attribution…"
 
         static var all: [String] {

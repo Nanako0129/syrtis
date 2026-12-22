@@ -10,35 +10,34 @@ enum OnboardingSetupCopy {
     static let skipAll = "Skip setup"
 
     static let agentsTitle = "Agents on this Mac"
-    static let agentsBody = "Syrtis found these agents on this Mac. Choose which ones get a tab, or keep them all."
+    static let agentsBody = "Choose which agents get a tab, or keep them all."
     static let agentsNone = "No agents found yet. A tab appears once an agent writes its logs or reports a limit."
     static let chooseTabs = "Choose tabs…"
     static let looksGood = "Looks good"
 
     static let iconTitle = "Menu-bar icon"
-    static let iconBody = "Animated icons follow your token rate; gauges drain as a quota window empties."
+    static let iconBody = "Animated icons follow your token rate; gauges show the quota left."
 
     static let titleTitle = "Menu-bar text"
-    static let titleBody = "What shows next to the icon."
 
     static let done = "Done"
 
     static let loginTitle = "Start at login"
-    static let loginBody = "Open Syrtis when you log in to your Mac, so your usage is always in the menu bar."
+    static let loginBody = "Keeps your usage in the menu bar after you log in."
     static let loginOn = "Start at login"
     static let loginOff = "Not now"
     static let loginAlreadyOn = "Syrtis already starts at login."
     static let loginFailed = "macOS did not add Syrtis to your login items. Check System Settings → General → Login Items."
 
     static let discordTitle = "Discord"
-    static let discordBody = "Your Discord profile can show today's usage. It is off unless you turn it on, and Settings shows exactly what would appear."
-    static let discordAlreadyOn = "Discord is showing your usage. Settings has what appears and how to stop it."
+    static let discordBody = "Show today's usage on your Discord profile. Off unless you turn it on; Settings lists exactly what would appear."
+    static let discordAlreadyOn = "Discord is showing your usage. Change or stop it in Settings."
     static let discordSetUp = "Set up in Settings…"
     static let discordNo = "Not now"
 
     static var all: [String] {
         [headerTitle, headerRemaining, skipAll, agentsTitle, agentsBody, agentsNone, chooseTabs,
-         looksGood, iconTitle, iconBody, titleTitle, titleBody, done, loginTitle, loginBody,
+         looksGood, iconTitle, iconBody, titleTitle, done, loginTitle, loginBody,
          loginOn, loginOff, loginAlreadyOn, loginFailed, discordTitle, discordBody, discordAlreadyOn,
          discordSetUp, discordNo]
     }
@@ -179,8 +178,6 @@ struct OnboardingSetupCards: View {
     private var titleCard: some View {
         DashCard(OnboardingSetupCopy.titleTitle) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(OnboardingSetupCopy.titleBody.localized)
-                    .font(.caption).foregroundStyle(.secondary)
                 choiceGrid(
                     options: TrayMode.allCases.map { ($0.rawValue, $0.label) },
                     selected: trayModeRaw

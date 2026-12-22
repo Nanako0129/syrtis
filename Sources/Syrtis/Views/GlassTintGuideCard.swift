@@ -40,5 +40,5 @@ struct GlassTintGuideCardView: View {
         }
     }
 
-    static let copyBody = "Text hard to read over the windows behind this one? Make the glass less see-through here. You can change it later in Quick settings at the top right."
+    static let copyBody = "Text hard to read over other windows? Make the glass less see-through. Also in Quick settings, top right."
 }

@@ -154,8 +154,8 @@ enum ClientTray {
             switch self {
             case .available: return nil
             case .suppressed: return "Hidden client tab; the item is suppressed."
-            case .unavailable: return "Quota unavailable."
-            case .errorAuto: return "Quota unavailable."
+            case .unavailable: return "Quota unavailable"
+            case .errorAuto: return "Quota unavailable"
             case .errorExplicit: return "Using the last good quota window."
             case .missingSelection: return "Unavailable selection"
             }

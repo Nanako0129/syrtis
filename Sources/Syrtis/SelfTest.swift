@@ -7219,7 +7219,7 @@ enum SelfTest {
         // The hint used to say quota-only Antigravity has no tab, which stopped
         // being true when #349 gave every configured quota source a tab. English
         // is the key, so both translations have to carry the rewritten sentence.
-        let clientTabsHint = "Drag to order tabs and quota cards. The switch hides a client's tab and its quota card. Rows marked (quota card only) have no tab of their own; moving one also moves the tab it belongs to, because the first row of a group sets that group's tab position."
+        let clientTabsHint = "Drag to reorder tabs and quota cards; the switch hides both. A row marked (quota card only) has no tab of its own, and moving it also moves the tab it belongs to."
         let missingClientTabsHint = ["zh-Hant", "zh-Hans"].filter { locale in
             let value = AppLanguage.localizedString(
                 clientTabsHint, locale: locale, bundle: .tokenBarResources)
@@ -18229,8 +18229,8 @@ enum SelfTest {
 
         let piCopyKeys = [
             "Add folder…",
-            "Directories of Pi session-format JSONL files. Usage-only exports from headless runners are counted, and full Pi sessions also work.",
-            "Only assistant usage contributes. Roots merge into the Pi total; there is no per-root breakdown.",
+            "Folders of Pi session JSONL files. Usage-only exports from headless runs count too.",
+            "Only assistant usage counts. Folders aren't shown separately.",
         ]
         var piCopyMissing: [String] = []
         for key in piCopyKeys {
@@ -19154,7 +19154,7 @@ enum SelfTest {
                    && !GlassTintSlider.glassAvailable(on: OperatingSystemVersion(majorVersion: 14, minorVersion: 0, patchVersion: 0)),
                "GLASS-TINT controls only on macOS 27+, where the glass panel exists")
         for locale in ["zh-Hant", "zh-Hans"] {
-            expect(["Glass tint", "Makes the popover's glass less see-through, so its text stays readable over the windows behind it.", GlassTintGuideCardView.copyBody, "Quick settings"]
+            expect(["Glass tint", "Makes the glass less see-through, so text is easier to read over other windows.", GlassTintGuideCardView.copyBody, "Quick settings"]
                        .allSatisfy { AppLanguage.localizedString($0, locale: locale, bundle: .tokenBarResources) != nil },
                    "GLASS-TINT copy present in \(locale)")
         }

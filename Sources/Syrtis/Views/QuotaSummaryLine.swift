@@ -76,7 +76,7 @@ struct QuotaSummaryLine: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                LoadingLine(title: "Checking agent limits…")
+                LoadingLine(title: "Loading quotas…")
             }
         }
         .fixedSize(horizontal: false, vertical: true)
