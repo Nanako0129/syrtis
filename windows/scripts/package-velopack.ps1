@@ -541,10 +541,7 @@ if ($RequireSigned) {
         if ([string]::IsNullOrWhiteSpace([System.Environment]::GetEnvironmentVariable("WIN_SIGN_STOREPASS"))) {
             throw "-SignProvider JsignCloud requires WIN_SIGN_STOREPASS in the environment."
         }
-        $rawCard = [System.Environment]::GetEnvironmentVariable("WIN_SIGN_CARD")
-        if (-not [string]::IsNullOrEmpty($rawCard)) {
-            [void](Assert-ValidSignCardNumber -CardNumber $rawCard)
-        }
+        [void](Assert-ValidSignCardNumber -CardNumber ([string][System.Environment]::GetEnvironmentVariable("WIN_SIGN_CARD")))
     }
 
     if (-not [string]::IsNullOrWhiteSpace($ExistingAppArtifactRoot) -and

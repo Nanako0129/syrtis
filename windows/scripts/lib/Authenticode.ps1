@@ -132,7 +132,7 @@ function Assert-ValidSignCardNumber {
     param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$CardNumber)
 
     if ([string]::IsNullOrEmpty($CardNumber) -or $CardNumber -cnotmatch '^[0-9]{16}$') {
-        throw 'WIN_SIGN_CARD must be exactly 16 ASCII digits matching ^[0-9]{16}$.'
+        throw 'WIN_SIGN_CARD is required and must be exactly 16 ASCII digits matching ^[0-9]{16}$.'
     }
 
     return $CardNumber
@@ -706,6 +706,17 @@ function Format-JavaArgFileToken {
     return ('"{0}"' -f $escaped)
 }
 
+function Get-JsignTimeoutSeconds {
+    # One java process signs a whole batch and restarts at the first TSA for every file.
+    # In the pinned jsign, a TSA that hangs costs up to 21s per file (10s connect + 10s
+    # read + the 1s --tsretrywait below) before the next URL is tried. With the maximum
+    # of 4 URLs, 3 hanging servers cost 63s; 90s leaves room for the cloud signature and
+    # the working TSA. The 300s base covers JVM start and the cloud login.
+    param([Parameter(Mandatory = $true)][ValidateRange(1, 10000)][int]$FileCount)
+
+    return (300 + (90 * $FileCount))
+}
+
 function New-JsignArgFile {
     param(
         [Parameter(Mandatory = $true)][string]$JsignJar,
@@ -714,7 +725,7 @@ function New-JsignArgFile {
         [Parameter(Mandatory = $true)][string]$ExpectedCertSha1,
         [Parameter(Mandatory = $true)][string[]]$TsaUrls,
         [Parameter(Mandatory = $true)][string[]]$FilePaths,
-        [Parameter(Mandatory = $false)][AllowEmptyString()][string]$CardNumber = "",
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$CardNumber,
         [Parameter(Mandatory = $false)][switch]$Replace
     )
 
@@ -729,10 +740,9 @@ function New-JsignArgFile {
     Assert-SafeCommandPath -Path $JsignJar -Label "JsignJar"
     Assert-SafeCommandPath -Path $JsignCacheDir -Label "JsignCacheDir"
 
-    $validatedCard = ""
-    if (-not [string]::IsNullOrEmpty($CardNumber)) {
-        $validatedCard = Assert-ValidSignCardNumber -CardNumber $CardNumber
-    }
+    # Without --keystore, jsign lists every card number of the account in its error when
+    # there is more than one, and an unknown number cannot be masked in the log.
+    $validatedCard = Assert-ValidSignCardNumber -CardNumber $CardNumber
 
     Set-OwnerOnlyDirectoryAcl -Path $JsignCacheDir
 
@@ -751,12 +761,18 @@ function New-JsignArgFile {
     [void]$tokens.Add("RFC3161")
     [void]$tokens.Add("--tsaurl")
     [void]$tokens.Add(($validatedTsas -join ","))
-    if (-not [string]::IsNullOrEmpty($validatedCard)) {
-        [void]$tokens.Add("--keystore")
-        [void]$tokens.Add($validatedCard)
-    }
+    [void]$tokens.Add("--tsretrywait")
+    [void]$tokens.Add("1")
+    [void]$tokens.Add("--keystore")
+    [void]$tokens.Add($validatedCard)
     if ($Replace) {
+        # Never combine with --lazy: it would skip the very signatures to be replaced.
         [void]$tokens.Add("--replace")
+    }
+    else {
+        # A retry resumes at the first unsigned file. Without this, jsign appends a second
+        # signature to every file the failed attempt had already signed.
+        [void]$tokens.Add("--lazy")
     }
     foreach ($fp in @($FilePaths)) {
         if ([string]::IsNullOrWhiteSpace($fp)) {
@@ -1400,11 +1416,7 @@ function Invoke-JsignCloudBatch {
         throw "WIN_SIGN_STOREPASS environment variable is missing or empty for JsignCloud signing."
     }
 
-    $rawCard = [System.Environment]::GetEnvironmentVariable("WIN_SIGN_CARD")
-    $validatedCard = ""
-    if (-not [string]::IsNullOrEmpty($rawCard)) {
-        $validatedCard = Assert-ValidSignCardNumber -CardNumber $rawCard
-    }
+    $validatedCard = Assert-ValidSignCardNumber -CardNumber ([string][System.Environment]::GetEnvironmentVariable("WIN_SIGN_CARD"))
 
     Assert-SafeCommandPath -Path $JsignJar -Label "JsignJar"
     if (-not (Test-Path -LiteralPath $JsignJar -PathType Leaf)) {
@@ -1452,11 +1464,15 @@ function Invoke-JsignCloudBatch {
                 "@$argFilePath"
             )
 
+            $timeoutSeconds = Get-JsignTimeoutSeconds -FileCount $batchFiles.Count
             $signed = $false
             $lastError = ""
             for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
                 try {
-                    $res = Invoke-NativeProcessCaptured -FileName $javaCmd.Source -Arguments $javaArgs
+                    $res = Invoke-NativeProcessCaptured `
+                        -FileName $javaCmd.Source `
+                        -Arguments $javaArgs `
+                        -TimeoutSeconds $timeoutSeconds
                 }
                 catch [System.TimeoutException] {
                     $lastError = Protect-SanitizedErrorMessage -Message ("jsign attempt {0}/{1} timed out: {2}" -f `
