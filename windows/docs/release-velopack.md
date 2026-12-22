@@ -53,16 +53,20 @@ Full 的 79 MB。它對已有 .NET 10 的機器才划算。分流政策見
 6. scripts/update-scoop-manifest.sh vX.Y.Z  → 提交 bucket/syrtis.json
 ```
 
-第 4 步的確認要做兩件事，因為清單檔的雜湊相同，不代表檔案本身沒有被換掉：
+第 4 步的確認要做三件事，因為清單檔的雜湊相同，不代表檔案本身沒有被換掉，也不代表草稿沒有多出檔案：
 
 ```bash
-D="$(mktemp -d)" && gh release download vX.Y.Z -D "$D" && cd "$D"
-shasum -a 256 SHA256SUMS.txt
-tail -n +4 SHA256SUMS.txt | shasum -a 256 -c --strict -
+D="$(mktemp -d)" && gh release download vX.Y.Z -D "$D" && (
+  cd "$D" && ls -A | wc -l && shasum -a 256 SHA256SUMS.txt &&
+    tail -n +4 SHA256SUMS.txt | shasum -a 256 -c --strict -
+)
 ```
 
-第一個雜湊必須等於該次 run 的 `publish` job 最後一行印出的值；最後一個指令必須讓 16 個檔案全部顯示
-`OK`。安裝測試也用這份下載的檔案。
+檔案數必須是 17（16 個檔案加清單檔）；清單檔的雜湊必須等於該次 run 的 `publish` job 最後一行印出的值；
+16 個檔案必須全部顯示 `OK`。下載失敗時後面的檢查都不會執行。安裝測試也用這份下載的檔案（在 `$D`）。
+
+確認之後到第 5 步之前，不要再觸發或重跑 Release workflow：重跑會換掉草稿的檔案。若已經重跑，等它結束，
+再從第 4 步重做。
 
 `v1.6.1` 與更早的 tag 帶著沒有簽章、也不需核准的舊 workflow。從舊 tag 觸發、或重跑舊的 Release run，
 仍然能覆寫同版本的草稿，所以不要這樣做。任何一項不符都不要發佈，用 `main` 重跑一次。
