@@ -126,9 +126,10 @@ struct GlassCardBackground: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.inGlassPanel) private var inGlassPanel
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.opaqueSurfaces) private var opaqueSurfaces
 
     func body(content: Content) -> some View {
-        if reduceTransparency {
+        if reduceTransparency || opaqueSurfaces {
             content
                 .background(
                     ReducedTransparencySurface.card,
