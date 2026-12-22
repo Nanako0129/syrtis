@@ -48,10 +48,19 @@ Full 的 79 MB。它對已有 .NET 10 的機器才划算。分流政策見
    → 於受保護的 release Environment 等待維護者手動 Approve
    → sign-and-package（單一簽章步驟、驗簽並產出 SHA256SUMS.txt）
    → publish（驗證 SHA256SUMS.txt 與全部 16 個檔案 → 產出草稿）
-4. 從草稿下載安裝包，在乾淨 VM 上驗證
+4. 確認草稿仍是這次 run 產出的那一份（見下），再下載安裝包，在乾淨 VM 上驗證
 5. gh release edit vX.Y.Z --draft=false --latest
 6. scripts/update-scoop-manifest.sh vX.Y.Z  → 提交 bucket/syrtis.json
 ```
+
+第 4 步的確認：草稿上的 `SHA256SUMS.txt` 雜湊，必須等於該次 run 的 `publish` job 最後一行印出的值。
+
+```bash
+gh release download vX.Y.Z -p SHA256SUMS.txt -O - | shasum -a 256
+```
+
+`v1.6.1` 與更早的 tag 帶著沒有簽章、也不需核准的舊 workflow。從舊 tag 觸發、或重跑舊的 Release run，
+仍然能覆寫同版本的草稿，所以不要這樣做；雜湊不符時不要發佈，用 `main` 重跑一次。
 
 第 6 步不能提前。Scoop bucket 記的是 `.nupkg` 的雜湊，而那些檔案要等封裝作業跑完
 才存在，所以它排在發佈之後，不在 release.yml 發佈前的版本契約閘門裡。
