@@ -506,7 +506,7 @@ struct SettingsPanel: View {
             if let statusHint = row.statusHint {
                 Text(statusHint.localized)
                     .font(.caption2)
-                    .foregroundStyle(row.status == .errorExplicit ? .secondary : .tertiary)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -676,7 +676,7 @@ struct SettingsPanel: View {
                                 if !canTab {
                                     Text("(quota card only)")
                                         .font(.caption2)
-                                        .foregroundStyle(.tertiary)
+                                        .foregroundStyle(.secondary)
                                 }
 
                                 Spacer()
@@ -2023,7 +2023,7 @@ struct SettingsPanel: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label.localized.uppercased())
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
             content()
         }
     }
@@ -2049,7 +2049,7 @@ struct SettingsPanel: View {
             HStack(spacing: 4) {
                 Text(label.localized.uppercased())
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                 SettingsInfoButton(section: label.localized, details: details())
                 Spacer()
                 accessory()
@@ -2147,7 +2147,7 @@ struct SettingsPanel: View {
     func hint(_ text: String) -> some View {
         Text(text.localized)
             .font(.caption2)
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -2368,7 +2368,7 @@ private struct SettingsInfoButton<Details: View>: View {
         } label: {
             Image(systemName: "info.circle")
                 .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(AccountsCopy.moreDetails.localized): \(section)")

@@ -54,11 +54,12 @@ struct GlassBackground: View {
 struct PopoverBackdrop: View {
     @Environment(\.inGlassPanel) private var inGlassPanel
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.opaqueSurfaces) private var opaqueSurfaces
 
     var body: some View {
         if inGlassPanel {
             Color.clear // the panel's own surface is the backdrop
-        } else if reduceTransparency {
+        } else if reduceTransparency || opaqueSurfaces {
             ReducedTransparencySurface.window
         } else {
             VisualEffectBackground(material: .hudWindow)
@@ -66,27 +67,41 @@ struct PopoverBackdrop: View {
     }
 }
 
-/// Opaque stand-ins for the glass surfaces while Accessibility > Display >
-/// Reduce Transparency is on. The card scrims and the HUD backdrop are tuned
-/// for a translucent backdrop; with transparency reduced, #504 reported the
-/// Settings cards turning a flat dark grey that was hard to read.
+extension EnvironmentValues {
+    /// Draws the backdrop and cards opaque whatever Reduce Transparency says.
+    /// The Settings window sets it: that window is mostly small explanatory
+    /// text, which a bright window behind the HUD material washed out to a
+    /// contrast of about 1.3.
+    @Entry var opaqueSurfaces = false
+}
+
+/// Opaque stand-ins for the glass surfaces, used in the Settings window and
+/// everywhere while Accessibility > Display > Reduce Transparency is on. The
+/// card scrims and the HUD backdrop are tuned for a translucent backdrop; with
+/// transparency reduced, #504 reported the Settings cards turning a flat dark
+/// grey that was hard to read.
 ///
 /// Cards sit one step lighter than the surface behind them in both appearances,
-/// the grouped-form look. `windowBackgroundColor` and `controlBackgroundColor`
-/// cannot express that: measured on macOS 27.0.1 they are the same colour
-/// (#FFFFFF light, #1E1E1E dark), so cards vanished into the window. The pair
-/// that differs is `underPageBackgroundColor` (#F6F6F6 light, #282828 dark)
-/// and `windowBackgroundColor`, whose order flips between appearances, hence
-/// the dynamic provider. In light mode the two differ by only a few percent,
-/// so cards also get a separator-coloured edge.
+/// the grouped-form look. In light mode the step is only a few percent, so
+/// cards also get a separator-coloured edge.
+///
+/// Fixed values, not system colours: AppKit answers by the SDK the app is
+/// linked against, and the shipped binary says 14.0. There
+/// `underPageBackgroundColor` is a mid grey in light mode (#9F9F9F in a
+/// screenshot of the app on macOS 27.2), while a script on the same machine
+/// reads #F6F6F6. These are the values that script reads for
+/// `underPageBackgroundColor` and `windowBackgroundColor`.
 enum ReducedTransparencySurface {
-    static let window = Color(nsColor: dynamic(light: .underPageBackgroundColor, dark: .windowBackgroundColor))
-    static let card = Color(nsColor: dynamic(light: .windowBackgroundColor, dark: .underPageBackgroundColor))
+    static let window = Color(nsColor: dynamic(light: 0xF6, dark: 0x1E))
+    static let card = Color(nsColor: dynamic(light: 0xFF, dark: 0x28))
     static let cardEdge = Color(nsColor: .separatorColor)
 
-    private static func dynamic(light: NSColor, dark: NSColor) -> NSColor {
+    /// `light` and `dark` are 8-bit sRGB grey levels.
+    private static func dynamic(light: Int, dark: Int) -> NSColor {
         NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            let level = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat(level) / 255, green: CGFloat(level) / 255,
+                           blue: CGFloat(level) / 255, alpha: 1)
         }
     }
 }

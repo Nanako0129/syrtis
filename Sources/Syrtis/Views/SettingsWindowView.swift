@@ -174,6 +174,7 @@ struct SettingsWindowView: View {
         }
         .frame(width: Self.contentSize.width, height: Self.contentSize.height)
         .background(PopoverBackdrop().ignoresSafeArea())
+        .environment(\.opaqueSurfaces, true)
         .task { await model.load() }
         // The attribution page is built from the model report, and `load()` is
         // graph-only since the report came off the critical path. Without this
@@ -319,7 +320,7 @@ struct SettingsWindowView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Live preview — settings apply immediately.")
                 .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
 
             section("Menu bar") {
                 // The stale rule reads the clock, so with polls failing and
@@ -356,7 +357,7 @@ struct SettingsWindowView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label.localized.uppercased())
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
             content()
         }
     }
