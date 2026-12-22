@@ -39,6 +39,7 @@ enum SSHMachinesCopy {
     static let portInUse = "Port in use"
     static let portBusy = "Local port %lld is in use. Remove the machine and add it again."
     static let needsReapproval = "Needs re-approval."
+    static let moreActions = "More actions for %@"
     static let reapprove = "Re-approve"
     static let hostKey = "The host key isn't trusted yet. Run “%@” in a terminal once to confirm it, then try again."
     static let removeTitle = "Remove %@?"
@@ -86,7 +87,7 @@ enum SSHMachinesCopy {
         grantCount, listening, notListening, scopeAlready, scopeNotYet, endsOthers,
         turnsOn, scopeHeader, approvePair, identityTitle, identityMessage, identityAccept,
         connecting, retrying, stopped, portBusy,
-        needsReapproval, reapprove, hostKey, removeTitle, removeMessage, purge,
+        needsReapproval, moreActions, reapprove, hostKey, removeTitle, removeMessage, purge,
         identityKept, errInvalid, errDuplicate, errLaunch, errUnreachable, errUnreachableBare, errTimeout, errOutput, errMalformed,
         errPlatform, errIntegrity, errAgentMissing, errCannotRun, errCommand, errBusy, errNoPort,
         errDeclined, errNotLoopback, errTunnel, errTunnelBare, errPairing, errIdentity,

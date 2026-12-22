@@ -139,6 +139,8 @@ struct UsageChartCard: View {
             } else {
                 legendView(legend)
                 chart(bars)
+                    // Above the dates below it, which the tooltip can cover.
+                    .zIndex(1)
                 HStack {
                     axisLabel(bars.first?.date)
                     Spacer()
@@ -236,6 +238,9 @@ struct UsageChartCard: View {
 
             ZStack(alignment: .topLeading) {
                 canvas(bars: bars, barWidth: barWidth, maxValue: maxValue)
+                    // Pinned: a tooltip taller than the chart grows the stack,
+                    // and the bars would stretch with it.
+                    .frame(width: geo.size.width, height: geo.size.height)
                     .panelChartRegrow("\(metricRaw)|\(stackByRaw)")
                 if let index = hoverIndex, bars.indices.contains(index),
                    !bars[index].isEmpty {
@@ -263,6 +268,7 @@ struct UsageChartCard: View {
                         .offset(offset ?? .zero)
                 }
             }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             // One continuous hover on the chart (not per-bar) — smoother and
             // matches the pre-change dodge path. Gap pixels attach to the
             // left bar via floor division (see `UsageChartGeometry.barIndex`).
@@ -331,9 +337,11 @@ struct UsageChartCard: View {
     // MARK: - Tooltip
 
     private static let tooltipWidth: CGFloat = 210
+    private static let tooltipRowLimit = 6
 
     private func tooltip(_ bar: DayBar) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let rows = DayBars.tooltipRows(bar: bar, metric: metric, limit: Self.tooltipRowLimit)
+        return VStack(alignment: .leading, spacing: 4) {
             Text(Format.monthDay(bar.date))
                 .font(.caption.weight(.semibold))
             HStack {
@@ -343,9 +351,7 @@ struct UsageChartCard: View {
             }
             .font(.caption2)
             .foregroundStyle(.secondary)
-            ForEach(
-                bar.segments.sorted { $0.tokens > $1.tokens }.prefix(6), id: \.key
-            ) { segment in
+            ForEach(rows.shown, id: \.key) { segment in
                 HStack(spacing: 4) {
                     Circle().fill(Color(hex: segment.color)).frame(width: 5, height: 5)
                     Text(segment.label).lineLimit(1)
@@ -354,6 +360,11 @@ struct UsageChartCard: View {
                         .foregroundStyle(.secondary)
                 }
                 .font(.caption2)
+            }
+            if rows.hidden > 0 {
+                Text("+\(rows.hidden)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
             }
         }
         .padding(8)

@@ -118,4 +118,17 @@ public enum DayBars {
             metric == .cost ? $0.cost > $1.cost : $0.tokens > $1.tokens
         }
     }
+
+    /// The models (or agents) a day's tooltip lists, heaviest first by the
+    /// metric on screen, and how many it leaves out.
+    public static func tooltipRows(
+        bar: DayBar, metric: ChartMetric, limit: Int
+    ) -> (shown: [DaySegment], hidden: Int) {
+        let ordered = bar.segments.sorted {
+            // Unpriced segments all cost 0; tokens order them.
+            if metric == .cost, $0.cost != $1.cost { return $0.cost > $1.cost }
+            return $0.tokens > $1.tokens
+        }
+        return (Array(ordered.prefix(limit)), max(0, ordered.count - limit))
+    }
 }

@@ -19,16 +19,25 @@ struct HourlyView: View {
     private enum Mode: String {
         case timeline, profile
 
-        var label: String {
-            switch self {
-            case .timeline: return "Timeline".localized
-            case .profile: return "Profile".localized
-            }
-        }
     }
 
     private static let timelineInitial = 200
     private static let timelineStep = 200
+
+    /// Fits "12月28日 23:00" and "Sep 28 23:00" at caption2.
+    private static let timelineLabelWidth: CGFloat = 80
+
+    /// "YYYY-MM-DD HH:00" → the localized day, then the hour.
+    static func timelineLabel(_ hour: String) -> String {
+        "\(Format.monthDay(String(hour.prefix(10)))) \(hour.dropFirst(11))"
+    }
+
+    /// A row's cost column: the amount, a dash for usage nobody could price,
+    /// and nothing for an hour with no usage.
+    static func costText(tokens: Int64, cost: Double) -> String {
+        if cost > 0 { return Format.usd(cost) }
+        return tokens > 0 ? "—" : ""
+    }
 
     @AppStorage("tokenbar.hourly.mode") private var modeRaw = Mode.timeline.rawValue
     @State private var visible = HourlyView.timelineInitial
@@ -111,8 +120,7 @@ struct HourlyView: View {
                 LazyVStack(spacing: 3) {
                     ForEach(shown, id: \.hour) { e in
                         hourRow(
-                            // "YYYY-MM-DD HH:00" → "MM-DD HH:00"
-                            label: String(e.hour.dropFirst(5)),
+                            label: Self.timelineLabel(e.hour),
                             tokens: e.total, cost: e.cost, maxTokens: maxTokens,
                             isCurrent: e.hour == now)
                     }
@@ -146,7 +154,7 @@ struct HourlyView: View {
         case .profile:
             let peak = buckets.max { $0.tokens < $1.tokens } ?? buckets[0]
             let cost = buckets.reduce(0) { $0 + $1.cost }
-            return "peak %02lld:00 · %@".localized(peak.hour, Format.usd(cost))
+            return "peak %02lld:00 · total %@".localized(peak.hour, Format.usd(cost))
         case .timeline:
             let cost = timeline.reduce(0) { $0 + $1.cost }
             return "%lld hrs · %@".localized(timeline.count, Format.usd(cost))
@@ -154,28 +162,13 @@ struct HourlyView: View {
     }
 
     private var modeToggle: some View {
-        HStack(spacing: 2) {
-            ForEach([Mode.timeline, Mode.profile], id: \.rawValue) { m in
-                Button {
-                    modeRaw = m.rawValue
-                } label: {
-                    Text(m.label)
-                        .font(.caption2.weight(mode == m ? .semibold : .regular))
-                        .foregroundStyle(mode == m ? .primary : .secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            mode == m
-                                ? AnyShapeStyle(Color.primary.opacity(0.16))
-                                : AnyShapeStyle(.clear),
-                            in: RoundedRectangle(cornerRadius: 4))
-                        .contentShape(RoundedRectangle(cornerRadius: 4))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(1)
-        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+        SegmentedPicker(
+            // Through `mode`, so an unreadable stored value still shows a pick.
+            selection: Binding(get: { mode.rawValue }, set: { modeRaw = $0 }),
+            options: [
+                (value: Mode.timeline.rawValue, label: "Timeline"),
+                (value: Mode.profile.rawValue, label: "Profile"),
+            ])
     }
 
     private func hourRow(
@@ -185,7 +178,8 @@ struct HourlyView: View {
             Text(label)
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(isCurrent ? .primary : .secondary)
-                .frame(width: mode == .profile ? 38 : 74, alignment: .leading)
+                .lineLimit(1)
+                .frame(width: mode == .profile ? 38 : Self.timelineLabelWidth, alignment: .leading)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 2)
@@ -200,7 +194,7 @@ struct HourlyView: View {
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .frame(width: 44, alignment: .trailing)
-            Text(cost > 0 ? Format.usd(cost) : "")
+            Text(Self.costText(tokens: tokens, cost: cost))
                 .font(.caption2.monospacedDigit())
                 .frame(width: 52, alignment: .trailing)
         }

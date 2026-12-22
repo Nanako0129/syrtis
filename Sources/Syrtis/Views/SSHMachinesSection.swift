@@ -121,6 +121,7 @@ struct SSHMachinesSection: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .accessibilityLabel(C.moreActions.localized(machine.label))
                 .disabled(model.working)
             }
             if row.needsReapproval {

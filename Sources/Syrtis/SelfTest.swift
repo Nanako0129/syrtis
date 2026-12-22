@@ -9335,6 +9335,58 @@ enum SelfTest {
             expect(bars.count == DayBars.window && bars.last?.date == c.last && ((bars.last?.totalTokens ?? 0) > 0) == c.hasTokens, c.name)
         }
 
+        // MARK: - UI batch 1 (audit 2026-12-22)
+        do {
+
+            // UI-10: eight segments whose cost order is the reverse of their token
+            // order, so a tooltip that keeps sorting by tokens cannot pass.
+            let tooltipClients = (1...8).map { i in
+            "{\"client\":\"c\(i)\",\"modelId\":\"m\",\"providerId\":\"p\",\"cost\":\(9 - i),\"messages\":1,\"tokens\":{\"input\":\(i * 10),\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"reasoning\":0}}"
+            }.joined(separator: ",")
+            let tooltipDay = "{\"date\":\"2026-07-01\",\"totals\":{\"tokens\":360,\"cost\":36,\"messages\":8},\"intensity\":1,\"tokenBreakdown\":{\"input\":360,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"reasoning\":0},\"clients\":[\(tooltipClients)]}"
+            let tooltipBar = DayBars.build(
+                payload: activityPayload(end: "2026-07-01", days: [tooltipDay]),
+                clientIds: (1...8).map { "c\($0)" }, stackBy: .agent, colors: chartColors,
+                rangeEnd: "2026-07-01", endFallback: "2026-07-01").last!
+            let byCost = DayBars.tooltipRows(bar: tooltipBar, metric: .cost, limit: 6)
+            let byTokens = DayBars.tooltipRows(bar: tooltipBar, metric: .tokens, limit: 6)
+            expect(byCost.shown.map(\.key) == ["c1", "c2", "c3", "c4", "c5", "c6"] && byCost.hidden == 2,
+                   "UI-10 the tooltip lists the six costliest under Price and counts the rest; got \(byCost.shown.map(\.key)) +\(byCost.hidden)")
+            expect(byTokens.shown.map(\.key) == ["c8", "c7", "c6", "c5", "c4", "c3"] && byTokens.hidden == 2
+                       && DayBars.tooltipRows(bar: tooltipBar, metric: .cost, limit: 8).hidden == 0,
+                   "UI-10 the tooltip lists by tokens under Tokens, and nothing is hidden when all fit")
+
+            // UI-26
+            let hourCosts = [HourlyView.costText(tokens: 500, cost: 0),
+                             HourlyView.costText(tokens: 500, cost: 1.5),
+                             HourlyView.costText(tokens: 0, cost: 0)]
+            expect(hourCosts == ["—", "$1.50", ""],
+                   "UI-26 an hourly row shows a dash for unpriced usage and nothing for an empty hour; got \(hourCosts)")
+            let hourLabel = HourlyView.timelineLabel("2026-11-16 02:00")
+            expect(hourLabel == "Nov 16 02:00",
+                   "UI-26 the timeline label is the localized day and the hour; got \(hourLabel)")
+
+            // UI-23
+            let liveNames = ["claude-code", "codex-cli", "gemini-cli", "antigravity-cli"]
+                .map(UsageTraceCard.clientLabel)
+            expect(liveNames == ["Claude Code", "Codex", "Gemini CLI", "Antigravity CLI"],
+                   "UI-23 the live session card names clients, not their ids; got \(liveNames)")
+
+            // UI-04
+            let oneCycle = QuotaHistoryStripCard.StripSlots(width: 352, count: 1)
+            let allCycles = QuotaHistoryStripCard.StripSlots(width: 352, count: QuotaHistoryStripCard.slotCount)
+            expect(oneCycle.barWidth == QuotaHistoryStripCard.slotWidth && oneCycle.barWidth == allCycles.barWidth
+                       && oneCycle.x(0) + oneCycle.barWidth == 352
+                       && allCycles.x(QuotaHistoryStripCard.slotCount - 1) + allCycles.barWidth == 352,
+                   "UI-04 a lone cycle is one slot wide at the trailing end, the same width as in a full strip")
+            expect(oneCycle.index(atX: 10) == nil && oneCycle.index(atX: 351) == 0
+                       && allCycles.index(atX: allCycles.x(3) + 1) == 3 && allCycles.index(atX: 0) == nil,
+                   "UI-04 hover finds the bar under the pointer and nothing over an empty slot")
+            let narrow = QuotaHistoryStripCard.StripSlots(width: 200, count: QuotaHistoryStripCard.slotCount)
+            expect(narrow.x(0) >= 0 && narrow.x(QuotaHistoryStripCard.slotCount - 1) + narrow.barWidth <= 200.001,
+                   "UI-04 a narrower card shrinks the slots instead of clipping them")
+        }
+
         let viewport = CGRect(x: 100, y: 200, width: 400, height: 300)
         let chartFrame = CGRect(x: 120, y: 250, width: 360, height: 150)
         let tip = CGSize(width: 210, height: 120)
@@ -23954,8 +24006,11 @@ enum SelfTest {
                    "SA3C confirm claims the previewed text once (a second confirm claims nothing) and starts the wait")
             model.pageDisappeared()
             fake.releasePoll(.success(SA3CFakeClient.producerA))
-            expect(pumpUntil { model.pairing == .linked(fingerprint: SA3CFakeClient.fingerprintA) }
-                       && model.peers.contains { $0.producerStatic == SA3CFakeClient.producerA },
+            // The peer list is read again after `.linked` is set, so wait for both.
+            expect(pumpUntil {
+                model.pairing == .linked(fingerprint: SA3CFakeClient.fingerprintA)
+                    && model.peers.contains { $0.producerStatic == SA3CFakeClient.producerA }
+            },
                    "SA3C a wait that succeeds after leaving the page shows Linked and the device on return")
             // DR-2b2 (D2): a successful link, and a removal, make the dashboard
             // read its peer list at once (no 60 s poll runs in this test).

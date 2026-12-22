@@ -189,6 +189,7 @@ struct MonthlyView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(DisclosureCopy.value(isOpen: isOpen))
 
             if isOpen {
                 VStack(spacing: 4) {

@@ -207,3 +207,7 @@
 "Percentage and reset time" = "Percentage and reset time";
 "Compact two-line" = "Compact two-line";
 "Resetting" = "Resetting";
+"peak %02lld:00 · total %@" = "peak %02lld:00 · total %@";
+"More actions for %@" = "More actions for %@";
+"Expanded" = "Expanded";
+"Collapsed" = "Collapsed";
