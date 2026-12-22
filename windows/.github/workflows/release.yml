@@ -935,5 +935,15 @@ jobs:
               "${ASSETS[@]}"
           fi
 
-          gh release view "$TAG" --json isDraft,assets \
-            --jq '{draft:.isDraft, assetCount:(.assets|length), assets:[.assets[].name]}'
+          # --clobber replaces same-name assets only. A file left on the draft by another
+          # run is not in SHA256SUMS.txt, so stop for a human instead of deleting it.
+          expected_names="$(printf '%s\n' "${ASSETS[@]##*/}" | LC_ALL=C sort)"
+          actual_names="$(gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort)"
+          if [ "$actual_names" != "$expected_names" ]; then
+            echo "Draft $TAG does not hold exactly the verified assets; do not publish it. Differences (< expected, > on the draft):" >&2
+            diff <(printf '%s\n' "$expected_names") <(printf '%s\n' "$actual_names") >&2 || true
+            exit 1
+          fi
+          echo "Draft $TAG holds exactly the ${#ASSETS[@]} verified assets:"
+          printf '%s\n' "$actual_names"
+          echo "SHA-256 of SHA256SUMS.txt (compare with the draft before publishing): $(sha256sum bundle/SHA256SUMS.txt | awk '{print $1}')"
