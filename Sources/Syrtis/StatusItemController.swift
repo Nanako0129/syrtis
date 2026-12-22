@@ -13,6 +13,8 @@ final class StatusItemController: NSObject {
     private let popover: NSPopover
     /// Source of truth for the popover's (user-adjustable) height.
     let chrome = PopoverChrome()
+    private var mainTooltip: StatusItemTooltip?
+    private var clientTooltips: [String: StatusItemTooltip] = [:]
     private var defaultsObserver: NSObjectProtocol?
     private var closeObserver: NSObjectProtocol?
     private var host: NSHostingController<AnyView>?
@@ -132,7 +134,8 @@ final class StatusItemController: NSObject {
             placeholder.accessibilityDescription = "Syrtis"
             button.image = placeholder
             button.imagePosition = .imageLeft
-            button.toolTip = "Syrtis"
+            mainTooltip = StatusItemTooltip(view: button)
+            mainTooltip?.text = "Syrtis"
             button.setAccessibilityLabel("Syrtis")
             button.target = self
             button.action = #selector(togglePopover(_:))
@@ -402,6 +405,7 @@ final class StatusItemController: NSObject {
         item.autosaveName = presentation.autosaveName
         if #available(macOS 27.0, *), glassPanel != nil { item.expandedInterfaceDelegate = self }
         clientStatusItems[presentation.clientId] = item
+        clientTooltips[presentation.clientId] = item.button.map { StatusItemTooltip(view: $0) }
         clientVisibilityObservations[presentation.clientId] = item.observe(
             \.isVisible, options: [.new]
         ) { [weak self] _, _ in
@@ -449,7 +453,7 @@ final class StatusItemController: NSObject {
             button.cell?.usesSingleLineMode = true
             Self.setTitle(" \(presentation.valueText)", color: textColor, on: button)
         }
-        button.toolTip = presentation.toolTip
+        clientTooltips[presentation.clientId]?.text = presentation.toolTip
         button.setAccessibilityLabel(presentation.accessibilityLabel)
         button.setAccessibilityIdentifier(presentation.processIdentity)
         button.identifier = NSUserInterfaceItemIdentifier(presentation.processIdentity)
@@ -460,6 +464,7 @@ final class StatusItemController: NSObject {
 
     private func removeClientItem(_ clientId: String) {
         clientVisibilityObservations.removeValue(forKey: clientId)?.invalidate()
+        clientTooltips.removeValue(forKey: clientId)?.tearDown()
         guard let item = clientStatusItems.removeValue(forKey: clientId) else { return }
         if popoverAnchorIdentity == ClientTray.processIdentity(for: clientId) {
             closePopover()
@@ -470,7 +475,6 @@ final class StatusItemController: NSObject {
             button.identifier = nil
             button.setAccessibilityIdentifier(nil)
             button.setAccessibilityLabel(nil)
-            button.toolTip = nil
         }
         NSStatusBar.system.removeStatusItem(item)
     }
@@ -518,6 +522,8 @@ final class StatusItemController: NSObject {
         }
         lastClientPresentations.removeAll()
         popover.contentViewController = nil
+        mainTooltip?.tearDown()
+        mainTooltip = nil
         animationSurface?.tearDown()
         animationSurface = nil
         NSStatusBar.system.removeStatusItem(statusItem)
