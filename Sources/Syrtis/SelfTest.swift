@@ -23968,8 +23968,11 @@ enum SelfTest {
                    "SA3C confirm claims the previewed text once (a second confirm claims nothing) and starts the wait")
             model.pageDisappeared()
             fake.releasePoll(.success(SA3CFakeClient.producerA))
-            expect(pumpUntil { model.pairing == .linked(fingerprint: SA3CFakeClient.fingerprintA) }
-                       && model.peers.contains { $0.producerStatic == SA3CFakeClient.producerA },
+            // The peer list is read again after `.linked` is set, so wait for both.
+            expect(pumpUntil {
+                model.pairing == .linked(fingerprint: SA3CFakeClient.fingerprintA)
+                    && model.peers.contains { $0.producerStatic == SA3CFakeClient.producerA }
+            },
                    "SA3C a wait that succeeds after leaving the page shows Linked and the device on return")
             // DR-2b2 (D2): a successful link, and a removal, make the dashboard
             // read its peer list at once (no 60 s poll runs in this test).
