@@ -2,20 +2,6 @@ import AppKit
 import SwiftUI
 import TokenBarCore
 
-struct MenuBarTooltips: Equatable {
-    static let key = "tokenbar.tray.showTooltips"
-    let enabled: Bool
-
-    init(defaults: UserDefaults = .standard) {
-        enabled = defaults.object(forKey: Self.key) as? Bool ?? true
-    }
-
-    @MainActor
-    func apply(to tooltip: StatusItemTooltip?, text: String) {
-        tooltip?.text = enabled ? text : nil
-    }
-}
-
 /// Owns the NSStatusItem and its NSPopover (AppKit-hosted icon, SwiftUI
 /// popover content — the codexbar pattern). On macOS 27+ the popover is
 /// replaced by `GlassPanelPresenter`, driven by the menu bar's
@@ -27,7 +13,6 @@ final class StatusItemController: NSObject {
     private let popover: NSPopover
     /// Source of truth for the popover's (user-adjustable) height.
     let chrome = PopoverChrome()
-    private var tooltips = MenuBarTooltips()
     private var mainTooltip: StatusItemTooltip?
     private var clientTooltips: [String: StatusItemTooltip] = [:]
     private var defaultsObserver: NSObjectProtocol?
@@ -139,10 +124,7 @@ final class StatusItemController: NSObject {
             // AttributeGraph transaction aborts the process, so apply the
             // value-gated reload on the next main-queue turn.
             DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.chrome.reloadFromDefaults()
-                    self?.reloadTooltips()
-                }
+                MainActor.assumeIsolated { self?.chrome.reloadFromDefaults() }
             }
         }
 
@@ -153,23 +135,13 @@ final class StatusItemController: NSObject {
             button.image = placeholder
             button.imagePosition = .imageLeft
             mainTooltip = StatusItemTooltip(view: button)
-            tooltips.apply(to: mainTooltip, text: "Syrtis")
+            mainTooltip?.text = "Syrtis"
             button.setAccessibilityLabel("Syrtis")
             button.target = self
             button.action = #selector(togglePopover(_:))
             // Right-click opens the quota-source menu (battery-icon pattern).
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             animationSurface = StatusItemAnimationSurface(button: button)
-        }
-    }
-
-    private func reloadTooltips() {
-        let next = MenuBarTooltips()
-        guard next != tooltips else { return }
-        tooltips = next
-        tooltips.apply(to: mainTooltip, text: "Syrtis")
-        for (id, presentation) in lastClientPresentations {
-            tooltips.apply(to: clientTooltips[id], text: presentation.toolTip)
         }
     }
 
@@ -481,7 +453,7 @@ final class StatusItemController: NSObject {
             button.cell?.usesSingleLineMode = true
             Self.setTitle(" \(presentation.valueText)", color: textColor, on: button)
         }
-        tooltips.apply(to: clientTooltips[presentation.clientId], text: presentation.toolTip)
+        clientTooltips[presentation.clientId]?.text = presentation.toolTip
         button.setAccessibilityLabel(presentation.accessibilityLabel)
         button.setAccessibilityIdentifier(presentation.processIdentity)
         button.identifier = NSUserInterfaceItemIdentifier(presentation.processIdentity)

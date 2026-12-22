@@ -221,7 +221,6 @@
 "Reset the camera angle and zoom." = "Reset the camera angle and zoom.";
 
 /* Individual menu-bar display options */
-"Show menu bar tooltips" = "Show menu bar tooltips";
 "Hide main menu bar item" = "Hide main menu bar item";
 "The main item stays visible when all individual items are disabled or hidden." = "The main item stays visible when all individual items are disabled or hidden.";
 "Individual item display" = "Individual item display";

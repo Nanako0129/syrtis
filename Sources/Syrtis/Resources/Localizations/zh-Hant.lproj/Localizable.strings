@@ -728,7 +728,6 @@
 "Reset the camera angle and zoom." = "重設視角與縮放。";
 
 /* Individual menu-bar display options */
-"Show menu bar tooltips" = "顯示選單列工具提示";
 "Hide main menu bar item" = "隱藏主要選單列項目";
 "The main item stays visible when all individual items are disabled or hidden." = "所有獨立項目停用或隱藏時，主要項目仍會顯示。";
 "Individual item display" = "獨立項目顯示方式";

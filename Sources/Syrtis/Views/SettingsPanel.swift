@@ -70,7 +70,6 @@ struct SettingsPanel: View {
     @AppStorage(MenuBarTextColor.warningColorKey) private var warningTextColorHex = QuotaColorLevel.warning.defaultHex
     @AppStorage(MenuBarTextColor.criticalColorKey) private var criticalTextColorHex = QuotaColorLevel.critical.defaultHex
     @State private var editingTextColor: QuotaColorLevel?
-    @AppStorage(MenuBarTooltips.key) private var showTooltips = true
     @AppStorage(TrayAnimator.animateKey) private var animateTray = true
     @AppStorage(TrayAnimator.styleKey) private var animationStyle = "cat"
     @AppStorage(AnimationPace.storageKey) private var animationPaceRaw = AnimationPace.default.rawValue
@@ -373,7 +372,6 @@ struct SettingsPanel: View {
                 toggleRow("Show window length letter", isOn: $showsWindowLetter)
                 hint("A letter before the gauge names the window it follows: H for 5 hours, D for a day, W for a week, M for a month. No letter while the window's length is unknown.")
             }
-            toggleRow("Show menu bar tooltips", isOn: $showTooltips)
         }
 
         section("Quota source") {
