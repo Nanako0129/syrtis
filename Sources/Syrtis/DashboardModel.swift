@@ -690,7 +690,7 @@ private struct DashboardSnapshot {
     /// cannot key the report: `tb_graph` keeps returning the same generation
     /// while logs are idle, but the report also carries prices, which refresh
     /// independently of the logs (#191). So a report current for its
-    /// generation still expires after `modelReportMaxAge`, and the 60-second
+    /// generation still expires after `modelReportMaxAge`, and the 30-second
     /// `retryModelIfStale` in `pollGraph` re-fetches it.
     ///
     /// The cost is one warm `tb_model_report` scan per hour while the poll
