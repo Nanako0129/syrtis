@@ -53,14 +53,19 @@ Full 的 79 MB。它對已有 .NET 10 的機器才划算。分流政策見
 6. scripts/update-scoop-manifest.sh vX.Y.Z  → 提交 bucket/syrtis.json
 ```
 
-第 4 步的確認：草稿上的 `SHA256SUMS.txt` 雜湊，必須等於該次 run 的 `publish` job 最後一行印出的值。
+第 4 步的確認要做兩件事，因為清單檔的雜湊相同，不代表檔案本身沒有被換掉：
 
 ```bash
-gh release download vX.Y.Z -p SHA256SUMS.txt -O - | shasum -a 256
+D="$(mktemp -d)" && gh release download vX.Y.Z -D "$D" && cd "$D"
+shasum -a 256 SHA256SUMS.txt
+tail -n +4 SHA256SUMS.txt | shasum -a 256 -c --strict -
 ```
 
+第一個雜湊必須等於該次 run 的 `publish` job 最後一行印出的值；最後一個指令必須讓 16 個檔案全部顯示
+`OK`。安裝測試也用這份下載的檔案。
+
 `v1.6.1` 與更早的 tag 帶著沒有簽章、也不需核准的舊 workflow。從舊 tag 觸發、或重跑舊的 Release run，
-仍然能覆寫同版本的草稿，所以不要這樣做；雜湊不符時不要發佈，用 `main` 重跑一次。
+仍然能覆寫同版本的草稿，所以不要這樣做。任何一項不符都不要發佈，用 `main` 重跑一次。
 
 第 6 步不能提前。Scoop bucket 記的是 `.nupkg` 的雜湊，而那些檔案要等封裝作業跑完
 才存在，所以它排在發佈之後，不在 release.yml 發佈前的版本契約閘門裡。
