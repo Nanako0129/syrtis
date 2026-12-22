@@ -139,6 +139,8 @@ struct UsageChartCard: View {
             } else {
                 legendView(legend)
                 chart(bars)
+                    // Above the dates below it, which the tooltip can cover.
+                    .zIndex(1)
                 HStack {
                     axisLabel(bars.first?.date)
                     Spacer()
@@ -236,6 +238,9 @@ struct UsageChartCard: View {
 
             ZStack(alignment: .topLeading) {
                 canvas(bars: bars, barWidth: barWidth, maxValue: maxValue)
+                    // Pinned: a tooltip taller than the chart grows the stack,
+                    // and the bars would stretch with it.
+                    .frame(width: geo.size.width, height: geo.size.height)
                     .panelChartRegrow("\(metricRaw)|\(stackByRaw)")
                 if let index = hoverIndex, bars.indices.contains(index),
                    !bars[index].isEmpty {
@@ -263,6 +268,7 @@ struct UsageChartCard: View {
                         .offset(offset ?? .zero)
                 }
             }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             // One continuous hover on the chart (not per-bar) — smoother and
             // matches the pre-change dodge path. Gap pixels attach to the
             // left bar via floor division (see `UsageChartGeometry.barIndex`).
