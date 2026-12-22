@@ -263,7 +263,9 @@ struct QuotaHistoryCard: View {
 
     private var subtitle: String? {
         guard !cycles.isEmpty else { return nil }
-        return "%@ windows".localized(String(shownCycles.count))
+        return shownCycles.count == 1
+            ? "1 window".localized
+            : "%@ windows".localized(String(shownCycles.count))
     }
 
     /// How many rows the next press would add: the step, or what is left if
@@ -589,15 +591,9 @@ struct QuotaHistoryCard: View {
                         observedFraction: $0.cycle.observedFraction,
                         risingRuns: $0.cycle.risingRuns)
                 })
-            Text(WindowEquivalence.text(
-                row, tokens: Format.compactTokens, money: Format.usdOrBelowCent))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 2)
-            // Every row below reads 0 / $0.00 in this state, which looks like
-            // a quiet window rather than a missing setting unless it is said.
+            // Every row below reads 0 / $0.00 in the unclassified state, which
+            // looks like a quiet window rather than a missing setting unless it
+            // is said; the note says it, so the summary line is left out.
             if case .undeclared = row {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(AttributionOnboardingCard.Copy.historyZeroNote.localized)
@@ -608,12 +604,20 @@ struct QuotaHistoryCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.bottom, 4)
+            } else {
+                Text(WindowEquivalence.text(
+                    row, tokens: Format.compactTokens, money: Format.usdOrBelowCent))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 2)
             }
         }
     }
 
     private var footnote: some View {
-        Text("Amounts are API list-price equivalents for usage you declared as %@ — not what the subscription charged."
+        Text("API list-price equivalent of usage you declared as %@, not what you were charged."
             .localized(ClientRegistry.style(clientId).displayName))
             .font(.system(size: 9))
             .foregroundStyle(.tertiary)

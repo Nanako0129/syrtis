@@ -50,7 +50,6 @@
 "Checking…" = "查詢中…";
 "No clients found yet." = "目前還沒有找到用戶端。";
 "No supported agents yet" = "目前沒有支援的 Agent";
-"Checking agent limits…" = "正在查詢額度…";
 
 /* ===== 卡片標題 ===== */
 "Token Usage" = "Token 用量";
@@ -122,7 +121,6 @@
 "Show less" = "收合";
 "Show %lld more" = "再顯示 %lld 筆";
 "Show %lld more · %lld of %lld" = "再顯示 %1$lld 筆 · 已顯示 %2$lld／共 %3$lld 筆";
-"Show more" = "顯示更多";
 "Prices updated %@" = "價格更新於 %@";
 "LiteLLM pricing data; refreshes automatically about once an hour" = "LiteLLM 價格資料，大約每小時自動更新一次";
 "Cost reported by the client, about %@x the local price estimate" = "費用由用戶端自行回報，約為本機價格估算的 %@ 倍";
@@ -183,10 +181,8 @@
 "Auto (tightest window)" = "自動（最吃緊的時間窗）";
 "Auto (tightest)" = "自動（最吃緊）";
 "Unavailable selection" = "無法使用的選擇";
-"Quota window" = "額度時間窗";
 "Quota window %lld" = "額度時間窗 %lld";
 "Hidden client tab; the item is suppressed." = "用戶端分頁已隱藏，個別項目目前停用。";
-"Quota unavailable." = "額度無法使用。";
 "Using the last good quota window." = "使用上一個可用的額度時間窗。";
 "%@, %lld percent quota remaining" = "%1$@，剩餘額度 %2$lld%%";
 "%@, quota unavailable" = "%@，額度無法使用";
@@ -222,9 +218,8 @@
 "%lldd ago" = "%lld 天前";
 
 /* ===== 設定：區段標題 ===== */
-"Menubar title" = "選單列標題";
+"Menu-bar title" = "選單列標題";
 "Startup" = "啟動";
-"Menubar icon" = "選單列圖示";
 "Quota source" = "額度來源";
 "Individual items" = "個別項目";
 "No clients with quota yet." = "目前還沒有提供額度的用戶端。";
@@ -244,13 +239,11 @@
 "Live session card" = "即時工作階段卡片";
 "Usage attribution" = "用量歸屬";
 "API-list-price equivalent" = "API 列表價格等值";
-"Nothing is classified yet. Classify sources in Settings → Usage attribution." = "目前尚未分類任何內容。請前往「設定」→「用量歸屬」分類來源。";
 "No attributed usage in this range." = "這個區間沒有歸屬用量。";
-"Pick which subscription each source's usage counts toward. This only changes how Syrtis groups your usage; it doesn't read your bills." = "為每個來源選擇用量要算進哪個訂閱。這只影響 Syrtis 怎麼歸類用量，不會讀取你的帳單。";
-"Providers are matched exactly as each tool reports them, so similar ones can appear on separate rows. Some tools merge providers before reporting (Vertex AI shows up as Anthropic, Codex as OpenAI), and those rows can't be split." = "供應商照各工具回報的名稱比對，相近的可能分成不同列。有些工具回報前會先合併（Vertex AI 算成 Anthropic、Codex 算成 OpenAI），這些列無法再拆開。";
+"Choose the subscription each source counts toward. This only changes grouping; Syrtis doesn't read your bills." = "選擇每個來源算進哪個訂閱。只影響歸類，Syrtis 不會讀取帳單。";
+"Providers are matched exactly as each tool reports them, so similar ones can be on separate rows. Some tools merge providers first (Vertex AI shows up as Anthropic, Codex as OpenAI); those rows can't be split." = "供應商照各工具回報的名稱比對，相近的可能分成不同列。有些工具回報前會先合併（Vertex AI 算成 Anthropic、Codex 算成 OpenAI），這些列無法再拆開。";
 "No usage in this range lists a provider." = "這段期間沒有標示供應商的用量。";
 "Accept all suggestions (%lld)" = "接受所有建議（%lld）";
-"Suggestions apply only when you accept them." = "建議要你接受後才會套用。";
 "%@ · %@" = "%1$@ · %2$@";
 "Observed %@ tokens · %@" = "觀察到 %@ tokens · %@";
 "Classification" = "分類";
@@ -268,7 +261,6 @@
 "Could not save this classification: the new value is too large or unsupported." = "無法儲存這項分類：新值太大或不受支援。";
 
 /* ===== 設定：選項 ===== */
-"Launch at login" = "登入時開啟";
 "Animate based on token usage" = "依 token 用量調整動畫速度";
 "Show Agent limits card" = "顯示 Agent 額度卡片";
 "Show as used" = "改以已用量顯示";
@@ -281,7 +273,6 @@
 "Check Now" = "立即檢查";
 "Receive beta updates" = "接收 beta 版更新";
 "Show today's usage on Discord" = "在 Discord 顯示今日用量";
-"Open Settings" = "開啟設定";
 "1.2M tokens today" = "今日 1.2M token";
 "Off by default. When on, your Discord profile shows what you tick below and updates while you work, so people can also see when you're active. Anyone who can see your profile can keep what was shown; turning this off can't take it back. Hidden clients and days with no usage are never shown." = "預設關閉。開啟後，Discord 個人檔案會顯示下方勾選的項目，並在你工作時更新，所以別人也看得出你何時在用。看得到你個人檔案的人可以留存顯示過的內容，關閉也收不回。已隱藏的用戶端和沒有用量的日子不會顯示。";
 "Include today's tokens" = "包含今日 token 數";
@@ -289,11 +280,11 @@
 "Include cost" = "包含花費";
 "Untick everything to show nothing." = "全部取消勾選就不會顯示任何內容。";
 "Include other devices selected in the dashboard" = "計入儀表板選的其他裝置";
-"Other devices' usage for today updates about every 5 minutes." = "其他裝置的今日用量約每 5 分鐘更新一次。";
+"Updates about every 5 minutes." = "約每 5 分鐘更新一次。";
 "Show cost as a figure instead of a range" = "以金額而非級距顯示花費";
-"A range is shared by many people. A whole-dollar amount says more about you." = "級距是很多人共用的區間；整數美元金額會透露更多關於你的資訊。";
+"A whole-dollar amount says more about you than a range." = "整數美元金額比級距透露更多個人資訊。";
 "Whichever client you used most" = "用量最高的用戶端";
-"Picking one client shows only its usage and spend, so the numbers may not match the menu bar." = "選擇單一用戶端時只顯示它的用量和花費，數字可能和選單列不同。";
+"Shows only that client's numbers, so they may not match the menu bar." = "只顯示該用戶端的數字，可能和選單列不同。";
 "Live preview — settings apply immediately." = "即時預覽，設定會立即套用。";
 "Takes effect the next time Syrtis starts." = "下次啟動 Syrtis 時生效。";
 "Restart Syrtis?" = "重新啟動 Syrtis？";
@@ -340,25 +331,22 @@
 "Folder not found. Kept in case the drive is disconnected or the path needs fixing." = "找不到這個資料夾。先保留，以防磁碟沒接上或路徑待修正。";
 
 /* ===== 設定：說明文字 ===== */
-"Spins faster as the live token rate climbs (idle 2 fps, 1M tokens/min tops out at 40 fps)." = "即時 token 速率越高轉得越快（閒置 2 fps，每分鐘 100 萬 tokens 時達到上限 40 fps）。";
-"Gauge icons empty as quota is used. \"Color on warning only\" keeps one color until 25% is left, then amber, and red at 10%." = "儀表圖示會隨額度用掉而變空。「僅警示時上色」平常維持單色，剩 25% 轉琥珀色，剩 10% 轉紅色。";
+"\"Color on warning only\" stays one color, then amber at 25% left and red at 10%." = "「僅警示時上色」平常單色，剩 25% 轉琥珀色，剩 10% 轉紅色。";
 "Show window length letter" = "顯示時間窗長度字母";
-"A letter before the gauge names the window it follows: H for 5 hours, D for a day, W for a week, M for a month. No letter while the window's length is unknown." = "儀表前的字母標出它追蹤的時間窗：H 為 5 小時、D 為一天、W 為一週、M 為一個月。時間窗長度未知時不顯示字母。";
-"Which quota the gauge icon and the \"Quota left\" title follow. Auto follows whichever window, across all your agents, has the least left." = "儀表圖示和「剩餘額度」標題要看哪個額度。「自動」會跟著所有 agent 中剩最少的那個。";
-"Add a separate menu bar item for a client, showing one of its quota windows. Auto shows the one with the least left." = "為用戶端另外加一個選單列項目，顯示它的其中一個額度。「自動」顯示剩最少的那個。";
-"Off hides the quota card on Overview and on every client tab." = "關閉後，總覽和各用戶端分頁都不顯示額度卡片。";
-"On: bars show how much you've used. Off: bars show what's left." = "開啟：長條顯示已用多少。關閉：長條顯示還剩多少。";
-"Shows whether you're using quota faster or slower than expected. Historical compares with your past windows and uses Linear until it has enough history. Linear assumes even use until the reset." = "標示你用額度比預期快還是慢。歷史：和你過去的時間窗比較，歷史不夠時先用線性。線性：假設到重置前平均使用。";
-"Hide one client's quota card and keep its tab. Grayed out when the tab is hidden, which already hides the card." = "隱藏單一用戶端的額度卡片，分頁保留。分頁已隱藏時會變灰，因為隱藏分頁就不會有卡片。";
-"Hide views you don't use from the tab row." = "把用不到的畫面從分頁列隱藏。";
+"H is 5 hours, D a day, W a week, M a month. No letter if the length is unknown." = "H 為 5 小時、D 為一天、W 為一週、M 為一個月；長度未知時不顯示。";
+"For the gauge icon and the \"Quota left\" title. Auto follows the window with the least left, across all agents." = "套用到儀表圖示和「剩餘額度」標題。「自動」跟著所有 agent 中剩最少的時間窗。";
+"One extra menu bar item per client. Auto shows its window with the least left." = "每個用戶端多一個選單列項目。「自動」顯示它剩最少的時間窗。";
+"Applies to Overview and every client tab." = "套用到總覽和所有用戶端分頁。";
+"Pace shows whether you use quota faster or slower than expected. Historical: past windows (Linear until there is enough history). Linear: even use until the reset." = "步調顯示用量比預期快或慢。歷史：依你過去的時間窗，歷史不夠時先用線性。線性：假設到重置前平均使用。";
+"Hides the card, keeps the tab. Gray means the tab is hidden, so the card is too." = "只隱藏卡片，分頁保留。變灰代表分頁已隱藏，卡片也不會出現。";
 "Drag to order tabs and quota cards. The switch hides a client's tab and its quota card." = "拖曳調整分頁和額度卡片的順序。開關會隱藏用戶端的分頁和額度卡片。";
-"Drag to order tabs and quota cards. The switch hides a client's tab and its quota card. Rows marked (quota card only) have no tab of their own; moving one also moves the tab it belongs to, because the first row of a group sets that group's tab position." = "拖曳調整分頁和額度卡片的順序。開關會隱藏用戶端的分頁和額度卡片。標示「（僅額度卡片）」的列沒有自己的分頁；移動這一列也會移動它所屬的分頁，因為群組中第一列的位置決定該群組分頁的位置。";
-"On: the live session card gives each agent and model its own row. Off: one row per app." = "開啟：即時工作階段卡片每個 agent 和模型各一列。關閉：每個 app 一列。";
-"You can also drag the bottom edge of the popover. Auto uses about 60% of your screen height." = "也可以直接拖曳彈出視窗底部。「自動」約為螢幕高度的 60%。";
-"How often Syrtis rereads all logs in full. In between, new activity still shows up within 5 minutes." = "Syrtis 多久完整重讀一次所有紀錄檔。兩次之間，新的用量仍會在 5 分鐘內出現。";
-"Syrtis started as a fork of tokcat by handlecusion. Log parsing and pricing come from tokscale by Junho Yeo, the menu bar design draws on CodexBar by Peter Steinberger, and the running cat comes from RunCat by Takuto Nakamura. MIT licensed." = "Syrtis 最初是從 handlecusion 的 tokcat 分支出來的。紀錄解析和計價來自 Junho Yeo 的 tokscale；選單列設計參考 Peter Steinberger 的 CodexBar；奔跑的貓來自 Takuto Nakamura 的 RunCat。採用 MIT 授權。";
-"Directories of Pi session-format JSONL files. Usage-only exports from headless runners are counted, and full Pi sessions also work." = "Pi 工作階段格式 JSONL 檔案的資料夾。無介面執行器寫出的純用量匯出也會計入，完整的 Pi 工作階段同樣適用。";
-"Only assistant usage contributes. Roots merge into the Pi total; there is no per-root breakdown." = "只有助理用量會計入。各根目錄的用量會合併進 Pi 總計，不會分開顯示。";
+"Drag to reorder tabs and quota cards; the switch hides both. A row marked (quota card only) has no tab of its own, and moving it also moves the tab it belongs to." = "拖曳可調整分頁和額度卡片的順序，開關會同時隱藏兩者。標示「（僅額度卡片）」的列沒有自己的分頁，移動它也會移動所屬的分頁。";
+"One row per agent and model instead of one per app." = "每個 agent 和模型各一列，而不是每個 app 一列。";
+"Auto is about 60% of the screen height. You can also drag the popover's bottom edge." = "「自動」約為螢幕高度的 60%，也可以直接拖曳彈出視窗底部。";
+"How often all logs are reread in full. New activity still shows within 5 minutes." = "完整重讀所有紀錄檔的間隔。新的用量仍會在 5 分鐘內出現。";
+"Forked from tokcat by handlecusion. Log parsing and pricing: tokscale by Junho Yeo. Menu bar design draws on CodexBar by Peter Steinberger. Running cat: RunCat by Takuto Nakamura. MIT licensed." = "最初分支自 handlecusion 的 tokcat。紀錄解析和計價來自 Junho Yeo 的 tokscale，選單列設計參考 Peter Steinberger 的 CodexBar，奔跑的貓來自 Takuto Nakamura 的 RunCat。MIT 授權。";
+"Folders of Pi session JSONL files. Usage-only exports from headless runs count too." = "Pi 工作階段 JSONL 檔案的資料夾。無介面執行產生的純用量匯出也會計入。";
+"Only assistant usage counts. Folders aren't shown separately." = "只計入助理用量，各資料夾不會分開顯示。";
 "%lld of %lld folders can't be read right now; Syrtis will retry on the next scan." = "%2$lld 個資料夾中有 %1$lld 個暫時讀不到，下次掃描會再試。";
 "%lld path(s) can't be scanned and weren't added." = "有 %lld 個路徑無法掃描，沒有加入。";
 
@@ -369,7 +357,6 @@
 "On pace" = "依進度";
 "%lld%% in deficit" = "超前 %lld%%";
 "%lld%% in reserve" = "保留 %lld%%";
-"Lasts until reset" = "可撐到重置";
 "Projected empty now" = "預計即將用盡";
 "Projected empty in %@" = "預計 %@ 後用盡";
 "≈ %lld%% run-out risk" = "≈ %lld%% 用盡風險";
@@ -402,19 +389,17 @@
 "Session window" = "工作階段時間窗";
 "Loading" = "載入中";
 "Waiting for quota…" = "正在等待額度…";
-"Waiting for quota" = "等待額度中";
 "%@ window" = "%@ 時間窗";
 "No quota history" = "沒有額度歷史紀錄";
-"This window has no recorded quota history, so there is no line to draw." = "這個時間窗沒有額度歷史紀錄，因此無法繪製曲線。";
+"The line appears once Syrtis has recorded readings." = "Syrtis 記錄到讀數後就會出現曲線。";
 "Remaining" = "剩餘";
 "Used" = "已用";
 "Placing the window…" = "正在定位時間窗…";
-"Placing the window" = "正在定位時間窗";
 "Inferred window · resets in %@" = "推算時間窗 · %@ 後重置";
 "No window running" = "目前沒有執行中的時間窗";
 "Window unavailable" = "時間窗無法使用";
-"The last window ended and nothing has been used since — no window is running." = "上一個時間窗已結束，之後尚無用量——目前沒有執行中的時間窗。";
-"This subscription did not report a usable reset time, so the window cannot be placed." = "這個訂閱未回報可用的重置時間，因此無法定位時間窗。";
+"Nothing used since the last window ended." = "上一個時間窗結束後尚無用量。";
+"This subscription didn't report a usable reset time." = "這個訂閱沒有回報可用的重置時間。";
 "used" = "已用";
 "remaining" = "剩餘";
 "No quota reading in this window" = "這個時間窗內沒有額度讀數";
@@ -423,7 +408,6 @@
 "Quota" = "額度";
 "Usage" = "用量";
 "No sample" = "無樣本";
-"No usage in this interval" = "這個區間沒有用量";
 "No quota reading in this interval" = "這個區間沒有額度讀數";
 "Quota %@%% %@" = "額度%2$@ %1$@%%";
 "%@%@%% this interval" = "此區間 %1$@%2$@%%";
@@ -436,53 +420,41 @@
 /* ===== 視窗 ===== */
 "Syrtis Settings" = "Syrtis 設定";
 "Sponsor" = "贊助";
-"The Agent limits card is turned off in Settings." = "Agent 額度卡片已在設定中關閉。";
 
 /* ===== 額度歷史 ===== */
 "Window history" = "時間窗歷史";
-"%@ windows" = "%@ 個窗";
+"1 window" = "1 個時間窗";
+"%@ windows" = "%@ 個時間窗";
 "Show %@ more" = "再顯示 %@ 個";
 "No earlier windows recorded yet. They accumulate as Syrtis runs." = "尚未記錄到更早的時間窗。Syrtis 執行期間會逐步累積。";
 "Syrtis observed %@%% of this window, so its usage figure is a floor." = "Syrtis 只觀測到這個時間窗的 %@%%，因此用量是下限而非實際值。";
 "Nothing in this window was charged to this subscription." = "這個時間窗內沒有用量記在這個訂閱上。";
-"Other subscriptions in the same hours: %@ · %@" = "同一時段的其他訂閱：%@ · %@";
-"Amounts are API list-price equivalents for usage you declared as %@ — not what the subscription charged." = "金額是你歸類為 %@ 的用量按 API 定價換算的等值，不是訂閱實際收取的費用。";
+"API list-price equivalent of usage you declared as %@, not what you were charged." = "你歸類為 %@ 的用量，按 API 定價換算成金額，不是實際扣款。";
 
 /* ===== 跨訂閱摘要 ===== */
-"Tightest right now: " = "目前最吃緊：";
-" at %lld%% left" = "，剩餘 %lld%%";
 "%lld other windows, all above %lld%%" = "另外 %1$lld 個時間窗，全部高於 %2$lld%%";
 "%lld of %lld other windows are below %lld%%" = "另外 %2$lld 個時間窗裡有 %1$lld 個低於 %3$lld%%";
 "No subscription is reporting a usage window right now." = "目前沒有任何訂閱回報使用時間窗。";
-"Burning fastest: " = "燒最快：";
-" · %lld%% ahead of pace" = " · 超前步調 %lld%%";
-"Today: %@ tokens · %@" = "今天：%@ tokens · %@";
 "Tightest" = "最吃緊";
 "Burning fastest" = "燒最快";
 "Today" = "今天";
 "%lld%% ahead of pace" = "超前步調 %lld%%";
 "Layout: Chart" = "版面：曲線";
-"Full: bar with a pace marker. Classic: compact bar, no pace. Chart: quota over time, with pace as a second line; windows without history show a bar." = "完整：長條加步調標記。經典：精簡長條，沒有步調。曲線：額度隨時間的變化，步調是第二條線；沒有歷史的時間窗仍顯示長條。";
+"Full: bar with a pace marker. Classic: bar only. Chart: quota over time with a pace line, or a bar when there is no history." = "完整：長條加步調標記。經典：只有長條。曲線：額度變化加步調線，沒有歷史時顯示長條。";
 
 /* ===== 逐訂閱用量 ===== */
 
 /* ===== 逐訂閱每日趨勢 ===== */
-"Daily by subscription" = "每日・依訂閱";
+"Daily by subscription" = "每日 · 依訂閱";
 "since %@" = "自 %@";
-"No usage recorded in this range." = "這個範圍內沒有記錄到用量。";
 "Reading daily usage…" = "正在讀取每日用量…";
 "Unclassified" = "未分類";
 /* ===== 時間窗趨勢 ===== */
-"%lld%%" = "%lld%%";
-"Recent trend, projected %lld%% by reset" = "近期趨勢，預估重置時達 %lld%%";
 
 /* ===== 過去的時間窗 ===== */
 "Past windows" = "過去的時間窗";
 "never exhausted" = "從未用完";
-"No completed windows recorded yet. They accumulate as Syrtis runs." = "尚未記錄到完整的時間窗。Syrtis 執行期間會逐步累積。";
 "Reading quota history…" = "正在讀取額度歷史…";
-"Heaviest %@%% · never ran out" = "最多用到 %@%%，從未用完";
-"Heaviest %@%% · ran out at least once" = "最多用到 %@%%，至少用完過一次";
 "Pace" = "步調";
 "Every measured window is under its expected pace" = "量得到的時間窗都在預期步調之內";
 "10%% of quota ~ %@-%@ · %@-%@ API-equivalent" = "額度 10%% ≈ %@〜%@ token · %@〜%@（API 等值）";
@@ -493,19 +465,16 @@
 "Limits" = "Agent 額度";
 "Chart" = "用量圖";
 "Trace" = "即時追蹤";
-"Choose which cards Overview shows. The usage chart always stays." = "選擇總覽要顯示哪些卡片。用量圖一定會保留。";
-"by reset %lld%%" = "重置時 %lld%%";
+"The usage chart always stays." = "用量圖一定會保留。";
 "No usage this day" = "這天沒有用量";
 "Most recent window" = "最近一個時間窗";
-"%@ windows ago" = "%@ 個窗以前";
+"%@ windows ago" = "%@ 個時間窗以前";
 "Consumed %@%% of the allowance" = "用掉了額度的 %@%%";
 "Ran out" = "已用完";
-"Consuming now · at this rate it runs out before reset (projected %lld%% used)" = "現在正在消耗・照這個速度會在重置前用完（預計已用 %lld%%）";
-"Consuming now · at this rate it reaches %lld%% used by reset" = "現在正在消耗・照這個速度重置時約已用 %lld%%";
 "Recent consumption" = "最近的消耗";
-"At this rate it runs out before reset · projected %lld%% used" = "照這個速度會在重置前用完・預計已用 %lld%%";
+"At this rate it runs out before reset · projected %lld%% used" = "照這個速度會在重置前用完 · 預計已用 %lld%%";
 "At this rate it reaches %lld%% used by reset" = "照這個速度，重置時約已用 %lld%%";
-"The pace line beside it compares you with your usual pattern instead." = "旁邊那行步調比的是「跟你平常相比」，兩者回答不同問題。";
+"The pace line beside it compares you with your usual pattern instead." = "旁邊的步調線則是和你平常的用量比較。";
 
 // Quota heatmap
 "When the allowance goes" = "額度花在什麼時候";
@@ -515,7 +484,7 @@
 "No allowance consumed in this slot" = "這個時段沒有消耗額度";
 "%@ allowance-points spent here" = "這個時段累計花掉 %@ 個額度百分點";
 "~ %@ API-equivalent, ±%@%%" = "≈ %@（API 等值，誤差 ±%@%%）";
-"Not enough history to convert this window to a figure" = "這個窗的歷史還不足以換算成金額";
+"Not enough history to convert this window to a figure" = "這個時間窗的歷史還不足以換算成金額";
 "Mon" = "一";
 "Tue" = "二";
 "Wed" = "三";
@@ -523,8 +492,8 @@
 "Fri" = "五";
 "Sat" = "六";
 "Sun" = "日";
-"Classify your usage in Settings to see what this window is worth" = "到設定裡分類用量，才能知道這個窗值多少";
-"Nothing is classified yet. Settings › Usage attribution splits this by subscription." = "還沒有分類過任何用量。設定 › 用量歸屬可以把這張圖拆成各個訂閱。";
+"Classify your usage in Settings to see what this window is worth" = "到設定裡分類用量，才能知道這個時間窗值多少";
+"Nothing is classified yet. Classify sources in Settings › Usage attribution." = "還沒有分類任何用量。請到「設定」›「用量歸屬」分類來源。";
 
 /* Usage-attribution onboarding card（Overview 頁面） */
 "Attribute usage to subscriptions" = "把用量歸屬到訂閱";
@@ -534,9 +503,8 @@
 "Set up manually…" = "手動設定…";
 "Apply suggestions" = "套用建議";
 "%@ of %@ windows recorded — the estimate needs that many" = "已記錄 %@ 個時間窗，要 %@ 個才能給出估計";
-"runs out at this rate" = "照現速會用完";
-"Peaked at %@%% · never ran out" = "最高讀數 %@%%・從未用完";
-"Peaked at %@%% · ran out at least once" = "最高讀數 %@%%・至少用完過一次";
+"Peaked at %@%% · never ran out" = "最高讀數 %@%% · 從未用完";
+"Peaked at %@%% · ran out at least once" = "最高讀數 %@%% · 至少用完過一次";
 "Quota could not be loaded." = "無法載入額度。";
 "This agent reported no quota windows." = "這個 agent 沒有回報任何額度時間窗。";
 "Not in the latest quota report." = "不在最近一次的額度回報裡。";
@@ -544,10 +512,9 @@
 "10%% of quota ~ %@, unpriced models, ±%@%%" = "額度 10%% ≈ %@ token（模型無定價，誤差 ±%@%%）";
 "unpriced models, ±%@%%" = "模型無定價，誤差 ±%@%%";
 "10%% of quota ~ %@ API-equivalent, tokens unavailable, ±%@%%" = "額度 10%% ≈ %@（API 等值，無 token 明細，誤差 ±%@%%）";
-"%@%% consumed, but every pair of readings was too far apart to place on the grid. It fills in as sampling gets denser." = "已消耗 %@%%，但每一組讀數的間隔都太遠，無法定位到格子上。取樣變密之後會逐步填上。";
+"%@%% consumed, but the readings were too far apart to plot. It fills in as sampling gets denser." = "已消耗 %@%%，但讀數間隔太遠，無法填入格子。取樣變密後會補上。";
 "Usage recorded, but none of it is priced." = "有記錄到用量，但都沒有定價。";
 "Usage recorded, but it carries no token counts." = "有記錄到用量，但沒有附帶 token 數。";
-"Other subscriptions in the same hours: %@" = "同一時段的其他訂閱：%@";
 "Local usage could not be read." = "無法讀取本機用量。";
 "Local usage can't be attributed to this account yet." = "無法將本機用量歸屬到這個帳號。";
 "tokens unavailable, ±%@%%" = "無 token 明細，誤差 ±%@%%";
@@ -558,8 +525,8 @@
 "Historically: lasts until reset" = "歷史：可撐到重置";
 "On average: lasts until reset" = "均速：可撐到重置";
 "Recently: runs out" = "近期：會用完";
-"%@ scanned rows have no usable timestamp, so no window can count them" = "掃描到 %@ 筆沒有可用的時間戳，任何視窗都無法計入";
-"No local usage matched %@, though this subscription has other usage in this window" = "本機沒有任何用量對應到「%@」，但這個訂閱在此視窗內有其他用量";
+"%@ scanned rows have no usable timestamp, so no window can count them" = "掃描到 %@ 筆沒有可用的時間戳，任何時間窗都無法計入";
+"No local usage matched %@, though this subscription has other usage in this window" = "本機沒有任何用量對應到「%@」，但這個訂閱在此時間窗內有其他用量";
 "Quota history could not be read. It will be retried." = "無法讀取額度歷史，稍後會重試。";
 "Other subscriptions in the same hours:" = "同一時段的其他訂閱：";
 "Unclassified usage in the same hours:" = "同一時段的未分類用量：";
@@ -573,7 +540,6 @@
 "Automatic" = "自動";
 "Custom" = "自訂";
 "Custom color" = "自訂顏色";
-"Menu bar font color" = "選單列字體顏色";
 "Hex color" = "十六進位色碼";
 "Enter a 6-digit hex color, e.g. #000000." = "請輸入 6 位色碼，例如 #000000。";
 "Black" = "黑色";
@@ -598,53 +564,52 @@
 "More than 25% remaining, other text, or unavailable quota" = "剩餘超過 25%、其他文字，或額度無法取得";
 "More than 10% and up to 25% remaining" = "剩餘超過 10% 至 25%";
 "10% or less remaining" = "剩餘 10% 或以下";
-"Custom colors follow remaining quota: normal above 25%, low at 25% or less, very low at 10% or less. A stale reading always turns grey." = "自訂顏色會隨剩餘額度改變：高於 25% 為正常，25% 以下為偏低，10% 以下為不足。讀數過時時一律變灰。";
+"Colors follow the quota left. A stale reading turns gray." = "顏色隨剩餘額度改變；讀數過時會變灰。";
 
 /* Grok Bot quota setup */
 "Loading Grok Bot limits…" = "正在載入 Grok Bot 額度…";
 "Sign in to Grok Bot on this Mac, then refresh to see its weekly limits." = "在這台 Mac 登入 Grok Bot，再重新整理以查看每週額度。";
 "No local usage records in this range." = "此期間沒有本機用量紀錄。";
-"The tokens and amounts below stay at 0 until usage is attributed to this subscription." = "用量歸屬到這個訂閱之前，下面每一列的 token 與金額都會是 0。";
+"Tokens and amounts stay at 0 until usage is attributed to this subscription." = "用量歸屬到這個訂閱之前，token 與金額都是 0。";
 "Set up usage attribution…" = "設定用量歸屬…";
 
 "Without a suggestion: %lld — set them in Settings." = "沒有建議的來源：%lld 個，請到「設定」手動指定。";
 "Sand shoal" = "流沙";
 "Occasional use, or a plan like Claude Pro" = "偶爾使用，或像 Claude Pro 這類方案";
 "How busy are your agents?" = "你的 agent 平常有多忙？";
-"The menu-bar animation follows your live token rate. Pick the range that fits how you work; you can change it later in Settings." = "選單列動畫會跟著即時的 token 速率變化。選一個符合你使用習慣的範圍，之後可以在「設定」裡修改。";
+"The menu-bar animation follows your live token rate. Pick the range that fits how you work." = "選單列動畫會跟著即時的 token 速率變化。選一個符合你使用習慣的範圍。";
 "Light pace" = "輕度";
 "Moderate pace" = "中度";
 "Heavy pace" = "重度";
 "Most people: Moderate" = "大多數人適合「中度」";
-"The cat and parrot speed up and the sand gets busier as the live token rate climbs. The pace sets how much traffic reaches the top: Light at 600K tokens/min, Moderate at 3M, Heavy at 10M." = "即時 token 速率越高，貓和鸚鵡跑得越快、流沙也越熱鬧。動畫速度決定多大的流量會到頂：輕度是每分鐘 60 萬 token、中度 300 萬、重度 1,000 萬。";
+"Fastest at: Light 600K tokens/min, Moderate 3M, Heavy 10M." = "動畫最快時的流量：輕度每分鐘 60 萬 token、中度 300 萬、重度 1,000 萬。";
 "A few agents at once, or a plan like Claude Max 5x" = "幾個 agent 同時跑，或像 Claude Max 5x 這類方案";
 "Lots of agents at once, such as Claude Code's ultracode, or a plan like Claude Max 20x" = "超多 agent 同時跑（例如 Claude Code 的 ultracode），或像 Claude Max 20x 這類方案";
 "Set up Syrtis" = "設定 Syrtis";
-"%lld left · everything here is also in Settings" = "還有 %lld 項・這裡的每一項都能在「設定」裡改";
+"%lld left · everything here is also in Settings" = "還有 %lld 項 · 這裡的每一項都能在「設定」裡改";
 "Skip setup" = "略過設定";
 "Agents on this Mac" = "這台 Mac 上的 agent";
-"Syrtis found these agents on this Mac. Choose which ones get a tab, or keep them all." = "Syrtis 在這台 Mac 上找到這些 agent。選擇哪些要有分頁，或全部保留。";
+"Choose which agents get a tab, or keep them all." = "選擇哪些 agent 要有分頁，或全部保留。";
 "No agents found yet. A tab appears once an agent writes its logs or reports a limit." = "還沒找到任何 agent。agent 寫入紀錄或回報額度後，就會出現分頁。";
 "Choose tabs…" = "選擇分頁…";
 "Looks good" = "這樣就好";
 "Menu-bar icon" = "選單列圖示";
-"Animated icons follow your token rate; gauges drain as a quota window empties." = "會動的圖示跟著 token 速率變化；量表會隨額度時間窗用掉而減少。";
+"Animated icons follow your token rate; gauges show the quota left." = "會動的圖示跟著 token 速率變化；儀表顯示剩餘額度。";
 "Menu-bar text" = "選單列文字";
-"What shows next to the icon." = "圖示旁邊要顯示什麼。";
 "Start at login" = "登入時啟動";
-"Open Syrtis when you log in to your Mac, so your usage is always in the menu bar." = "登入 Mac 後自動開啟 Syrtis，選單列隨時看得到用量。";
+"Keeps your usage in the menu bar after you log in." = "登入 Mac 後，選單列隨時看得到用量。";
 "Syrtis already starts at login." = "Syrtis 已經會在登入時啟動。";
-"Your Discord profile can show today's usage. It is off unless you turn it on, and Settings shows exactly what would appear." = "你的 Discord 個人檔案可以顯示今天的用量。沒有開啟就不會顯示，「設定」裡會列出確切會出現的內容。";
+"Show today's usage on your Discord profile. Off unless you turn it on; Settings lists exactly what would appear." = "在 Discord 個人檔案顯示今天的用量。沒有開啟就不會顯示；「設定」會列出確切顯示的內容。";
 "Set up in Settings…" = "到「設定」設定…";
 "Done" = "完成";
-"Discord is showing your usage. Settings has what appears and how to stop it." = "Discord 已在顯示你的用量。要看顯示哪些內容、或怎麼關掉，請到設定。";
+"Discord is showing your usage. Change or stop it in Settings." = "Discord 已在顯示你的用量。可在「設定」調整或關閉。";
 "macOS did not add Syrtis to your login items. Check System Settings → General → Login Items." = "macOS 沒有把 Syrtis 加入登入項目。請到「系統設定 → 一般 → 登入項目」查看。";
 
 /* ===== 設定：Antigravity 帳號 ===== */
 "Accounts" = "帳號";
 "Extra accounts join your totals." = "額外的帳號會併入你的總計。";
 "Add another DSH home's sessions folder; its usage joins your totals." = "加入另一個 DSH home 的 sessions 資料夾；其用量會併入你的總計。";
-"Add the sessions folder of another DeepSeek Harness home, such as <DSH_HOME>/sessions. Its usage joins your DSH totals; homes aren't shown separately, and a session found in two folders counts once." = "加入另一個 DeepSeek Harness home 的 sessions 資料夾，例如 <DSH_HOME>/sessions。其用量會併入你的 DSH 總計，不會分開顯示；同一個工作階段出現在兩個資料夾時只計一次。";
+"Example: <DSH_HOME>/sessions. Homes aren't shown separately, and a session found in two folders counts once." = "例如 <DSH_HOME>/sessions。各個 home 不會分開顯示；同一個工作階段出現在兩個資料夾時只計一次。";
 "Uses agy CLI (-p) by default; risky routes are off by default." = "預設透過 agy CLI（-p）查詢；有風險的路線預設關閉。";
 "Default: Syrtis checks the agy keychain item and queries quota via agy -p /usage, without opening the Antigravity IDE." = "預設：Syrtis 會檢查 agy 的鑰匙圈項目，並用 agy -p /usage 查詢額度，不需要開啟 Antigravity IDE。";
 "More details" = "詳細說明";
@@ -719,8 +684,8 @@
 "Remove %@" = "移除 %@";
 "Add a folder you start Cursor with using --user-data-dir to sync it too (Syrtis keeps the folder path in its settings); each profile's sign-in is handled as described above. All profiles add up to one Cursor total, and an account signed in to several profiles counts once. Removing a profile deletes its downloaded usage the next time Syrtis can." = "加入用 --user-data-dir 啟動 Cursor 的資料夾（資料夾路徑會儲存在 Syrtis 設定中），就能一起同步；每個設定檔的登入資訊都照上一段的方式處理。所有設定檔合計成一個 Cursor 總量，同一個帳號只算一次。移除設定檔後，Syrtis 會在下次能處理時刪除它已下載的用量。";
 "Glass tint" = "玻璃深淺";
-"Makes the popover's glass less see-through, so its text stays readable over the windows behind it." = "讓視窗的玻璃不那麼透明，背後有其他視窗時文字也看得清楚。";
-"Text hard to read over the windows behind this one? Make the glass less see-through here. You can change it later in Quick settings at the top right." = "背後有其他視窗時，文字不好讀嗎？可以在這裡把玻璃調得不那麼透明，之後也能在右上角的快速設定調整。";
+"Makes the glass less see-through, so text is easier to read over other windows." = "讓玻璃不那麼透明，背後有其他視窗時文字更好讀。";
+"Text hard to read over other windows? Make the glass less see-through. Also in Quick settings, top right." = "背後有其他視窗時文字不好讀嗎？把玻璃調得不那麼透明。右上角的快速設定也能調。";
 "Quick settings" = "快速設定";
 
 "Pinch or ⌘ + scroll to zoom" = "捏合或按住 ⌘ 捲動可縮放";
@@ -729,12 +694,12 @@
 
 /* Individual menu-bar display options */
 "Hide main menu bar item" = "隱藏主要選單列項目";
-"The main item stays visible when all individual items are disabled or hidden." = "所有獨立項目停用或隱藏時，主要項目仍會顯示。";
+"The main item still shows if no individual item is visible." = "沒有個別項目可顯示時，主要項目仍會出現。";
 "Individual item display" = "獨立項目顯示方式";
 "Percentage only" = "僅顯示百分比";
-"Percentage and reset time" = "百分比與重設倒數";
+"Percentage and reset time" = "百分比與重置倒數";
 "Compact two-line" = "精簡雙行";
-"Resetting" = "重設中";
+"Resetting" = "重置中";
 "This folder can't be used: no folder was chosen." = "這個資料夾無法使用：沒有選擇資料夾。";
 "This folder can't be used: its path isn't a full path." = "這個資料夾無法使用：它的路徑不是完整路徑。";
 "This folder can't be used: it is the top-level folder (/)." = "這個資料夾無法使用：它是最上層的資料夾 (/)。";
@@ -896,7 +861,7 @@
 "(this Mac)" = "(這台)";
 "Quota counts this Mac only" = "額度只計這台 Mac";
 "This Mac only" = "只計這台 Mac";
-"Usage inside windows counts this Mac only" = "窗內用量只計這台 Mac";
+"Usage inside windows counts this Mac only" = "時間窗內用量只計這台 Mac";
 "Per device" = "各裝置";
 "Updated %@" = "更新於 %@";
 "Not included" = "未納入";

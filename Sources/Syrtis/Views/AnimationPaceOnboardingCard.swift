@@ -8,7 +8,7 @@ import TokenBarCore
 enum AnimationPaceOnboarding {
     enum Copy {
         static let title = "How busy are your agents?"
-        static let body = "The menu-bar animation follows your live token rate. Pick the range that fits how you work; you can change it later in Settings."
+        static let body = "The menu-bar animation follows your live token rate. Pick the range that fits how you work."
         static let recommended = "Most people: Moderate"
     }
 

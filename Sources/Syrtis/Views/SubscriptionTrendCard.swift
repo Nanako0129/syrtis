@@ -102,7 +102,7 @@ struct SubscriptionTrendCard: View {
                     .font(.caption)
                     .foregroundStyle(.secondary))
             case .noUsage:
-                placeholder(Text("No usage recorded in this range.".localized)
+                placeholder(Text("No usage in this range".localized)
                     .font(.caption)
                     .foregroundStyle(.secondary))
             case .loading:
@@ -345,7 +345,7 @@ struct SubscriptionTrendCard: View {
             Button {
                 SettingsWindowController.shared.showFromPopover(scrollingTo: .usageAttribution)
             } label: {
-                Text("Nothing is classified yet. Settings › Usage attribution splits this by subscription.")
+                Text("Nothing is classified yet. Classify sources in Settings › Usage attribution.")
                     .font(.system(size: 9))
                     .foregroundStyle(.tertiary)
                     .underline()

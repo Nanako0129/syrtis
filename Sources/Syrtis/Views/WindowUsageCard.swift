@@ -119,7 +119,7 @@ struct WindowUsageCard: View {
                      titleAccessory: accountHeaderLabel) {
                 accountPills
                 windowButtons(candidates: candidates, cardId: cardId)
-                Text("This window has no recorded quota history, so there is no line to draw.".localized)
+                Text("The line appears once Syrtis has recorded readings.".localized)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -267,7 +267,7 @@ struct WindowUsageCard: View {
     // MARK: - Header
 
     private func stateLine(_ quota: WindowQuotaHalf) -> String {
-        if quota.placementPending { return "Placing the window" }
+        if quota.placementPending { return "Placing the window…" }
         switch quota.resolution {
         case let .active(_, end):
             return "Resets in %@".localized(Format.duration(ms: end - quota.nowMs))
@@ -282,9 +282,9 @@ struct WindowUsageCard: View {
     private func emptyText(_ quota: WindowQuotaHalf) -> String {
         switch quota.resolution {
         case .idle:
-            return "The last window ended and nothing has been used since — no window is running.".localized
+            return "Nothing used since the last window ended.".localized
         case .unavailable:
-            return "This subscription did not report a usable reset time, so the window cannot be placed.".localized
+            return "This subscription didn't report a usable reset time.".localized
         default: return ""
         }
     }
@@ -688,7 +688,7 @@ private struct WindowHoverTooltip: View {
             .font(.caption2)
         }
         if kinds.isEmpty {
-            Text("No usage in this interval".localized)
+            Text("No usage in this range".localized)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }

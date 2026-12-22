@@ -51,7 +51,7 @@ struct QuotaHistoryStripCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if attempted {
-                Text("No completed windows recorded yet. They accumulate as Syrtis runs.")
+                Text("No earlier windows recorded yet. They accumulate as Syrtis runs.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -136,7 +136,9 @@ struct QuotaHistoryStripCard: View {
                     .font(.caption2)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text("%@ windows".localized(String(summary.cycleCount)))
+                Text(summary.cycleCount == 1
+                    ? "1 window".localized
+                    : "%@ windows".localized(String(summary.cycleCount)))
                     .font(.system(size: 9))
                     .foregroundStyle(.tertiary)
             }
