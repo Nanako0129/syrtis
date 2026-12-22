@@ -431,9 +431,14 @@ static RAYON_INIT: LazyLock<()> = LazyLock::new(|| {
         .ok();
 });
 
+/// This process scans the same history all day, so the engine keeps what has
+/// not changed since the last scan in memory. See `hold_unchanged_sources`.
+static HOLD_SOURCES: LazyLock<()> =
+    LazyLock::new(|| tokscale_core::hold_unchanged_sources(true));
+
 /// One worker for the CPU-bound scan entries in `BACKGROUND_SCAN_ENTRIES`, when
 /// their caller runs at utility or background QoS (the tray title graph, the
-/// popover's 60 s poll of the graph and reports). Those calls serialize on this
+/// popover's 30 s poll of the graph and reports). Those calls serialize on this
 /// one worker: a second one waits in `run_on_caller_pool`, on its own thread,
 /// until the first finishes. Everything else
 /// keeps the caller's thread and the global pool, including `tb_agent_usage` and
@@ -708,6 +713,7 @@ fn parse_envelope_data(envelope_json: &str) -> Result<serde_json::Value, String>
 /// in-flight flag without stamping on a tick panic so the tail re-parses next.
 fn guarded(name: &str, body: impl FnOnce() -> *mut c_char) -> *mut c_char {
     LazyLock::force(&RAYON_INIT);
+    LazyLock::force(&HOLD_SOURCES);
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_on_caller_pool(name, body))) {
         Ok(ptr) => ptr,
         Err(payload) => {
@@ -1043,6 +1049,8 @@ fn graph_cached(year: &str, max_age: Duration) -> Option<serde_json::Value> {
 /// One engine graph, before mapping, with the facts its freshness is judged by.
 #[derive(Clone)]
 pub(crate) struct RawGraph {
+    /// When its compute started, or when its token was last found unchanged:
+    /// the graph has everything written before this.
     pub at: Instant,
     pub token: u64,
     pub generation: u64,
@@ -1082,19 +1090,26 @@ static RAW_GRAPHS: LazyLock<Mutex<HashMap<RawGraphKey, RawGraph>>> =
 /// A kept graph must have been computed under the current root generation.
 /// Beyond that, `reuse` says what the caller accepts; see [`RawGraphReuse`].
 /// One compute runs at a time: a caller that arrives during one waits for the
-/// lock and then finds its result.
+/// lock and then finds its result. User-initiated callers have a lock of their
+/// own, for the reason `shared_compute` gives.
 pub(crate) fn raw_graph(
     context: &LocalSourceContext,
     year: &str,
     reuse: RawGraphReuse,
 ) -> Result<RawGraph, String> {
     static ONE_COMPUTE: Mutex<()> = Mutex::new(());
+    static ONE_BACKGROUND_COMPUTE: Mutex<()> = Mutex::new(());
     let key: RawGraphKey = (
         context.home_dir.clone(),
         context.use_env_roots,
         year.trim().to_string(),
     );
-    let _one = ONE_COMPUTE.lock().unwrap_or_else(|p| p.into_inner());
+    let one = if caller_is_background() {
+        &ONE_BACKGROUND_COMPUTE
+    } else {
+        &ONE_COMPUTE
+    };
+    let _one = one.lock().unwrap_or_else(|p| p.into_inner());
     let generation = ROOT_GENERATION.load(Ordering::SeqCst);
     // Probed before the parse, as `graph_compute` always did: a write that
     // lands mid-compute changes the token, so the next aged-out read recomputes.
@@ -1121,12 +1136,13 @@ pub(crate) fn raw_graph(
             }
         }
     }
+    let at = Instant::now();
     let token = token.unwrap_or_else(|| {
         tokscale_core::local_source_change_token(&context.parse_options(None, None)).unwrap_or(0)
     });
     let fresh = RawGraph {
         graph: Arc::new(usage_graph::compute(context, year)?),
-        at: Instant::now(),
+        at,
         token,
         generation,
     };
@@ -1136,12 +1152,19 @@ pub(crate) fn raw_graph(
     Ok(fresh)
 }
 
-/// Keep `entry` unless the root registry moved since it was computed. The
-/// generation is read inside the lock `invalidate_scan_caches` clears under,
+/// Keep `entry` unless the root registry moved since it was computed, or a
+/// compute that started later has already been kept (a background compute can
+/// finish after the user-initiated one that overtook it). The generation is read inside the lock `invalidate_scan_caches` clears under,
 /// for the reason `publish_graph` gives.
 fn publish_raw_graph(key: RawGraphKey, entry: RawGraph) -> bool {
     let mut graphs = RAW_GRAPHS.lock().unwrap_or_else(|p| p.into_inner());
     if ROOT_GENERATION.load(Ordering::SeqCst) != entry.generation {
+        return false;
+    }
+    if graphs
+        .get(&key)
+        .is_some_and(|kept| kept.generation == entry.generation && kept.at > entry.at)
+    {
         return false;
     }
     graphs.insert(key, entry);
@@ -1175,8 +1198,13 @@ fn graph_compute(year: &str, force: bool) -> Result<Arc<String>, String> {
 /// popover's tasks running, against 2.2s alone, and about 3.1s with only the
 /// attributed series beside it (`--launch-timeline`, release build).
 ///
-/// `tb_graph` joins a compute already running for the same year and the same
-/// root generation; `tb_refresh_graph` always runs its own, because it
+/// A user-initiated `tb_graph` never joins a background compute. That one runs
+/// on a single utility-priority worker, and on a busy machine it does not get
+/// far: a popover opened half a second into one waited 189 s for it (12 cores
+/// at load 45, 2026-12-22). A background call joins either kind.
+///
+/// Otherwise `tb_graph` joins a compute already running for the same year and
+/// the same root generation; `tb_refresh_graph` always runs its own, because it
 /// promises a read that starts after the call. A compute started before the
 /// root registry moved is never joined, so a call after the move still reads
 /// the new roots, as it did before this existed.
@@ -1185,6 +1213,7 @@ fn graph_shared_envelope(year: &str, join: bool) -> Result<Arc<String>, String> 
         &GRAPH_FLIGHTS,
         year,
         join,
+        caller_is_background(),
         ROOT_GENERATION.load(Ordering::SeqCst),
         || graph_compute(year, !join),
     )
@@ -1199,14 +1228,16 @@ fn graph_shared(year: &str, join: bool) -> Result<serde_json::Value, String> {
 /// A compute in progress: its result, once there is one, for every caller
 /// waiting on it.
 struct Flight {
+    background: bool,
     generation: u64,
     result: Mutex<Option<Result<Arc<String>, String>>>,
     done: Condvar,
 }
 
 impl Flight {
-    fn new(generation: u64) -> Self {
+    fn new(background: bool, generation: u64) -> Self {
         Self {
+            background,
             generation,
             result: Mutex::new(None),
             done: Condvar::new(),
@@ -1240,19 +1271,23 @@ fn shared_compute(
     flights: &Mutex<HashMap<String, Arc<Flight>>>,
     key: &str,
     join: bool,
+    background: bool,
     generation: u64,
     compute: impl FnOnce() -> Result<Arc<String>, String>,
 ) -> Result<Arc<String>, String> {
     let flight = {
         let mut map = flights.lock().unwrap_or_else(|p| p.into_inner());
         if join {
-            if let Some(running) = map.get(key).filter(|f| f.generation == generation) {
+            if let Some(running) = map
+                .get(key)
+                .filter(|f| f.generation == generation && (background || !f.background))
+             {
                 let running = Arc::clone(running);
                 drop(map);
                 return running.wait();
             }
         }
-        let flight = Arc::new(Flight::new(generation));
+        let flight = Arc::new(Flight::new(background, generation));
         map.insert(key.to_string(), Arc::clone(&flight));
         flight
     };
@@ -1290,7 +1325,7 @@ fn shared_compute(
 }
 
 /// Cache a freshly computed graph unless the root registry moved while it was
-/// being computed.
+/// being computed, or a newer one is there (see `publish_raw_graph`).
 ///
 /// The generation is re-read inside the lock `invalidate_scan_caches` clears
 /// under. Reading it outside would let a replace land between the check and
@@ -1301,6 +1336,9 @@ fn shared_compute(
 fn publish_graph(year: &str, generation: u64, entry: GraphCacheEntry) -> bool {
     let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
     if ROOT_GENERATION.load(Ordering::SeqCst) != generation {
+        return false;
+    }
+    if cache.get(year).is_some_and(|kept| kept.0 > entry.0) {
         return false;
     }
     cache.insert(year.to_string(), entry);
@@ -1416,6 +1454,13 @@ pub unsafe extern "C" fn tb_graph(year: *const c_char) -> *mut c_char {
             graph_shared_envelope(&year, true)
         }))
     })
+}
+
+/// Write to disk what live-tail ticks left in memory (they save at most every
+/// few minutes). Call before the process exits.
+#[no_mangle]
+pub extern "C" fn tb_flush_caches() {
+    let _ = std::panic::catch_unwind(tokscale_core::flush_pending_cache_writes);
 }
 
 /// Force-recompute the contribution graph for `year`, bypassing the cache. It
@@ -4301,13 +4346,21 @@ mod tests {
         key: &str,
         join: bool,
         generation: u64,
+        (leader_in_background, background): (bool, bool),
     ) -> (usize, Result<Arc<String>, String>, bool) {
         let flights = Mutex::new(HashMap::new());
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let (g, started, release) = gate();
         let (result, independent) = std::thread::scope(|scope| {
             let leader = scope.spawn(|| {
-                shared_compute(&flights, key_leader, true, 1, gated(&calls, Some(&g), 1))
+                shared_compute(
+                    &flights,
+                    key_leader,
+                    true,
+                    leader_in_background,
+                    1,
+                    gated(&calls, Some(&g), 1),
+                )
             });
             started.recv().unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
@@ -4317,6 +4370,7 @@ mod tests {
                     flights,
                     key,
                     join,
+                    background,
                     generation,
                     gated(calls, None, 2),
                 ))
@@ -4340,11 +4394,11 @@ mod tests {
         let (g, started, release) = gate();
         let (parked, results) = std::thread::scope(|scope| {
             let leader =
-                scope.spawn(|| shared_compute(&flights, "", true, 1, gated(&calls, Some(&g), 7)));
+                scope.spawn(|| shared_compute(&flights, "", true, false, 1, gated(&calls, Some(&g), 7)));
             started.recv().unwrap();
             let joiners: Vec<_> = (0..4)
                 .map(|_| {
-                    scope.spawn(|| shared_compute(&flights, "", true, 1, gated(&calls, None, 99)))
+                    scope.spawn(|| shared_compute(&flights, "", true, false, 1, gated(&calls, None, 99)))
                 })
                 .collect();
             let parked = waiters_parked(&flights, "", 4);
@@ -4377,7 +4431,7 @@ mod tests {
 
     #[test]
     fn shared_compute_refresh_runs_its_own_compute() {
-        let (calls, result, independent) = second_caller_while_leading("", "", false, 1);
+        let (calls, result, independent) = second_caller_while_leading("", "", false, 1, (false, false));
         assert!(independent, "a refresh never waits on a running compute");
         assert_eq!(calls, 2);
         assert_eq!(
@@ -4387,8 +4441,58 @@ mod tests {
     }
 
     #[test]
+    fn shared_compute_user_initiated_call_does_not_wait_for_a_background_compute() {
+        let two = Ok(Arc::new(r#"{"data":{"v":2},"ok":true}"#.to_string()));
+        let (calls, result, independent) =
+            second_caller_while_leading("", "", true, 1, (true, false));
+        assert!(independent, "the popover waited for the background compute");
+        assert_eq!((calls, result), (2, two));
+
+        // Controls: a background call joins whatever is running.
+        for leader_in_background in [true, false] {
+            let (calls, _, independent) =
+                second_caller_while_leading("", "", true, 1, (leader_in_background, true));
+            assert_eq!((calls, independent), (1, false), "{leader_in_background}");
+        }
+    }
+
+    /// The compute that started first can finish last. It must not replace the
+    /// newer graph in either cache.
+    #[test]
+    fn an_overtaken_compute_does_not_replace_a_newer_graph() {
+        let _g = extra_scan_paths::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let year = "overtaken";
+        let older = Instant::now();
+        let newer = older + Duration::from_millis(1);
+        let generation = ROOT_GENERATION.load(Ordering::SeqCst);
+        let payload = |text: &str| Arc::new(text.to_string());
+        assert!(publish_graph(year, generation, (newer, 2, payload("new"))));
+        assert!(!publish_graph(year, generation, (older, 1, payload("old"))));
+        let kept = GRAPH_CACHE.lock().unwrap().remove(year);
+        assert_eq!(kept.map(|entry| entry.1), Some(2));
+
+        let context = LocalSourceContext {
+            home_dir: Some(PathBuf::from("/nonexistent")),
+            use_env_roots: false,
+        };
+        let key: RawGraphKey = (context.home_dir.clone(), false, year.to_string());
+        let raw = |at, token| RawGraph {
+            at,
+            token,
+            generation,
+            graph: Arc::new(usage_graph::compute(&context, "").expect("an empty graph")),
+        };
+        assert!(publish_raw_graph(key.clone(), raw(newer, 2)));
+        assert!(!publish_raw_graph(key.clone(), raw(older, 1)));
+        let kept = RAW_GRAPHS.lock().unwrap().remove(&key);
+        assert_eq!(kept.map(|entry| entry.token), Some(2));
+    }
+
+    #[test]
     fn shared_compute_does_not_join_across_a_root_generation_change() {
-        let (calls, result, independent) = second_caller_while_leading("", "", true, 2);
+        let (calls, result, independent) = second_caller_while_leading("", "", true, 2, (false, false));
         assert!(
             independent,
             "a call after the roots moved does not wait on the old compute"
@@ -4403,7 +4507,7 @@ mod tests {
 
     #[test]
     fn shared_compute_different_years_do_not_join() {
-        let (calls, result, independent) = second_caller_while_leading("2025", "2026", true, 1);
+        let (calls, result, independent) = second_caller_while_leading("2025", "2026", true, 1, (false, false));
         assert!(independent, "another year's compute is not joined");
         assert_eq!(calls, 2);
         assert_eq!(
@@ -4424,7 +4528,7 @@ mod tests {
         let leader_flights = Arc::clone(&flights);
         std::thread::spawn(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                shared_compute(&leader_flights, "", true, 1, || {
+                shared_compute(&leader_flights, "", true, false, 1, || {
                     started_tx.send(()).unwrap();
                     let _ = release_rx.recv();
                     panic!("boom")
@@ -4435,7 +4539,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let waiter_flights = Arc::clone(&flights);
         std::thread::spawn(move || {
-            let _ = tx.send(shared_compute(&waiter_flights, "", true, 1, || {
+            let _ = tx.send(shared_compute(&waiter_flights, "", true, false, 1, || {
                 Ok(Arc::new(r#"{"data":0,"ok":true}"#.to_string()))
             }));
         });

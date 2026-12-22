@@ -4,7 +4,7 @@ id: kb-history-load-performance
 kind: canonical
 scope: repository
 read_when: investigating dashboard load latency, or planning a scan/cache optimization that might repeat one of these experiments
-last_verified: 2026-09-27
+last_verified: 2026-12-23
 sources: ["macOS sample profiles", "public TokenBar PR #187", "public TokenBar PR #192", "public tokscale-core PR #6", "public tokscale-core PR #7", "docs/knowledge/measurement.md"]
 ---
 
@@ -130,6 +130,33 @@ sample <pid> 25 1 -file <輸出路徑>
 第一組三對全部改善，而且修正後 graph 與序列在同一刻完成（共用同一次計算）。第二組不一致，只有一對改善，不宣稱量級。額度資料在兩邊都有 19–25 秒的離群值，是網路端的變異，這組資料對它不下結論。
 
 修法在 `crates/tb_core_ffi/src/lib.rs` 的 `graph_shared`／`shared_compute`：同一年份、同一 root generation 的計算同時只跑一次，`tb_graph` 加入進行中的計算，`tb_refresh_graph` 一定自己重算。領頭的計算失敗或 panic 時，等待者拿到錯誤而不是卡住。
+
+---
+
+## 沒變的來源留在記憶體，使用者不等背景（2026-12-23）
+
+打開面板到新數字，忙碌的機器上要 14.5 秒；碰上背景更新時量到一次 189 秒。原因有兩個：
+
+1. **每次更新都重讀全部歷史。** 只要有一個檔案變動，就讀回整份訊息快取、對每個檔案取樣、重算全部。這份語料約 16,500 個檔案，5 分鐘內只有 6 個變動。
+2. **使用者的請求加入背景那份計算。** 背景計算只有一條 utility 執行緒，機器忙時幾乎排不到 CPU。
+
+修法：
+
+- 引擎新增 `hold_unchanged_sources`，`tb_core_ffi` 啟動時打開。沒變的 Claude、Codex 來源以精簡列留在記憶體，每次只讀有變動的那幾個。判斷依據是檔案身分與變更時間（`FileStamp`），只在本機 APFS 上成立，其他平台維持原本的做法。
+- `shared_compute` 讓使用者發起的 `tb_graph` 不再加入背景計算，`raw_graph` 的鎖也分成兩把。背景呼叫仍可加入任一方。先開始、後完成的計算不會蓋掉較新的結果。
+- 面板開著時的輪詢由 60 秒改為 30 秒，與 `tb_graph` 的快取年齡一致。
+- 結束前呼叫 `tb_flush_caches`，把即時尾端還留在記憶體的解析結果寫回磁碟。
+
+同一份真實語料，經 FFI 呼叫，每次先加一行紀錄，3 次取中位數：
+
+| 呼叫 | v2.13.2（load 36–45） | 修正後（load 15–16） |
+|---|---:|---:|
+| graph | 14.5 秒／CPU 6.8 | 1.7 秒／CPU 1.6 |
+| 模型 | 14.2 秒／CPU 6.5 | 0.8 秒／CPU 1.0 |
+| 每小時 | 12.4 秒／CPU 6.8 | 1.0 秒／CPU 1.2 |
+| 時間窗用量 | 17.2 秒／CPU 7.4 | 0.8 秒／CPU 1.1 |
+
+兩邊的機器負載不同，等待時間不能直接相除，CPU 時間可以比。app 重開後的第一次更新沒有變快。
 
 ---
 

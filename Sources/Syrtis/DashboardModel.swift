@@ -737,7 +737,7 @@ private struct DashboardSnapshot {
     @ObservationIgnored private var modelWanted = false
     /// The graph fetch currently running, held so a deferred model request
     /// waits for it instead of racing it. EVERY graph fetch installs it — the
-    /// initial load, a manual refresh and the 60s poll alike.
+    /// initial load, a manual refresh and the 30s poll alike.
     ///
     /// A restored snapshot makes the dashboard renderable before `load()` has
     /// fetched anything, so the model task's key is already a real value on the
@@ -1365,8 +1365,9 @@ private struct DashboardSnapshot {
     /// Keeps stale data on error (only assigns on success).
     func pollGraph() async {
         while !Task.isCancelled {
-            // Sleep first: load()'s initial fetch already covers t=0.
-            try? await Task.sleep(for: .seconds(60))
+            // Sleep first: load()'s initial fetch already covers t=0. The core
+            // serves a graph up to 30 s old, so a shorter wait gains nothing.
+            try? await Task.sleep(for: .seconds(30))
             if Task.isCancelled { break }
             // SA-3d: which devices can be chosen follows the local poll. Reads
             // the peer list only; nothing of it reaches the local data below.
@@ -1393,7 +1394,7 @@ private struct DashboardSnapshot {
             guard self.year == year, !Task.isCancelled else { continue }
             // Retry a model report a lens asked for and does not have for the
             // committed slice. Before the graph/model split this poll re-fetched
-            // it unconditionally, so a transient failure self-healed within 60s;
+            // it unconditionally, so a transient failure self-healed at the next one;
             // deferring the fetch removed that path. See `retryModelIfStale`
             // for why its condition is `modelWanted` and nothing else.
             await retryModelIfStale(priority: .utility)
