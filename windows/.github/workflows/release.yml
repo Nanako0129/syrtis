@@ -12,6 +12,10 @@ name: Release
 #
 # The result is always a DRAFT release: a human still verifies and decides
 # whether it goes out.
+#
+# Dispatching from main with rehearse=true instead builds, signs and verifies the
+# dispatched main commit behind the same Environment approval, then stops: the
+# signed bundle is never uploaded and publish is skipped.
 on:
   push:
     tags:
@@ -19,9 +23,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build (e.g. v1.6.1)"
-        required: true
+        description: "Existing tag to build (e.g. v1.7.0; v1.6.1 and older lack the signing scripts). Empty for a rehearsal."
+        required: false
         type: string
+      rehearse:
+        description: "Rehearsal: build, sign and verify main, publish nothing"
+        required: false
+        default: false
+        type: boolean
 
 # Two runs for the same tag would both reach the --clobber retry path and
 # overwrite each other's assets one file at a time. Never cancel mid-sign or
@@ -37,6 +46,8 @@ permissions:
 jobs:
   # Resolve and validate the tag to an exact commit SHA on origin/main once.
   # Every downstream job checks out that pinned SHA rather than the tag name.
+  # A rehearsal pins the dispatched main commit and names it after the version
+  # contract in that commit; mode is what keeps it away from publish.
   resolve:
     runs-on: ubuntu-latest
     permissions:
@@ -44,11 +55,13 @@ jobs:
     outputs:
       tag: ${{ steps.pin.outputs.tag }}
       sha: ${{ steps.pin.outputs.sha }}
+      mode: ${{ steps.validate_input.outputs.mode }}
     steps:
       - name: Validate trigger and release tag
         id: validate_input
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          REHEARSE: ${{ inputs.rehearse }}
           REF_NAME: ${{ github.ref_name }}
           EVENT_NAME: ${{ github.event_name }}
           GITHUB_REF: ${{ github.ref }}
@@ -58,6 +71,15 @@ jobs:
             if [ "$GITHUB_REF" != "refs/heads/main" ]; then
               echo "workflow_dispatch must run from refs/heads/main (got: $GITHUB_REF)" >&2
               exit 1
+            fi
+            if [ "$REHEARSE" = "true" ]; then
+              if [ -n "$INPUT_TAG" ]; then
+                echo "A rehearsal signs main, not a tag; leave tag empty (got: '$INPUT_TAG')" >&2
+                exit 1
+              fi
+              printf 'mode=rehearsal\n' >> "$GITHUB_OUTPUT"
+              echo "::notice::Rehearsal: this run signs main and publishes nothing."
+              exit 0
             fi
             TAG="$INPUT_TAG"
           else
@@ -73,9 +95,10 @@ jobs:
             exit 1
           fi
 
+          printf 'mode=release\n' >> "$GITHUB_OUTPUT"
           printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -85,14 +108,22 @@ jobs:
         id: pin
         env:
           TAG: ${{ steps.validate_input.outputs.tag }}
+          MODE: ${{ steps.validate_input.outputs.mode }}
         run: |
           set -euo pipefail
+          if [ "$MODE" = "rehearsal" ]; then
+            COMMITISH="$GITHUB_SHA"
+            TAG="v$(git show "${GITHUB_SHA}:Directory.Build.props" | sed -n 's:.*<TbSemanticVersion>\(.*\)</TbSemanticVersion>.*:\1:p')"
+          else
+            COMMITISH="refs/tags/${TAG}"
+          fi
+
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid validated tag: '$TAG'" >&2
             exit 1
           fi
 
-          SHA="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
+          SHA="$(git rev-parse --verify "${COMMITISH}^{commit}")"
           if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Resolved commit SHA is not a 40-char lowercase hex digest: '$SHA'" >&2
             exit 1
@@ -104,13 +135,13 @@ jobs:
           fi
 
           if ! git merge-base --is-ancestor "$SHA" refs/remotes/origin/main; then
-            echo "Tag $TAG ($SHA) is not an ancestor of refs/remotes/origin/main; refusing to release." >&2
+            echo "$COMMITISH ($SHA) is not an ancestor of refs/remotes/origin/main; refusing to release." >&2
             exit 1
           fi
 
           printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
           printf 'sha=%s\n' "$SHA" >> "$GITHUB_OUTPUT"
-          echo "pinned $TAG -> $SHA"
+          echo "pinned $MODE $TAG -> $SHA"
 
   # Cold-build all four unsigned Windows app publish trees with zero signing
   # secrets and no build caches.
@@ -136,7 +167,7 @@ jobs:
             mode: Lite
             rust_target: aarch64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           submodules: recursive
@@ -147,7 +178,7 @@ jobs:
           toolchain: 1.96.1
           targets: ${{ matrix.rust_target }}
 
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: 10.0.301
 
@@ -215,7 +246,7 @@ jobs:
           "PUBLISH_UPLOAD_DIR=$uploadDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "SYMBOLS_ZIP=$($symbolsZip.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unsigned-publish-${{ matrix.rid }}-${{ matrix.mode }}
           path: ${{ env.PUBLISH_UPLOAD_DIR }}
@@ -224,7 +255,7 @@ jobs:
 
       # Symbols archive stays a workflow artifact (not a public release asset)
       # so crash dumps from shipped builds remain symbolicated.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: symbols-${{ matrix.rid }}-${{ matrix.mode }}
           path: ${{ env.SYMBOLS_ZIP }}
@@ -232,56 +263,18 @@ jobs:
           retention-days: 90
 
   # Build the pinned ebourg/jsign JAR in an isolated zero-permission job and
-  # verify its SHA-256 bit-identically against the committed expected digest.
+  # verify it against the committed SHA-256. ci.yml runs the same file on changes.
   build-jsign:
     needs: resolve
-    runs-on: ubuntu-latest
     permissions: {}
-    outputs:
-      jar_sha256: ${{ steps.build.outputs.jar_sha256 }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: ebourg/jsign
-          ref: 524d7dcdb5e6ece2eb6318cb392683fb6a5828ba
-          persist-credentials: false
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v4
-        with:
-          distribution: temurin
-          java-version: "21.0.7"
-
-      - name: Build and verify pinned jsign JAR
-        id: build
-        env:
-          JSIGN_EXPECTED_SHA256: "9741050bb510536500d0eda6056f0b08c3aa047d10a7eab7e5f6e4214ac60b40"
-        run: |
-          set -euo pipefail
-          mvn -B -ntp clean package -pl jsign -am -DskipTests -Dmaven.javadoc.skip=true -Dproject.build.outputTimestamp=2026-07-16T08:44:33Z
-          JAR="jsign/target/jsign-8.0-SNAPSHOT.jar"
-          if [ ! -f "$JAR" ]; then
-            echo "Expected jsign JAR not found: $JAR" >&2
-            exit 1
-          fi
-          ACTUAL_SHA256="$(sha256sum "$JAR" | awk '{print $1}')"
-          echo "jsign JAR SHA-256: $ACTUAL_SHA256"
-          if [ "$ACTUAL_SHA256" != "$JSIGN_EXPECTED_SHA256" ]; then
-            echo "jsign JAR SHA-256 mismatch: expected $JSIGN_EXPECTED_SHA256, got $ACTUAL_SHA256" >&2
-            exit 1
-          fi
-          printf 'jar_sha256=%s\n' "$ACTUAL_SHA256" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: jsign-jar
-          path: jsign/target/jsign-8.0-SNAPSHOT.jar
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/build-jsign.yml
 
   # Protected by the 'release' GitHub Environment (single manual Approve).
-  # Signing secrets are injected strictly into Step B's env block; Step A
-  # (tool/package restore + digest checks), Step C (post-pack verification +
-  # SHA256SUMS.txt), and Step D (cache cleanup) receive zero signing secrets.
+  # Signing secrets are injected strictly into Step B's env block, so they are
+  # absent from the step environment of Step A (tool/package restore + digest
+  # checks), Step C (post-pack verification + SHA256SUMS.txt) and Step D (cache
+  # cleanup). That is not isolation: the job's runner process holds them for the
+  # whole job, so every action used in Step A has to be trusted.
   sign-and-package:
     needs: [resolve, build-app, build-jsign]
     runs-on: windows-latest
@@ -308,26 +301,26 @@ jobs:
             throw "Invalid commit SHA: '$($env:SHA)'"
           }
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
 
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: 10.0.301
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21.0.7"
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: jsign-jar
           path: ${{ runner.temp }}/jsign
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: unsigned-publish-*
           path: ${{ runner.temp }}/unsigned
@@ -438,14 +431,14 @@ jobs:
             $storeType = Assert-ValidSignStoreType -StoreType ([string]$env:WIN_SIGN_STORETYPE)
             $validatedTsas = Get-ValidatedTsaUrls -TsaUrls @([string]$env:WIN_SIGN_TSA_URLS)
 
-            if (-not [string]::IsNullOrWhiteSpace($rawCard)) {
-              $validatedCard = Assert-ValidSignCardNumber -CardNumber $rawCard.Trim()
-              Write-WorkflowMask -Value $validatedCard
-              [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $validatedCard)
+            # Required: without it jsign prints every card number of the account when
+            # there is more than one, and unknown numbers cannot be masked.
+            if ([string]::IsNullOrWhiteSpace($rawCard)) {
+              throw "WIN_SIGN_CARD secret is required."
             }
-            else {
-              [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $null)
-            }
+            $validatedCard = Assert-ValidSignCardNumber -CardNumber $rawCard.Trim()
+            Write-WorkflowMask -Value $validatedCard
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $validatedCard)
 
             if ([string]::IsNullOrWhiteSpace($rawEmail)) {
               throw "WIN_SIGN_EMAIL secret is required."
@@ -469,6 +462,8 @@ jobs:
             Set-OwnerOnlyDirectoryAcl -Path $jsignCacheDir
             $jsignJarPath = Join-Path $env:RUNNER_TEMP "jsign\jsign-8.0-SNAPSHOT.jar"
 
+            # Holds email and seed, and stays set until the finally block: java reads it,
+            # and vpk has to pass it on to the signing wrapper it starts for each file.
             [System.Environment]::SetEnvironmentVariable("WIN_SIGN_STOREPASS", $storePass)
             [System.Environment]::SetEnvironmentVariable("WIN_SIGN_EMAIL", $null)
             [System.Environment]::SetEnvironmentVariable("WIN_SIGN_TOTP_SECRET", $null)
@@ -633,7 +628,9 @@ jobs:
           [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, ("sums_sha256={0}`n" -f $sumsSha256), $utf8NoBom)
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, ("BUNDLE_DIR={0}`n" -f $bundleDir), $utf8NoBom)
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      # A rehearsal's signed files never leave the runner; Step D deletes them.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: needs.resolve.outputs.mode == 'release'
         with:
           name: signed-release-bundle
           path: ${{ env.BUNDLE_DIR }}
@@ -677,19 +674,21 @@ jobs:
 
   # The only job holding contents: write. Verifies SHA256SUMS.txt integrity
   # against sums_sha256 and all 16 assets via sha256sum -c --strict before
-  # creating or updating the Draft Release.
+  # creating or updating the Draft Release. Skipped unless mode is exactly
+  # 'release', so a rehearsal (or a missing mode) cannot publish.
   publish:
     needs: [resolve, sign-and-package]
+    if: needs.resolve.outputs.mode == 'release'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: signed-release-bundle
           path: bundle
