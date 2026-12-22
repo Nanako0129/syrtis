@@ -1,0 +1,59 @@
+name: Build jsign
+
+# The only copy of the pinned jsign build. release.yml calls it to get the JAR it
+# signs with; ci.yml calls it when this file or release.yml changes, so that a pin
+# that no longer builds bit-identically fails in a pull request, not in a release.
+# It receives no secrets and no GITHUB_TOKEN permissions from either caller.
+on:
+  workflow_call:
+    outputs:
+      jar_sha256:
+        description: "SHA-256 of the verified jsign JAR (uploaded as artifact jsign-jar)"
+        value: ${{ jobs.build.outputs.jar_sha256 }}
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      jar_sha256: ${{ steps.build.outputs.jar_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: ebourg/jsign
+          ref: 524d7dcdb5e6ece2eb6318cb392683fb6a5828ba
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21.0.7"
+
+      - name: Build and verify pinned jsign JAR
+        id: build
+        env:
+          JSIGN_EXPECTED_SHA256: "9741050bb510536500d0eda6056f0b08c3aa047d10a7eab7e5f6e4214ac60b40"
+        run: |
+          set -euo pipefail
+          mvn -B -ntp clean package -pl jsign -am -DskipTests -Dmaven.javadoc.skip=true -Dproject.build.outputTimestamp=2026-07-16T08:44:33Z
+          JAR="jsign/target/jsign-8.0-SNAPSHOT.jar"
+          if [ ! -f "$JAR" ]; then
+            echo "Expected jsign JAR not found: $JAR" >&2
+            exit 1
+          fi
+          ACTUAL_SHA256="$(sha256sum "$JAR" | awk '{print $1}')"
+          echo "jsign JAR SHA-256: $ACTUAL_SHA256"
+          if [ "$ACTUAL_SHA256" != "$JSIGN_EXPECTED_SHA256" ]; then
+            echo "jsign JAR SHA-256 mismatch: expected $JSIGN_EXPECTED_SHA256, got $ACTUAL_SHA256" >&2
+            exit 1
+          fi
+          printf 'jar_sha256=%s\n' "$ACTUAL_SHA256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jsign-jar
+          path: jsign/target/jsign-8.0-SNAPSHOT.jar
+          if-no-files-found: error
+          retention-days: 7
