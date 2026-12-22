@@ -217,7 +217,7 @@
 "%lldd ago" = "%lld天前";
 
 /* ===== 设置：分区标题 ===== */
-"Menubar title" = "菜单栏标题";
+"Menu-bar title" = "菜单栏标题";
 "Startup" = "启动";
 "Quota source" = "额度来源";
 "Individual items" = "独立项目";

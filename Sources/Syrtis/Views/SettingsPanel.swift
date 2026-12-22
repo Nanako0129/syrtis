@@ -321,7 +321,7 @@ struct SettingsPanel: View {
 
     @ViewBuilder
     private func menuBarPage() -> some View {
-        section("Menubar title") {
+        section("Menu-bar title") {
             radioGroup(
                 selection: $trayModeRaw,
                 options: TrayMode.allCases.map { ($0.rawValue, $0.label) })

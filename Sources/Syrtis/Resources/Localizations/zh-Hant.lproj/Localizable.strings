@@ -218,7 +218,7 @@
 "%lldd ago" = "%lld 天前";
 
 /* ===== 設定：區段標題 ===== */
-"Menubar title" = "選單列標題";
+"Menu-bar title" = "選單列標題";
 "Startup" = "啟動";
 "Quota source" = "額度來源";
 "Individual items" = "個別項目";
