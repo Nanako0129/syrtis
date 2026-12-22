@@ -254,9 +254,9 @@ char *tb_set_antigravity_local_ide_rpc(const char *json);
 // the input is never echoed.
 char *tb_set_antigravity_captured_accounts_enabled(const char *json);
 
-// Copy agy's current Google login (Credential Manager gemini:antigravity,
-// read only) into a Syrtis generic credential
-// com.nyanako.tokenbar.antigravity-account:<key> (persist local machine),
+// Copy agy's current Google login (Credential Manager
+// gemini:antigravity-unified, else gemini:antigravity; read only) into a
+// Syrtis generic credential com.nyanako.tokenbar.antigravity-account:<key> (persist local machine),
 // after a refresh at Google: with a stored id_token, the client named by its
 // aud, the secrets found next to that client id tried until one is accepted;
 // for agy 1.4.x's login (no id_token, only id_token_email), the candidate
