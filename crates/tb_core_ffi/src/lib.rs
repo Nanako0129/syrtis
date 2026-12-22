@@ -551,6 +551,10 @@ fn run_on_caller_pool(name: &str, body: impl FnOnce() -> *mut c_char) -> *mut c_
 /// `serde_json::Value` DOM tree resident and eliminates deep-cloning /
 /// re-serializing on every cache hit.
 type GraphCacheEntry = (Instant, u64, Arc<String>);
+/// The source token of a graph that must not outlive its age: one computed
+/// while the sources could not be probed, or while one of them could not be
+/// read. Reading it again can work without anything the token covers changing.
+const NO_TOKEN: u64 = 0;
 static GRAPH_CACHE: LazyLock<Mutex<HashMap<String, GraphCacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 /// The graph computes in progress, by year. See `shared_compute`.
@@ -1138,12 +1142,14 @@ pub(crate) fn raw_graph(
     }
     let at = Instant::now();
     let token = token.unwrap_or_else(|| {
-        tokscale_core::local_source_change_token(&context.parse_options(None, None)).unwrap_or(0)
+        tokscale_core::local_source_change_token(&context.parse_options(None, None))
+            .unwrap_or(NO_TOKEN)
     });
+    let (graph, health) = usage_graph::compute(context, year)?;
     let fresh = RawGraph {
-        graph: Arc::new(usage_graph::compute(context, year)?),
+        graph: Arc::new(graph),
         at,
-        token,
+        token: if health.is_complete() { token } else { NO_TOKEN },
         generation,
     };
     // The caller still gets this graph when the roots moved meanwhile; it
@@ -1154,8 +1160,9 @@ pub(crate) fn raw_graph(
 
 /// Keep `entry` unless the root registry moved since it was computed, or a
 /// compute that started later has already been kept (a background compute can
-/// finish after the user-initiated one that overtook it). The generation is read inside the lock `invalidate_scan_caches` clears under,
-/// for the reason `publish_graph` gives.
+/// finish after the user-initiated one that overtook it). The generation is
+/// read inside the lock `invalidate_scan_caches` clears under, for the reason
+/// `publish_graph` gives.
 fn publish_raw_graph(key: RawGraphKey, entry: RawGraph) -> bool {
     let mut graphs = RAW_GRAPHS.lock().unwrap_or_else(|p| p.into_inner());
     if ROOT_GENERATION.load(Ordering::SeqCst) != entry.generation {
@@ -1281,7 +1288,7 @@ fn shared_compute(
             if let Some(running) = map
                 .get(key)
                 .filter(|f| f.generation == generation && (background || !f.background))
-             {
+            {
                 let running = Arc::clone(running);
                 drop(map);
                 return running.wait();
@@ -4482,12 +4489,49 @@ mod tests {
             at,
             token,
             generation,
-            graph: Arc::new(usage_graph::compute(&context, "").expect("an empty graph")),
+            graph: Arc::new(usage_graph::compute(&context, "").expect("an empty graph").0),
         };
         assert!(publish_raw_graph(key.clone(), raw(newer, 2)));
         assert!(!publish_raw_graph(key.clone(), raw(older, 1)));
         let kept = RAW_GRAPHS.lock().unwrap().remove(&key);
         assert_eq!(kept.map(|entry| entry.token), Some(2));
+    }
+
+    /// syrtis #636: the low total of a scan that could not read a file was kept
+    /// for as long as the file itself did not change.
+    #[cfg(unix)]
+    #[test]
+    fn a_graph_of_an_unreadable_source_is_not_kept_past_its_age() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::TempDir::new().unwrap();
+        let project = home.path().join(".claude/projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.join("s.jsonl");
+        let turn = |n: u32| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"2026-10-01T10:00:0{n}.000Z","requestId":"r{n}","message":{{"id":"m{n}","model":"claude-sonnet-4-5","usage":{{"input_tokens":10,"output_tokens":1}}}}}}"#
+            ) + "\n"
+        };
+        let context = LocalSourceContext {
+            home_dir: Some(home.path().to_path_buf()),
+            use_env_roots: false,
+        };
+        let graph = |reuse| raw_graph(&context, "", reuse).unwrap();
+        std::fs::write(&path, turn(1)).unwrap();
+        let first = graph(RawGraphReuse::Never);
+        let one = first.graph.summary.total_tokens;
+        assert!(one > 0 && first.token != NO_TOKEN);
+
+        std::fs::write(&path, turn(1) + &turn(2)).unwrap();
+        let mode = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
+        mode(0o000).unwrap();
+        let unreadable = graph(RawGraphReuse::Never);
+        mode(0o644).unwrap();
+        assert_eq!(unreadable.graph.summary.total_tokens, one);
+        assert_eq!(
+            graph(RawGraphReuse::Unchanged).graph.summary.total_tokens,
+            2 * one
+        );
     }
 
     #[test]
@@ -4925,7 +4969,7 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let context = LocalSourceContext::for_home(dir.path().to_path_buf());
-        let raw = usage_graph::compute(&context, "").expect("empty graph compute");
+        let (raw, _) = usage_graph::compute(&context, "").expect("empty graph compute");
         let envelope_str = Arc::new(usage_graph::to_envelope_json(&raw).expect("envelope json"));
         let expected_data = usage_graph::to_payload(raw).expect("value payload");
         let parsed: serde_json::Value =
