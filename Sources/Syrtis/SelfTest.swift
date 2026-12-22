@@ -1063,31 +1063,54 @@ enum SelfTest {
         let tooltipSuite = "com.tokenbar.selftest.tooltips.\(UUID().uuidString)"
         if let defaults = UserDefaults(suiteName: tooltipSuite) {
             defer { defaults.removePersistentDomain(forName: tooltipSuite) }
-            for (item, initial, latest) in [("main", "Syrtis", "Syrtis"),
-                                            ("client", "Example 5m", "Example 4m")] {
-                defaults.removeObject(forKey: MenuBarTooltips.key)
-                var current: String?
-                var writes = 0
-                func refresh(_ text: String) {
-                    MenuBarTooltips(defaults: defaults).update(current: current, text: text) {
-                        current = $0
-                        writes += 1
-                    }
+            MainActor.assumeIsolated {
+                let view = NSView(frame: NSRect(x: 0, y: 0, width: 30, height: 20))
+                var pointerOver = true
+                let tooltip = StatusItemTooltip(view: view) { _ in pointerOver }
+                func shown() -> String {
+                    tooltip.view(view, stringForToolTip: 0, point: .zero, userData: nil)
                 }
-                refresh(initial)
-                expect(current == initial, "\(item) tooltip defaults on")
-                refresh(initial)
-                expect(writes == 1, "\(item) unchanged tooltip skips assignment")
+                MenuBarTooltips(defaults: defaults).apply(to: tooltip, text: "Example 5m")
+                expect(
+                    tooltip.isInstalled && shown() == "Example 5m" && tooltip.isWatchingPointer,
+                    "tooltip defaults on and watches the pointer while shown")
+                MenuBarTooltips(defaults: defaults).apply(to: tooltip, text: "Example 4m")
+                expect(
+                    tooltip.isWatchingPointer && shown() == "Example 4m",
+                    "new tooltip text leaves a visible tooltip alone and shows next time")
+                tooltip.dismissIfPointerLeft()
+                expect(tooltip.isWatchingPointer, "tooltip stays while the pointer is over it")
+                pointerOver = false
+                // Lets the real timer fire; nothing here calls the dismissal.
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
+                expect(
+                    !tooltip.isWatchingPointer && tooltip.isInstalled,
+                    "tooltip is taken down without an exit event and re-armed")
+                expect(
+                    shown().isEmpty && !tooltip.isWatchingPointer,
+                    "tooltip whose delay expires after the pointer left shows nothing (#640)")
                 defaults.set(false, forKey: MenuBarTooltips.key)
-                refresh(initial)
-                refresh(latest)
-                expect(current == nil && writes == 2, "\(item) disabled tooltip clears once")
+                MenuBarTooltips(defaults: defaults).apply(to: tooltip, text: "Example 4m")
+                pointerOver = true
+                expect(
+                    !tooltip.isInstalled && shown().isEmpty, "disabled tooltip is removed")
                 defaults.set(true, forKey: MenuBarTooltips.key)
-                refresh(latest)
-                expect(current == latest && writes == 3, "\(item) tooltip restores latest text")
-                refresh(initial)
-                expect(current == initial && writes == (initial == latest ? 3 : 4),
-                    "\(item) tooltip only writes changed text")
+                MenuBarTooltips(defaults: defaults).apply(to: tooltip, text: "Example 3m")
+                expect(
+                    tooltip.isInstalled && shown() == "Example 3m",
+                    "re-enabled tooltip shows the latest text")
+                let itemFrame = NSRect(x: 1118, y: 1050, width: 72, height: 30)
+                expect(
+                    StatusItemTooltip.isPointer(NSPoint(x: 1137, y: 1080), inside: itemFrame)
+                        && !StatusItemTooltip.isPointer(
+                            NSPoint(x: 1137, y: 1050), inside: itemFrame)
+                        && !StatusItemTooltip.isPointer(
+                            NSPoint(x: 1137, y: 660), inside: itemFrame),
+                    "a pointer against the top screen edge is still over the item")
+                tooltip.tearDown()
+                expect(
+                    !tooltip.isInstalled && !tooltip.isWatchingPointer,
+                    "torn-down tooltip leaves nothing behind")
             }
         } else {
             expect(false, "isolated tooltip defaults available")

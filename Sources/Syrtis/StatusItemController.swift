@@ -10,17 +10,9 @@ struct MenuBarTooltips: Equatable {
         enabled = defaults.object(forKey: Self.key) as? Bool ?? true
     }
 
-    func update(current: String?, text: String, assign: (String?) -> Void) {
-        let desired = enabled ? text : nil
-        // Reassigning even identical text makes AppKit rebuild the tooltip rect,
-        // which can re-show the tooltip at a different spot.
-        guard current != desired else { return }
-        assign(desired)
-    }
-
     @MainActor
-    func apply(to button: NSStatusBarButton, text: String) {
-        update(current: button.toolTip, text: text) { button.toolTip = $0 }
+    func apply(to tooltip: StatusItemTooltip?, text: String) {
+        tooltip?.text = enabled ? text : nil
     }
 }
 
@@ -36,6 +28,8 @@ final class StatusItemController: NSObject {
     /// Source of truth for the popover's (user-adjustable) height.
     let chrome = PopoverChrome()
     private var tooltips = MenuBarTooltips()
+    private var mainTooltip: StatusItemTooltip?
+    private var clientTooltips: [String: StatusItemTooltip] = [:]
     private var defaultsObserver: NSObjectProtocol?
     private var closeObserver: NSObjectProtocol?
     private var host: NSHostingController<AnyView>?
@@ -158,7 +152,8 @@ final class StatusItemController: NSObject {
             placeholder.accessibilityDescription = "Syrtis"
             button.image = placeholder
             button.imagePosition = .imageLeft
-            tooltips.apply(to: button, text: "Syrtis")
+            mainTooltip = StatusItemTooltip(view: button)
+            tooltips.apply(to: mainTooltip, text: "Syrtis")
             button.setAccessibilityLabel("Syrtis")
             button.target = self
             button.action = #selector(togglePopover(_:))
@@ -172,13 +167,9 @@ final class StatusItemController: NSObject {
         let next = MenuBarTooltips()
         guard next != tooltips else { return }
         tooltips = next
-        if let button = statusItem.button {
-            tooltips.apply(to: button, text: "Syrtis")
-        }
+        tooltips.apply(to: mainTooltip, text: "Syrtis")
         for (id, presentation) in lastClientPresentations {
-            if let button = clientStatusItems[id]?.button {
-                tooltips.apply(to: button, text: presentation.toolTip)
-            }
+            tooltips.apply(to: clientTooltips[id], text: presentation.toolTip)
         }
     }
 
@@ -442,6 +433,7 @@ final class StatusItemController: NSObject {
         item.autosaveName = presentation.autosaveName
         if #available(macOS 27.0, *), glassPanel != nil { item.expandedInterfaceDelegate = self }
         clientStatusItems[presentation.clientId] = item
+        clientTooltips[presentation.clientId] = item.button.map { StatusItemTooltip(view: $0) }
         clientVisibilityObservations[presentation.clientId] = item.observe(
             \.isVisible, options: [.new]
         ) { [weak self] _, _ in
@@ -489,7 +481,7 @@ final class StatusItemController: NSObject {
             button.cell?.usesSingleLineMode = true
             Self.setTitle(" \(presentation.valueText)", color: textColor, on: button)
         }
-        tooltips.apply(to: button, text: presentation.toolTip)
+        tooltips.apply(to: clientTooltips[presentation.clientId], text: presentation.toolTip)
         button.setAccessibilityLabel(presentation.accessibilityLabel)
         button.setAccessibilityIdentifier(presentation.processIdentity)
         button.identifier = NSUserInterfaceItemIdentifier(presentation.processIdentity)
@@ -500,6 +492,7 @@ final class StatusItemController: NSObject {
 
     private func removeClientItem(_ clientId: String) {
         clientVisibilityObservations.removeValue(forKey: clientId)?.invalidate()
+        clientTooltips.removeValue(forKey: clientId)?.tearDown()
         guard let item = clientStatusItems.removeValue(forKey: clientId) else { return }
         if popoverAnchorIdentity == ClientTray.processIdentity(for: clientId) {
             closePopover()
@@ -510,7 +503,6 @@ final class StatusItemController: NSObject {
             button.identifier = nil
             button.setAccessibilityIdentifier(nil)
             button.setAccessibilityLabel(nil)
-            if button.toolTip != nil { button.toolTip = nil }
         }
         NSStatusBar.system.removeStatusItem(item)
     }
@@ -558,6 +550,8 @@ final class StatusItemController: NSObject {
         }
         lastClientPresentations.removeAll()
         popover.contentViewController = nil
+        mainTooltip?.tearDown()
+        mainTooltip = nil
         animationSurface?.tearDown()
         animationSurface = nil
         NSStatusBar.system.removeStatusItem(statusItem)
