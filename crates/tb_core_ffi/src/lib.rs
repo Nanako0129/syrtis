@@ -1030,13 +1030,18 @@ fn graph_cached_envelope(year: &str, max_age: Duration) -> Option<Arc<String>> {
     // briefly to re-stamp so the next calls inside the oneshot window skip the
     // probe entirely. A lost re-stamp (entry evicted/replaced meanwhile) just
     // degrades to the next call re-probing — benign.
+    // The stamp is the time before the probe: a write during it may be missed.
     let context = LocalSourceContext::current();
+    let probed_at = Instant::now();
     let fresh =
         tokscale_core::local_source_change_token(&context.parse_options(None, None)).ok()?;
     if fresh == token {
         let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(entry) = cache.get_mut(year) {
-            entry.0 = Instant::now();
+        if let Some(entry) = cache
+            .get_mut(year)
+            .filter(|entry| Arc::ptr_eq(&entry.2, &data))
+        {
+            entry.0 = probed_at;
         }
         return Some(data);
     }
@@ -1131,10 +1136,11 @@ pub(crate) fn raw_graph(
             {
                 return Ok(hit);
             }
+            let probed_at = Instant::now();
             token =
                 tokscale_core::local_source_change_token(&context.parse_options(None, None)).ok();
             if token == Some(hit.token) {
-                hit.at = Instant::now();
+                hit.at = probed_at;
                 publish_raw_graph(key, hit.clone());
                 return Ok(hit);
             }

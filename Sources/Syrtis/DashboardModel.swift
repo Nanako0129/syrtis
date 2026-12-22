@@ -1372,8 +1372,10 @@ private struct DashboardSnapshot {
             // SA-3d: which devices can be chosen follows the local poll. Reads
             // the peer list only; nothing of it reaches the local data below.
             deviceOverlay.refreshPeers()
-            // Don't race an in-flight manual Refresh or year switch.
-            guard !refreshing else { continue }
+            // Don't race an in-flight manual Refresh or year switch, or a first
+            // load slower than the interval: taking its token would throw its
+            // result away and wait for a background scan instead.
+            guard !refreshing, backgroundRefresh == nil else { continue }
             let year = self.year
             let fetched = try? await gatedGraph(kind: .poll) { [source] in
                 try await source.graph(year: year, priority: .utility)
