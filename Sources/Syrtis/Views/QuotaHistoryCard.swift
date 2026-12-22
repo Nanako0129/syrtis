@@ -300,49 +300,54 @@ struct QuotaHistoryCard: View {
     private func row(_ cycle: QuotaCycle, row: QuotaHistoryRow?) -> some View {
         let isOpen = expanded == cycle.resetAtMs
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 8)
-                Text(Format.windowStamp(ms: cycle.startMs))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize()
-                bars(cycle, row: row)
-                Text(verbatim: "\(Int(cycle.usedPercent.rounded()))%")
-                    .font(.caption2.monospacedDigit())
-                    .frame(width: 30, alignment: .trailing)
-                Spacer(minLength: 4)
-                if let row {
-                    // The mirror of the money rule beside it: cost-only usage
-                    // assigned here has no token count, and printing "0" states
-                    // a measurement nobody took. Same dash, same reason.
-                    Text(Format.tokens(tokens: row.mineTokens, cost: row.mineCost))
+            Button {
+                expanded = isOpen ? nil : cycle.resetAtMs
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 8)
+                    Text(Format.windowStamp(ms: cycle.startMs))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
-                    // A dash, not "$0.00", when tokens were recorded and none
-                    // of them carried a price. This is a fixed-width column, so
-                    // the alternative to a placeholder is a false total — the
-                    // same missing-metric-as-a-measured-zero the other-line
-                    // below avoids, in the column above it.
-                    Text(Format.money(tokens: row.mineTokens, cost: row.mineCost))
+                        .lineLimit(1)
+                        .fixedSize()
+                    bars(cycle, row: row)
+                    Text(verbatim: "\(Int(cycle.usedPercent.rounded()))%")
                         .font(.caption2.monospacedDigit())
-                        .frame(width: 54, alignment: .trailing)
-                } else {
-                    Text(verbatim: "·")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 54, alignment: .trailing)
+                        .frame(width: 30, alignment: .trailing)
+                    Spacer(minLength: 4)
+                    if let row {
+                        // The mirror of the money rule beside it: cost-only usage
+                        // assigned here has no token count, and printing "0" states
+                        // a measurement nobody took. Same dash, same reason.
+                        Text(Format.tokens(tokens: row.mineTokens, cost: row.mineCost))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        // A dash, not "$0.00", when tokens were recorded and none
+                        // of them carried a price. This is a fixed-width column, so
+                        // the alternative to a placeholder is a false total — the
+                        // same missing-metric-as-a-measured-zero the other-line
+                        // below avoids, in the column above it.
+                        Text(Format.money(tokens: row.mineTokens, cost: row.mineCost))
+                            .font(.caption2.monospacedDigit())
+                            .frame(width: 54, alignment: .trailing)
+                    } else {
+                        Text(verbatim: "·")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .frame(width: 54, alignment: .trailing)
+                    }
                 }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
-            .onTapGesture { expanded = isOpen ? nil : cycle.resetAtMs }
+            .buttonStyle(.plain)
+            .accessibilityValue(DisclosureCopy.value(isOpen: isOpen))
             // The whole line, not the token column alone: the breakdown is
             // about this window, and a target the width of one number is a
-            // target you have to find. `contentShape` above already makes the
-            // row a single hit region for the tap, so the hover follows it.
+            // target you have to find. The label's `contentShape` already makes
+            // the row a single hit region for the click, so the hover follows it.
             //
             // The anchor is the POINTER. The shared placement dodges whatever
             // anchor it is handed, so anchoring to a frame left it with no idea

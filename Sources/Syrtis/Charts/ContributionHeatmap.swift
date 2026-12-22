@@ -101,8 +101,21 @@ enum HeatmapLayout {
         return 1
     }
 
-    static func fill(level: Int) -> Color {
-        levelFills[max(0, min(level, levelFills.count - 1))]
+    /// Light appearance: the ramp above was drawn for a dark backdrop, where
+    /// brighter reads as busier. On white it runs backwards (level 4 is paler
+    /// than level 3), so light mode gets one blue that only gets darker.
+    private static let lightLevelBlue = Color(
+        .sRGB, red: 0x25 / 255, green: 0x63 / 255, blue: 0xEB / 255)
+    /// Opacity of `lightLevelBlue` for levels 1...4. Against white these give
+    /// 1.29, 1.75, 2.77 and 5.17:1.
+    private static let lightLevelOpacities: [Double] = [0.18, 0.38, 0.65, 1]
+
+    private static let lightLevelFills: [Color] =
+        [levelFills[0]] + lightLevelOpacities.map { lightLevelBlue.opacity($0) }
+
+    static func fill(level: Int, scheme: ColorScheme) -> Color {
+        let ramp = scheme == .light ? lightLevelFills : levelFills
+        return ramp[max(0, min(level, ramp.count - 1))]
     }
 }
 
@@ -140,6 +153,7 @@ struct ContributionHeatmap: View {
     /// pinned to the clipped, scrolled-past content frame.
     @State private var contentOrigin: CGPoint = .zero
     @Environment(\.popoverScrollViewport) private var popoverScrollViewport
+    @Environment(\.colorScheme) private var colorScheme
 
     private static let tooltipWidth: CGFloat = 170
     private static let contentID = "heatmap-content"
@@ -467,7 +481,7 @@ struct ContributionHeatmap: View {
                     let rect = HeatmapLayout.rect(col: cell.col, row: cell.row)
                     context.fill(
                         Path(roundedRect: rect, cornerRadius: HeatmapLayout.cornerRadius),
-                        with: .color(HeatmapLayout.fill(level: level)))
+                        with: .color(HeatmapLayout.fill(level: level, scheme: colorScheme)))
                 }
             }
             // Outside the Canvas on purpose, mirroring how the bar chart

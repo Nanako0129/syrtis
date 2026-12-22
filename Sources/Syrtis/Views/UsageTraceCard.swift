@@ -85,8 +85,8 @@ struct UsageTraceCard: View {
         }
     }
 
-    private static func clientLabel(_ id: String) -> String {
-        id == "claude-code" ? "Claude Code" : id
+    static func clientLabel(_ id: String) -> String {
+        ClientRegistry.style(ClientRegistry.canonicalClient(id)).displayName
     }
 }
 

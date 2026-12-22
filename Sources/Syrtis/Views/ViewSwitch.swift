@@ -27,6 +27,7 @@ struct ViewSwitch: View {
                         .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(active == view ? .isSelected : [])
             }
         }
         .padding(2)

@@ -73,6 +73,7 @@ struct AnimationPaceOnboardingCardView: View {
                             option(pace)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(pace == current ? .isSelected : [])
                     }
                     HStack {
                         Text(AnimationPaceOnboarding.Copy.recommended.localized)

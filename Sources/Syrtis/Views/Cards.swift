@@ -251,6 +251,14 @@ struct DashCard<Content: View>: View {
     }
 }
 
+/// What VoiceOver reads after a row that opens and closes. The chevron says it
+/// only to the eye.
+enum DisclosureCopy {
+    static func value(isOpen: Bool) -> String {
+        (isOpen ? "Expanded" : "Collapsed").localized
+    }
+}
+
 /// A card's "still fetching" line: spinner plus label, at the same weight as
 /// the empty-state text it alternates with. Shared so the several places that
 /// wait on the same dashboard fetch cannot drift into looking like different
@@ -405,6 +413,7 @@ struct SegmentedPicker<Value: Hashable>: View {
                     .contentShape(RoundedRectangle(cornerRadius: 6))
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(on ? .isSelected : [])
             .help(help[option.value] ?? "")
         }
     }
@@ -422,6 +431,7 @@ struct SegmentedPicker<Value: Hashable>: View {
                             .contentShape(RoundedRectangle(cornerRadius: 4))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
                     .help(help[option.value] ?? "")
                 }
             }
@@ -453,6 +463,7 @@ struct SegmentedPicker<Value: Hashable>: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
                 .help(help[option.value] ?? "")
             }
         }

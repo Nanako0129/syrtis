@@ -113,12 +113,9 @@ struct QuotaHeatmapCard: View {
                 }
             }
         } label: {
-            HStack(spacing: 3) {
-                Text(verbatim: selected.map(Self.label) ?? "")
-                    .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 6))
-            }
+            // The menu draws its own indicator; no second chevron here.
+            Text(verbatim: selected.map(Self.label) ?? "")
+                .lineLimit(1)
             // Below the subtitle's `.caption` and well below the 13pt title:
             // this is a control label, not content. Weight matters as much as
             // size here — dropping it to secondary is what stops it reading as

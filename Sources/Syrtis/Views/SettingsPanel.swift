@@ -1964,6 +1964,7 @@ struct SettingsPanel: View {
                 }
             }
             .labelsHidden()
+            .accessibilityLabel("Agent".localized)
             .pickerStyle(.menu)
             .frame(maxWidth: 190)
         }
@@ -1994,6 +1995,7 @@ struct SettingsPanel: View {
                         }
                     }
                     .labelsHidden()
+                    .accessibilityLabel("Window".localized)
                     .pickerStyle(.menu)
                     .frame(maxWidth: 190)
                 } else {
@@ -2137,6 +2139,7 @@ struct SettingsPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selection.wrappedValue == value ? .isSelected : [])
     }
 
     func hint(_ text: String) -> some View {

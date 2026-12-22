@@ -249,6 +249,7 @@ struct OnboardingSetupCards: View {
                                     lineWidth: 1))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(option.value == selected ? .isSelected : [])
             }
         }
     }

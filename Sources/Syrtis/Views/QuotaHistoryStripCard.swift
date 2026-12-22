@@ -22,6 +22,12 @@ struct QuotaHistoryStripCard: View {
 
     private static let stripHeight: CGFloat = 26
     private static let barGap: CGFloat = 1.5
+    /// Slots in every strip, filled or not, so one recorded cycle is one bar
+    /// and never reads as a full progress line. Equal to what the fold keeps.
+    static let slotCount = QuotaOverviewFold.stripLength
+    /// Width of one slot, the same on every row so bars compare across rows.
+    /// 16 of these plus the gaps is 350.5 pt of the card's 352 pt.
+    static let slotWidth: CGFloat = 20.5
     /// A recorded cycle always draws something. A cycle that consumed 1% is not
     /// the same as one that was never recorded, and a bar rounding to zero
     /// height would make them identical.
@@ -161,10 +167,7 @@ struct QuotaHistoryStripCard: View {
     /// which is the one comparison this strip exists to support.
     private func strip(_ summary: QuotaWindowSummary) -> some View {
         GeometryReader { proxy in
-            let width = proxy.size.width
-            let count = max(summary.recent.count, 1)
-            let barWidth = max(
-                1, (width - CGFloat(count - 1) * Self.barGap) / CGFloat(count))
+            let slots = StripSlots(width: proxy.size.width, count: summary.recent.count)
             Canvas { context, size in
                 var ceiling = Path()
                 ceiling.move(to: CGPoint(x: 0, y: 0.5))
@@ -180,9 +183,9 @@ struct QuotaHistoryStripCard: View {
                     let isHovered = hover?.window == summary.id && hover?.index == index
                     context.fill(
                         Path(CGRect(
-                            x: CGFloat(index) * (barWidth + Self.barGap),
+                            x: slots.x(index),
                             y: size.height - height,
-                            width: barWidth, height: height)),
+                            width: slots.barWidth, height: height)),
                         // The newest cycle is the one being asked about; the
                         // rest are context, so they recede.
                         with: .color(.accentColor.opacity(
@@ -193,13 +196,11 @@ struct QuotaHistoryStripCard: View {
             .onContinuousHover { phase in
                 switch phase {
                 case let .active(point):
-                    let pitch = barWidth + Self.barGap
-                    let index = pitch > 0 ? Int(point.x / pitch) : 0
-                    guard summary.recent.indices.contains(index) else { hover = nil; break }
+                    guard let index = slots.index(atX: point.x) else { hover = nil; break }
                     hover = (summary.id, index)
                     let strip = proxy.frame(in: .global)
                     hoverAnchorInCard = CGPoint(
-                        x: CGFloat(index) * pitch + barWidth + strip.minX - cardFrame.minX,
+                        x: slots.x(index) + slots.barWidth + strip.minX - cardFrame.minX,
                         y: point.y + strip.minY - cardFrame.minY)
                 case .ended:
                     hover = nil
@@ -207,6 +208,39 @@ struct QuotaHistoryStripCard: View {
             }
         }
         .frame(height: Self.stripHeight)
+    }
+
+    /// Where the bars sit: `slotCount` equal slots, filled from the right so
+    /// the newest cycle is always at the trailing edge and empty slots are
+    /// left blank.
+    struct StripSlots {
+        let barWidth: CGFloat
+        private let origin: CGFloat
+        private let count: Int
+
+        init(width: CGFloat, count: Int) {
+            let slots = QuotaHistoryStripCard.slotCount
+            let gaps = CGFloat(slots - 1) * QuotaHistoryStripCard.barGap
+            // Shrinks only if a narrower card could not hold every slot.
+            barWidth = max(1, min(
+                QuotaHistoryStripCard.slotWidth, (width - gaps) / CGFloat(slots)))
+            self.count = min(count, slots)
+            origin = width - CGFloat(self.count) * (barWidth + QuotaHistoryStripCard.barGap)
+                + QuotaHistoryStripCard.barGap
+        }
+
+        /// Leading edge of the bar at `index`, oldest first.
+        func x(_ index: Int) -> CGFloat {
+            origin + CGFloat(index) * (barWidth + QuotaHistoryStripCard.barGap)
+        }
+
+        /// The bar under `x`; nil over an empty slot. A gap belongs to the bar
+        /// on its left.
+        func index(atX x: CGFloat) -> Int? {
+            guard x >= origin else { return nil }
+            let index = Int((x - origin) / (barWidth + QuotaHistoryStripCard.barGap))
+            return index < count ? index : nil
+        }
     }
 
     private func headline(_ summary: QuotaWindowSummary) -> String {

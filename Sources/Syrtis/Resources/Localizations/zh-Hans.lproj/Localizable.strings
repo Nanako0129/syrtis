@@ -125,7 +125,7 @@
 "Cost reported by the client, about %@x the local price estimate" = "客户端报告的费用约为本地价格估算的 %@ 倍";
 "Timeline" = "时间轴";
 "Profile" = "分布图";
-"peak %02lld:00 · %@" = "峰值 %1$02lld:00 · %2$@";
+"peak %02lld:00 · total %@" = "峰值 %1$02lld:00 · 总计 %2$@";
 "%lld hrs · %@" = "%1$lld 小时 · %2$@";
 "last %lldm · %@/m total" = "最近 %1$lld 分钟 · 总计 %2$@/分钟";
 
@@ -965,3 +965,6 @@
 "The agent there is already running and was left as it is." = "那边的 agent 已在运行，保持原状。";
 "This list was cut off or changed for display (over 64 lines or 512 characters, or it had control characters). The approval covers all of it, so it can't be approved until it can be shown in full." = "这份清单被截断或改动过（超过 64 行或 512 字，或含有控制字符）。批准涵盖全部内容，所以无法完整显示时不能批准。";
 "Other devices (%lld) still use the agent there, so it was left installed." = "还有其他设备（%lld）在使用那边的 agent，所以保留未卸载。";
+"More actions for %@" = "%@ 的更多操作";
+"Expanded" = "已展开";
+"Collapsed" = "已收起";
