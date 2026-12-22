@@ -10041,8 +10041,17 @@ mod captured_account_tests {
         let outcome = capture_with(io, &new_token_cache()).await;
         assert_eq!(outcome.err(), manual, "manual");
         assert_eq!(take_agy_argvs(io), reads, "manual reads");
+        // The manual run stored this login, and automatic capture would stop at
+        // `Unchanged`. Forget it, so a success here means a full capture.
+        io.items.borrow_mut().clear();
         let outcome = auto_capture_with(io, &new_token_cache(), &[]).await;
-        assert_eq!(outcome.err(), auto, "auto");
+        match auto {
+            None => assert!(
+                matches!(outcome, Ok(AutoCaptured::Captured(_))),
+                "auto: {outcome:?}"
+            ),
+            Some(error) => assert_eq!(outcome.err(), Some(error), "auto"),
+        }
         assert_eq!(take_agy_argvs(io), reads, "auto reads");
     }
 
