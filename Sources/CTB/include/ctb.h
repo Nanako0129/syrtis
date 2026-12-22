@@ -248,7 +248,8 @@ char *tb_antigravity_capture(void);
 // keychain_delete_failed. Does not change the registry.
 char *tb_antigravity_remove(const char *key);
 // agy's login marker for automatic capture, from the attributes-only query
-// `security find-generic-password -s gemini -a antigravity` (no -w/-g: no
+// `security find-generic-password -s gemini -a antigravity-unified`, then
+// `-a antigravity` only when the first is not found (no -w/-g: no
 // secret, no Keychain dialog). Success data is `{"marker":"<mdat>"}`,
 // `{"marker":"present"}` when the date cannot be parsed, or
 // `{"marker":"absent"}` without a login; any other outcome is the error

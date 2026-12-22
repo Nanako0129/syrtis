@@ -1840,7 +1840,8 @@ pub extern "C" fn tb_antigravity_capture() -> *mut c_char {
 }
 
 /// agy's login marker for automatic capture, from the attributes-only query
-/// `security find-generic-password -s gemini -a antigravity` (no `-w`, no
+/// `security find-generic-password -s gemini -a antigravity-unified`, then
+/// `-a antigravity` only when the first is not found (no `-w`, no
 /// `-g`: no secret is requested, and no Keychain dialog can appear). Success
 /// data is `{"marker":"<mdat>"}`, `{"marker":"present"}` when the date cannot
 /// be parsed, or `{"marker":"absent"}` when agy has no login. Any other
