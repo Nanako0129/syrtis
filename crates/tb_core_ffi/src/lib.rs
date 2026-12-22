@@ -546,11 +546,11 @@ fn run_on_caller_pool(name: &str, body: impl FnOnce() -> *mut c_char) -> *mut c_
     body()
 }
 
-/// year → (computed-at, source token, pre-serialized `{"data":...,"ok":true}`
+/// year → (computed-at, pre-serialized `{"data":...,"ok":true}`
 /// envelope JSON). Storing a pre-serialized `Arc<String>` avoids keeping a
 /// `serde_json::Value` DOM tree resident and eliminates deep-cloning /
 /// re-serializing on every cache hit.
-type GraphCacheEntry = (Instant, u64, Arc<String>);
+type GraphCacheEntry = (Instant, Arc<String>);
 /// The source token of a graph that must not outlive its age: one computed
 /// while the sources could not be probed, or while one of them could not be
 /// read. Reading it again can work without anything the token covers changing.
@@ -1012,40 +1012,14 @@ unsafe fn clients_from(clients: *const c_char) -> Result<Option<Vec<String>>, St
     Ok(if list.is_empty() { None } else { Some(list) })
 }
 
+/// The payload for `year` if it is at most `max_age` old. An older one may
+/// still be right: `raw_graph` checks that, once, on the way to a compute.
+/// Checking here as well took a second pass over every source file whenever
+/// something had changed (0.5 s for 16,500 files).
 fn graph_cached_envelope(year: &str, max_age: Duration) -> Option<Arc<String>> {
-    // Read the entry and release the lock before any filesystem I/O — never hold
-    // GRAPH_CACHE across the source-state probe below (mirrors graph_compute,
-    // which probes outside the lock too), so concurrent tb_graph callers don't
-    // queue behind one another's stat sweep.
-    let (fresh_enough, token, data) = {
-        let cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        let (at, token, data) = cache.get(year)?;
-        (at.elapsed() <= max_age, *token, Arc::clone(data))
-    };
-    if fresh_enough {
-        return Some(data);
-    }
-    // Aged out — but if no source state changed since the compute, the graph
-    // cannot have changed either. Probe with the lock released, then re-acquire
-    // briefly to re-stamp so the next calls inside the oneshot window skip the
-    // probe entirely. A lost re-stamp (entry evicted/replaced meanwhile) just
-    // degrades to the next call re-probing — benign.
-    // The stamp is the time before the probe: a write during it may be missed.
-    let context = LocalSourceContext::current();
-    let probed_at = Instant::now();
-    let fresh =
-        tokscale_core::local_source_change_token(&context.parse_options(None, None)).ok()?;
-    if fresh == token {
-        let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(entry) = cache
-            .get_mut(year)
-            .filter(|entry| Arc::ptr_eq(&entry.2, &data))
-        {
-            entry.0 = probed_at;
-        }
-        return Some(data);
-    }
-    None
+    let cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    let (at, data) = cache.get(year)?;
+    (at.elapsed() <= max_age).then(|| Arc::clone(data))
 }
 
 /// Decoded `Value` view of [`graph_cached_envelope`] for `remote_pages` (which
@@ -1070,8 +1044,7 @@ pub(crate) struct RawGraph {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RawGraphReuse {
     /// A graph checked within `ONESHOT_MAX_AGE_SECS`, or an older one whose
-    /// source token is unchanged: the rule `graph_cached` applies to the
-    /// mapped payload. For the device pages.
+    /// source token is unchanged. For the device pages.
     Fresh,
     /// Only a graph whose source token is unchanged now, whatever its age.
     /// For `tb_graph` after `graph_cached` declined its payload: that may be
@@ -1197,7 +1170,7 @@ fn graph_compute(year: &str, force: bool) -> Result<Arc<String>, String> {
     // recomputes rather than serving it again. Stamped with the time the graph
     // was computed, not now: a graph a device page computed 20 s ago must not
     // be served as the payload for another 30 s.
-    publish_graph(year, raw.generation, (raw.at, raw.token, Arc::clone(&data)));
+    publish_graph(year, raw.generation, (raw.at, Arc::clone(&data)));
     Ok(data)
 }
 
@@ -2126,8 +2099,7 @@ unsafe fn set_extra_scan_paths_from_c(json: *const c_char) -> Result<serde_json:
 ///
 /// The setter's contract is that the next report picks up the new roots, and
 /// three caches sit in front of that. `graph_cached` returns any entry younger
-/// than `ONESHOT_MAX_AGE_SECS` outright — it only probes the source token
-/// *after* aging out — so a graph computed seconds before a Settings edit
+/// than `ONESHOT_MAX_AGE_SECS` outright, without probing the source token, so a graph computed seconds before a Settings edit
 /// would keep reporting a removed account's usage, or keep omitting a
 /// just-added one. `tail_tick_if_stale` holds its event window for
 /// `TAIL_TICK_SECS` the same way. Both self-heal once their timer expires,
@@ -3158,7 +3130,6 @@ mod tests {
         let generation_at_scan_start = ROOT_GENERATION.load(Ordering::SeqCst);
         let stale = (
             Instant::now(),
-            1234,
             Arc::new(r#"{"data":{"from":"old roots"},"ok":true}"#.to_string()),
         );
 
@@ -3217,7 +3188,6 @@ mod tests {
                 current,
                 (
                     Instant::now(),
-                    5678,
                     Arc::new(r#"{"data":{"from":"new roots"},"ok":true}"#.to_string()),
                 ),
             ),
@@ -3269,7 +3239,6 @@ mod tests {
                 "2026".to_string(),
                 (
                     Instant::now(),
-                    1234,
                     Arc::new(r#"{"data":{"from":"old roots"},"ok":true}"#.to_string()),
                 ),
             );
@@ -4473,6 +4442,10 @@ mod tests {
     /// newer graph in either cache.
     #[test]
     fn an_overtaken_compute_does_not_replace_a_newer_graph() {
+        // Publishing is refused when another test moves the root registry.
+        let _scan_guard = SCAN_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let _g = extra_scan_paths::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -4481,10 +4454,10 @@ mod tests {
         let newer = older + Duration::from_millis(1);
         let generation = ROOT_GENERATION.load(Ordering::SeqCst);
         let payload = |text: &str| Arc::new(text.to_string());
-        assert!(publish_graph(year, generation, (newer, 2, payload("new"))));
-        assert!(!publish_graph(year, generation, (older, 1, payload("old"))));
+        assert!(publish_graph(year, generation, (newer, payload("new"))));
+        assert!(!publish_graph(year, generation, (older, payload("old"))));
         let kept = GRAPH_CACHE.lock().unwrap().remove(year);
-        assert_eq!(kept.map(|entry| entry.1), Some(2));
+        assert_eq!(kept.unwrap().1.as_str(), "new");
 
         let context = LocalSourceContext {
             home_dir: Some(PathBuf::from("/nonexistent")),
@@ -4986,7 +4959,7 @@ mod tests {
         let key = "s2-arc-reuse-test";
         {
             let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-            cache.insert(key.to_string(), (Instant::now(), 99, Arc::clone(&envelope_str)));
+            cache.insert(key.to_string(), (Instant::now(), Arc::clone(&envelope_str)));
         }
         let hit_a =
             graph_cached_envelope(key, Duration::from_secs(ONESHOT_MAX_AGE_SECS)).expect("hit a");
