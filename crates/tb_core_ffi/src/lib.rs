@@ -1443,10 +1443,14 @@ pub unsafe extern "C" fn tb_graph(year: *const c_char) -> *mut c_char {
 }
 
 /// Write to disk what live-tail ticks left in memory (they save at most every
-/// few minutes). Call before the process exits.
+/// few minutes), then what `HOLD_SOURCES` holds, for the first refresh of the
+/// next launch. Call before the process exits.
 #[no_mangle]
 pub extern "C" fn tb_flush_caches() {
-    let _ = std::panic::catch_unwind(tokscale_core::flush_pending_cache_writes);
+    let _ = std::panic::catch_unwind(|| {
+        tokscale_core::flush_pending_cache_writes();
+        tokscale_core::save_held_sources();
+    });
 }
 
 /// Force-recompute the contribution graph for `year`, bypassing the cache. It
