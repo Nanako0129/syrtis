@@ -122,6 +122,14 @@ public class CostSurfaceProjectionTests
         Assert.Equal("b",
             CostSurfaceProjection.OrderDaySegments(
                 segments, false, ChartMetric.Cost).First().Key);
+        var unpriced = new[]
+        {
+            new DaySegment("a", "a", "#000000") { Tokens = 1 },
+            new DaySegment("b", "b", "#000000") { Tokens = 100 },
+        };
+        Assert.Equal("b",
+            CostSurfaceProjection.OrderDaySegments(
+                unpriced, true, ChartMetric.Cost).First().Key);
         Assert.Equal("agent-b",
             CostSurfaceProjection.OrderAgents(agents, false).First().Agent);
         Assert.Equal(100,

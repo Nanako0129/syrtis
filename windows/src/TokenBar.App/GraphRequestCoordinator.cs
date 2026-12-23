@@ -38,10 +38,13 @@ public sealed record GraphRequestCompletion(
         RequestId == requestId && RicherSucceeded;
 }
 
+/// <param name="LatestAge">How long ago <paramref name="Latest"/> was
+/// published.</param>
 public readonly record struct GraphAttachment(
     GraphRequestId RequestId,
     GraphPublication? Latest,
-    bool InFlight);
+    bool InFlight,
+    TimeSpan? LatestAge = null);
 
 internal sealed class SnapshotAccess
 {
@@ -86,6 +89,7 @@ public sealed class GraphRequestCoordinator
         public GraphQuery Query { get; } = query;
         public GraphRequestId Current;
         public GraphPublication? Latest;
+        public DateTimeOffset LatestAt;
         public bool InFlight;
         public bool CurrentSucceeded;
     }
@@ -286,6 +290,7 @@ public sealed class GraphRequestCoordinator
         QueryState state;
         GraphRequestId requestId;
         GraphPublication? latest;
+        TimeSpan? latestAge;
         bool start;
         bool inFlight;
         lock (_gate)
@@ -320,6 +325,7 @@ public sealed class GraphRequestCoordinator
             // consumer begins. Replay the newest exact publication instead of
             // returning the snapshot captured before that handoff.
             latest = state.Latest?.RequestId == requestId ? state.Latest : null;
+            latestAge = latest is null ? null : _utcNow() - state.LatestAt;
             inFlight = state.InFlight;
         }
 
@@ -329,7 +335,7 @@ public sealed class GraphRequestCoordinator
             StartRestore(state, requestId);
         }
 
-        return new GraphAttachment(requestId, latest, inFlight);
+        return new GraphAttachment(requestId, latest, inFlight, latestAge);
     }
 
     /// <summary>Start a newer generation unless the exact query is already
@@ -623,6 +629,7 @@ public sealed class GraphRequestCoordinator
                 }
 
                 state.Latest = publication;
+                state.LatestAt = _utcNow();
                 state.CurrentSucceeded = true;
             }
 

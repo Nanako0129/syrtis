@@ -19,6 +19,10 @@ public class RetainedGraphStartupTests
             [],
             []);
 
+    [Fact] // macOS pollGraph sleeps 30 s between usage refreshes
+    public void TheOpenFlyoutPollsUsageEveryThirtySeconds() =>
+        Assert.Equal(TimeSpan.FromSeconds(30), GraphResumePolicy.OpenPollInterval);
+
     [Fact]
     public async Task TrayFirstDashboardAttachReusesRichPublicationAndModelGate()
     {
@@ -80,6 +84,7 @@ public class RetainedGraphStartupTests
             TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseYear = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
+        var now = DateTimeOffset.UnixEpoch;
         var coordinator = new GraphRequestCoordinator(
             year =>
             {
@@ -98,7 +103,11 @@ public class RetainedGraphStartupTests
                 var key = $"richer:{year ?? "all"}";
                 localCalls.AddOrUpdate(key, 1, (_, count) => count + 1);
                 return Payload();
-            });
+            },
+            refreshGraph: null,
+            boost: null,
+            snapshot: null,
+            utcNow: () => now);
         coordinator.Completed += completions.Enqueue;
 
         var completedYear = coordinator.Request(" 2026 ");
@@ -143,6 +152,21 @@ public class RetainedGraphStartupTests
         Assert.False(allTimeAttachment.InFlight);
         Assert.False(GraphResumePolicy.ShouldRefreshAfterAttach(allTimeAttachment));
         Assert.Equal(allTimeCalls, localCalls["all"]);
+
+        // The age is measured from the publication, by the coordinator's clock.
+        (int Seconds, bool Refresh)[] ages = [(9, false), (10, true), (300, true), (-1, true)];
+        foreach (var (seconds, refresh) in ages)
+        {
+            now = DateTimeOffset.UnixEpoch.AddSeconds(seconds);
+            var aged = coordinator.Attach(null);
+            Assert.Equal(TimeSpan.FromSeconds(seconds), aged.LatestAge);
+            Assert.Equal(refresh, GraphResumePolicy.ShouldRefreshAfterAttach(aged));
+        }
+
+        Assert.True(GraphResumePolicy.ShouldRefreshAfterAttach(
+            allTimeAttachment with { LatestAge = null }));
+        Assert.False(GraphResumePolicy.ShouldRefreshAfterAttach(
+            allTimeAttachment with { InFlight = true, LatestAge = null }));
     }
 
     [Fact]

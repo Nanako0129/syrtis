@@ -31,7 +31,12 @@ public class HeatmapMathTests
     public void FillRampMatchesMacOs()
     {
         Assert.Equal(((byte)255, (byte)180, (byte)230, (byte)255), HeatmapMath.Fill(4, true));
-        Assert.Equal(((byte)56, (byte)90, (byte)170, (byte)255), HeatmapMath.Fill(1, false));
+        Assert.Equal(((byte)56, (byte)90, (byte)170, (byte)255), HeatmapMath.Fill(1, true));
+        // Light mode: one blue, opacity only rising.
+        Assert.Equal(
+            new[] { (46, 37, 99, 235), (97, 37, 99, 235), (166, 37, 99, 235), (255, 37, 99, 235) },
+            Enumerable.Range(1, 4).Select(level => HeatmapMath.Fill(level, false))
+                .Select(c => ((int)c.A, (int)c.R, (int)c.G, (int)c.B)));
         Assert.Equal(((byte)13, (byte)255, (byte)255, (byte)255), HeatmapMath.Fill(0, true));
         Assert.Equal(((byte)13, (byte)0, (byte)0, (byte)0), HeatmapMath.Fill(0, false));
         Assert.Equal(HeatmapMath.Fill(4, true), HeatmapMath.Fill(99, true));

@@ -260,3 +260,51 @@ internal sealed class PendingUpdateAction : IDisposable
         internal void ResetForRestore() => Invoked = false;
     }
 }
+
+/// <summary>The macOS on-demand probe rule (<c>UpdaterService</c>): opening the
+/// flyout or resuming from sleep checks for an update when the last check, of
+/// any kind, is at least <see cref="OnDemandCooldown"/> old. Thread-safe.</summary>
+internal sealed class UpdateProbeGate
+{
+    internal static readonly TimeSpan OnDemandCooldown = TimeSpan.FromMinutes(15);
+    internal static readonly TimeSpan TransientRetryCooldown = TimeSpan.FromSeconds(60);
+
+    /// <summary>Lets Wi-Fi or a VPN reconnect before the check after a resume.</summary>
+    internal static readonly TimeSpan ResumeProbeDelay = TimeSpan.FromSeconds(10);
+
+    private readonly object _gate = new();
+    private DateTimeOffset? _lastProbe;
+    private bool _unmanaged;
+
+    /// <summary>False until a first check has started, so opening the flyout
+    /// at launch does not race the startup check, and for good on an install
+    /// that has no feed.</summary>
+    internal bool IsStale(DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            return !_unmanaged && _lastProbe is { } last && now - last >= OnDemandCooldown;
+        }
+    }
+
+    internal void Started(DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            _lastProbe = now;
+        }
+    }
+
+    /// <summary>A failed check (offline right after a resume) may be retried
+    /// after <see cref="TransientRetryCooldown"/> rather than the full wait.</summary>
+    internal void Finished(UpdateCheckState state, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            _unmanaged = state == UpdateCheckState.Unmanaged;
+            _lastProbe = state is UpdateCheckState.Failed or UpdateCheckState.RateLimited
+                ? now - (OnDemandCooldown - TransientRetryCooldown)
+                : now;
+        }
+    }
+}

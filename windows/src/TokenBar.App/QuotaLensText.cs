@@ -117,6 +117,26 @@ public static class QuotaLensText
             : "Peaked at {0}% · ran out at least once".Localized(peak);
     }
 
+    /// <summary>Width of one strip slot and the gap between slots, as macOS
+    /// QuotaHistoryStripCard: the same on every row so bars compare across
+    /// rows.</summary>
+    public const double StripSlotWidth = 20.5;
+    public const double StripBarGap = 1.5;
+
+    /// <summary>Every strip has <see cref="QuotaOverviewFold.StripLength"/>
+    /// slots, filled or not, so one recorded cycle is one bar and never reads
+    /// as a full progress line. Narrower cards shrink the slots.</summary>
+    public static double StripWidth(double available) => Math.Min(
+        available,
+        QuotaOverviewFold.StripLength * StripSlotWidth
+            + (QuotaOverviewFold.StripLength - 1) * StripBarGap);
+
+    /// <summary>The slot of bar <paramref name="index"/> (oldest first) among
+    /// <paramref name="count"/>: filled from the right, so the newest cycle is
+    /// at the trailing edge.</summary>
+    public static int StripColumn(int count, int index) =>
+        QuotaOverviewFold.StripLength - count + index;
+
     public static string WindowCount(int cycles) => "{0} windows".Localized(cycles);
 
     public static string NoCompletedWindows() =>
