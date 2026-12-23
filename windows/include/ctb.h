@@ -156,13 +156,15 @@ char *tb_quota_history(void);
 // empty window). The cache is per (account, from_ms).
 char *tb_window_usage(const char *account_key, int64_t from_ms, int64_t until_ms);
 
-// Replace the extra scan-root registry with {"<client>":["<path>",...]} (only
-// "claude"; absolute drive paths, e.g. an extra account's <dir>\projects and
-// <dir>\transcripts); {} clears it. The next report scans the new roots.
+// Replace the extra scan-root registry with {"<client>":["<path>",...]}
+// ("claude", "pi", "dsh"; absolute drive paths, e.g. an extra account's
+// <dir>\projects and <dir>\transcripts, or a Pi or DeepSeek Harness sessions
+// folder); {} clears it. The next report scans the new roots.
 // Success data: {"registeredCount":N,"rejected":[{"client","index","reason"}],
 // "unreadable":[{"client","index","reason":"unreadable"}]}. Errors and reasons
-// are fixed codes (a root at, under or above one already accepted is
-// overlappingRoot); the input is never echoed. On error nothing changed.
+// are fixed codes (a claude root at, under or above one already accepted is
+// overlappingRoot; pi and dsh roots may overlap and are not capped); the
+// input is never echoed. On error nothing changed.
 char *tb_set_extra_scan_paths(const char *json);
 
 // Replace the registry of extra Claude config directories (CLAUDE_CONFIG_DIR

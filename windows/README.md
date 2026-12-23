@@ -230,7 +230,6 @@ The macOS app has these and the Windows app does not:
 - SSH machines (reading usage from a remote host over SSH);
 - an opt-in beta update channel;
 - the Droid (Factory) quota card;
-- Settings entries for additional Pi and DeepSeek Harness session folders;
 - a way in Settings to add more Cursor profile folders.
 
 ## Credits
