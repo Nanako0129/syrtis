@@ -69,9 +69,10 @@ public sealed class DashboardModel
 
     // A refresh of a complete snapshot is assembled here and swapped in whole.
     private readonly RefreshHold _hold = new();
-    // The open-flyout refresh, waiting for the replayed result to be swapped
-    // in first (starting it at once would discard that result).
-    private GraphRequestId? _refreshAfterSwap;
+    // The refresh on open, waiting for the replayed result's model report:
+    // a new request started at once would discard that result, so a first
+    // open would paint nothing from it.
+    private GraphRequestId? _refreshAfterReplay;
 
     // Hourly/Agents are already aggregated across clients, so their FFI scans
     // capture one immutable selection generation. Graph/Models stay all-client.
@@ -932,11 +933,14 @@ public sealed class DashboardModel
             _settledRequestId = attachment.RequestId;
         }
 
+        var fetchingBefore = _graphState.ModelStarted;
         if (attachment.Latest is { } latest)
         {
             OnGraphPublished(latest);
         }
 
+        // The replay just started a model fetch, whose end comes back here.
+        var replaying = !fetchingBefore && _graphState.ModelStarted;
         if (!attachment.InFlight)
         {
             // No completion will arrive for this request here. Queued behind
@@ -946,9 +950,9 @@ public sealed class DashboardModel
 
         if (GraphResumePolicy.ShouldRefreshAfterAttach(attachment))
         {
-            if (!attachment.InFlight && _hold.Holds(attachment.RequestId))
+            if (replaying)
             {
-                _refreshAfterSwap = attachment.RequestId;
+                _refreshAfterReplay = attachment.RequestId;
             }
             else
             {
@@ -1164,9 +1168,14 @@ public sealed class DashboardModel
         };
         _lastSnapshot = Current;
         Updated?.Invoke();
-        if (_refreshAfterSwap == arrived.RequestId)
+    }
+
+    // The replayed result is on screen (or its model fetch failed).
+    private void StartDeferredRefresh(GraphRequestId replayed)
+    {
+        if (_refreshAfterReplay == replayed)
         {
-            _refreshAfterSwap = null;
+            _refreshAfterReplay = null;
             RefreshSlow();
         }
     }
@@ -1208,11 +1217,13 @@ public sealed class DashboardModel
                     && _hold.Holds(requestId))
                 {
                     ApplyHeld(_hold.Model(requestId, report));
+                    StartDeferredRefresh(requestId);
                     return;
                 }
 
                 if (report is null)
                 {
+                    StartDeferredRefresh(requestId);
                     return;
                 }
 
@@ -1233,6 +1244,7 @@ public sealed class DashboardModel
                 };
                 _lastSnapshot = Current;
                 Updated?.Invoke();
+                StartDeferredRefresh(requestId);
             });
         });
     }

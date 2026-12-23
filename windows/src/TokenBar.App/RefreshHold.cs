@@ -15,6 +15,10 @@ namespace TokenBar.App;
 /// graph and the report: everything else on the snapshot keeps updating in
 /// place.
 /// </para>
+/// <para>
+/// Forced requests supersede the running one. So that they cannot keep the
+/// screen from ever changing, a hold survives one such takeover, not two.
+/// </para>
 /// </summary>
 public sealed class RefreshHold
 {
@@ -37,13 +41,16 @@ public sealed class RefreshHold
     }
 
     private Arrived? _arrived;
+    private bool _tookOver;
     private bool _modelEnded;
     private bool _pipelineEnded;
 
     public bool Holds(GraphRequestId id) => _arrived?.RequestId == id;
 
     /// <summary>A request of the shown query began. It is held only if what is
-    /// on screen is complete; an older held request is forgotten.</summary>
+    /// on screen is complete; an older held request is forgotten. A second
+    /// takeover in a row without a release is not held, so that request shows
+    /// its graphs as they come.</summary>
     public void Begin(GraphRequestId id, bool shownComplete)
     {
         if (Holds(id))
@@ -51,7 +58,9 @@ public sealed class RefreshHold
             return;
         }
 
-        _arrived = shownComplete ? new Arrived(id, null, false, null) : null;
+        var again = _arrived is not null && _tookOver;
+        _tookOver = _arrived is not null;
+        _arrived = shownComplete && !again ? new Arrived(id, null, false, null) : null;
         _modelEnded = false;
         _pipelineEnded = false;
     }

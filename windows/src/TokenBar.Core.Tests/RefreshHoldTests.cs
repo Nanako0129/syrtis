@@ -220,6 +220,36 @@ public class RefreshHoldTests
     }
 
     [Fact]
+    public void SecondTakeoverInARowIsNotHeld()
+    {
+        var hold = Held();
+        hold.Begin(Three, shownComplete: true);
+        Assert.True(hold.Holds(Three));
+        var four = new GraphRequestId(AllTime, 4);
+        hold.Begin(four, shownComplete: true);
+        Assert.False(hold.Holds(four));
+        Assert.False(hold.Holds(Three));
+    }
+
+    [Fact]
+    public void ReleaseOrDropStartsTheTakeoverCountAgain()
+    {
+        var four = new GraphRequestId(AllTime, 4);
+        var hold = Held();
+        hold.Begin(Three, shownComplete: true);
+        Assert.Null(Send(hold, 'R', Three));
+        Assert.NotNull(Send(hold, 'M', Three));
+        hold.Begin(four, shownComplete: true);
+        hold.Begin(new(AllTime, 5), shownComplete: true);
+        Assert.True(hold.Holds(new(AllTime, 5)));
+
+        hold.Drop();
+        hold.Begin(new(AllTime, 6), shownComplete: true);
+        hold.Begin(new(AllTime, 7), shownComplete: true);
+        Assert.True(hold.Holds(new(AllTime, 7)));
+    }
+
+    [Fact]
     public void NewerRequestStartsWithoutTheOlderPipelineEnd()
     {
         var hold = Held();
