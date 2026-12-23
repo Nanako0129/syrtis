@@ -276,8 +276,8 @@ mod tests {
         );
     }
 
-    /// The display-grouping case table is shared with macOS (its case list copied
-    /// verbatim from `Tests/fixtures/model-grouping-cases.json`) and with
+    /// The display-grouping case table is the one file macOS uses,
+    /// `Tests/fixtures/model-grouping-cases.json`, also read by
     /// `ModelGroupingTests` on the C# side. Asserting it against the engine's
     /// own grouping function ties `ModelGrouping.GroupId` to the Rust fold on
     /// the table's inputs: a pin advance that changes the result for any of
@@ -286,7 +286,7 @@ mod tests {
     #[test]
     fn model_grouping_cases_match_the_engine() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../Fixtures/model-grouping-cases.json");
+            .join("../../../Tests/fixtures/model-grouping-cases.json");
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("case table missing at {}: {e}", path.display()));
         let table: serde_json::Value = serde_json::from_str(&text).expect("case table parses");

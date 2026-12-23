@@ -17115,6 +17115,42 @@ mod tests {
                         }),
                     ),
                     window(
+                        "current-fit.invalid",
+                        "Current fit",
+                        36.0,
+                        Some("2026-07-10T15:00:00Z"),
+                        Some("quota.current-fit.invalid"),
+                        PaceState::Available,
+                        Some(18_000),
+                        Some(DurationSource::Provider),
+                        0,
+                        None,
+                        Some(HistoricalPacePayload {
+                            expected_used_percent: 30.0,
+                            eta_seconds: Some(5_400.0),
+                            will_last_to_reset: false,
+                            run_out_probability: None,
+                        }),
+                    ),
+                    window(
+                        "exhausted.invalid",
+                        "Exhausted quota",
+                        100.0,
+                        Some("2026-07-10T15:00:00Z"),
+                        Some("quota.exhausted.invalid"),
+                        PaceState::Available,
+                        Some(18_000),
+                        Some(DurationSource::Provider),
+                        0,
+                        None,
+                        Some(HistoricalPacePayload {
+                            expected_used_percent: 80.0,
+                            eta_seconds: Some(0.0),
+                            will_last_to_reset: false,
+                            run_out_probability: Some(1.0),
+                        }),
+                    ),
+                    window(
                         "learning-history.invalid",
                         "Learning history",
                         40.0,
@@ -17189,19 +17225,49 @@ mod tests {
         };
 
         let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../Fixtures/CrossCheck/provider-quota-pace-v3.json");
+            .join("../../../Fixtures/CrossCheck/provider-quota-pace-v3.json");
         let fixture: Value = serde_json::from_str(
             &fs::read_to_string(&fixture_path)
                 .unwrap_or_else(|error| panic!("read {}: {error}", fixture_path.display())),
         )
         .unwrap_or_else(|error| panic!("decode {}: {error}", fixture_path.display()));
         assert_eq!(fixture["schemaVersion"], 3);
+        // The CrossCheck CI job reads its own directory, so that file has to
+        // stay; it must say the same thing as the shared one.
+        let crosscheck: Value = serde_json::from_str(include_str!(
+            "../../../crosscheck/fixtures/provider-quota-pace-v3.json"
+        ))
+        .expect("decode the CrossCheck copy");
+        assert_eq!(crosscheck, fixture);
         let mut serialized = serde_json::to_value(payload).unwrap();
         assert_eq!(serialized["publicationGeneration"], 1);
         serialized
             .as_object_mut()
             .expect("payload serializes as an object")
             .remove("publicationGeneration");
+        assert_eq!(
+            serialized["agents"][0]["windows"][2]["paceStatus"]["state"],
+            "available"
+        );
+        assert_eq!(
+            serialized["agents"][0]["windows"][2]["paceStatus"]["completeCycles"],
+            0
+        );
+        assert!(serialized["agents"][0]["windows"][2]["historicalPace"]
+            .get("runOutProbability")
+            .is_none());
+        assert_eq!(
+            serialized["agents"][0]["windows"][3]["historicalPace"]["etaSeconds"],
+            0.0
+        );
+        assert_eq!(
+            serialized["agents"][0]["windows"][3]["historicalPace"]["willLastToReset"],
+            false
+        );
+        assert_eq!(
+            serialized["agents"][0]["windows"][3]["historicalPace"]["runOutProbability"],
+            1.0
+        );
         // Asserted before it is stripped, the way `publicationGeneration` is
         // above. Stripping a field without first stating its shape leaves the
         // wire contract untested on this side, and this particular field fails

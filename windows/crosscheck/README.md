@@ -41,7 +41,7 @@ Canonical fixture fingerprints:
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
-| `fixtures/provider-quota-pace-v3.json` | 7,625 | `412f6ffd05f23f00266820c243376f265d29024d9e419217e55f8e1559b36c50` |
+| `fixtures/provider-quota-pace-v3.json` | 9,491 | `a0d8090a5dd990e47b16465beb9810c351c616032b2005654143cf3a97a08654` |
 | `fixtures/usage-pace.json` | 13,532 | `9a83616ea5053b2073dcfbcfb975c923d8597c0c41ddd5877ac0ddd8a9b7806c` |
 | `fixtures/format.json` | 7,583 | `6f67a77af7ba85c451a07a2099a5334bb292ca5b1c1d842e9990fa16cd1d6eb3` |
 
