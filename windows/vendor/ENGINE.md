@@ -163,8 +163,8 @@ advance (the cause was not traced here).
 ### Release-note items
 
 These are the items the next Windows release that carries this pin should
-state. The repository keeps no unreleased-notes file; `.github/release-notes/`
-holds one file per released version, written at the `chore(release)` commit.
+state. The repository keeps no unreleased-notes file; `release-notes/` at the root
+holds one file per released version, for both apps.
 
 1. **Claude is re-parsed once.** The first scan after updating re-parses every
    Claude transcript once (Claude `parser_version` 4 → 5). By the code path

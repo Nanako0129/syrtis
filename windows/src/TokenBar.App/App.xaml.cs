@@ -410,7 +410,7 @@ public partial class App : Application
     /// <c>UpdateCheckResult.Available</c>, and <c>CheckForUpdatesAsync</c> is
     /// the single entry shared by the startup check and Settings' "Check now" —
     /// so Settings would report "You are up to date." while an update existed,
-    /// the exact shape <c>.github/release-notes/v0.2.2.md</c> describes as a
+    /// the exact shape <c>release-notes/windows/v0.2.2.md</c> describes as a
     /// bug. Putting it in <c>TrayService.PublishUpdate</c> would conflate
     /// "skipped" with "already downloading". A skipped version still reports
     /// honestly to a manual check; it is only not <em>offered</em>.</para>

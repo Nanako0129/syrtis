@@ -78,9 +78,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          # release_scripts_test.py also reads the Windows script and app
+          # files it checks; a missing folder fails every tag and rehearsal.
           sparse-checkout: |
             scripts
             release-notes
+            windows/scripts
+            windows/src/TokenBar.App
       - name: Check the release notes for this version
         env:
           TAG: ${{ needs.resolve.outputs.tag }}

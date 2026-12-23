@@ -85,6 +85,15 @@ def main() -> int:
             print(f"error: {p} is empty", file=sys.stderr)
         return 1
 
+    # A marker for a link or figure to fill in later. Both bodies are published
+    # as they are, and the Windows packages carry the markdown.
+    left = [(p, m.group(0)) for p in (txt_path, md_path)
+            for m in re.finditer(r"\b(?:PR_[A-Z_]+|TODO|TBD|FIXME)\b", p.read_text(encoding="utf-8"))]
+    if left:
+        for p, marker in left:
+            print(f"error: {p} still contains the placeholder {marker}", file=sys.stderr)
+        return 1
+
     txt = numbers(txt_path)
     md = set(numbers(md_path))
     absent = sorted({n for n in txt if n not in md}, key=float)
