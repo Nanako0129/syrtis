@@ -17,6 +17,10 @@ Three rules, all read from files, none inferred:
    tests/fixtures/v1/runtime/storage/cargo-lock-baseline.json at that rev, so
    the crypto dependencies the agent reviewed are the ones this binary ships.
 
+This one script serves both apps: `--root` names the Cargo workspace to check
+(the repository root, the default, for macOS; `windows` for Windows). Each
+workspace has its own Cargo.lock and its own vendor/tokscale-core gitlink.
+
 The agent's files are found with `cargo metadata --locked` (cargo's own git
 checkout of the pinned rev). `--self-test` runs the rules against the
 fixtures in scripts/fixtures/agent-engine-pin/ and needs neither git nor cargo.
@@ -34,12 +38,11 @@ from pathlib import Path
 
 AGENT = "syrtis-agent"
 ENGINE = "tokscale-core"
-# windows-sys: declared for Windows only by the agent since its Windows
-# storage slice (Syrtis-Agent PR 36). Cargo.lock is host-independent, so it is
-# a direct dependency here too, and its closure is checked like the others.
-AGENT_ROOTS = (
-    "snow", "hmac", "sha2", "serde", "serde_json", "unicode-normalization", "libc", "windows-sys",
-)
+# Every non-dev dependency the agent's Cargo.toml declares, across all
+# targets: Cargo.lock is target-independent, so its syrtis-agent entry lists
+# both the Unix-only libc and the Windows-only windows-sys.
+AGENT_ROOTS = ("snow", "hmac", "sha2", "serde", "serde_json", "unicode-normalization", "libc",
+               "windows-sys")
 BASELINE = Path("tests/fixtures/v1/runtime/storage/cargo-lock-baseline.json")
 
 
@@ -192,6 +195,9 @@ def self_test() -> int:
         ("a dependency outside the baseline fails", pinned, "checksum-differs.lock", True),
         ("an extra direct dependency fails", pinned, "extra-direct.lock", True),
         ("a same name and version from another source fails", pinned, "two-sources.lock", True),
+        ("a missing windows-sys direct dependency fails", pinned, "missing-windows-sys.lock", True),
+        ("a windows-sys closure package outside the baseline fails", pinned,
+         "windows-closure-differs.lock", True),
     ]
     failed = 0
 
