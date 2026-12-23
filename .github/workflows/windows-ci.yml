@@ -18,6 +18,9 @@ on:
 permissions:
   contents: read
 
+# Rust caches are saved only from main: both apps share one 10 GB budget, and a
+# copy per pull request would push out the ones main needs.
+
 # `run` steps start in windows/, where global.json, rust-toolchain.toml and
 # .cargo/config.toml apply. `uses` inputs are still relative to the repository
 # root.
@@ -65,6 +68,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tokenbar-mac -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: build Swift expected outputs (canonical SHA)
         shell: bash
         # This job checks out into two subfolders, so there is no windows/ here.
@@ -116,6 +120,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.301
@@ -420,6 +425,7 @@ jobs:
         with:
           key: cargo-test-ci-test
           workspaces: windows -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo test (workspace, locked)
         run: cargo test --workspace --profile ci-test --locked --tests --timings
       - uses: actions/upload-artifact@v4
@@ -475,6 +481,7 @@ jobs:
         with:
           key: arm64
           workspaces: windows -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.301
@@ -545,6 +552,7 @@ jobs:
         with:
           key: deploy-${{ matrix.rid }}-${{ matrix.mode }}
           workspaces: windows -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.301
