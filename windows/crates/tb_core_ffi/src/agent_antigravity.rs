@@ -3245,10 +3245,10 @@ const CAPTURED_FALLBACK_LABEL: &str = "Antigravity account";
 
 // Win32 values (wincred.h), spelled here so the pure builders below and their
 // tests compile off Windows; the Windows build asserts they equal windows-sys.
-const CRED_TYPE_GENERIC: u32 = 1;
+pub(crate) const CRED_TYPE_GENERIC: u32 = 1;
 /// This user's sessions on this computer only. Never `CRED_PERSIST_ENTERPRISE`,
 /// which roams with a domain profile and would carry the token elsewhere.
-const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+pub(crate) const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
 const CRED_MAX_CREDENTIAL_BLOB_SIZE: usize = 5 * 512;
 
 #[cfg(windows)]
@@ -3356,7 +3356,7 @@ fn captured_target(key: &str) -> Option<String> {
 }
 
 /// A credential blob, zeroed when dropped. No `Debug`, so it cannot be logged.
-pub(crate) struct SecretBytes(Vec<u8>);
+pub(crate) struct SecretBytes(pub(crate) Vec<u8>);
 
 impl Drop for SecretBytes {
     fn drop(&mut self) {
@@ -4346,6 +4346,13 @@ mod credential_manager_tests {
         }
         assert_eq!(error, ERROR_NOT_FOUND, "filtered CredEnumerateW failed");
     }
+}
+
+/// One Credential Manager call for another Syrtis-owned credential
+/// (`agent_factory`), which builds its own `CredCall`s for its one target.
+#[cfg(windows)]
+pub(crate) fn system_credential(call: CredCall) -> CredOutcome {
+    credential_manager::call(call)
 }
 
 pub(crate) struct SystemCapturedIo;

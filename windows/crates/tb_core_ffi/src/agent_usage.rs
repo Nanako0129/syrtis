@@ -1457,10 +1457,10 @@ fn usable_success(snapshot: &AgentUsageSnapshot) -> bool {
             .windows
             .iter()
             .any(|window| window.card_id == agent_grokbot::WEEKLY_WINDOW_KEY),
-        // "kiro" carries the Kiro subscription quota and "opencode" the OpenCode
-        // Go quota; each success is a non-empty window set, so a later transient
+        // "kiro" carries the Kiro subscription quota, "opencode" the OpenCode Go
+        // quota and "droid" the Factory quota; each success is a non-empty window set, so a later transient
         // keeps the last-good card instead of a bare error (macOS `usable_success`).
-        "claude" | "copilot" | "antigravity" | "kiro" | "opencode" => !snapshot.windows.is_empty(),
+        "claude" | "copilot" | "antigravity" | "kiro" | "opencode" | "droid" => !snapshot.windows.is_empty(),
         // Cursor's card is its weekly or billing-cycle window (macOS
         // `usable_success`).
         "cursor" => snapshot.windows.iter().any(|window| {
@@ -1885,6 +1885,10 @@ where
     snapshots
 }
 
+/// The Droid card, in its own file: `agent_usage_droid.rs`.
+#[path = "agent_usage_droid.rs"]
+mod droid;
+
 type BoxedFetch<T> = Pin<Box<dyn Future<Output = T>>>;
 
 /// One fetcher per quota provider joined by `run_with`, plus the opencode
@@ -1903,6 +1907,7 @@ struct Fetchers {
     grok: fn() -> BoxedFetch<PendingOutcome>,
     kiro: fn() -> BoxedFetch<PendingOutcome>,
     opencode_go: fn() -> BoxedFetch<PendingOutcome>,
+    droid: fn() -> BoxedFetch<PendingOutcome>,
     grok_bot: fn() -> BoxedFetch<PendingOutcome>,
     subscriptions: fn() -> Vec<String>,
 }
@@ -1917,6 +1922,7 @@ const PRODUCTION_FETCHERS: Fetchers = Fetchers {
     grok: || Box::pin(fetch_grok_pending()),
     kiro: || Box::pin(fetch_kiro_pending()),
     opencode_go: || Box::pin(fetch_opencode_go_pending()),
+    droid: || Box::pin(droid::fetch_droid_pending()),
     grok_bot: || Box::pin(fetch_grokbot_pending()),
     subscriptions: crate::opencode_integrations::detect_subscriptions,
 };
@@ -1955,7 +1961,18 @@ where
     F: FnMut(&[ObservationBatchEntry]) -> Result<Vec<BatchEntryResult>, HistoryError>,
 {
     let generated_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-    let (codex, claude_run, antigravity, copilot, cursor, grok, kiro, opencode_go, grok_bot) = tokio::join!(
+    let (
+        codex,
+        claude_run,
+        antigravity,
+        copilot,
+        cursor,
+        grok,
+        kiro,
+        opencode_go,
+        droid,
+        grok_bot,
+    ) = tokio::join!(
         (fetchers.codex)(),
         (fetchers.claude_accounts)(),
         (fetchers.antigravity)(),
@@ -1964,6 +1981,7 @@ where
         (fetchers.grok)(),
         (fetchers.kiro)(),
         (fetchers.opencode_go)(),
+        (fetchers.droid)(),
         (fetchers.grok_bot)()
     );
 
@@ -2000,6 +2018,8 @@ where
     pending.push(kiro);
     // OpenCode Go only appears when opencode's auth.json holds an `opencode-go` key.
     pending.push(opencode_go);
+    // Droid only appears when a Factory API key is stored in Credential Manager.
+    pending.push(droid);
 
     let agents = finalize_pending_outcomes_with(
         claude_caches.last_good,
@@ -18342,6 +18362,7 @@ mod kiro_tests {
             grok: || Box::pin(async { pending_stub("grok", None) }),
             kiro: || Box::pin(async { pending_stub("kiro", None) }),
             opencode_go: || Box::pin(async { pending_stub("opencode", None) }),
+            droid: || Box::pin(async { pending_stub("droid", None) }),
             grok_bot: || Box::pin(async { pending_stub("grok-bot", None) }),
             subscriptions: || vec!["StubSubscription".to_string()],
         };
@@ -18373,7 +18394,8 @@ mod kiro_tests {
                 "grok",
                 "grok-bot",
                 "kiro",
-                "opencode"
+                "opencode",
+                "droid"
             ]
         );
         assert_eq!(payload.opencode_subscriptions, ["StubSubscription"]);
@@ -18410,6 +18432,7 @@ mod kiro_tests {
             grok: || Box::pin(async { pending_stub("grok", None) }),
             kiro: || Box::pin(async { pending_stub("kiro", None) }),
             opencode_go: || Box::pin(async { pending_stub("opencode", None) }),
+            droid: || Box::pin(async { pending_stub("droid", None) }),
             grok_bot: || Box::pin(async { pending_stub("grok-bot", None) }),
             subscriptions: Vec::new,
         };
@@ -18429,7 +18452,17 @@ mod kiro_tests {
             .collect();
         assert_eq!(
             ids,
-            ["codex", "claude", "antigravity", "copilot", "grok", "grok-bot", "kiro", "opencode"]
+            [
+                "codex",
+                "claude",
+                "antigravity",
+                "copilot",
+                "grok",
+                "grok-bot",
+                "kiro",
+                "opencode",
+                "droid"
+            ]
         );
     }
 }
@@ -20102,6 +20135,7 @@ mod w3_batch_finalization_tests {
             grok: || Box::pin(async { absent_pending("grok") }),
             kiro: || Box::pin(async { absent_pending("kiro") }),
             opencode_go: || Box::pin(async { absent_pending("opencode") }),
+            droid: || Box::pin(async { absent_pending("droid") }),
             grok_bot: || Box::pin(async { absent_pending("grok-bot") }),
             subscriptions: Vec::new,
         };
@@ -20220,6 +20254,7 @@ mod w3_batch_finalization_tests {
             grok: || Box::pin(async { absent_pending("grok") }),
             kiro: || Box::pin(async { absent_pending("kiro") }),
             opencode_go: || Box::pin(async { absent_pending("opencode") }),
+            droid: || Box::pin(async { absent_pending("droid") }),
             grok_bot: || Box::pin(async { absent_pending("grok-bot") }),
             subscriptions: Vec::new,
         };
@@ -20413,6 +20448,7 @@ mod w3_batch_finalization_tests {
             grok: || Box::pin(async { absent_pending("grok") }),
             kiro: || Box::pin(async { absent_pending("kiro") }),
             opencode_go: || Box::pin(async { absent_pending("opencode") }),
+            droid: || Box::pin(async { absent_pending("droid") }),
             grok_bot: || Box::pin(async { absent_pending("grok-bot") }),
             subscriptions: Vec::new,
         };
@@ -20559,6 +20595,7 @@ mod w3_batch_finalization_tests {
             grok: || Box::pin(async { absent_pending("grok") }),
             kiro: || Box::pin(async { absent_pending("kiro") }),
             opencode_go: || Box::pin(async { absent_pending("opencode") }),
+            droid: || Box::pin(async { absent_pending("droid") }),
             grok_bot: || Box::pin(async { absent_pending("grok-bot") }),
             subscriptions: Vec::new,
         };
