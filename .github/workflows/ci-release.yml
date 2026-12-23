@@ -20,6 +20,9 @@ on:
   # lands on main.
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   release:
     # Same image as ci.yml's build job; see the comment there for why xcode-27.

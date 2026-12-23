@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = ["crates/tb_core_ffi", "vendor/tokscale-core"]
+
+# One engine in the binary: `syrtis-agent` depends on tokscale-core by git
+# rev, the app by path. This points that git source at the vendored checkout,
+# so both use the same crate. `scripts/check_agent_engine_pin.py` checks that
+# the vendor gitlink equals the rev the agent pins, so the patch never swaps
+# in an engine the agent was not reviewed against.
+[patch."https://github.com/Nanako0129/tokscale-core"]
+tokscale-core = { path = "vendor/tokscale-core" }
+
+[profile.release]
+lto = true
+strip = "debuginfo"
+# This builds a cdylib called over a C ABI from C# (P/Invoke). A panic must not
+# unwind across that boundary — since Rust 1.81 an `extern "C"` fn that unwinds
+# is a defined process abort (not UB), but a whole-app abort throws away the
+# per-card resilience the shell is built for. So rather than `panic = "abort"`,
+# every FFI entry point wraps its body in `catch_unwind` (see `guarded` in
+# tb_core_ffi/src/lib.rs) and turns a panic into an error envelope: a panic
+# inside one report degrades that one card to an error and leaves the rest of
+# the app running. Unwinding also keeps the Mutex poison-recovery in lib.rs /
+# agent_usage.rs meaningful (a Mutex is only poisoned on unwind).
+
+# CI-only profile for workspace tests. Inherits release so overflow-checks
+# and debug-assertions stay where the shipping build has them — not the
+# dev profile, which would change what the tests are testing. The shipping
+# cdylib is still built with --release (lto = true) in the build job.
+#
+# lto = false is the point. P2 (#103) tried this inside `build` and closed
+# it: step times across VMs that differ 1.7–2.1× could not show an effect.
+# After #109/#110 the wall is one rustc, measured in the cargo-timings
+# artifact of run 35238681054: tokscale-core's lib unit-test binary, 744 s
+# of an 883 s compile / 1076 s job. That unit is the LTO hypothesis now,
+# and the same artifact on this profile is the measurement.
+[profile.ci-test]
+inherits = "release"
+lto = false

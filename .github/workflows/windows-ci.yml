@@ -1,0 +1,682 @@
+name: Windows CI
+
+# The Windows app under windows/. A pull request runs this only when it changes
+# something there (Markdown aside: nothing here builds it) or one of the Windows
+# workflow files. Every push to main runs it, unfiltered, because release.yml
+# refuses a tag whose commit has no green run (scripts/check_ci_gate.sh).
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "windows/**"
+      - "!windows/**.md"
+      - ".github/workflows/windows-ci.yml"
+      - ".github/workflows/windows-release.yml"
+      - ".github/workflows/build-jsign.yml"
+
+permissions:
+  contents: read
+
+# Rust caches are saved only from main: both apps share one 10 GB budget, and a
+# copy per pull request would push out the ones main needs.
+
+# `run` steps start in windows/, where global.json, rust-toolchain.toml and
+# .cargo/config.toml apply. `uses` inputs are still relative to the repository
+# root.
+defaults:
+  run:
+    working-directory: windows
+
+# A second push to the same branch makes the first run's answer worthless, but
+# the runners do not know that: a 30-run sample held seven same-branch pairs
+# starting within fifteen minutes of each other, and every superseded run ran
+# to completion for 137m47s of wall clock nobody read.
+#
+# main is given a group of its own per run rather than being exempted by
+# cancel-in-progress. A group holds one running and one pending run, and a
+# newly queued run replaces the pending one - so with a shared main group, a
+# third push cancels the second regardless of cancel-in-progress, which is
+# exactly the record this is supposed to keep. A unique group cannot be
+# crowded out by anything.
+#
+# That makes cancel-in-progress moot on main, so it is stated unconditionally
+# rather than carrying a second condition that no longer decides anything.
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && format('windows-ci-main-{0}', github.run_id) || format('windows-ci-{0}', github.ref) }}
+  cancel-in-progress: true
+
+jobs:
+  crosscheck-swift:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          repository: Nanako0129/syrtis
+          ref: 6e7a4fbc924b9c639d16b041eeedb4de019fe42e
+          path: tokenbar-mac
+          submodules: recursive
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: tokenbar-windows
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tokenbar-mac -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: build Swift expected outputs (canonical SHA)
+        shell: bash
+        # This job checks out into two subfolders, so there is no windows/ here.
+        working-directory: .
+        env:
+          TOKENBAR_WINDOWS: ${{ github.workspace }}/tokenbar-windows/windows
+          TOKENBAR_MAC_CANONICAL: ${{ github.workspace }}/tokenbar-mac
+        run: |
+          (
+            cd "$TOKENBAR_MAC_CANONICAL"
+            cargo build --release --locked
+          )
+          rm -rf "$TOKENBAR_WINDOWS/crosscheck/swift-out"
+          mkdir -p "$TOKENBAR_WINDOWS/crosscheck/swift-out"
+          (
+            cd "$TOKENBAR_MAC_CANONICAL"
+            TZ=Asia/Taipei swift run crosscheck-harness \
+              "$TOKENBAR_WINDOWS/crosscheck/fixtures" \
+              "$TOKENBAR_WINDOWS/crosscheck/swift-out" \
+              -AppleLanguages "(en)"
+          )
+          (
+            cd "$TOKENBAR_MAC_CANONICAL"
+            TZ=Asia/Taipei swift run crosscheck-harness \
+              "$TOKENBAR_WINDOWS/crosscheck/fixtures" \
+              "$TOKENBAR_WINDOWS/crosscheck/swift-out" \
+              provider-quota-pace-v3 \
+              -AppleLanguages "(en)"
+          )
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crosscheck-swift-out
+          path: tokenbar-windows/windows/crosscheck/swift-out
+          # Both crosscheck outputs keep the same window: rerunning only the
+          # failed crosscheck-compare job needs both to still exist.
+          retention-days: 14
+
+  build:
+    name: windows-build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.301
+      - name: required-desktop-MUI guard unit test
+        shell: pwsh
+        run: pwsh -File ./scripts/tests/test-required-mui-guard.ps1
+      - name: native PDB freshness gate unit test
+        shell: pwsh
+        run: pwsh -File ./scripts/tests/test-native-pdb-gate.ps1
+      - name: ctb.h declares exactly the exported tb_* function names
+        shell: bash
+        run: |
+          python scripts/check_ctb_exports.py --self-test
+          python scripts/check_ctb_exports.py
+      # The embedded syrtis-agent and the app must share one engine commit
+      # (the vendor gitlink equals the agent's pinned tokscale-core rev), the
+      # lock must hold one tokscale-core, and the agent's dependency closure
+      # (libc and windows-sys included) must equal the agent's reviewed lock
+      # baseline. Self-test first, so a script that cannot fail is caught here.
+      - name: Agent engine pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/check_agent_engine_pin.py --self-test
+          python scripts/check_agent_engine_pin.py
+      # Full x64 artifact (also covered by deployment-matrix). Kept here so the
+      # primary build job still fails closed on the release contract early.
+      # The artifact contract requires a clean checkout, so it runs first.
+      - name: Phase 10 App artifact evidence (x64 Full)
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "tokenbar-phase10-x64"
+          ./scripts/build-app-artifact.ps1 -Rid win-x64 -OutputRoot $root -DeploymentMode Full
+      - uses: actions/upload-artifact@v4
+        with:
+          # Sanitized evidence only — never Setup.exe / nupkg / symbols ZIP binaries.
+          name: app-evidence-win-x64-full
+          path: |
+            ${{ runner.temp }}/tokenbar-phase10-x64/*/evidence.json
+            ${{ runner.temp }}/tokenbar-phase10-x64/*/symbols-evidence.json
+            ${{ runner.temp }}/tokenbar-phase10-x64/*/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 3
+      # Directory.Build.targets owns the only Platform/RID to Rust-target
+      # mapping and produces the native source consumed by managed builds.
+      - name: restore locked NuGet graphs
+        run: |
+          dotnet restore src/TokenBar.slnx --locked-mode
+          dotnet restore src/TokenBar.App/TokenBar.App.csproj --locked-mode
+          dotnet restore spike/D3DGraphSpike/D3DGraphSpike.csproj --locked-mode
+          dotnet restore src/TokenBar.CrossCheck/TokenBar.CrossCheck.csproj --locked-mode
+      - name: cargo build native source (x64, locked)
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: build native DLL (x64 via shared mapping)
+        run: dotnet msbuild src/TokenBar.Smoke/TokenBar.Smoke.csproj -t:BuildTbNative -p:Configuration=Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:TbNativeCargoLocked=true -p:RestoreLockedMode=true
+      - name: build Core.Tests (x64)
+        run: dotnet build src/TokenBar.Core.Tests/TokenBar.Core.Tests.csproj -c Release -p:Platform=x64 -p:TbNativeCargoLocked=true --no-restore
+      - name: test Core.Tests (x64)
+        run: dotnet test src/TokenBar.Core.Tests/TokenBar.Core.Tests.csproj -c Release -p:Platform=x64 --no-build --no-restore
+      - name: build WinUI App (x64)
+        run: dotnet build src/TokenBar.App/TokenBar.App.csproj -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 --no-restore
+      - name: build Smoke (x64)
+        run: dotnet build src/TokenBar.Smoke/TokenBar.Smoke.csproj -c Release -p:Platform=x64 --no-restore
+      - name: P/Invoke smoke (all entry points; x64 runtime)
+        run: dotnet run --project src/TokenBar.Smoke -c Release -p:Platform=x64 --no-build --no-restore
+        env:
+          # Keep credential-bound agent usage and live pricing refreshes out of
+          # deterministic CI; their decode paths are covered on dev machines.
+          TB_SMOKE_SKIP_NETWORK: "1"
+          TOKSCALE_CONFIG_DIR: ${{ runner.temp }}\tb-smoke-config
+          TOKSCALE_PRICING_CACHE_ONLY: "1"
+      # CrossCheck is platform-neutral and deliberately has no Platform/RID.
+      - name: CrossCheck (no Platform or RID)
+        shell: bash
+        run: |
+          MSYS_NO_PATHCONV=1 tzutil.exe /s "Taipei Standard Time"
+          TZ=Asia/Taipei dotnet run \
+            --project src/TokenBar.CrossCheck \
+            -c Release --no-restore -- \
+            crosscheck/fixtures \
+            crosscheck/csharp-out
+          TZ=Asia/Taipei dotnet run \
+            --project src/TokenBar.CrossCheck \
+            -c Release --no-restore -- \
+            crosscheck/fixtures \
+            crosscheck/csharp-out \
+            provider-quota-pace-v3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crosscheck-csharp-out
+          path: windows/crosscheck/csharp-out
+          if-no-files-found: error
+          retention-days: 14
+      # Hermetic runtime check: point HOME at a synthetic Claude tree and put
+      # one valid Codex session under a different CODEX_HOME root. The strict
+      # client assertions make a pre-A1 binary fail instead of silently passing
+      # with only the HOME-backed Claude messages.
+      - name: hermetic parse smoke (isolated Claude, relocated Codex; x64 runtime)
+        shell: pwsh
+        run: |
+          $fx = Join-Path $env:RUNNER_TEMP "tb-home"
+          $codex = Join-Path $env:RUNNER_TEMP "tb-codex-root"
+          @($fx, $codex) | ForEach-Object {
+            Remove-Item -LiteralPath $_ -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          $appData = Join-Path $fx "appdata"
+          $localAppData = Join-Path $fx "local-appdata"
+          $xdgData = Join-Path $fx "xdg-data"
+          $config = Join-Path $fx "config"
+          $emptyRoots = @(
+            (Join-Path $fx "grok"),
+            (Join-Path $fx "gemini"),
+            (Join-Path $fx "hermes"),
+            (Join-Path $fx "codebuff"),
+            (Join-Path $fx "jcode"),
+            (Join-Path $fx "gjc"),
+            (Join-Path $fx "goose"),
+            (Join-Path $fx "headless")
+          )
+          @(
+            "$fx\.claude\projects\ci",
+            "$codex\sessions\ci",
+            $appData,
+            $localAppData,
+            $xdgData,
+            $config
+          ) + $emptyRoots | ForEach-Object {
+            New-Item -ItemType Directory -Force -Path $_ | Out-Null
+          }
+          # dirs::data_local_dir uses the Windows Known Folder API rather than
+          # LOCALAPPDATA. A hosted runner must have no host Zed DB to ingest.
+          $hostZed = Join-Path `
+            ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) `
+            "Zed\threads\threads.db"
+          if (Test-Path -LiteralPath $hostZed) {
+            throw "host profile contains a Zed session DB: $hostZed"
+          }
+          $now = [DateTime]::UtcNow
+          # Only Codex is inside the live 10-minute window, so the aggregate
+          # token rate must equal the Codex trace rate. Claude remains visible
+          # to graph/model/hourly/agents and the strict filter-delta checks.
+          $t1 = $now.AddHours(-2).AddSeconds(-20).ToString("yyyy-MM-ddTHH:mm:ss.fffZ", [Globalization.CultureInfo]::InvariantCulture)
+          $t2 = $now.AddHours(-2).AddSeconds(-10).ToString("yyyy-MM-ddTHH:mm:ss.fffZ", [Globalization.CultureInfo]::InvariantCulture)
+          $t3 = $now.AddSeconds(-10).ToString("yyyy-MM-ddTHH:mm:ss.fffZ", [Globalization.CultureInfo]::InvariantCulture)
+          @"
+          {"type":"assistant","timestamp":"$t1","requestId":"req_ci1","message":{"id":"msg_ci1","model":"claude-sonnet-4","usage":{"input_tokens":123,"output_tokens":45}}}
+          "@ | Set-Content -Path "$fx\.claude\projects\ci\session-1.jsonl" -Encoding utf8
+          @"
+          {"type":"assistant","timestamp":"$t2","requestId":"req_ci2","message":{"id":"msg_ci2","model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":5}}}
+          "@ | Set-Content -Path "$fx\.claude\projects\ci\session-2.jsonl" -Encoding utf8
+          @"
+          {"timestamp":"$t3","type":"session_meta","payload":{"id":"01900000-0000-7000-8000-000000000001","source":"interactive","model_provider":"openai","cwd":"C:/ci/codex"}}
+          {"timestamp":"$t3","type":"turn_context","payload":{"model":"gpt-5.4"}}
+          {"timestamp":"$t3","type":"event_msg","payload":{"type":"user_message","message":"ci smoke"}}
+          {"timestamp":"$t3","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":120,"cached_input_tokens":20,"output_tokens":40,"reasoning_output_tokens":10},"last_token_usage":{"input_tokens":120,"cached_input_tokens":20,"output_tokens":40,"reasoning_output_tokens":10}}}}
+          "@ | Set-Content -Path "$codex\sessions\ci\session.jsonl" -Encoding utf8
+          $env:HOME = $fx
+          $env:CODEX_HOME = $codex
+          $env:APPDATA = $appData
+          $env:LOCALAPPDATA = $localAppData
+          $env:XDG_DATA_HOME = $xdgData
+          $env:TOKSCALE_CONFIG_DIR = $config
+          $env:GROK_HOME = $emptyRoots[0]
+          $env:GEMINI_CLI_HOME = $emptyRoots[1]
+          $env:HERMES_HOME = $emptyRoots[2]
+          $env:CODEBUFF_DATA_DIR = $emptyRoots[3]
+          $env:JCODE_HOME = $emptyRoots[4]
+          $env:GJC_CODING_AGENT_DIR = $emptyRoots[5]
+          $env:GOOSE_PATH_ROOT = $emptyRoots[6]
+          $env:TOKSCALE_HEADLESS_DIR = $emptyRoots[7]
+          $env:TOKSCALE_EXTRA_DIRS = ""
+          $env:COPILOT_OTEL_FILE_EXPORTER_PATH = Join-Path $fx "missing-copilot.jsonl"
+          $env:TOKSCALE_PRICING_CACHE_ONLY = "1"
+          $env:TB_SMOKE_MIN_MESSAGES = "3"
+          $env:TB_SMOKE_EXPECT_CLIENT = "codex"
+          $env:TB_SMOKE_SKIP_NETWORK = "1"
+          dotnet run --project src/TokenBar.Smoke -c Release -p:Platform=x64 --no-build --no-restore
+      # Self-contained smoke bundle (runtime + native dll included): lets a
+      # bare Windows verification box run the full entry-point sweep with
+      # nothing installed.
+      - name: publish smoke bundle (win-x64 self-contained)
+        run: dotnet publish src/TokenBar.Smoke/TokenBar.Smoke.csproj -c Release -r win-x64 --self-contained -o out/smoke-win-x64 --no-restore
+      # Execute the published file itself, with the same isolated fixture and
+      # network skip as the x64 build smoke; this is the published-runtime gate.
+      - name: run published smoke bundle (win-x64 runtime)
+        shell: pwsh
+        run: |
+          $fx = Join-Path $env:RUNNER_TEMP "tb-home"
+          $codex = Join-Path $env:RUNNER_TEMP "tb-codex-root"
+          $appData = Join-Path $fx "appdata"
+          $localAppData = Join-Path $fx "local-appdata"
+          $xdgData = Join-Path $fx "xdg-data"
+          $config = Join-Path $fx "config"
+          $emptyRoots = @(
+            (Join-Path $fx "grok"),
+            (Join-Path $fx "gemini"),
+            (Join-Path $fx "hermes"),
+            (Join-Path $fx "codebuff"),
+            (Join-Path $fx "jcode"),
+            (Join-Path $fx "gjc"),
+            (Join-Path $fx "goose"),
+            (Join-Path $fx "headless")
+          )
+          $env:HOME = $fx
+          $env:CODEX_HOME = $codex
+          $env:APPDATA = $appData
+          $env:LOCALAPPDATA = $localAppData
+          $env:XDG_DATA_HOME = $xdgData
+          $env:TOKSCALE_CONFIG_DIR = $config
+          $env:GROK_HOME = $emptyRoots[0]
+          $env:GEMINI_CLI_HOME = $emptyRoots[1]
+          $env:HERMES_HOME = $emptyRoots[2]
+          $env:CODEBUFF_DATA_DIR = $emptyRoots[3]
+          $env:JCODE_HOME = $emptyRoots[4]
+          $env:GJC_CODING_AGENT_DIR = $emptyRoots[5]
+          $env:GOOSE_PATH_ROOT = $emptyRoots[6]
+          $env:TOKSCALE_HEADLESS_DIR = $emptyRoots[7]
+          $env:TOKSCALE_EXTRA_DIRS = ""
+          $env:COPILOT_OTEL_FILE_EXPORTER_PATH = Join-Path $fx "missing-copilot.jsonl"
+          $env:TOKSCALE_PRICING_CACHE_ONLY = "1"
+          $env:TB_SMOKE_MIN_MESSAGES = "3"
+          $env:TB_SMOKE_EXPECT_CLIENT = "codex"
+          $env:TB_SMOKE_SKIP_NETWORK = "1"
+          $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", [Globalization.CultureInfo]::InvariantCulture)
+          $codexSession = Join-Path $codex "sessions\ci\session.jsonl"
+          $codexJsonl = Get-Content -LiteralPath $codexSession -Raw
+          $codexJsonl = $codexJsonl -replace '"timestamp":"[^"]+"', ('"timestamp":"{0}"' -f $now)
+          Set-Content -LiteralPath $codexSession -Value $codexJsonl -Encoding utf8
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE "windows\out\smoke-win-x64")
+          try {
+            & ".\TokenBar.Smoke.exe"
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+          }
+          finally {
+            Pop-Location
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke-win-x64
+          path: windows/out/smoke-win-x64
+          retention-days: 3
+
+  # Moved out of build in #109. Same runner OS, same toolchain pin, same
+  # locked workspace test.
+  #
+  # Measured over five runs (2026-09-15/16, all after #102): the run's wall
+  # clock was 1497-1605 s, build was 1482-1594 s, and every other job had
+  # finished by 641 s. build alone set the wall clock, and this one step was
+  # 1017 s of its 1541 s mean.
+  #
+  # Almost none of that is testing. In the 995 s instance captured on
+  # 2026-09-12 the first test result landed at +969 s and all 1868 tests
+  # finished in about 32 s - the step is 97% compilation. It compiles for the
+  # host directory (target/release), which is not the one the rest of build
+  # fills: there is no build.target in .cargo/config.toml, so the earlier
+  # `cargo build --target x86_64-pc-windows-msvc` lands in a different tree.
+  # Nothing here consumes what build produces and nothing in build consumes
+  # this result, so the step was only holding the ~70 s of dotnet steps behind
+  # it. Projected: build ~524 s, this job ~1072 s (55 s of setup observed in
+  # the same step table, plus 1017 s), run ~1082 s.
+  #
+  # --timings stays on rather than being a one-off. The artifact from run
+  # 35234922625 (PR #109, cold cache, 1094.6 s) showed the wall was one
+  # rustc: tokscale-core's lib unit-test binary, 925 s, starting at +169 s.
+  # The two tokscale-core examples (turns_probe 170 s, bench_scan 164 s)
+  # overlapped that rustc on a 4 vCPU runner. cargo test compiles examples
+  # by default so they do not bit-rot; they are not a test harness unless
+  # test = true, which neither sets. --tests keeps lib unit tests and
+  # integration tests (test = true) and skips those examples. Whether
+  # freeing the cores shortens the 925 s rustc is a measurement this flag
+  # exists to take; the assertions that run do not change.
+  #
+  # --tests also skips rustdoc doctests, because --doc cannot be mixed with
+  # other target filters. The same timings report compiled the tokscale-core
+  # doctest unit in 0.0 s (0 tests).
+  #
+  # Run 35238681054 (PR #110, --tests, still a full dirty tree) moved that
+  # rustc from 925 s to 744 s and the job from 1193 s to 1074 s. The wall
+  # is still that one unit. --profile ci-test (lto = false, inherits
+  # release) is P2 reopened against it: #103 could not see an effect in
+  # whole-step times across VMs; the cargo-timings unit duration is the
+  # measurement this time. --target is not revived — cargo-test and build
+  # do not share a disk. A new rust-cache key is required because the
+  # profile changes neither the lockfile nor the toolchain, so the default
+  # key would restore the release tree forever.
+  #
+  # An explicit rust-cache key follows arm64-cross and the matrix legs: two
+  # Windows jobs caching different target trees must not write to one entry.
+  cargo-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cargo-test-ci-test
+          workspaces: windows -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: cargo test (workspace, locked)
+        run: cargo test --workspace --profile ci-test --locked --tests --timings
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cargo-timings
+          path: windows/target/cargo-timings
+          if-no-files-found: error
+          retention-days: 3
+
+  # Cross-build/package only. This x64 runner never executes ARM64 binaries;
+  # real ARM64 runtime coverage remains a merge gate on the ARM64 VM.
+  # The verdict both harnesses feed. Its own job because the comparison needs
+  # nothing from either platform except their output: keeping it inside build
+  # meant Windows queued behind a macOS job it shared no work with.
+  #
+  # Splitting a check is where a check quietly stops happening, so two things
+  # hold it in place: if-no-files-found: error on both uploads, and diff.py
+  # itself, which exits non-zero when a file is present on one side only and
+  # when neither directory has any. An empty side fails here rather than
+  # passing trivially.
+  crosscheck-compare:
+    needs: [build, crosscheck-swift]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: crosscheck-swift-out
+          path: windows/crosscheck/swift-out
+      - uses: actions/download-artifact@v4
+        with:
+          name: crosscheck-csharp-out
+          path: windows/crosscheck/csharp-out
+      - name: compare CrossCheck outputs
+        env:
+          PYTHONUTF8: "1"
+        run: python3 crosscheck/diff.py crosscheck/swift-out crosscheck/csharp-out
+
+  arm64-cross:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.1
+          targets: aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: arm64
+          workspaces: windows -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.301
+      - name: Phase 10 App artifact evidence (ARM64 Full)
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "tokenbar-phase10-arm64"
+          ./scripts/build-app-artifact.ps1 -Rid win-arm64 -OutputRoot $root -DeploymentMode Full
+      - uses: actions/upload-artifact@v4
+        with:
+          # Sanitized evidence only — never Setup.exe / nupkg / symbols ZIP binaries.
+          name: app-evidence-win-arm64-full
+          path: |
+            ${{ runner.temp }}/tokenbar-phase10-arm64/*/evidence.json
+            ${{ runner.temp }}/tokenbar-phase10-arm64/*/symbols-evidence.json
+            ${{ runner.temp }}/tokenbar-phase10-arm64/*/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 3
+      - name: restore locked NuGet graphs (ARM64)
+        run: |
+          dotnet restore src/TokenBar.App/TokenBar.App.csproj --locked-mode
+          dotnet restore src/TokenBar.Smoke/TokenBar.Smoke.csproj --locked-mode
+      - name: cargo build native source (ARM64, locked)
+        run: cargo build --release --locked --target aarch64-pc-windows-msvc
+      - name: build native DLL (ARM64 cross-build only)
+        run: dotnet msbuild src/TokenBar.Smoke/TokenBar.Smoke.csproj -t:BuildTbNative -p:Configuration=Release -p:Platform=ARM64 -p:RuntimeIdentifier=win-arm64 -p:TbNativeCargoLocked=true -p:RestoreLockedMode=true
+      - name: build WinUI App (ARM64 cross-build only)
+        run: dotnet build src/TokenBar.App/TokenBar.App.csproj -c Release -p:Platform=ARM64 -p:RuntimeIdentifier=win-arm64 --no-restore
+      - name: publish Smoke bundle (win-arm64 cross-package validation)
+        run: dotnet publish src/TokenBar.Smoke/TokenBar.Smoke.csproj -c Release -r win-arm64 --self-contained -o out/smoke-win-arm64 --no-restore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke-win-arm64
+          path: windows/out/smoke-win-arm64
+          retention-days: 3
+
+  # Full/Lite × win-x64/win-arm64 packaging matrix. Lite asserts are enforced
+  # by build-app-artifact.ps1 + package-velopack.ps1 (no bundled coreclr,
+  # runtimeconfig-derived framework, channel, nuspec runtimeDependencies, PE).
+  deployment-matrix:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            mode: Full
+            rust_target: x86_64-pc-windows-msvc
+          - rid: win-x64
+            mode: Lite
+            rust_target: x86_64-pc-windows-msvc
+          - rid: win-arm64
+            mode: Full
+            rust_target: aarch64-pc-windows-msvc
+          - rid: win-arm64
+            mode: Lite
+            rust_target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.1
+          targets: ${{ matrix.rust_target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: deploy-${{ matrix.rid }}-${{ matrix.mode }}
+          workspaces: windows -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.301
+      - name: RuntimeConfig unit test
+        shell: pwsh
+        run: pwsh -File ./scripts/tests/test-runtimeconfig-framework.ps1
+      - name: Velopack package (${{ matrix.mode }} / ${{ matrix.rid }})
+        shell: pwsh
+        run: |
+          # package-velopack builds the verified App artifact then packs it.
+          $root = Join-Path $env:RUNNER_TEMP "tb-vpk-${{ matrix.mode }}-${{ matrix.rid }}"
+          ./scripts/package-velopack.ps1 -Rid ${{ matrix.rid }} -OutputRoot $root -DeploymentMode ${{ matrix.mode }}
+
+          $artifactEvidence = Get-ChildItem -LiteralPath (Join-Path $root "app-artifact") -Recurse -Filter evidence.json |
+            Select-Object -First 1
+          if ($null -eq $artifactEvidence) { throw "app evidence.json missing under package root" }
+          $doc = Get-Content -LiteralPath $artifactEvidence.FullName -Raw | ConvertFrom-Json
+          if ($doc.deploymentMode -cne "${{ matrix.mode }}") {
+            throw "evidence.deploymentMode mismatch: $($doc.deploymentMode)"
+          }
+
+          $expectedFramework = ""
+          if ("${{ matrix.mode }}" -eq "Lite") {
+            # WinUI Lite pack is runtime-only (desktop family is intentionally rejected by pack).
+            $arch = if ("${{ matrix.rid }}" -eq "win-x64") { "x64" } else { "arm64" }
+            $requiredLiteFramework = "net10-$arch-runtime"
+            if ($doc.liteFrameworkFamily -cne "runtime") {
+              throw "Lite evidence.liteFrameworkFamily must be 'runtime', got: $($doc.liteFrameworkFamily)"
+            }
+            if ([string]$doc.liteVelopackFramework -cne $requiredLiteFramework) {
+              throw "Lite evidence.liteVelopackFramework mismatch: expected '$requiredLiteFramework', got '$($doc.liteVelopackFramework)'"
+            }
+            $expectedFramework = $requiredLiteFramework
+          }
+
+          $releases = Join-Path $root "releases"
+          $pkgEvidence = Join-Path $root "package-evidence.json"
+          $args = @{
+            ReleasesRoot = $releases
+            OutputJson = $pkgEvidence
+            DeploymentMode = "${{ matrix.mode }}"
+            Rid = "${{ matrix.rid }}"
+          }
+          if ($expectedFramework) { $args.ExpectedFramework = $expectedFramework }
+          ./scripts/write-package-evidence.ps1 @args
+
+          $pkg = Get-Content -LiteralPath $pkgEvidence -Raw | ConvertFrom-Json
+          if ("${{ matrix.mode }}" -eq "Lite") {
+            if ($pkg.channel -cne "${{ matrix.rid }}-lite") {
+              throw "Lite package channel mismatch: $($pkg.channel)"
+            }
+            if ($pkg.nupkgName -notlike "*-${{ matrix.rid }}-lite-full.nupkg") {
+              throw "Lite nupkg filename mismatch: $($pkg.nupkgName)"
+            }
+          } else {
+            if ($pkg.channel -cne "${{ matrix.rid }}") {
+              throw "Full package channel mismatch: $($pkg.channel)"
+            }
+            if ($pkg.nupkgName -notlike "*-${{ matrix.rid }}-full.nupkg") {
+              throw "Full nupkg filename mismatch: $($pkg.nupkgName)"
+            }
+            if ($null -ne $pkg.expectedFramework -and "$($pkg.expectedFramework)" -ne "") {
+              throw "Full package must not carry Lite framework prerequisite"
+            }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          # Sanitized evidence only — never Setup.exe / nupkg / App ZIP bytes.
+          name: app-evidence-${{ matrix.rid }}-${{ matrix.mode }}
+          path: |
+            ${{ runner.temp }}/tb-vpk-${{ matrix.mode }}-${{ matrix.rid }}/app-artifact/*/evidence.json
+            ${{ runner.temp }}/tb-vpk-${{ matrix.mode }}-${{ matrix.rid }}/app-artifact/*/symbols-evidence.json
+            ${{ runner.temp }}/tb-vpk-${{ matrix.mode }}-${{ matrix.rid }}/app-artifact/*/*.zip.sha256
+            ${{ runner.temp }}/tb-vpk-${{ matrix.mode }}-${{ matrix.rid }}/package-evidence.json
+          if-no-files-found: error
+          retention-days: 3
+
+  # Self-contained Windows Authenticode signing & verification dry-run using
+  # ephemeral self-signed certs (no real signing secrets; keeps deployment-matrix unsigned).
+  signing-selftest:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.301
+      - name: Authenticode signing and verification self-test
+        shell: pwsh
+        run: pwsh -File ./scripts/tests/test-authenticode-signing.ps1
+
+  # Whether this change touches the release workflow or the shared jsign build.
+  # HEAD^1 is the base branch for a pull request's merge commit and the previous
+  # main for a merge into main.
+  release-workflow-changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      jsign: ${{ steps.diff.outputs.jsign }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        working-directory: .
+        run: |
+          set -euo pipefail
+          rc=0
+          git diff --quiet HEAD^1 HEAD -- .github/workflows/windows-release.yml .github/workflows/build-jsign.yml || rc=$?
+          case "$rc" in
+            0) jsign=false ;;
+            1) jsign=true ;;
+            *) echo "git diff failed (exit code $rc)" >&2; exit "$rc" ;;
+          esac
+          printf 'jsign=%s\n' "$jsign" >> "$GITHUB_OUTPUT"
+          echo "jsign build needed: $jsign"
+
+  # Builds jsign exactly as windows-release.yml does and compares the pinned SHA-256.
+  build-jsign:
+    needs: release-workflow-changes
+    if: needs.release-workflow-changes.outputs.jsign == 'true'
+    permissions: {}
+    uses: ./.github/workflows/build-jsign.yml

@@ -5,12 +5,13 @@
 #
 # release.yml runs this first. CI does not run on tags, so without it a tag
 # on the wrong commit, or one pushed before main's runs finish, reaches the
-# build, the signing key and publication with no CI result in between. Both
-# workflows must have a push run on main for this exact commit, and the newest
+# build, the signing key and publication with no CI result in between. Every
+# workflow below must have a push run on main for this exact commit, and the newest
 # run of each must have concluded `success`:
 #
 #   ci.yml          debug build, selftest, FFI smoke test
 #   ci-release.yml  release-configuration build, bundled selftest
+#   windows-ci.yml  the Windows app under windows/
 #
 # A mistake guard, not a security boundary: the tagged commit carries this
 # script and release.yml, so a commit that removes the gate is not gated.
@@ -29,14 +30,14 @@ repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
 interval="${CI_GATE_INTERVAL:-30}"
 timeout="${CI_GATE_TIMEOUT:-1800}"
 grace="${CI_GATE_GRACE:-300}"
-workflows=(ci.yml ci-release.yml)
+workflows=(ci.yml ci-release.yml windows-ci.yml)
 
 if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
   echo "::error::check_ci_gate: expected a 40-character commit SHA, got '$sha'"
   exit 2
 fi
 
-recovery="Once both runs for $sha are green, re-run this Release run (Re-run jobs, or gh run rerun). Re-run a failed CI run with Re-run too: a workflow_dispatch run is not a push run and this gate does not count it. If the tag is on the wrong commit, it needs a new commit and a new tag."
+recovery="Once every CI run for $sha is green, re-run this Release run (Re-run jobs, or gh run rerun). Re-run a failed CI run with Re-run too: a workflow_dispatch run is not a push run and this gate does not count it. If the tag is on the wrong commit, it needs a new commit and a new tag."
 
 # Prints "<status>\t<conclusion>\t<html_url>" for the newest push run of the
 # workflow on main at $sha, or "none" when there is no such run. Returns
@@ -51,9 +52,9 @@ newest_run() {
       end' --arg sha "$sha" <<<"$body" || return 1
 }
 
-# Every pass queries both workflows again: a run already seen green can be
+# Every pass queries all the workflows again: a run already seen green can be
 # re-run (same run, new attempt) and turn red while the gate waits on the
-# other one. The gate passes only in an iteration where both read success.
+# others. The gate passes only in an iteration where all read success.
 start=$(date +%s)
 api_failures=0   # consecutive passes in which some API answer was unreadable
 while :; do
@@ -105,7 +106,7 @@ while :; do
   # that never does, and the gate polled forever.
   if (( read_ok )); then api_failures=0; fi
   if (( green == ${#workflows[@]} )); then
-    echo "check_ci_gate: both CI workflows are green for $sha."
+    echo "check_ci_gate: all ${#workflows[@]} CI workflows are green for $sha."
     exit 0
   fi
   sleep "$interval"

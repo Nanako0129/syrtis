@@ -3,7 +3,7 @@
 # they change behaviour (for example actions/checkout 6 → 7).
 #
 # Not covered on purpose: the vendor/tokscale-core submodule. The engine pin
-# is moved by hand (it is shared with Syrtis-Windows and its cross-check
+# is moved by hand (it is shared with the Windows app and its cross-check
 # oracle), never by a bot.
 version: 2
 updates:
@@ -20,7 +20,7 @@ updates:
         update-types: [version-update:semver-major]
 
   - package-ecosystem: cargo
-    directory: /
+    directories: [/, /windows]
     schedule:
       interval: weekly
     groups:

@@ -1,0 +1,63 @@
+{
+    "version": "1.6.1",
+    "description": "Tray monitor for AI coding-agent token usage, cost, and subscription quota. Windows port of TokenBar.",
+    "homepage": "https://github.com/Nanako0129/syrtis",
+    "license": "MIT",
+    "notes": [
+        "Syrtis is managed by Scoop here, not by its own installer. Update it with",
+        "`scoop update syrtis`.",
+        "",
+        "If the in-app 'Check for updates' button reports a failure, that is expected",
+        "on a Scoop install and nothing is broken - that button talks to the",
+        "installer's own update feed, which does not manage this copy. It is not the",
+        "update path here either way.",
+        "",
+        "If you turn on Launch at login, the registry entry it writes points at this",
+        "Scoop directory and is left in place on uninstall. It does nothing while the",
+        "app is gone, and starts working again by itself if you reinstall, because",
+        "Scoop's path stays the same. Remove it by hand from Task Manager's Startup",
+        "tab if you would rather it were not there.",
+        "",
+        "Usage data lives in %APPDATA%\\tokscale and %LOCALAPPDATA%\\TokenBar, outside",
+        "the Scoop directory, so it survives updates and is left behind on uninstall."
+    ],
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/Nanako0129/Syrtis-Windows/releases/download/v1.6.1/Nyanako.Syrtis-1.6.1-win-x64-full.nupkg#/syrtis.zip",
+            "hash": "67cc0b9b3fe53f2cfa4a03102675e1f15a199866765c55999a144b914727e560",
+            "extract_dir": "lib\\app"
+        },
+        "arm64": {
+            "url": "https://github.com/Nanako0129/Syrtis-Windows/releases/download/v1.6.1/Nyanako.Syrtis-1.6.1-win-arm64-full.nupkg#/syrtis.zip",
+            "hash": "a2e5a22ef05c690b559e229e33c4bfddc3b0b05565aecd4b24d5f7fe9ed6b41a",
+            "extract_dir": "lib\\app"
+        }
+    },
+    "shortcuts": [
+        [
+            "Syrtis.App.exe",
+            "Syrtis"
+        ]
+    ],
+    "checkver": {
+        "github": "https://github.com/Nanako0129/syrtis"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/Nanako0129/syrtis/releases/download/v$version/Nyanako.Syrtis-$version-win-x64-full.nupkg#/syrtis.zip",
+                "hash": {
+                    "url": "https://github.com/Nanako0129/syrtis/releases/download/v$version/SHA256SUMS.txt",
+                    "regex": "(?<sha256>[0-9a-f]{64})\\s+Nyanako\\.Syrtis-$version-win-x64-full\\.nupkg"
+                }
+            },
+            "arm64": {
+                "url": "https://github.com/Nanako0129/syrtis/releases/download/v$version/Nyanako.Syrtis-$version-win-arm64-full.nupkg#/syrtis.zip",
+                "hash": {
+                    "url": "https://github.com/Nanako0129/syrtis/releases/download/v$version/SHA256SUMS.txt",
+                    "regex": "(?<sha256>[0-9a-f]{64})\\s+Nyanako\\.Syrtis-$version-win-arm64-full\\.nupkg"
+                }
+            }
+        }
+    }
+}

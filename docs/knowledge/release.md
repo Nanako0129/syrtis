@@ -4,7 +4,7 @@ id: kb-release
 kind: canonical
 scope: repository
 read_when: changing release scripts, code signing, appcast, Sparkle, Homebrew, Pages, packaged Info.plist, or post-release notes
-last_verified: 2026-11-21
+last_verified: 2026-12-23
 sources: [".github/workflows/release.yml", "scripts/check_ci_gate.sh", ".github/workflows/ci.yml", ".github/workflows/ci-release.yml", ".github/workflows/pages.yml", ".github/workflows/update-install-count.yml", "scripts/bundle.sh", "scripts/build-sparkle.sh", "scripts/make_appcast.sh", "scripts/render_notes_html.sh", "appcast.xml", "Makefile", "docs/knowledge/plans/provider-quota-pace.md", "Sources/Syrtis/SelfTest.swift", "public release history"]
 ---
 
@@ -36,8 +36,10 @@ sources: [".github/workflows/release.yml", "scripts/check_ci_gate.sh", ".github/
 ```mermaid
 flowchart LR
     TAG[Version tag] --> BUILD[build: unsigned bundle]
+    TAG --> WIN[windows: build, Authenticode sign, verify four channels]
     BUILD --> SIGN[sign: Developer ID, notarize, verify, appcast]
-    SIGN --> RELEASE[publish: GitHub Release assets and notes]
+    SIGN --> RELEASE[publish: one GitHub Release, Mac and Windows assets]
+    WIN --> RELEASE
     RELEASE --> FEED[Appcast commit on main]
     RELEASE --> CASK[Bump Homebrew cask]
     RELEASE --> BADGE[Refresh install-count branch]
@@ -48,7 +50,7 @@ flowchart LR
 
 ## Application release
 
-The release workflow is tag-driven. It validates and bundles the native app, produces the archive and update metadata, creates the GitHub Release, publishes the appcast update, updates the Homebrew cask, and dispatches the install-count refresh. Stable and prerelease behavior is decided from the tag and release workflow, not from a hand-edited README.
+The release workflow is tag-driven, and one tag releases both apps: the Mac app and the Windows app under `windows/` share the version, the tag and the GitHub Release, and neither is released alone. `releases/latest` must always hold the files of both. The workflow validates and bundles the native app, builds and signs the Windows packages through `.github/workflows/windows-release.yml` (see [`windows/docs/release-velopack.md`](../../windows/docs/release-velopack.md)), produces the archive and update metadata, creates the GitHub Release, publishes the appcast update, updates the Homebrew cask, and dispatches the install-count refresh. Stable and prerelease behavior is decided from the tag and release workflow, not from a hand-edited README.
 
 **Tags are annotated, named `Syrtis <version>` without the `v`** — `git tag -a v1.18.0 <sha> -m "Syrtis 1.18.0"` — matching the GitHub Release title. An annotated tag carries its own author, date and message; a lightweight one is a bare pointer, so who cut a release and when is only answerable from the commit it happens to point at.
 
@@ -82,16 +84,20 @@ When `SelfTest.run` is executing inside an `.app`, it reads `Bundle.main`'s actu
 
 ## Developer ID signing and notarization
 
-Release builds are signed with the maintainer's Developer ID Application certificate and notarized, starting with the first release cut by the three-job workflow (2026-09). Local builds stay ad-hoc unless `SIGN_IDENTITY` is set for `scripts/bundle.sh`.
+Release builds are signed with the maintainer's Developer ID Application certificate and notarized, starting with the first release cut by the build/sign/publish workflow (2026-09). Local builds stay ad-hoc unless `SIGN_IDENTITY` is set for `scripts/bundle.sh`.
 
 | Job | Holds | Does |
 |---|---|---|
+| `resolve` | nothing | `scripts/resolve_release.sh`: release (a `v*` tag) or rehearsal (a manual run on `main`) from the event alone, the commit on `origin/main`, and the tag equal to `TbSemanticVersion` in `windows/Directory.Build.props` |
 | `build` | nothing (read-only token, no Environment) | Rust + Swift build, ad-hoc bundle, release notes, `unsigned.tar` artifact |
 | `sign` | `release` Environment: Developer ID .p12 + password, notary API key, Sparkle key; the tap key for an emptiness check only | Temporary keychain, re-sign inside-out, notarize (verdict from JSON, not exit code), staple, verify the extracted archive; installer DMG built, signed, notarized, stapled and verified mounted; appcast |
-| `publish` | `release` Environment: tap deploy key; `contents`/`actions` write | Contributor credit and changelog range (`generate-notes` needs `contents: write`), GitHub Release, appcast commit on main, badge dispatch, tap cask |
+| `windows` | nothing itself; its `sign-and-package` job enters the `release-windows` Environment | Calls `windows-release.yml`: four channels built, signed and verified |
+| `publish` | `release` Environment: tap deploy key; `contents`/`actions` write | Verifies the files of both signing jobs, then contributor credit and changelog range (`generate-notes` needs `contents: write`), GitHub Release (`scripts/publish_release.py`), appcast commit on main (`scripts/publish_appcast.sh`), badge dispatch, tap cask |
 
 - **Secrets live in the `release` Environment** (deployment policy: `v*` tags and `main`; required reviewer: the maintainer), never at repository level. Environment variables: `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID`, `APPLE_TEAM_ID`. A `v*` tag ruleset restricts creating, moving and deleting release tags to the maintainer.
-- **Dry run:** `workflow_dispatch` on `main` builds, signs, notarizes and verifies as a tag would, checks that every key the tag path reads is present, and publishes nothing; the signed archive is a one-day artifact.
+- **Rehearsal:** `workflow_dispatch` on `main` builds, signs, notarizes and verifies both platforms as a tag would, checks that every key the tag path reads is present, and publishes nothing. It needs `release-notes/v<TbSemanticVersion>.{md,txt}` on `main`, because the Windows packages embed the notes. The signed files are kept for 7 days as `rehearsal-signed` and `rehearsal-signed-release-bundle`, names that `publish` never reads.
+- **Artifacts are checked against job outputs.** Any job of a run can replace another job's artifact by uploading the same name, so the job that makes one gives its SHA-256 as a job output (`scripts/artifact_digest.py`, or `sums_sha256` for the Windows bundle) and the job that uses it checks that first.
+- **Acceptance happens before the `publish` approval.** `publish` has its own approval. Until it is given nothing is public, and the `signed` and `signed-release-bundle` artifacts of the same run are the exact files that would be: install them on clean machines first.
 - **The Sparkle key alone can push an update.** Tested 2026-09-28: an installed Developer-ID build accepted an ad-hoc update through Sparkle, so Sparkle gates on the EdDSA signature, not on the code-signing identity. The same test showed an installed ad-hoc v2.1.0 updating to a Developer-ID build, which is the path every existing user takes.
 - **No entitlements.** Keychain reads go through a child `/usr/bin/security`, the Rust core is statically linked and nothing is loaded at runtime. Adding any entitlement is a maintainer decision; `verify_signed_app.sh` fails a release that carries one.
 - **Installer DMG.** `Syrtis-<version>.dmg` is published beside `Syrtis.app.tar.gz`; Sparkle and the Homebrew cask keep using the tar.gz. `scripts/make_dmg.sh` assembles it with `hdiutil` from the committed layout in `assets/dmg` (see its README for why and how to regenerate it), and `scripts/verify_signed_dmg.sh` checks the DMG's signature, stapled ticket and Gatekeeper verdict, then mounts it and runs `verify_signed_app.sh` on the app inside.
@@ -101,7 +107,7 @@ Release builds are signed with the maintainer's Developer ID Application certifi
 
 **Residual risk.** The split keeps the keys away from the build, not the build away from the release: a compromised toolchain or dependency in `build` can still hand `sign` a tampered app, and it would be signed and notarized. There is no independent build-to-sign provenance check (it would need a reproducible or second build); SHA-pinned actions and a cache-free build narrow it.
 
-**A publish that stops partway.** `publish` creates the GitHub Release, then pushes the appcast, then bumps the tap, and cannot undo an earlier step. Before re-running anything, check the three places: the release page has `Syrtis.app.tar.gz` and `Syrtis-<version>.dmg` (and `latest.json` for a stable tag); `appcast.xml` on main has an item for the version; `Casks/syrtis.rb` in the tap names the version and the archive's sha256. If it failed before `gh release create`, re-run the `publish` job. If it failed after, a re-run stops at `gh release create` because the release exists; finish the missing steps by hand from the `signed` artifact (kept one day) instead of re-tagging.
+**A publish that stops partway.** `publish` builds a draft with all 20 files, compares each file with the digest GitHub reports, makes that draft public, pushes the appcast, then bumps the tap. Use **Re-run failed jobs**: it reuses the signed files of the run (kept 7 days) and every step accepts what an earlier attempt finished. An equal draft is published, an equal public release is left as it is, and an appcast or cask that already names the version counts as done. Any other state stops: a draft with a missing, extra or different file (for example after an interrupted upload), a moved tag, an `appcast.xml` that another release changed. For an incomplete draft, look at it, delete that draft on the Releases page, and re-run. **Do not use "Re-run all jobs" once a draft or a release exists**: it signs again, the bytes differ, and `publish` stops.
 
 **Rollback.** Reverting to the ad-hoc chain is possible (ad-hoc updates install over Developer-ID builds, above), but the reverted workflow reads repository-level secrets, which are deleted once the Environment holds them: the maintainer restores them first. The normal recovery from a bad signed release is a new signed tag.
 
@@ -129,7 +135,7 @@ Source comes from SwiftPM's own checkout under `.build/checkouts/Sparkle`, which
 
 > **Updater rule：** this is the highest-consequence single point in the release chain. A defective framework breaks updating for the entire installed base at once, and the cask is `auto_updates true`, so `brew upgrade` is not a rescue channel. `scripts/bundle.sh` therefore asserts on the binary it just copied — the bundled `Autoupdate` must reference `SUNormalizedInstallationPath` — and fails the build otherwise. The assertion is on the shipping artifact rather than on source text, and it discriminates: the official prebuilt scores zero under the same check. Do not weaken it into a source scan, and do not make embedding the framework conditional; an app assembled without an updater looks fine and silently never updates again.
 
-CI runs `scripts/bundle.sh` on pushes to `main` through `make selftest-bundled` (in `.github/workflows/ci-release.yml`, which runs beside `ci.yml`; both runs must be green before a tag, and release.yml's `gate` job, `scripts/check_ci_gate.sh`, stops the release otherwise: the tag still exists, but `build`, `sign` and `publish` need the gate and do not run), so a broken Sparkle build fails there rather than after a tag is pushed. Upgrading Sparkle now means rebuilding it here; the prebuilt artifact cannot simply be consumed again.
+CI runs `scripts/bundle.sh` on pushes to `main` through `make selftest-bundled` (in `.github/workflows/ci-release.yml`, which runs beside `ci.yml`; both runs, and the `windows-ci.yml` run for the Windows app, must be green before a tag, and release.yml's `gate` job, `scripts/check_ci_gate.sh`, stops the release otherwise: the tag still exists, but `build`, `sign` and `publish` need the gate and do not run), so a broken Sparkle build fails there rather than after a tag is pushed. Upgrading Sparkle now means rebuilding it here; the prebuilt artifact cannot simply be consumed again.
 
 ## Migration principle
 

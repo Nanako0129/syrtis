@@ -19,7 +19,7 @@
 
 **Syrtis** 是一款免费、基于 MIT 协议的开源 macOS 菜单栏软件，直接读取电脑上 AI 编程工具已有的会话日志，实时显示 token 用量、花费与订阅额度。它支持超过 25 款工具——包括 Claude Code、Codex、Cursor、OpenCode、Gemini CLI、Copilot、Kiro 与 Antigravity——完全在本地设备完成解析，无 Dock 图标、不收集遥测数据、无需注册账户，亦不同步至云端。
 
-在 2.0 版本之前，本软件在 macOS 上名为 TokenBar；升级至 2.0 会完整保留原有的偏好设置、历史记录与开机启动项。同时提供基于相同 Rust 核心构建的 Windows 系统托盘版本 [Syrtis](https://github.com/Nanako0129/Syrtis-Windows)。
+在 2.0 版本之前，本软件在 macOS 上名为 TokenBar；升级至 2.0 会完整保留原有的偏好设置、历史记录与开机启动项。同时提供基于相同 Rust 核心构建的 Windows 系统托盘版本，同样名为 Syrtis，代码位于本仓库的 [`windows/`](windows/README.md)。
 
 <p align="center">
   <img src="docs/screenshots/zh-CN/og-card.png" alt="Syrtis：积沙成洲" width="800">

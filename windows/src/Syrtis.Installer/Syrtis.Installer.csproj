@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Classic Windows install wizard fronting Velopack's Setup.exe. net48
+       WinForms, deliberately not net10: it must run on a machine with no
+       .NET runtime installed at all, before anything this installer places
+       gets a chance to. Not in TokenBar.slnx for the same reason TokenBar.App
+       isn't — that solution is the macOS inner loop, restored in locked mode
+       by scripts/check.sh, and net48 WinForms cannot build there. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <Platforms>AnyCPU</Platforms>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>Syrtis.Installer</AssemblyName>
+    <RootNamespace>Syrtis.Installer</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- The build host has the 4.8.1 runtime but no Visual Studio targeting
+         packs; this reference assembly package is what lets `dotnet build`
+         resolve net48 without one. -->
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Reuse TokenBar.App's brandmark rather than copying the binary: built
+         into this exe's own Win32 resources via ApplicationIcon below (the
+         window/taskbar icon before WizardForm ever runs), and embedded a
+         second time as a managed resource under a fixed logical name so
+         WizardForm can load it at runtime for the window icon and the
+         Welcome page's 96x96 image. A loose CopyToOutputDirectory file (1a's
+         approach) does not survive package-velopack.ps1's wrapper swap: the
+         shipping form is one file, renamed and dropped alone into
+         `releases\`, so a loose companion would vanish silently. -->
+    <EmbeddedResource Include="..\TokenBar.App\Assets\syrtis.ico" LogicalName="Syrtis.Installer.syrtis.ico" />
+  </ItemGroup>
+  <PropertyGroup>
+    <ApplicationIcon>..\TokenBar.App\Assets\syrtis.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <!-- Velopack's Setup.exe, embedded only when package-velopack.ps1 passes
+       -p:SyrtisPayloadPath=<path-to-Setup.exe>. Absent that property (every
+       plain `dotnet build`, including CI's build/test steps and a developer's
+       inner loop) this ItemGroup is empty and the build stays the 1a-style
+       wrapper with no resource at all — EmbeddedPayload.HasPayload is false,
+       and InstallRequest.Parse behaves exactly as slice 1a specified. -->
+  <ItemGroup Condition="'$(SyrtisPayloadPath)' != ''">
+    <EmbeddedResource Include="$(SyrtisPayloadPath)" LogicalName="Syrtis.Installer.payload.setup.exe" />
+  </ItemGroup>
+
+</Project>

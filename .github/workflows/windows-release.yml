@@ -1,0 +1,677 @@
+name: Windows release
+
+# The Windows half of a release: build, sign and verify all four channels.
+# release.yml calls it for a v* tag and for a rehearsal on main, and publishes
+# what it signed; this file never publishes. windows-ci.yml builds unsigned
+# packages on every push and uploads sanitized evidence only.
+#
+#   resolve -> build-app (x4, no secrets) + build-jsign (permissions: {})
+#           -> sign-and-package (environment: release-windows)
+#
+# There is no mode input. resolve derives release or rehearsal from the event
+# and the ref (scripts/resolve_release.sh), as release.yml does for itself.
+#
+# Any job of the run can replace another job's artifact by uploading the same
+# name, so each artifact is checked against a digest the producing job gave as
+# a job output (scripts/artifact_digest.py).
+on:
+  workflow_call:
+    # Environment secrets. A called workflow receives them only when its job
+    # names the environment AND the caller passes the names; the environment's
+    # values then win. A name that is not passed reads as "" without an error,
+    # so sign-and-package checks each one first. Not `required`: at the call
+    # the caller has no value to give, only the name.
+    secrets:
+      WIN_SIGN_EMAIL:
+        required: false
+      WIN_SIGN_TOTP_SECRET:
+        required: false
+      WIN_SIGN_CARD:
+        required: false
+    outputs:
+      sums_sha256:
+        description: "SHA-256 of SHA256SUMS.txt in the signed-release-bundle artifact"
+        value: ${{ jobs.sign-and-package.outputs.sums_sha256 }}
+
+permissions:
+  contents: read
+
+# `run` steps start in windows/, where global.json, rust-toolchain.toml and
+# .cargo/config.toml apply. `uses` inputs are relative to the repository root.
+# A step that can run before the checkout has no windows/ yet and says so.
+defaults:
+  run:
+    working-directory: windows
+
+jobs:
+  # Mode, tag and the one commit every job below checks out.
+  resolve:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.pin.outputs.mode }}
+      tag: ${{ steps.pin.outputs.tag }}
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Derive the mode and pin the commit
+        id: pin
+        working-directory: .
+        run: scripts/resolve_release.sh
+
+  # Cold-build all four unsigned Windows app publish trees with zero signing
+  # secrets and no build caches.
+  build-app:
+    needs: resolve
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    # One output per leg: legs of a matrix share the job's outputs, and each
+    # leg sets only its own.
+    outputs:
+      digest_win_x64_full: ${{ steps.digest.outputs.digest_win_x64_full }}
+      digest_win_x64_lite: ${{ steps.digest.outputs.digest_win_x64_lite }}
+      digest_win_arm64_full: ${{ steps.digest.outputs.digest_win_arm64_full }}
+      digest_win_arm64_lite: ${{ steps.digest.outputs.digest_win_arm64_lite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            mode: Full
+            digest: digest_win_x64_full
+            rust_target: x86_64-pc-windows-msvc
+          - rid: win-x64
+            mode: Lite
+            digest: digest_win_x64_lite
+            rust_target: x86_64-pc-windows-msvc
+          - rid: win-arm64
+            mode: Full
+            digest: digest_win_arm64_full
+            rust_target: aarch64-pc-windows-msvc
+          - rid: win-arm64
+            mode: Lite
+            digest: digest_win_arm64_lite
+            rust_target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.96.1
+          targets: ${{ matrix.rust_target }}
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: 10.0.301
+
+      - name: Tag must match the version contract
+        shell: pwsh
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          $tag = [string]$env:TAG
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag: '$tag'"
+          }
+          $expected = $tag -replace '^v', ''
+          [xml]$props = Get-Content -LiteralPath ./Directory.Build.props -Raw
+          $semantic = (@($props.Project.PropertyGroup.TbSemanticVersion | Where-Object { $_ }) -join '').Trim()
+          "tag=$tag  contract=$semantic"
+          if ($semantic -cne $expected) {
+            throw "Tag $tag does not match TbSemanticVersion $semantic. Bump the version contract, or tag the commit that carries it."
+          }
+
+      - name: Build unsigned app artifact (${{ matrix.mode }} / ${{ matrix.rid }})
+        shell: pwsh
+        env:
+          RID: ${{ matrix.rid }}
+          MODE: ${{ matrix.mode }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          $root = Join-Path $env:RUNNER_TEMP ("app-{0}-{1}" -f $env:MODE, $env:RID)
+          ./scripts/build-app-artifact.ps1 -Rid $env:RID -OutputRoot $root -DeploymentMode $env:MODE
+
+          $artifactDirs = @(Get-ChildItem -LiteralPath $root -Directory)
+          if ($artifactDirs.Count -ne 1) {
+            throw "Expected exactly one app artifact directory under $root, found $($artifactDirs.Count)."
+          }
+          $artifactDir = $artifactDirs[0].FullName
+          $publishDir = Join-Path $artifactDir "publish"
+          $evidencePath = Join-Path $artifactDir "evidence.json"
+          if (-not (Test-Path -LiteralPath $publishDir -PathType Container)) {
+            throw "Published directory missing under $artifactDir"
+          }
+          if (-not (Test-Path -LiteralPath $evidencePath -PathType Leaf)) {
+            throw "evidence.json missing under $artifactDir"
+          }
+
+          $symbolsZips = @(Get-ChildItem -LiteralPath $artifactDir -File -Filter "Syrtis-Symbols-*.zip")
+          if ($symbolsZips.Count -ne 1) {
+            throw "Expected exactly one Syrtis-Symbols-*.zip under $artifactDir, found $($symbolsZips.Count)."
+          }
+          $symbolsZip = $symbolsZips[0]
+          "  symbols: {0} ({1:N0} bytes)" -f $symbolsZip.Name, $symbolsZip.Length
+
+          $uploadDir = Join-Path $env:RUNNER_TEMP ("unsigned-upload-{0}-{1}" -f $env:RID, $env:MODE)
+          if (Test-Path -LiteralPath $uploadDir) {
+            Remove-Item -LiteralPath $uploadDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $uploadDir -Force | Out-Null
+          Move-Item -LiteralPath $publishDir -Destination (Join-Path $uploadDir "publish")
+          Move-Item -LiteralPath $evidencePath -Destination (Join-Path $uploadDir "evidence.json")
+
+          "PUBLISH_UPLOAD_DIR=$uploadDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SYMBOLS_ZIP=$($symbolsZip.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Digest of the unsigned artifact
+        id: digest
+        shell: pwsh
+        env:
+          DIGEST_OUTPUT: ${{ matrix.digest }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $digest = & python -I ../scripts/artifact_digest.py compute $env:PUBLISH_UPLOAD_DIR
+          if ($LASTEXITCODE -ne 0) { throw "Could not compute the artifact digest." }
+          "$($env:DIGEST_OUTPUT)=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "$($env:DIGEST_OUTPUT)=$digest"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-publish-${{ matrix.rid }}-${{ matrix.mode }}
+          path: ${{ env.PUBLISH_UPLOAD_DIR }}
+          if-no-files-found: error
+          retention-days: 7
+
+      # Symbols archive stays a workflow artifact (not a public release asset)
+      # so crash dumps from shipped builds remain symbolicated.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: symbols-${{ matrix.rid }}-${{ matrix.mode }}
+          path: ${{ env.SYMBOLS_ZIP }}
+          if-no-files-found: error
+          retention-days: 90
+
+  # Build the pinned ebourg/jsign JAR in an isolated zero-permission job and
+  # verify it against the committed SHA-256. windows-ci.yml runs the same file on changes.
+  build-jsign:
+    needs: resolve
+    permissions: {}
+    uses: ./.github/workflows/build-jsign.yml
+
+  # Protected by the 'release-windows' GitHub Environment (single manual Approve).
+  # Signing secrets are injected strictly into Step B's env block, so they are
+  # absent from the step environment of Step A (tool/package restore + digest
+  # checks), Step C (post-pack verification + SHA256SUMS.txt) and Step D (cache
+  # cleanup). That is not isolation: the job's runner process holds them for the
+  # whole job, so every action used in Step A has to be trusted.
+  sign-and-package:
+    needs: [resolve, build-app, build-jsign]
+    runs-on: windows-latest
+    environment: release-windows
+    # The cloud card accepts one signing session at a time. Every run waits for
+    # its turn; `queue: max` keeps all of them, where the default would cancel a
+    # waiting run when another arrives.
+    concurrency:
+      group: certum-signing
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+    outputs:
+      sums_sha256: ${{ steps.verify_and_bundle.outputs.sums_sha256 }}
+    steps:
+      # --- Step A: No-secrets validation, artifact download & NuGet restore ---
+      # Whether each value exists, never the value itself.
+      - name: Require the release-windows configuration
+        shell: bash
+        working-directory: .
+        env:
+          HAS_WIN_SIGN_EMAIL: ${{ secrets.WIN_SIGN_EMAIL != '' }}
+          HAS_WIN_SIGN_TOTP_SECRET: ${{ secrets.WIN_SIGN_TOTP_SECRET != '' }}
+          HAS_WIN_SIGN_CARD: ${{ secrets.WIN_SIGN_CARD != '' }}
+          HAS_WIN_SIGN_CERT_SHA1: ${{ vars.WIN_SIGN_CERT_SHA1 != '' }}
+          HAS_WIN_SIGN_STORETYPE: ${{ vars.WIN_SIGN_STORETYPE != '' }}
+          HAS_WIN_SIGN_TSA_URLS: ${{ vars.WIN_SIGN_TSA_URLS != '' }}
+        run: |
+          missing=0
+          for name in WIN_SIGN_EMAIL WIN_SIGN_TOTP_SECRET WIN_SIGN_CARD WIN_SIGN_CERT_SHA1 WIN_SIGN_STORETYPE WIN_SIGN_TSA_URLS; do
+            present="HAS_$name"
+            if [ "${!present}" != "true" ]; then
+              echo "::error::$name is empty: set it in the release-windows Environment (secrets must also be passed by name in release.yml)"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Re-validate pinned tag and commit SHA
+        shell: pwsh
+        working-directory: .
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          if ($env:TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag: '$($env:TAG)'"
+          }
+          if ($env:SHA -cnotmatch '^[0-9a-f]{40}$') {
+            throw "Invalid commit SHA: '$($env:SHA)'"
+          }
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: 10.0.301
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21.0.7"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: jsign-jar
+          path: ${{ runner.temp }}/jsign
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: unsigned-publish-*
+          path: ${{ runner.temp }}/unsigned
+          merge-multiple: false
+
+      # Before anything reads them: evidence.json travels inside the artifact,
+      # so it cannot vouch for it.
+      - name: Require the artifacts that build-app uploaded
+        shell: pwsh
+        env:
+          DIGEST_WIN_X64_FULL: ${{ needs.build-app.outputs.digest_win_x64_full }}
+          DIGEST_WIN_X64_LITE: ${{ needs.build-app.outputs.digest_win_x64_lite }}
+          DIGEST_WIN_ARM64_FULL: ${{ needs.build-app.outputs.digest_win_arm64_full }}
+          DIGEST_WIN_ARM64_LITE: ${{ needs.build-app.outputs.digest_win_arm64_lite }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+          $expected = [ordered]@{
+            "win-x64-Full" = $env:DIGEST_WIN_X64_FULL
+            "win-x64-Lite" = $env:DIGEST_WIN_X64_LITE
+            "win-arm64-Full" = $env:DIGEST_WIN_ARM64_FULL
+            "win-arm64-Lite" = $env:DIGEST_WIN_ARM64_LITE
+          }
+          foreach ($leg in $expected.Keys) {
+            $digest = [string]$expected[$leg]
+            if ($digest -cnotmatch '^[0-9a-f]{64}$') {
+              throw "build-app gave no digest for $leg."
+            }
+            & python -I ../scripts/artifact_digest.py verify (Join-Path $env:RUNNER_TEMP "unsigned/unsigned-publish-$leg") $digest
+            if ($LASTEXITCODE -ne 0) {
+              throw "unsigned-publish-$leg is not the artifact build-app uploaded."
+            }
+          }
+
+      - name: Verify downloaded artifacts and pre-restore pinned NuGet tools
+        shell: pwsh
+        env:
+          JSIGN_EXPECTED_SHA256: "9741050bb510536500d0eda6056f0b08c3aa047d10a7eab7e5f6e4214ac60b40"
+          BUILD_JSIGN_SHA256: ${{ needs.build-jsign.outputs.jar_sha256 }}
+          VPK_EXPECTED_SHA512: "964bc46dd06ca7ac36c3622137e0d7ac217818c71f6e2cc9a47f3f8a95e68f7dd292c2e005f15fce49c0613c60514a4c747a12d88256553f1a011988201d1439"
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          $jsignJar = Join-Path $env:RUNNER_TEMP "jsign\jsign-8.0-SNAPSHOT.jar"
+          if (-not (Test-Path -LiteralPath $jsignJar -PathType Leaf)) {
+            throw "Downloaded jsign JAR is missing: $jsignJar"
+          }
+          $actualJarSha256 = (Get-FileHash -LiteralPath $jsignJar -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualJarSha256 -cne $env:JSIGN_EXPECTED_SHA256) {
+            throw "Downloaded jsign JAR SHA-256 mismatch against pinned constant: expected $($env:JSIGN_EXPECTED_SHA256), got $actualJarSha256"
+          }
+          if ($env:BUILD_JSIGN_SHA256 -cnotmatch '^[0-9a-f]{64}$' -or $actualJarSha256 -cne $env:BUILD_JSIGN_SHA256) {
+            throw "Downloaded jsign JAR SHA-256 mismatch against build-jsign output: expected $($env:BUILD_JSIGN_SHA256), got $actualJarSha256"
+          }
+          Write-Output "Double-verified jsign JAR SHA-256: $actualJarSha256"
+
+          foreach ($leg in @(
+            @{ Rid = "win-x64"; Mode = "Full" },
+            @{ Rid = "win-x64"; Mode = "Lite" },
+            @{ Rid = "win-arm64"; Mode = "Full" },
+            @{ Rid = "win-arm64"; Mode = "Lite" }
+          )) {
+            $legDir = Join-Path $env:RUNNER_TEMP ("unsigned\unsigned-publish-{0}-{1}" -f $leg.Rid, $leg.Mode)
+            if (-not (Test-Path -LiteralPath (Join-Path $legDir "publish") -PathType Container) -or
+                -not (Test-Path -LiteralPath (Join-Path $legDir "evidence.json") -PathType Leaf)) {
+              throw "Downloaded unsigned app artifact is incomplete: $legDir"
+            }
+          }
+
+          $nugetDir = Join-Path $env:RUNNER_TEMP "nuget-pkgs"
+          if (Test-Path -LiteralPath $nugetDir) {
+            Remove-Item -LiteralPath $nugetDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $nugetDir -Force | Out-Null
+          $env:NUGET_PACKAGES = $nugetDir
+          "NUGET_PACKAGES=$nugetDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          & dotnet tool restore
+          if ($LASTEXITCODE -ne 0) {
+            throw "dotnet tool restore failed (exit code $LASTEXITCODE)."
+          }
+
+          $vpkNupkg = Join-Path $nugetDir "vpk\1.2.0\vpk.1.2.0.nupkg"
+          if (-not (Test-Path -LiteralPath $vpkNupkg -PathType Leaf)) {
+            throw "Expected vpk 1.2.0 nupkg missing from isolated NUGET_PACKAGES: $vpkNupkg"
+          }
+          $actualVpkSha512 = (Get-FileHash -LiteralPath $vpkNupkg -Algorithm SHA512).Hash.ToLowerInvariant()
+          if ($actualVpkSha512 -cne $env:VPK_EXPECTED_SHA512) {
+            throw "vpk.1.2.0.nupkg SHA-512 mismatch: expected $($env:VPK_EXPECTED_SHA512), got $actualVpkSha512"
+          }
+          Write-Output "Verified vpk.1.2.0.nupkg SHA-512: $actualVpkSha512"
+
+          & dotnet restore src/Syrtis.Installer/Syrtis.Installer.csproj --locked-mode
+          if ($LASTEXITCODE -ne 0) {
+            throw "Locked restore of Syrtis.Installer failed (exit code $LASTEXITCODE)."
+          }
+
+      # --- Step B: Signing secrets strictly scoped to this step's env ONLY ---
+      - name: Sign and package all four channels
+        shell: pwsh
+        env:
+          WIN_SIGN_EMAIL: ${{ secrets.WIN_SIGN_EMAIL }}
+          WIN_SIGN_TOTP_SECRET: ${{ secrets.WIN_SIGN_TOTP_SECRET }}
+          WIN_SIGN_CARD: ${{ secrets.WIN_SIGN_CARD }}
+          WIN_SIGN_CERT_SHA1: ${{ vars.WIN_SIGN_CERT_SHA1 }}
+          WIN_SIGN_STORETYPE: ${{ vars.WIN_SIGN_STORETYPE }}
+          WIN_SIGN_TSA_URLS: ${{ vars.WIN_SIGN_TSA_URLS }}
+          EXPECTED_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          . ./scripts/lib/Authenticode.ps1
+
+          $rawEmail = [System.Environment]::GetEnvironmentVariable("WIN_SIGN_EMAIL")
+          $rawSeed = [System.Environment]::GetEnvironmentVariable("WIN_SIGN_TOTP_SECRET")
+          $rawCard = [System.Environment]::GetEnvironmentVariable("WIN_SIGN_CARD")
+          $email = ""
+          $seed = ""
+          $storePass = ""
+          $validatedCard = ""
+
+          try {
+            if (-not [string]::IsNullOrEmpty($rawEmail)) {
+              Write-WorkflowMask -Value $rawEmail
+            }
+            if (-not [string]::IsNullOrEmpty($rawSeed)) {
+              Write-WorkflowMask -Value $rawSeed
+            }
+            if (-not [string]::IsNullOrEmpty($rawCard)) {
+              Write-WorkflowMask -Value $rawCard
+            }
+
+            $expectedSha = Assert-ValidGitSha -GitSha ([string]$env:EXPECTED_SHA)
+            $certSha1 = Assert-ValidCertSha1 -CertSha1 ([string]$env:WIN_SIGN_CERT_SHA1)
+            $storeType = Assert-ValidSignStoreType -StoreType ([string]$env:WIN_SIGN_STORETYPE)
+            $validatedTsas = Get-ValidatedTsaUrls -TsaUrls @([string]$env:WIN_SIGN_TSA_URLS)
+
+            # Required: without it jsign prints every card number of the account when
+            # there is more than one, and unknown numbers cannot be masked.
+            if ([string]::IsNullOrWhiteSpace($rawCard)) {
+              throw "WIN_SIGN_CARD secret is required."
+            }
+            $validatedCard = Assert-ValidSignCardNumber -CardNumber $rawCard.Trim()
+            Write-WorkflowMask -Value $validatedCard
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $validatedCard)
+
+            if ([string]::IsNullOrWhiteSpace($rawEmail)) {
+              throw "WIN_SIGN_EMAIL secret is required."
+            }
+            if ([string]::IsNullOrWhiteSpace($rawSeed)) {
+              throw "WIN_SIGN_TOTP_SECRET secret is required."
+            }
+
+            $email = $rawEmail.Trim()
+            $seed = ($rawSeed -replace '\s+', '').ToUpperInvariant()
+            if ([string]::IsNullOrWhiteSpace($seed)) {
+              throw "WIN_SIGN_TOTP_SECRET secret is empty after normalization."
+            }
+            $storePass = ("{0}|{1}" -f $email, $seed)
+
+            Write-WorkflowMask -Value $email
+            Write-WorkflowMask -Value $seed
+            Write-WorkflowMask -Value $storePass
+
+            $jsignCacheDir = Join-Path $env:RUNNER_TEMP "jsign-cache"
+            Set-OwnerOnlyDirectoryAcl -Path $jsignCacheDir
+            $jsignJarPath = Join-Path $env:RUNNER_TEMP "jsign\jsign-8.0-SNAPSHOT.jar"
+
+            # Holds email and seed, and stays set until the finally block: java reads it,
+            # and vpk has to pass it on to the signing wrapper it starts for each file.
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_STOREPASS", $storePass)
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_EMAIL", $null)
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_TOTP_SECRET", $null)
+
+            $channels = @(
+              @{ Rid = "win-x64";   Mode = "Full" },
+              @{ Rid = "win-x64";   Mode = "Lite" },
+              @{ Rid = "win-arm64"; Mode = "Full" },
+              @{ Rid = "win-arm64"; Mode = "Lite" }
+            )
+            foreach ($ch in $channels) {
+              $existingRoot = Join-Path $env:RUNNER_TEMP ("unsigned\unsigned-publish-{0}-{1}" -f $ch.Rid, $ch.Mode)
+              $outRoot = Join-Path $env:RUNNER_TEMP ("signed\{0}-{1}" -f $ch.Rid, $ch.Mode)
+              Write-Output ("=== Signing and packaging {0} / {1} ===" -f $ch.Rid, $ch.Mode)
+              ./scripts/package-velopack.ps1 `
+                -Rid $ch.Rid `
+                -OutputRoot $outRoot `
+                -DeploymentMode $ch.Mode `
+                -ExistingAppArtifactRoot $existingRoot `
+                -ExpectedGitSha $expectedSha `
+                -SkipToolRestore `
+                -SkipInstallerRestore `
+                -RequireSigned `
+                -SignProvider JsignCloud `
+                -SignStoreType $storeType `
+                -ExpectedCertSha1 $certSha1 `
+                -JsignJar $jsignJarPath `
+                -JsignCacheDir $jsignCacheDir `
+                -TsaUrls $validatedTsas
+            }
+          }
+          catch {
+            $safeMessage = Protect-SanitizedErrorMessage `
+              -Message $_.Exception.Message `
+              -ExtraSecrets @($rawEmail, $rawSeed, $rawCard, $email, $seed, $storePass, $validatedCard)
+            throw $safeMessage
+          }
+          finally {
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_EMAIL", $null)
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_TOTP_SECRET", $null)
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_STOREPASS", $null)
+            [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $null)
+          }
+
+      # --- Step C: No-secrets post-pack verification & SHA256SUMS.txt bundle ---
+      - name: Verify signed releases and build release bundle
+        id: verify_and_bundle
+        shell: pwsh
+        env:
+          WIN_SIGN_CERT_SHA1: ${{ vars.WIN_SIGN_CERT_SHA1 }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          WORKFLOW_NAME: ${{ github.workflow }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          . ./scripts/lib/Authenticode.ps1
+
+          $tag = [string]$env:TAG
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag: '$tag'"
+          }
+          $version = $tag -replace '^v', ''
+
+          $sha = [string]$env:SHA
+          if ($sha -cnotmatch '^[0-9a-f]{40}$') {
+            throw "Invalid commit SHA: '$sha'"
+          }
+
+          $certSha1 = Assert-ValidCertSha1 -CertSha1 ([string]$env:WIN_SIGN_CERT_SHA1)
+          $workflowName = ([string]$env:WORKFLOW_NAME).Trim()
+          $runId = ([string]$env:RUN_ID).Trim()
+          if ([string]::IsNullOrWhiteSpace($workflowName) -or $workflowName -match '[\r\n]') {
+            throw "Invalid WORKFLOW_NAME."
+          }
+          if ($runId -cnotmatch '^[0-9]+$') {
+            throw "Invalid RUN_ID: '$runId'"
+          }
+
+          $bundleDir = Join-Path $env:RUNNER_TEMP "signed-release-bundle"
+          if (Test-Path -LiteralPath $bundleDir) {
+            Remove-Item -LiteralPath $bundleDir -Recurse -Force
+          }
+          $uploadDir = Join-Path $bundleDir "upload"
+          New-Item -ItemType Directory -Path $uploadDir -Force | Out-Null
+
+          $channels = @(
+            @{ Rid = "win-x64";   Mode = "Full"; Channel = "win-x64";        Framework = "" },
+            @{ Rid = "win-x64";   Mode = "Lite"; Channel = "win-x64-lite";   Framework = "net10-x64-runtime" },
+            @{ Rid = "win-arm64"; Mode = "Full"; Channel = "win-arm64";      Framework = "" },
+            @{ Rid = "win-arm64"; Mode = "Lite"; Channel = "win-arm64-lite"; Framework = "net10-arm64-runtime" }
+          )
+
+          foreach ($ch in $channels) {
+            $outRoot = Join-Path $env:RUNNER_TEMP ("signed\{0}-{1}" -f $ch.Rid, $ch.Mode)
+            $releasesRoot = Join-Path $outRoot "releases"
+            $innerShaPath = Join-Path $outRoot "inner-setup.sha256"
+            $evidenceOut = Join-Path $outRoot "package-evidence.json"
+
+            $verifyParams = @{
+              ReleasesRoot = $releasesRoot
+              Rid = $ch.Rid
+              DeploymentMode = $ch.Mode
+              ExpectedCertSha1 = $certSha1
+              InnerSetupSha256Path = $innerShaPath
+              PackageEvidenceOutputJson = $evidenceOut
+            }
+            if (-not [string]::IsNullOrWhiteSpace($ch.Framework)) {
+              $verifyParams.ExpectedFramework = $ch.Framework
+            }
+
+            Write-Output ("=== Post-pack verification for {0} / {1} ===" -f $ch.Rid, $ch.Mode)
+            ./scripts/verify-signed-release.ps1 @verifyParams
+
+            $expectedNames = @(
+              ("Nyanako.Syrtis-{0}-{1}-full.nupkg" -f $version, $ch.Channel),
+              ("Nyanako.Syrtis-{0}-Setup.exe" -f $ch.Channel),
+              ("releases.{0}.json" -f $ch.Channel),
+              ("RELEASES-{0}" -f $ch.Channel)
+            )
+            foreach ($fileName in $expectedNames) {
+              $srcPath = Join-Path $releasesRoot $fileName
+              if (-not (Test-Path -LiteralPath $srcPath -PathType Leaf)) {
+                throw "Missing expected publishable asset for $($ch.Channel): $fileName"
+              }
+              Copy-Item -LiteralPath $srcPath -Destination (Join-Path $uploadDir $fileName) -Force
+            }
+          }
+
+          $uploadFiles = @(Get-ChildItem -LiteralPath $uploadDir -File)
+          if ($uploadFiles.Count -ne 16) {
+            throw "Expected exactly 16 publishable files in $uploadDir, found $($uploadFiles.Count)."
+          }
+
+          $sortedNames = [string[]]@($uploadFiles | ForEach-Object { $_.Name })
+          [System.Array]::Sort($sortedNames, [System.StringComparer]::Ordinal)
+
+          $lines = [System.Collections.Generic.List[string]]::new()
+          [void]$lines.Add(("# Syrtis {0}" -f $tag))
+          [void]$lines.Add(("# built from {0} by {1} run {2}" -f $sha, $workflowName, $runId))
+          [void]$lines.Add("")
+          foreach ($name in $sortedNames) {
+            if ($name -cnotmatch '^[A-Za-z0-9._-]+$') {
+              throw "Unsafe filename in release bundle: '$name'"
+            }
+            $fullPath = Join-Path $uploadDir $name
+            $hash = (Get-FileHash -LiteralPath $fullPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            [void]$lines.Add(("{0}  {1}" -f $hash, $name))
+          }
+
+          $sumsPath = Join-Path $bundleDir "SHA256SUMS.txt"
+          $content = ($lines -join "`n") + "`n"
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText($sumsPath, $content, $utf8NoBom)
+
+          $sumsSha256 = (Get-FileHash -LiteralPath $sumsPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "Generated SHA256SUMS.txt (sha256=$sumsSha256):"
+          Write-Output $content
+
+          [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, ("sums_sha256={0}`n" -f $sumsSha256), $utf8NoBom)
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, ("BUNDLE_DIR={0}`n" -f $bundleDir), $utf8NoBom)
+
+      # Kept 7 days: the acceptance check before the publish approval installs
+      # from it, and a re-run of publish needs it. A rehearsal uploads under
+      # another name, which publish never downloads.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ needs.resolve.outputs.mode == 'release' && 'signed-release-bundle' || 'rehearsal-signed-release-bundle' }}
+          path: ${{ env.BUNDLE_DIR }}
+          if-no-files-found: error
+          retention-days: 7
+
+      # --- Step D: Always wipe jsign cache and staging directories ---
+      - name: Clean up signing cache and staging directories
+        if: always()
+        shell: pwsh
+        working-directory: .
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+
+          $jsignCacheDir = Join-Path $env:RUNNER_TEMP "jsign-cache"
+          $pathsToRemove = @(
+            $jsignCacheDir,
+            (Join-Path $env:RUNNER_TEMP "unsigned"),
+            (Join-Path $env:RUNNER_TEMP "signed"),
+            (Join-Path $env:RUNNER_TEMP "signed-release-bundle")
+          )
+          $defaultCacheDir = ""
+          if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            $defaultCacheDir = Join-Path $env:LOCALAPPDATA "cache\jsign"
+            $pathsToRemove += $defaultCacheDir
+          }
+
+          foreach ($p in $pathsToRemove) {
+            if (Test-Path -LiteralPath $p) {
+              Remove-Item -LiteralPath $p -Recurse -Force
+            }
+          }
+
+          if (Test-Path -LiteralPath $jsignCacheDir) {
+            throw "Failed to remove jsign cache directory: $jsignCacheDir"
+          }
+          if (-not [string]::IsNullOrWhiteSpace($defaultCacheDir) -and (Test-Path -LiteralPath $defaultCacheDir)) {
+            throw "Failed to remove default jsign cache directory: $defaultCacheDir"
+          }
+          Write-Output "Cleaned signing cache and staging directories."

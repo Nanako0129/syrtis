@@ -19,7 +19,7 @@
 
 **Syrtis** 是一款免費、MIT 授權且開源的 macOS 選單列軟體，直接讀取電腦上 AI 寫程式工具既有的工作階段紀錄，計算累積的 token、花費與訂閱額度。支援超過 25 款工具——包含 Claude Code、Codex、Cursor、OpenCode、Gemini CLI、Copilot、Kiro 與 Antigravity——全程於本機解析，無 Dock 圖示、不收集遙測資料、無需註冊帳號，亦不同步至雲端。
 
-在 2.0 版本之前，本軟體在 macOS 上名為 TokenBar；升級至 2.0 版會完整保留原有的偏好設定、歷史紀錄與開機啟動項目。另外也提供採用相同 Rust 核心打造的 Windows 系統匣版本 [Syrtis](https://github.com/Nanako0129/Syrtis-Windows)。
+在 2.0 版本之前，本軟體在 macOS 上名為 TokenBar；升級至 2.0 版會完整保留原有的偏好設定、歷史紀錄與開機啟動項目。另外也提供採用相同 Rust 核心打造的 Windows 系統匣版本，同樣名為 Syrtis，程式碼位於本儲存庫的 [`windows/`](windows/README.md)。
 
 <p align="center">
   <img src="docs/screenshots/zh-TW/og-card.png" alt="Syrtis：積沙成洲" width="800">

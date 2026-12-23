@@ -1,0 +1,30 @@
+<Project>
+  <!-- One source of truth for product, package, and assembly identity. Phase 11
+       moves to 0.2.0 for the first installed (Velopack) release; v0.1.0 was the
+       portable TokenBar package and stays where it is. Velopack compares
+       releases by SemVer, so once an installed release ships this only ever
+       moves forward. Keep the numeric version in src/TokenBar.App/app.manifest
+       and the version contract in scripts/build-app-artifact.ps1 in step with
+       these two properties; the packaging command rejects any drift. -->
+  <PropertyGroup>
+    <TbProductName>Syrtis</TbProductName>
+    <Product>$(TbProductName)</Product>
+    <!-- Who published it, not what it is. Velopack writes this to the nuspec
+         <authors>, which becomes the Publisher column in Add or remove
+         programs and the Publisher winget matches against. Left unset it
+         falls back to the pack id, which is how v0.3.0 shipped reading
+         "Nyanako.Syrtis" where a publisher name belongs. -->
+    <TbPublisher>Nyanako</TbPublisher>
+    <Company>$(TbPublisher)</Company>
+    <Authors>$(TbPublisher)</Authors>
+    <TbSemanticVersion>3.0.0</TbSemanticVersion>
+    <TbAssemblyVersion>3.0.0.0</TbAssemblyVersion>
+    <Version>$(TbSemanticVersion)</Version>
+    <PackageVersion>$(TbSemanticVersion)</PackageVersion>
+    <InformationalVersion>$(TbSemanticVersion)</InformationalVersion>
+    <AssemblyVersion>$(TbAssemblyVersion)</AssemblyVersion>
+    <FileVersion>$(TbAssemblyVersion)</FileVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+</Project>

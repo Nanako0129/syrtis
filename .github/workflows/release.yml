@@ -1,24 +1,31 @@
 name: Release
 
+# One tag, one run, one GitHub Release with the Mac and the Windows files:
+#
+#   resolve -> notes -> gate -> build -> sign ----------------+-> publish
+#                            \-> windows (windows-release.yml) /
 on:
   push:
     tags: ["v*"]
-  # Dry run: build, sign, notarize and verify exactly as a tag would, and
-  # publish nothing. No release, appcast commit, badge dispatch or tap commit;
-  # the signed archive is kept as a one-day artifact for inspection. The
-  # `release` Environment admits only `v*` tags and `main`, so a dry run from
-  # any other branch stops at the signing job.
+  # Rehearsal, on main only: build, sign, notarize and verify both platforms
+  # exactly as a tag would, and publish nothing. No release, appcast commit,
+  # badge dispatch or tap commit; the signed files are kept for 7 days as
+  # artifacts named rehearsal-*, which publish never reads. The run's mode is
+  # derived from the event and the ref (scripts/resolve_release.sh); there is
+  # no input for it.
   workflow_dispatch:
 
 # Every job states its own permissions; nothing is granted by default.
 permissions: {}
 
-# Signing material lives only in the `release` Environment (required reviewer:
+# The Mac signing material lives only in the `release` Environment (required reviewer:
 # the maintainer), never in repository secrets:
 #   secrets    DEVELOPER_ID_P12_BASE64, DEVELOPER_ID_P12_PASSWORD, NOTARY_KEY_P8,
 #              SPARKLE_PRIVATE_KEY, HOMEBREW_TAP_SYRTIS_DEPLOY_KEY
 #   variables  NOTARY_KEY_ID, NOTARY_ISSUER_ID, APPLE_TEAM_ID
-# Only `sign` and `publish` enter it.
+# Only `sign` and `publish` enter it. The Windows signing material lives only
+# in the `release-windows` Environment (same reviewer); only the
+# sign-and-package job of windows-release.yml enters that one.
 # `build` runs the Rust and Swift toolchains and every dependency's build
 # script, so it holds no secret and cannot write to the repository.
 #
@@ -27,18 +34,43 @@ permissions: {}
 # accepted an ad-hoc update in local testing, 2026-09-28). Keep the `sign`
 # job minimal for that reason.
 #
+# Artifacts are not a trusted channel: any job of the run, on either platform,
+# can replace one by uploading the same name. So the job that makes an artifact
+# gives its SHA-256 as a job output, and the job that uses it checks that first
+# (scripts/artifact_digest.py; sums_sha256 for the Windows bundle).
+#
 # Actions are pinned by commit SHA; Dependabot keeps the pins current.
 
 jobs:
-  # Two cheap checks on Linux before any macOS job: notes, then gate.
+  # Release or rehearsal, the tag, and the one commit: on origin/main, with
+  # windows/Directory.Build.props at the same version as the tag.
+  resolve:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.pin.outputs.mode }}
+      tag: ${{ steps.pin.outputs.tag }}
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Derive the mode and pin the commit
+        id: pin
+        run: scripts/resolve_release.sh
+
+  # Two cheap checks on Linux before any macOS or Windows job: notes, then gate.
   #
   # The notes are checked here as well as in CI. `release_notes.sh` refuses a
   # missing or empty source on its own, but a nonempty pair whose figures
   # disagree would otherwise ship to the release page and the appcast with
   # nothing in between. It runs first, so a tag with bad notes fails in
-  # seconds.
+  # seconds. A rehearsal needs the notes of the version it signs too: the
+  # Windows packages embed them.
   notes:
-    if: github.event_name == 'push'
+    needs: resolve
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -49,26 +81,34 @@ jobs:
           sparse-checkout: |
             scripts
             release-notes
-      - name: Check the release notes for this tag
-        run: python3 scripts/check_release_notes.py "$GITHUB_REF_NAME"
+      - name: Check the release notes for this version
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: python3 scripts/check_release_notes.py "$TAG"
+      # The scripts the later jobs depend on, against a fake gh.
+      - name: Test the release scripts
+        run: python3 scripts/release_scripts_test.py
 
   # CI does not run on tags: ci.yml and ci-release.yml trigger on pushes to
-  # main (ci.yml also on pull requests). So the tagged commit's own main runs
-  # are checked here: both must have concluded success, and runs still going
-  # are waited for (up to 30 min, on a Linux runner rather than an xcode-27
-  # one). A tag on the wrong commit, or one pushed before main's runs finish,
+  # main (ci.yml also on pull requests), and so does windows-ci.yml. So the
+  # tagged commit's own main runs are checked here: all three must have
+  # concluded success, and runs still going are waited for (up to 75 min, on a
+  # Linux runner rather than an xcode-27 one; windows-ci.yml alone takes about
+  # 28 min). A tag on the wrong commit, or one pushed before main's runs finish,
   # stops here. It is a mistake guard, not a security boundary: the tagged
   # commit carries this file and the script. See scripts/check_ci_gate.sh for
   # the wait limits and the recovery.
+  #
+  # A rehearsal runs this job without its check. The job is not skipped, because
+  # a skipped job also skips everything that needs it.
   gate:
-    if: github.event_name == 'push'
     # After notes: a tag whose notes fail cannot release anyway, so the run
-    # ends in seconds instead of polling CI for up to half an hour first.
+    # ends in seconds instead of polling CI for up to 75 minutes first.
     needs: notes
     runs-on: ubuntu-latest
-    # Backstop above the script's own limits (5 min grace, 30 min wait,
+    # Backstop above the script's own limits (5 min grace, 75 min wait,
     # 3 unreadable passes), so no path can hold a runner for the 6 h default.
-    timeout-minutes: 40
+    timeout-minutes: 85
     permissions:
       actions: read
       contents: read
@@ -78,8 +118,10 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts
       - name: Require green CI for the tagged commit
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
+          CI_GATE_TIMEOUT: "4500"
         run: scripts/check_ci_gate.sh "$GITHUB_SHA"
 
   # Unsigned (ad-hoc) build. No Environment, read-only token, no persisted
@@ -87,9 +129,7 @@ jobs:
   # No build cache either: the signed binary is built from scratch (the
   # previous rust-cache step never hit on a tag run).
   build:
-    needs: [notes, gate]
-    # A tag needs both checks; a dry run skips them.
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (needs.notes.result == 'success' && needs.gate.result == 'success')) }}
+    needs: [resolve, notes, gate]
     # Xcode 27 (the macOS 27 SDK): the dashboard's glass panel is built on
     # NSStatusItem.expandedInterfaceDelegate, which older SDKs do not have.
     # macos-26 carries Xcode 26.6 and fails to compile it; compiling the panel
@@ -101,6 +141,7 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      unsigned_digest: ${{ steps.digest.outputs.digest }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -150,26 +191,28 @@ jobs:
       # A tar keeps the framework's symlinks and modes; upload-artifact does
       # not, and Sparkle.framework/Versions/Current would break.
       - name: Archive the unsigned app
-        run: tar -cf unsigned.tar -C dist Syrtis.app
+        id: digest
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/unsigned-upload"
+          mkdir "$OUT"
+          tar -cf "$OUT/unsigned.tar" -C dist Syrtis.app
+          if [ "$GITHUB_EVENT_NAME" = push ]; then cp release-notes.txt release-notes.md "$OUT/"; fi
+          DIGEST="$(python3 -I scripts/artifact_digest.py compute "$OUT")"
+          echo "digest=$DIGEST" | tee -a "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned
-          path: |
-            unsigned.tar
-            release-notes.txt
-            release-notes.md
-          if-no-files-found: ignore
+          path: ${{ runner.temp }}/unsigned-upload
+          if-no-files-found: error
           retention-days: 1
 
   # Developer ID signing, notarization, verification and the appcast. Runs
   # only first-party actions, never cargo or the Rust toolchain, never the
   # built app, and never a tool taken from the build artifact.
   sign:
-    needs: build
-    # Explicit: without it the skipped `notes`/`gate` of a dry run would skip
-    # this job too, and the dry run would end green having signed nothing.
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [resolve, build]
     runs-on: xcode-27
     # Two notarizations (app, then DMG), each allowed 60 min by
     # notarize_app.sh; they usually take minutes. This bounds a stalled queue.
@@ -177,6 +220,8 @@ jobs:
     environment: release
     permissions:
       contents: read
+    outputs:
+      signed_digest: ${{ steps.collect.outputs.digest }}
     env:
       VERSION: ${{ needs.build.outputs.version }}
     steps:
@@ -185,7 +230,7 @@ jobs:
           persist-credentials: false
 
       # Backstop for the Environment's deployment policy: signing runs only
-      # for a `v*` tag push or a dry run dispatched on main, even if that
+      # for a `v*` tag push or a rehearsal dispatched on main, even if that
       # policy is ever loosened or missing.
       - name: Require a release ref
         run: |
@@ -202,10 +247,15 @@ jobs:
           name: unsigned
           path: ${{ runner.temp }}/unsigned
 
+      - name: Require the artifact that build uploaded
+        env:
+          EXPECTED: ${{ needs.build.outputs.unsigned_digest }}
+        run: python3 -I scripts/artifact_digest.py verify "$RUNNER_TEMP/unsigned" "$EXPECTED"
+
       # An empty secret must stop the release, not quietly yield an ad-hoc
       # build (a misnamed secret or a missing `environment:` reads as "").
       # The Sparkle and tap keys are checked here too (for emptiness only),
-      # so a dry run proves every key a tag reads, and a tag cannot publish
+      # so a rehearsal proves every key a tag reads, and a tag cannot publish
       # half a release before finding one missing. Values are never printed.
       - name: Require the signing material
         env:
@@ -309,24 +359,53 @@ jobs:
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
 
+      - name: Collect the signed files
+        id: collect
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/signed-upload"
+          mkdir "$OUT"
+          cp Syrtis.app.tar.gz "Syrtis-$VERSION.dmg" sha256.txt "$OUT/"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then cp appcast.xml release-notes.txt release-notes.md "$OUT/"; fi
+          DIGEST="$(python3 -I scripts/artifact_digest.py compute "$OUT")"
+          echo "digest=$DIGEST" | tee -a "$GITHUB_OUTPUT"
+
+      # Kept 7 days: the acceptance check before the publish approval installs
+      # from it, and a re-run of publish needs it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: signed
-          path: |
-            Syrtis.app.tar.gz
-            Syrtis-*.dmg
-            sha256.txt
-            appcast.xml
-            release-notes.txt
-            release-notes.md
-          if-no-files-found: ignore
-          retention-days: 1
+          name: ${{ needs.resolve.outputs.mode == 'release' && 'signed' || 'rehearsal-signed' }}
+          path: ${{ runner.temp }}/signed-upload
+          if-no-files-found: error
+          retention-days: 7
+
+  # The Windows app: four channels, built, signed and verified. The three
+  # secrets exist only in the `release-windows` Environment, so here they are
+  # names without a value; the job in the called workflow that enters that
+  # Environment gets the values. Not `secrets: inherit`, which would hand over
+  # every secret this workflow can read.
+  windows:
+    needs: [resolve, notes, gate]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-release.yml
+    secrets:
+      WIN_SIGN_EMAIL: ${{ secrets.WIN_SIGN_EMAIL }}
+      WIN_SIGN_TOTP_SECRET: ${{ secrets.WIN_SIGN_TOTP_SECRET }}
+      WIN_SIGN_CARD: ${{ secrets.WIN_SIGN_CARD }}
 
   # The only job that writes: GitHub release, appcast on main, badge, tap.
-  # It runs gh and git only.
+  # It runs gh, git and this repository's scripts only.
+  #
+  # Before approving it: install the `signed` and `signed-release-bundle`
+  # artifacts of this run on clean machines. Publication cannot be undone.
+  #
+  # To retry it, use "Re-run failed jobs". Every step accepts what an earlier
+  # attempt already finished, and stops on any other state. "Re-run all jobs"
+  # signs again, which gives other bytes, so it stops at an existing release.
   publish:
-    needs: [build, sign]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [resolve, build, sign, windows]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.resolve.outputs.mode == 'release'
     runs-on: ubuntu-latest
     environment: release
     # One publication at a time; a second tag waits instead of racing the
@@ -365,18 +444,31 @@ jobs:
           name: signed
           path: ${{ runner.temp }}/signed
 
-      # Before the release is created: the new feed was generated from the
-      # tagged commit's appcast.xml. If main's has changed since (another
-      # release landed in between), publishing would either drop that
-      # release's item or leave this release without a feed entry. Stop
-      # while nothing is public yet.
-      - name: Require main's appcast to match the tagged commit
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-release-bundle
+          path: ${{ runner.temp }}/windows
+
+      # What the two signing jobs uploaded, and nothing else.
+      - name: Verify the signed files of both platforms
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          SIGNED_DIGEST: ${{ needs.sign.outputs.signed_digest }}
+          EXPECTED_SUMS_SHA256: ${{ needs.windows.outputs.sums_sha256 }}
         run: |
-          git fetch origin main
-          if ! git diff --quiet "$GITHUB_SHA" origin/main -- appcast.xml; then
-            echo "error: main's appcast.xml changed after $GITHUB_REF_NAME was tagged; regenerate the feed on top of it" >&2
-            exit 1
-          fi
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "error: the checkout is not at $SHA" >&2; exit 1; }
+          python3 -I scripts/artifact_digest.py verify "$RUNNER_TEMP/signed" "$SIGNED_DIGEST"
+          scripts/verify_windows_bundle.sh "$RUNNER_TEMP/windows"
+          mkdir "$RUNNER_TEMP/assets"
+          cp "$RUNNER_TEMP/signed/Syrtis.app.tar.gz" "$RUNNER_TEMP/signed/Syrtis-$VERSION.dmg" \
+            "$RUNNER_TEMP"/windows/upload/* "$RUNNER_TEMP/windows/SHA256SUMS.txt" "$RUNNER_TEMP/assets/"
+
+      # Before the release is created: stop while nothing is public yet if
+      # another release changed the feed since the tag.
+      - name: Require main's appcast to match the tagged commit
+        run: scripts/publish_appcast.sh check "$RUNNER_TEMP/signed/appcast.xml"
 
       # Legacy Tauri manifest. The old Tauri app's updater endpoint
       # (github.com/Nanako0129/TokenBar/releases/latest/download/latest.json)
@@ -395,7 +487,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "c39de81d85baa99351532952b88ef21074dc7633fc54aab90a2b81873426c0bf  scripts/legacy/tauri-latest.json" | shasum -a 256 -c -
-          cp scripts/legacy/tauri-latest.json "$RUNNER_TEMP/signed/latest.json"
+          cp scripts/legacy/tauri-latest.json "$RUNNER_TEMP/assets/latest.json"
 
       # Here, not in `build`: generate-notes needs `contents: write`, and
       # `build` runs every dependency's build script. A failure stops the
@@ -406,42 +498,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/release_credit.sh "$RUNNER_TEMP/signed/release-notes.md"
 
-      - name: Create GitHub release
+      # Draft with all 20 files, compare each with GitHub's digest, then make
+      # that draft public. scripts/publish_release.py lists what a re-run does.
+      - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        working-directory: ${{ runner.temp }}/signed
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
         run: |
-          PRERELEASE_FLAG=""
-          ASSETS="Syrtis.app.tar.gz Syrtis-$VERSION.dmg"
-          case "$VERSION" in
-            *-*) PRERELEASE_FLAG="--prerelease";;
-            *) ASSETS="$ASSETS latest.json";;  # frozen legacy Tauri manifest
-          esac
-          NOTES="release-notes.md"
-          [[ -s "$NOTES" ]] || NOTES="release-notes.txt"
-          # shellcheck disable=SC2086
-          gh release create "$GITHUB_REF_NAME" \
-            $ASSETS \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Syrtis $VERSION" \
-            --notes-file "$NOTES" $PRERELEASE_FLAG
+          python3 scripts/publish_release.py --repo "$GITHUB_REPOSITORY" --tag "$TAG" --sha "$SHA" \
+            --assets "$RUNNER_TEMP/assets" --notes "$RUNNER_TEMP/signed/release-notes.md"
 
       - name: Publish appcast to main
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git fetch origin main
-          git checkout main
-          # Checked again: main may have moved while the release was created.
-          if ! git diff --quiet "$GITHUB_SHA" origin/main -- appcast.xml; then
-            echo "error: main's appcast.xml changed after $GITHUB_REF_NAME was tagged; regenerate the feed on top of it" >&2
-            exit 1
-          fi
-          cp "$RUNNER_TEMP/signed/appcast.xml" appcast.xml
-          git add appcast.xml
-          git commit -m "chore(release): appcast for $GITHUB_REF_NAME" || exit 0
-          git push origin main
+        run: scripts/publish_appcast.sh push "$RUNNER_TEMP/signed/appcast.xml"
 
       # `on: release` never fires downstream for GITHUB_TOKEN-created
       # releases (recursion guard) — dispatch the badge refresh explicitly.
@@ -471,7 +540,7 @@ jobs:
           KEY="$RUNNER_TEMP/tap_deploy_key"
           trap 'rm -f "$KEY"' EXIT
           printf '%s\n' "$HOMEBREW_TAP_SYRTIS_DEPLOY_KEY" > "$KEY"
-          SHA256=$(cat "$RUNNER_TEMP/signed/sha256.txt")
+          SHA256=$(sha256sum "$RUNNER_TEMP/assets/Syrtis.app.tar.gz" | awk '{print $1}')
           export GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
           git clone git@github.com:Nanako0129/homebrew-tap.git "$RUNNER_TEMP/tap"
           mkdir -p "$RUNNER_TEMP/tap/Casks"
@@ -503,5 +572,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Casks
+          if git diff --cached --quiet; then echo "the tap already has $VERSION"; exit 0; fi
           git commit -m "syrtis $VERSION"
           git push

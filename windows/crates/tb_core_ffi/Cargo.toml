@@ -1,0 +1,67 @@
+[package]
+name = "tb_core_ffi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+# cdylib: the WinUI/C# shell loads this over P/Invoke (tb_core_ffi.dll on
+# Windows, libtb_core_ffi.dylib for the macOS-side test loop). staticlib is
+# what the macOS app links via SwiftPM. Keeping both here means the Windows
+# repo's vendor re-sync is a byte-identical copy (no local re-apply).
+crate-type = ["cdylib", "staticlib"]
+
+[features]
+# Test-support builds only (the C# seam test's own DLL, built into a separate
+# target dir by TokenBar.Core.Tests): exports `tb_test_set_cursor_sync`, which
+# takes the data parents as arguments. Never enabled for the shipping DLL.
+test-support = []
+
+[dependencies]
+tokscale-core = { path = "../../vendor/tokscale-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+# Version specs mirror the Tauri app (TokenBar-tokcat/src-tauri/Cargo.toml) so
+# the ported report/agent modules compile against the same dependency surface.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+# Public resolver and typed TLS error surfaces used by provider diagnostics.
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy"] }
+tower-service = "0.3"
+rustls = { version = "0.23", default-features = false }
+base64 = "0.22"
+hmac = "0.12"
+sha2 = "0.10"
+fs2 = "0.4"
+tokio = { version = "1", features = ["full"] }
+parking_lot = "0.12"
+chrono = "0.4"
+# App-data dir resolution (~/Library/Application Support) without Tauri APIs;
+# same version line tokscale-core already pulls in.
+dirs = "5"
+rayon = "1.10"
+# Grok Bot's Cursor-IDE route reads `state.vscdb` read-only. Same version and
+# features tokscale-core already locks (no new crate in Cargo.lock).
+rusqlite = { version = "0.32", features = ["bundled"] }
+# The remote-usage agent (pairing, grants, Noise transport, caches), embedded
+# by `remote_agent.rs`. Exact rev; its tokscale-core is the vendored one
+# through the workspace `[patch]`.
+syrtis-agent = { git = "https://github.com/Nanako0129/Syrtis-Agent", rev = "16062b17f3c8dc85013d19d2b7eb26cc79cab86b" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    # DeviceIoControl: the cursor_sync tests' cloud-placeholder fixture
+    # (FSCTL_SET_REPARSE_POINT), as the CMP-W0 probe measured it.
+    "Win32_System_IO",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+] }

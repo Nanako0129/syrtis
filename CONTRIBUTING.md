@@ -16,6 +16,8 @@ Syrtis welcomes focused fixes, well-supported bug reports, and carefully scoped 
 - [Review, credit, and integration](#review-credit-and-integration)
 - [Public repository safety](#public-repository-safety)
 
+The Windows app lives in [`windows/`](windows/README.md), with its own [agent routing](windows/AGENTS.md), build steps, and documents. Run its commands from `windows/`; the rest of this guide describes the macOS app.
+
 ---
 
 ## Before you start

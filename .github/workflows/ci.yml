@@ -12,11 +12,15 @@ on:
 # A new push to a PR branch makes its previous run's result moot, so that run is
 # cancelled rather than left holding an xcode-27 runner. Pushes to main key on
 # the run id and are never cancelled, so every main commit gets its own run of
-# this workflow. That is half of main's gate: the release-configuration half is
-# ci-release.yml, and release.yml refuses a tag unless both are green.
+# this workflow. It is one part of main's gate, with ci-release.yml (release
+# configuration) and windows-ci.yml: release.yml refuses a tag unless all three
+# are green.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -30,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           submodules: recursive
 
       # The knowledge checks resolve engine SHAs and count commit ranges, which
@@ -95,15 +100,21 @@ jobs:
           # fake `gh`: a regression here would otherwise surface only when a
           # real tag is refused or, worse, let through.
           scripts/check_ci_gate_test.sh
+          # The scripts that resolve, compare and publish a release, likewise.
+          python3 scripts/release_scripts_test.py
 
       # A PR that only changes prose needs the knowledge and release-notes
       # checks above, not a 5-minute app build. Everything below is skipped for
       # it, so the `build` check still ends green or red rather than disappearing
       # (a missing check reads as "nothing pending" to a merge loop).
       #
+      # The Windows app (windows/, its Scoop bucket/ and its workflows) is the
+      # same case: nothing below builds it, windows-ci.yml does.
+      #
       # Fail-closed: only a pull_request can be docs-only, the diff must list at
-      # least one file, and every file must be under docs/ or release-notes/ or
-      # be a Markdown file at the repository root. Anything else, including a
+      # least one file, and every file must be under docs/, release-notes/,
+      # windows/ or bucket/, be a Windows workflow, or be a Markdown file at the
+      # repository root. Anything else, including a
       # diff that cannot be computed, runs the full build. A push to main never
       # takes this path. --no-renames lists both sides of a move, so moving a
       # source file into docs/ is not mistaken for a docs-only change.
@@ -116,7 +127,7 @@ jobs:
           set -uo pipefail
           docs_only=false
           if files=$(git diff --no-renames --name-only "$BASE" HEAD) && [ -n "$files" ]; then
-            if ! grep -vqE '^(docs/|release-notes/|[^/]+\.md$)' <<<"$files"; then
+            if ! grep -vqE '^(docs/|release-notes/|windows/|bucket/|\.github/workflows/(windows-[^/]+|build-jsign)\.yml$|[^/]+\.md$)' <<<"$files"; then
               docs_only=true
             fi
           fi
