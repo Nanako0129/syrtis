@@ -1,147 +1,67 @@
-name: Release
+name: Windows release
 
-# The release-authority contract that CI deliberately does not carry. ci.yml
-# builds unsigned packages on every push and uploads sanitized evidence only,
-# never Setup.exe or nupkg.
+# The Windows half of a release: build, sign and verify all four channels.
+# release.yml calls it for a v* tag and for a rehearsal on main, and publishes
+# what it signed; this file never publishes. windows-ci.yml builds unsigned
+# packages on every push and uploads sanitized evidence only.
 #
-# Pushing a v* tag (or dispatching from main for an existing tag) runs a
-# 5-job least-privilege Authenticode signing pipeline:
 #   resolve -> build-app (x4, no secrets) + build-jsign (permissions: {})
-#           -> sign-and-package (environment: release, step-scoped secrets)
-#           -> publish (contents: write, verifies SHA256SUMS.txt -> Draft Release)
+#           -> sign-and-package (environment: release-windows)
 #
-# The result is always a DRAFT release: a human still verifies and decides
-# whether it goes out.
+# There is no mode input. resolve derives release or rehearsal from the event
+# and the ref (scripts/resolve_release.sh), as release.yml does for itself.
 #
-# Dispatching from main with rehearse=true instead builds, signs and verifies the
-# dispatched main commit behind the same Environment approval, then stops: the
-# signed bundle is never uploaded and publish is skipped.
+# Any job of the run can replace another job's artifact by uploading the same
+# name, so each artifact is checked against a digest the producing job gave as
+# a job output (scripts/artifact_digest.py).
 on:
-  push:
-    tags:
-      - "v*"
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Existing tag to build (e.g. v1.7.0; v1.6.1 and older lack the signing scripts). Empty for a rehearsal."
+  workflow_call:
+    # Environment secrets. A called workflow receives them only when its job
+    # names the environment AND the caller passes the names; the environment's
+    # values then win. A name that is not passed reads as "" without an error,
+    # so sign-and-package checks each one first. Not `required`: at the call
+    # the caller has no value to give, only the name.
+    secrets:
+      WIN_SIGN_EMAIL:
         required: false
-        type: string
-      rehearse:
-        description: "Rehearsal: build, sign and verify main, publish nothing"
+      WIN_SIGN_TOTP_SECRET:
         required: false
-        default: false
-        type: boolean
+      WIN_SIGN_CARD:
+        required: false
+    outputs:
+      sums_sha256:
+        description: "SHA-256 of SHA256SUMS.txt in the signed-release-bundle artifact"
+        value: ${{ jobs.sign-and-package.outputs.sums_sha256 }}
 
-# Two runs for the same tag would both reach the --clobber retry path and
-# overwrite each other's assets one file at a time. Never cancel mid-sign or
-# mid-upload; queue instead.
-concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
-  cancel-in-progress: false
-
-# Read by default. Only publish holds contents: write.
 permissions:
   contents: read
 
+# `run` steps start in windows/, where global.json, rust-toolchain.toml and
+# .cargo/config.toml apply. `uses` inputs are relative to the repository root.
+# A step that can run before the checkout has no windows/ yet and says so.
+defaults:
+  run:
+    working-directory: windows
+
 jobs:
-  # Resolve and validate the tag to an exact commit SHA on origin/main once.
-  # Every downstream job checks out that pinned SHA rather than the tag name.
-  # A rehearsal pins the dispatched main commit and names it after the version
-  # contract in that commit; mode is what keeps it away from publish.
+  # Mode, tag and the one commit every job below checks out.
   resolve:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
+      mode: ${{ steps.pin.outputs.mode }}
       tag: ${{ steps.pin.outputs.tag }}
       sha: ${{ steps.pin.outputs.sha }}
-      mode: ${{ steps.validate_input.outputs.mode }}
     steps:
-      - name: Validate trigger and release tag
-        id: validate_input
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REHEARSE: ${{ inputs.rehearse }}
-          REF_NAME: ${{ github.ref_name }}
-          EVENT_NAME: ${{ github.event_name }}
-          GITHUB_REF: ${{ github.ref }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-              echo "workflow_dispatch must run from refs/heads/main (got: $GITHUB_REF)" >&2
-              exit 1
-            fi
-            if [ "$REHEARSE" = "true" ]; then
-              if [ -n "$INPUT_TAG" ]; then
-                echo "A rehearsal signs main, not a tag; leave tag empty (got: '$INPUT_TAG')" >&2
-                exit 1
-              fi
-              printf 'mode=rehearsal\n' >> "$GITHUB_OUTPUT"
-              echo "::notice::Rehearsal: this run signs main and publishes nothing."
-              exit 0
-            fi
-            TAG="$INPUT_TAG"
-          else
-            TAG="$REF_NAME"
-            if [ "$GITHUB_REF" != "refs/tags/${TAG}" ]; then
-              echo "Unexpected push ref '$GITHUB_REF' for tag '$TAG'" >&2
-              exit 1
-            fi
-          fi
-
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid release tag format: '$TAG'" >&2
-            exit 1
-          fi
-
-          printf 'mode=release\n' >> "$GITHUB_OUTPUT"
-          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
-
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
-          fetch-tags: true
           persist-credentials: false
-
-      - name: Pin tag commit and enforce origin/main ancestry
+      - name: Derive the mode and pin the commit
         id: pin
-        env:
-          TAG: ${{ steps.validate_input.outputs.tag }}
-          MODE: ${{ steps.validate_input.outputs.mode }}
-        run: |
-          set -euo pipefail
-          if [ "$MODE" = "rehearsal" ]; then
-            COMMITISH="$GITHUB_SHA"
-            TAG="v$(git show "${GITHUB_SHA}:Directory.Build.props" | sed -n 's:.*<TbSemanticVersion>\(.*\)</TbSemanticVersion>.*:\1:p')"
-          else
-            COMMITISH="refs/tags/${TAG}"
-          fi
-
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid validated tag: '$TAG'" >&2
-            exit 1
-          fi
-
-          SHA="$(git rev-parse --verify "${COMMITISH}^{commit}")"
-          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Resolved commit SHA is not a 40-char lowercase hex digest: '$SHA'" >&2
-            exit 1
-          fi
-
-          if ! git rev-parse --verify "refs/remotes/origin/main^{commit}" >/dev/null 2>&1; then
-            echo "refs/remotes/origin/main is missing from checkout" >&2
-            exit 1
-          fi
-
-          if ! git merge-base --is-ancestor "$SHA" refs/remotes/origin/main; then
-            echo "$COMMITISH ($SHA) is not an ancestor of refs/remotes/origin/main; refusing to release." >&2
-            exit 1
-          fi
-
-          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
-          printf 'sha=%s\n' "$SHA" >> "$GITHUB_OUTPUT"
-          echo "pinned $MODE $TAG -> $SHA"
+        working-directory: .
+        run: scripts/resolve_release.sh
 
   # Cold-build all four unsigned Windows app publish trees with zero signing
   # secrets and no build caches.
@@ -150,21 +70,32 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
+    # One output per leg: legs of a matrix share the job's outputs, and each
+    # leg sets only its own.
+    outputs:
+      digest_win_x64_full: ${{ steps.digest.outputs.digest_win_x64_full }}
+      digest_win_x64_lite: ${{ steps.digest.outputs.digest_win_x64_lite }}
+      digest_win_arm64_full: ${{ steps.digest.outputs.digest_win_arm64_full }}
+      digest_win_arm64_lite: ${{ steps.digest.outputs.digest_win_arm64_lite }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - rid: win-x64
             mode: Full
+            digest: digest_win_x64_full
             rust_target: x86_64-pc-windows-msvc
           - rid: win-x64
             mode: Lite
+            digest: digest_win_x64_lite
             rust_target: x86_64-pc-windows-msvc
           - rid: win-arm64
             mode: Full
+            digest: digest_win_arm64_full
             rust_target: aarch64-pc-windows-msvc
           - rid: win-arm64
             mode: Lite
+            digest: digest_win_arm64_lite
             rust_target: aarch64-pc-windows-msvc
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -246,6 +177,18 @@ jobs:
           "PUBLISH_UPLOAD_DIR=$uploadDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "SYMBOLS_ZIP=$($symbolsZip.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Digest of the unsigned artifact
+        id: digest
+        shell: pwsh
+        env:
+          DIGEST_OUTPUT: ${{ matrix.digest }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $digest = & python -I ../scripts/artifact_digest.py compute $env:PUBLISH_UPLOAD_DIR
+          if ($LASTEXITCODE -ne 0) { throw "Could not compute the artifact digest." }
+          "$($env:DIGEST_OUTPUT)=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "$($env:DIGEST_OUTPUT)=$digest"
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unsigned-publish-${{ matrix.rid }}-${{ matrix.mode }}
@@ -263,13 +206,13 @@ jobs:
           retention-days: 90
 
   # Build the pinned ebourg/jsign JAR in an isolated zero-permission job and
-  # verify it against the committed SHA-256. ci.yml runs the same file on changes.
+  # verify it against the committed SHA-256. windows-ci.yml runs the same file on changes.
   build-jsign:
     needs: resolve
     permissions: {}
     uses: ./.github/workflows/build-jsign.yml
 
-  # Protected by the 'release' GitHub Environment (single manual Approve).
+  # Protected by the 'release-windows' GitHub Environment (single manual Approve).
   # Signing secrets are injected strictly into Step B's env block, so they are
   # absent from the step environment of Step A (tool/package restore + digest
   # checks), Step C (post-pack verification + SHA256SUMS.txt) and Step D (cache
@@ -278,15 +221,45 @@ jobs:
   sign-and-package:
     needs: [resolve, build-app, build-jsign]
     runs-on: windows-latest
-    environment: release
+    environment: release-windows
+    # The cloud card accepts one signing session at a time. Every run waits for
+    # its turn; `queue: max` keeps all of them, where the default would cancel a
+    # waiting run when another arrives.
+    concurrency:
+      group: certum-signing
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
     outputs:
       sums_sha256: ${{ steps.verify_and_bundle.outputs.sums_sha256 }}
     steps:
       # --- Step A: No-secrets validation, artifact download & NuGet restore ---
+      # Whether each value exists, never the value itself.
+      - name: Require the release-windows configuration
+        shell: bash
+        working-directory: .
+        env:
+          HAS_WIN_SIGN_EMAIL: ${{ secrets.WIN_SIGN_EMAIL != '' }}
+          HAS_WIN_SIGN_TOTP_SECRET: ${{ secrets.WIN_SIGN_TOTP_SECRET != '' }}
+          HAS_WIN_SIGN_CARD: ${{ secrets.WIN_SIGN_CARD != '' }}
+          HAS_WIN_SIGN_CERT_SHA1: ${{ vars.WIN_SIGN_CERT_SHA1 != '' }}
+          HAS_WIN_SIGN_STORETYPE: ${{ vars.WIN_SIGN_STORETYPE != '' }}
+          HAS_WIN_SIGN_TSA_URLS: ${{ vars.WIN_SIGN_TSA_URLS != '' }}
+        run: |
+          missing=0
+          for name in WIN_SIGN_EMAIL WIN_SIGN_TOTP_SECRET WIN_SIGN_CARD WIN_SIGN_CERT_SHA1 WIN_SIGN_STORETYPE WIN_SIGN_TSA_URLS; do
+            present="HAS_$name"
+            if [ "${!present}" != "true" ]; then
+              echo "::error::$name is empty: set it in the release-windows Environment (secrets must also be passed by name in release.yml)"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
       - name: Re-validate pinned tag and commit SHA
         shell: pwsh
+        working-directory: .
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
           SHA: ${{ needs.resolve.outputs.sha }}
@@ -325,6 +298,35 @@ jobs:
           pattern: unsigned-publish-*
           path: ${{ runner.temp }}/unsigned
           merge-multiple: false
+
+      # Before anything reads them: evidence.json travels inside the artifact,
+      # so it cannot vouch for it.
+      - name: Require the artifacts that build-app uploaded
+        shell: pwsh
+        env:
+          DIGEST_WIN_X64_FULL: ${{ needs.build-app.outputs.digest_win_x64_full }}
+          DIGEST_WIN_X64_LITE: ${{ needs.build-app.outputs.digest_win_x64_lite }}
+          DIGEST_WIN_ARM64_FULL: ${{ needs.build-app.outputs.digest_win_arm64_full }}
+          DIGEST_WIN_ARM64_LITE: ${{ needs.build-app.outputs.digest_win_arm64_lite }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-StrictMode -Version Latest
+          $expected = [ordered]@{
+            "win-x64-Full" = $env:DIGEST_WIN_X64_FULL
+            "win-x64-Lite" = $env:DIGEST_WIN_X64_LITE
+            "win-arm64-Full" = $env:DIGEST_WIN_ARM64_FULL
+            "win-arm64-Lite" = $env:DIGEST_WIN_ARM64_LITE
+          }
+          foreach ($leg in $expected.Keys) {
+            $digest = [string]$expected[$leg]
+            if ($digest -cnotmatch '^[0-9a-f]{64}$') {
+              throw "build-app gave no digest for $leg."
+            }
+            & python -I ../scripts/artifact_digest.py verify (Join-Path $env:RUNNER_TEMP "unsigned/unsigned-publish-$leg") $digest
+            if ($LASTEXITCODE -ne 0) {
+              throw "unsigned-publish-$leg is not the artifact build-app uploaded."
+            }
+          }
 
       - name: Verify downloaded artifacts and pre-restore pinned NuGet tools
         shell: pwsh
@@ -628,11 +630,12 @@ jobs:
           [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, ("sums_sha256={0}`n" -f $sumsSha256), $utf8NoBom)
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, ("BUNDLE_DIR={0}`n" -f $bundleDir), $utf8NoBom)
 
-      # A rehearsal's signed files never leave the runner; Step D deletes them.
+      # Kept 7 days: the acceptance check before the publish approval installs
+      # from it, and a re-run of publish needs it. A rehearsal uploads under
+      # another name, which publish never downloads.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: needs.resolve.outputs.mode == 'release'
         with:
-          name: signed-release-bundle
+          name: ${{ needs.resolve.outputs.mode == 'release' && 'signed-release-bundle' || 'rehearsal-signed-release-bundle' }}
           path: ${{ env.BUNDLE_DIR }}
           if-no-files-found: error
           retention-days: 7
@@ -641,6 +644,7 @@ jobs:
       - name: Clean up signing cache and staging directories
         if: always()
         shell: pwsh
+        working-directory: .
         run: |
           $ErrorActionPreference = "Stop"
           Set-StrictMode -Version Latest
@@ -671,279 +675,3 @@ jobs:
             throw "Failed to remove default jsign cache directory: $defaultCacheDir"
           }
           Write-Output "Cleaned signing cache and staging directories."
-
-  # The only job holding contents: write. Verifies SHA256SUMS.txt integrity
-  # against sums_sha256 and all 16 assets via sha256sum -c --strict before
-  # creating or updating the Draft Release. Skipped unless mode is exactly
-  # 'release', so a rehearsal (or a missing mode) cannot publish.
-  publish:
-    needs: [resolve, sign-and-package]
-    if: needs.resolve.outputs.mode == 'release'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-          persist-credentials: false
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: signed-release-bundle
-          path: bundle
-
-      - name: Verify SHA256SUMS.txt and all 16 signed release assets
-        env:
-          TAG: ${{ needs.resolve.outputs.tag }}
-          SHA: ${{ needs.resolve.outputs.sha }}
-          EXPECTED_SUMS_SHA256: ${{ needs.sign-and-package.outputs.sums_sha256 }}
-        run: |
-          set -euo pipefail
-
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid release tag: '$TAG'" >&2
-            exit 1
-          fi
-          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Invalid commit SHA: '$SHA'" >&2
-            exit 1
-          fi
-          if [[ ! "$EXPECTED_SUMS_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "Invalid expected sums_sha256: '$EXPECTED_SUMS_SHA256'" >&2
-            exit 1
-          fi
-
-          BUILT_SHA="$(git rev-parse HEAD)"
-          if [ "$BUILT_SHA" != "$SHA" ]; then
-            echo "Checkout HEAD $BUILT_SHA does not match pinned $SHA" >&2
-            exit 1
-          fi
-
-          SUMS="bundle/SHA256SUMS.txt"
-          UPLOAD_DIR="bundle/upload"
-          if [ ! -f "$SUMS" ] || [ -L "$SUMS" ]; then
-            echo "Missing or non-regular SHA256SUMS.txt: $SUMS" >&2
-            exit 1
-          fi
-          if [ ! -d "$UPLOAD_DIR" ] || [ -L "$UPLOAD_DIR" ]; then
-            echo "Missing or non-directory upload folder: $UPLOAD_DIR" >&2
-            exit 1
-          fi
-
-          ACTUAL_SUMS_SHA256="$(sha256sum "$SUMS" | awk '{print $1}')"
-          if [ "$ACTUAL_SUMS_SHA256" != "$EXPECTED_SUMS_SHA256" ]; then
-            echo "SHA256SUMS.txt digest mismatch: expected $EXPECTED_SUMS_SHA256, got $ACTUAL_SUMS_SHA256" >&2
-            exit 1
-          fi
-
-          FIRST_3_HEX="$(head -c 3 "$SUMS" | od -An -tx1 | tr -d ' \n')"
-          if [ "$FIRST_3_HEX" = "efbbbf" ]; then
-            echo "SHA256SUMS.txt must not contain a UTF-8 BOM" >&2
-            exit 1
-          fi
-          if LC_ALL=C grep -q $'\r' "$SUMS"; then
-            echo "SHA256SUMS.txt must use LF line endings (CR detected)" >&2
-            exit 1
-          fi
-          LAST_BYTE_HEX="$(tail -c 1 "$SUMS" | od -An -tx1 | tr -d ' \n')"
-          if [ "$LAST_BYTE_HEX" != "0a" ]; then
-            echo "SHA256SUMS.txt must end with LF" >&2
-            exit 1
-          fi
-
-          TOTAL_LINES="$(wc -l < "$SUMS" | tr -d ' ')"
-          if [ "$TOTAL_LINES" -ne 19 ]; then
-            echo "Expected 19 lines in SHA256SUMS.txt (3 header + 16 entries), got $TOTAL_LINES" >&2
-            exit 1
-          fi
-
-          LINE1="$(sed -n '1p' "$SUMS")"
-          LINE2="$(sed -n '2p' "$SUMS")"
-          LINE3="$(sed -n '3p' "$SUMS")"
-          if [ "$LINE1" != "# Syrtis ${TAG}" ]; then
-            echo "Unexpected SHA256SUMS.txt header line 1: '$LINE1'" >&2
-            exit 1
-          fi
-          if [[ ! "$LINE2" =~ ^#\ built\ from\ ([0-9a-f]{40})\ by\ .+\ run\ [0-9]+$ ]] || [ "${BASH_REMATCH[1]}" != "$SHA" ]; then
-            echo "Unexpected SHA256SUMS.txt header line 2: '$LINE2'" >&2
-            exit 1
-          fi
-          if [ -n "$LINE3" ]; then
-            echo "SHA256SUMS.txt header line 3 must be empty" >&2
-            exit 1
-          fi
-
-          VERSION="${TAG#v}"
-          EXPECTED_LIST="$(
-            for ch in win-x64 win-x64-lite win-arm64 win-arm64-lite; do
-              printf '%s\n' \
-                "Nyanako.Syrtis-${VERSION}-${ch}-full.nupkg" \
-                "Nyanako.Syrtis-${ch}-Setup.exe" \
-                "releases.${ch}.json" \
-                "RELEASES-${ch}"
-            done | LC_ALL=C sort
-          )"
-
-          ENTRIES="$(tail -n +4 "$SUMS")"
-          ENTRY_COUNT=0
-          ACTUAL_NAMES_RAW=""
-          while IFS= read -r line; do
-            if [[ ! "$line" =~ ^[0-9a-f]{64}\ \ [A-Za-z0-9._-]+$ ]]; then
-              echo "Malformed SHA256SUMS.txt entry: '$line'" >&2
-              exit 1
-            fi
-            fname="${line#*  }"
-            ACTUAL_NAMES_RAW+="${fname}"$'\n'
-            ENTRY_COUNT=$((ENTRY_COUNT + 1))
-          done <<< "$ENTRIES"
-
-          if [ "$ENTRY_COUNT" -ne 16 ]; then
-            echo "Expected 16 checksum entries, got $ENTRY_COUNT" >&2
-            exit 1
-          fi
-
-          ACTUAL_NAMES_SORTED="$(printf '%s' "$ACTUAL_NAMES_RAW" | LC_ALL=C sort)"
-          if [ "$ACTUAL_NAMES_SORTED" != "$EXPECTED_LIST" ]; then
-            echo "SHA256SUMS.txt filenames do not match the exact 16 expected release assets." >&2
-            diff -u <(printf '%s\n' "$EXPECTED_LIST") <(printf '%s\n' "$ACTUAL_NAMES_SORTED") >&2 || true
-            exit 1
-          fi
-
-          NON_REGULAR="$(find "$UPLOAD_DIR" -mindepth 1 ! -type f)"
-          if [ -n "$NON_REGULAR" ]; then
-            echo "bundle/upload contains non-regular entries:" >&2
-            echo "$NON_REGULAR" >&2
-            exit 1
-          fi
-
-          UPLOAD_NAMES_SORTED="$(find "$UPLOAD_DIR" -mindepth 1 -maxdepth 1 -type f -exec basename {} \; | LC_ALL=C sort)"
-          if [ "$UPLOAD_NAMES_SORTED" != "$EXPECTED_LIST" ]; then
-            echo "bundle/upload file set does not match the exact 16 expected release assets." >&2
-            diff -u <(printf '%s\n' "$EXPECTED_LIST") <(printf '%s\n' "$UPLOAD_NAMES_SORTED") >&2 || true
-            exit 1
-          fi
-
-          (cd "$UPLOAD_DIR" && tail -n +4 ../SHA256SUMS.txt | sha256sum -c --strict -)
-          echo "Verified SHA256SUMS.txt ($ACTUAL_SUMS_SHA256) and all 16 signed release assets."
-
-      - name: Create or update draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.resolve.outputs.tag }}
-          SHA: ${{ needs.resolve.outputs.sha }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid release tag: '$TAG'" >&2
-            exit 1
-          fi
-          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Invalid pinned commit SHA: '$SHA'" >&2
-            exit 1
-          fi
-          if [[ ! "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "$REPO" == *".."* ]]; then
-            echo "Invalid repository identifier: '$REPO'" >&2
-            exit 1
-          fi
-
-          # Re-verify that the live remote tag still resolves to the pinned commit SHA
-          # (handling both lightweight and annotated tags) before touching the Draft Release.
-          if ! ref_json="$(gh api "repos/${REPO}/git/ref/tags/${TAG}")"; then
-            echo "Failed to resolve live remote tag refs/tags/${TAG}" >&2
-            exit 1
-          fi
-          if ! printf '%s\n' "$ref_json" | jq -e 'type == "object"' >/dev/null; then
-            echo "Live tag lookup for refs/tags/${TAG} did not return a single ref object" >&2
-            exit 1
-          fi
-          ref_name="$(printf '%s\n' "$ref_json" | jq -er '.ref')"
-          if [ "$ref_name" != "refs/tags/${TAG}" ]; then
-            echo "Live tag lookup returned unexpected ref '${ref_name}' (expected 'refs/tags/${TAG}')" >&2
-            exit 1
-          fi
-
-          obj_type="$(printf '%s\n' "$ref_json" | jq -er '.object.type')"
-          obj_sha="$(printf '%s\n' "$ref_json" | jq -er '.object.sha')"
-          if [[ ! "$obj_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Live tag refs/tags/${TAG} returned invalid object SHA: '$obj_sha'" >&2
-            exit 1
-          fi
-
-          peel_depth=0
-          max_peel_depth=5
-          while [ "$obj_type" = "tag" ]; do
-            peel_depth=$((peel_depth + 1))
-            if [ "$peel_depth" -gt "$max_peel_depth" ]; then
-              echo "Annotated tag refs/tags/${TAG} exceeded max peel depth (${max_peel_depth})" >&2
-              exit 1
-            fi
-            if ! tag_json="$(gh api "repos/${REPO}/git/tags/${obj_sha}")"; then
-              echo "Failed to peel annotated tag object ${obj_sha} for refs/tags/${TAG}" >&2
-              exit 1
-            fi
-            if ! printf '%s\n' "$tag_json" | jq -e 'type == "object"' >/dev/null; then
-              echo "Annotated tag lookup for ${obj_sha} did not return a JSON object" >&2
-              exit 1
-            fi
-            obj_type="$(printf '%s\n' "$tag_json" | jq -er '.object.type')"
-            obj_sha="$(printf '%s\n' "$tag_json" | jq -er '.object.sha')"
-            if [[ ! "$obj_sha" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "Annotated tag peel for refs/tags/${TAG} returned invalid object SHA: '$obj_sha'" >&2
-              exit 1
-            fi
-          done
-
-          if [ "$obj_type" != "commit" ]; then
-            echo "Live tag refs/tags/${TAG} resolved to non-commit object type '${obj_type}'" >&2
-            exit 1
-          fi
-          if [ "$obj_sha" != "$SHA" ]; then
-            echo "Live tag refs/tags/${TAG} resolves to ${obj_sha}, expected pinned ${SHA}; refusing to publish." >&2
-            exit 1
-          fi
-          echo "Verified live tag refs/tags/${TAG} still resolves to pinned commit ${SHA}"
-
-          NOTES=".github/release-notes/${TAG}.md"
-          if [ -f "$NOTES" ]; then
-            NOTES_ARG=(--notes-file "$NOTES")
-          else
-            NOTES_ARG=(--notes "Draft. Release notes were not committed at .github/release-notes/${TAG}.md; fill these in before publishing.")
-          fi
-
-          ASSETS=(bundle/upload/* bundle/SHA256SUMS.txt)
-          if [ "${#ASSETS[@]}" -ne 17 ]; then
-            echo "Expected 17 release assets (16 channel files + SHA256SUMS.txt), got ${#ASSETS[@]}" >&2
-            exit 1
-          fi
-
-          if existing_draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
-            if [ "$existing_draft" != "true" ]; then
-              echo "release $TAG already exists and is published; refusing to modify it" >&2
-              exit 1
-            fi
-            echo "draft $TAG exists — replacing its assets"
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
-            gh release edit "$TAG" --draft --title "Syrtis for Windows ${TAG#v}" "${NOTES_ARG[@]}"
-          else
-            gh release create "$TAG" \
-              --draft \
-              --verify-tag \
-              --title "Syrtis for Windows ${TAG#v}" \
-              "${NOTES_ARG[@]}" \
-              "${ASSETS[@]}"
-          fi
-
-          # --clobber replaces same-name assets only. A file left on the draft by another
-          # run is not in SHA256SUMS.txt, so stop for a human instead of deleting it.
-          expected_names="$(printf '%s\n' "${ASSETS[@]##*/}" | LC_ALL=C sort)"
-          actual_names="$(gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort)"
-          if [ "$actual_names" != "$expected_names" ]; then
-            echo "Draft $TAG does not hold exactly the verified assets; do not publish it. Differences (< expected, > on the draft):" >&2
-            diff <(printf '%s\n' "$expected_names") <(printf '%s\n' "$actual_names") >&2 || true
-            exit 1
-          fi
-          echo "Draft $TAG holds exactly the ${#ASSETS[@]} verified assets:"
-          printf '%s\n' "$actual_names"
-          echo "SHA-256 of SHA256SUMS.txt (compare with the draft before publishing): $(sha256sum bundle/SHA256SUMS.txt | awk '{print $1}')"
