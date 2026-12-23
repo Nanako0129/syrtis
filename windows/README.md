@@ -231,6 +231,7 @@ The macOS app has these and the Windows app does not:
 - an opt-in beta update channel;
 - the Droid (Factory) quota card;
 - Settings entries for additional Pi and DeepSeek Harness session folders;
+- renewing the login of an extra Claude config folder: its card says "expired" until Claude Code runs with that folder;
 - a way in Settings to add more Cursor profile folders.
 
 ## Credits
