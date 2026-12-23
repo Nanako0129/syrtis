@@ -27,6 +27,9 @@ internal static partial class NativeMethods
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial nint tb_refresh_graph(string? year);
 
+    [LibraryImport(Lib)]
+    internal static partial void tb_flush_caches();
+
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial nint tb_model_report(string? year);
 

@@ -375,6 +375,13 @@ static RAYON_INIT: LazyLock<()> = LazyLock::new(|| {
         .ok();
 });
 
+/// This process scans the same history all day, so the engine keeps what has
+/// not changed since the last scan. On Windows it holds no Claude or Codex
+/// source (only macOS can tell that a file is unchanged without reading it);
+/// there it lets `save_held_sources` keep the parsed Antigravity databases for
+/// the first scan of the next launch. See `hold_unchanged_sources`.
+static HOLD_SOURCES: LazyLock<()> = LazyLock::new(|| tokscale_core::hold_unchanged_sources(true));
+
 /// Maximum cached year entries kept in `GRAPH_CACHE`. Bounds resident memory
 /// when switching across historical years while keeping common views hot.
 const MAX_GRAPH_CACHE_ENTRIES: usize = 8;
@@ -395,6 +402,11 @@ fn insert_graph_cache_entry(
 ) {
     if cap == 0 {
         cache.clear();
+        return;
+    }
+    // A compute can finish after one that started later (a device page beside
+    // a refresh); the older graph must not replace the newer one.
+    if cache.get(&year).is_some_and(|(at, _, _)| *at > entry.0) {
         return;
     }
     if !cache.contains_key(&year) && cache.len() >= cap {
@@ -489,6 +501,7 @@ fn envelope_preserialized(result: Result<Arc<String>, String>) -> *mut c_char {
 /// in-flight flag without stamping on a tick panic so the tail re-parses next.
 fn guarded(name: &str, body: impl FnOnce() -> *mut c_char) -> *mut c_char {
     LazyLock::force(&RAYON_INIT);
+    LazyLock::force(&HOLD_SOURCES);
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
         Ok(ptr) => ptr,
         Err(payload) => {
@@ -561,6 +574,9 @@ fn graph_cached_envelope(
     // briefly to re-stamp so the next calls inside the oneshot window skip the
     // probe entirely. A lost re-stamp (entry evicted/replaced meanwhile) just
     // degrades to the next call re-probing — benign.
+    // The stamp is the time before the probe: a write during it may be missed,
+    // and a compute that started during it is newer than this graph.
+    let probed_at = Instant::now();
     let fresh = tokscale_core::local_source_change_token_with_source_context(
         context.resolved(),
         &context.parse_options(None, None),
@@ -568,8 +584,11 @@ fn graph_cached_envelope(
     .ok()?;
     if fresh == token {
         let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(entry) = cache.get_mut(year) {
-            entry.0 = Instant::now();
+        if let Some(entry) = cache
+            .get_mut(year)
+            .filter(|entry| Arc::ptr_eq(&entry.2, &data))
+        {
+            entry.0 = probed_at;
         }
         return Some(data);
     }
@@ -584,6 +603,8 @@ fn graph_compute_envelope(
     // mid-compute changes the token, so the next aged-out read recomputes
     // rather than serving a graph that missed it. Keep the same context for
     // both paths so the probe and report scan observe identical source roots.
+    // The entry is stamped with the time the compute started, not finished.
+    let started = Instant::now();
     let token = tokscale_core::local_source_change_token_with_source_context(
         context.resolved(),
         &context.parse_options(None, None),
@@ -599,7 +620,7 @@ fn graph_compute_envelope(
         insert_graph_cache_entry(
             &mut cache,
             year.to_string(),
-            (Instant::now(), token, Arc::clone(&data)),
+            (started, token, Arc::clone(&data)),
             MAX_GRAPH_CACHE_ENTRIES,
         );
     }
@@ -2277,6 +2298,17 @@ mod remote_ffi {
     }
 }
 
+/// Write to disk what live-tail ticks left in memory (they save at most every
+/// few minutes), then what `HOLD_SOURCES` keeps, for the first scan of the next
+/// launch. Call before the process exits.
+#[no_mangle]
+pub extern "C" fn tb_flush_caches() {
+    let _ = std::panic::catch_unwind(|| {
+        tokscale_core::flush_pending_cache_writes();
+        tokscale_core::save_held_sources();
+    });
+}
+
 /// Release a string returned by any tb_* entry point.
 ///
 /// # Safety
@@ -2977,6 +3009,22 @@ mod tests {
         assert!(!cache.contains_key("2024"), "oldest entry must be evicted");
         assert!(cache.contains_key("2025"));
         assert!(cache.contains_key("2026"));
+    }
+
+    #[test]
+    fn graph_cache_keeps_the_graph_whose_compute_started_later() {
+        let mut cache: HashMap<String, GraphCacheEntry> = HashMap::new();
+        let older = Instant::now();
+        let newer = older + Duration::from_millis(1);
+        for (at, token) in [(newer, 2), (older, 1)] {
+            insert_graph_cache_entry(
+                &mut cache,
+                "2026".to_string(),
+                (at, token, Arc::new(String::new())),
+                2,
+            );
+        }
+        assert_eq!(cache["2026"].1, 2);
     }
 
     #[test]
