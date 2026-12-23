@@ -1,6 +1,7 @@
-//! Process-wide registry of extra scan roots, per public client id (only
-//! `claude` today): the transcript directories of the extra Claude accounts
-//! (`<dir>\projects`, `<dir>\transcripts`). Written by
+//! Process-wide registry of extra scan roots, per public client id: the
+//! transcript directories of the extra Claude accounts (`<dir>\projects`,
+//! `<dir>\transcripts`) and the additional Pi and DeepSeek Harness (`dsh`)
+//! session folders. Written by
 //! `tb_set_extra_scan_paths`; read when the process source context is
 //! (re)captured and by the per-account window usage.
 //!
@@ -22,7 +23,11 @@ use crate::claude_config_dirs::{duplicate_key, is_at_or_under_default_config_dir
 /// Client ids this consumer wires an extra scan root for. Upstream silently
 /// drops an unknown id deep inside the scan, long after the setter reported
 /// success, so an unsupported id is refused here instead.
-const SUPPORTED_CLIENTS: &[&str] = &["claude"];
+/// `claude` roots are two accounts' folders and get every rule below. A `pi` or
+/// `dsh` root is a session folder walked as given: as on macOS, it may overlap
+/// another and has no cap (the engine's cross-file dedup counts a session
+/// once), and Settings, not this registry, refuses the home folder.
+const SUPPORTED_CLIENTS: &[&str] = &["claude", "pi", "dsh"];
 
 /// Two roots (`projects`, `transcripts`) for each of the eight config
 /// directories `claude_config_dirs` allows.
@@ -94,38 +99,49 @@ pub(crate) fn path_rule(raw: &str, home: Option<&Path>) -> Result<String, &'stat
 }
 
 /// Parse a `{"<client-id>": ["<path>", ...]}` replacement. Full-replace: `{}`
-/// clears every root. Each path is normalized by the config-dir rule, refused
-/// when it is at or under the primary's `<home>\.claude` (security review R2),
-/// de-duplicated on the folded form, and capped. Malformed JSON is an error
-/// and nothing is parsed.
+/// clears every root. Each path is normalized by the config-dir rule and
+/// de-duplicated on the folded form within its client. Malformed JSON is an
+/// error and nothing is parsed.
 ///
-/// Per path, in order: [`path_rule`], then the list rules (duplicate;
-/// `overlappingRoot` for a root at, under or above one already accepted,
-/// whose files would otherwise be scanned twice; limit), then the filesystem
-/// shape.
+/// Per path, in order: the path rule ([`path_rule`] for `claude`, which also
+/// refuses anything at or under the primary's `<home>\.claude`, security
+/// review R2; `normalize` for the others), then the list rules (duplicate; for
+/// `claude` only, `overlappingRoot` for a root at, under or above one already
+/// accepted, whose files would otherwise be scanned twice, and the cap), then
+/// the filesystem shape.
 pub(crate) fn parse(raw: &str, home: Option<&Path>) -> Result<Candidate, &'static str> {
     let input: BTreeMap<String, Vec<String>> =
         serde_json::from_str(raw).map_err(|_| "invalidJson")?;
 
     let mut registry: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    let mut seen: Vec<String> = Vec::new();
+    let mut registered_count = 0usize;
     let mut rejected: Vec<serde_json::Value> = Vec::new();
     let mut unreadable: Vec<serde_json::Value> = Vec::new();
 
     for (client, paths) in input {
         let supported = SUPPORTED_CLIENTS.contains(&client.as_str());
+        let claude = client == "claude";
+        let mut seen: Vec<String> = Vec::new();
         let mut accepted: Vec<PathBuf> = Vec::new();
         for (index, raw_path) in paths.iter().enumerate() {
             let reason = if !supported {
                 "unsupportedClient"
             } else {
-                match path_rule(raw_path, home) {
+                let ruled = if claude {
+                    path_rule(raw_path, home)
+                } else {
+                    normalize(raw_path)
+                };
+                match ruled {
                     Err(reason) => reason,
                     Ok(path) if seen.contains(&duplicate_key(&path)) => "duplicate",
-                    Ok(path) if seen.iter().any(|other| overlaps(other, &duplicate_key(&path))) => {
+                    Ok(path)
+                        if claude
+                            && seen.iter().any(|other| overlaps(other, &duplicate_key(&path))) =>
+                    {
                         "overlappingRoot"
                     }
-                    Ok(_) if seen.len() >= MAX_EXTRA_SCAN_PATHS => "limitExceeded",
+                    Ok(_) if claude && seen.len() >= MAX_EXTRA_SCAN_PATHS => "limitExceeded",
                     Ok(path) => match classify(Path::new(&path)) {
                         Shape::NotDirectory => "notDirectory",
                         Shape::Registrable(not_readable_now) => {
@@ -147,13 +163,14 @@ pub(crate) fn parse(raw: &str, home: Option<&Path>) -> Result<Candidate, &'stati
                 "reason": reason,
             }));
         }
+        registered_count += accepted.len();
         if !accepted.is_empty() {
             registry.insert(client, accepted);
         }
     }
 
     let report = serde_json::json!({
-        "registeredCount": seen.len(),
+        "registeredCount": registered_count,
         "rejected": rejected,
         "unreadable": unreadable,
     });
@@ -251,6 +268,49 @@ mod tests {
             vec![PathBuf::from(r"C:\Users\x\.claude-work\projects")],
             "a sibling whose name only starts with .claude is not the primary's"
         );
+    }
+
+    /// `pi` and `dsh` follow macOS: the drive-path rule, duplicates within
+    /// one client, and a non-directory refusal. Claude's overlap, cap and
+    /// default-config-folder rules do not reach them.
+    #[test]
+    fn pi_and_dsh_roots_keep_their_own_rules() {
+        let home = Path::new(r"C:\Users\x");
+        let file = std::env::current_exe().unwrap();
+        let mut pi: Vec<String> = vec![
+            r"C:\Users\x\.claude\projects".into(),
+            "c:/users/X/.CLAUDE/projects/".into(),
+            r"C:\Users\x\.claude\projects\inner".into(),
+            r"\\server\share".into(),
+        ];
+        pi.extend((0..20).map(|i| format!(r"D:\pi\{i}")));
+        let dsh = [r"C:\Users\x\.claude\projects", r"D:\dsh"];
+        let raw = serde_json::json!({ "pi": pi, "dsh": dsh }).to_string();
+        let candidate = parse(&raw, Some(home)).unwrap();
+
+        let rejected: Vec<(&str, u64, &str)> = candidate.report["rejected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["client"].as_str().unwrap(),
+                    entry["index"].as_u64().unwrap(),
+                    entry["reason"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(rejected, [("pi", 1, "duplicate"), ("pi", 3, "unsupportedPath")]);
+        assert_eq!(candidate.registry["pi"].len(), 22);
+        assert_eq!(candidate.registry["dsh"].len(), 2);
+        assert_eq!(candidate.report["registeredCount"], 24);
+
+        // The test binary is a file; only Windows names it by a drive path.
+        if cfg!(windows) {
+            let raw = serde_json::json!({ "pi": [file] }).to_string();
+            let candidate = parse(&raw, None).unwrap();
+            assert_eq!(candidate.report["rejected"][0]["reason"], "notDirectory");
+        }
     }
 
     #[test]
