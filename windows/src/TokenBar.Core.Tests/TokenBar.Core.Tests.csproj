@@ -35,6 +35,7 @@
     <Compile Include="..\TokenBar.App\GraphConsumerState.cs" Link="GraphConsumerState.cs" />
     <Compile Include="..\TokenBar.App\CostSurfaceProjection.cs" Link="CostSurfaceProjection.cs" />
     <Compile Include="..\TokenBar.App\ModelsLineage.cs" Link="ModelsLineage.cs" />
+    <Compile Include="..\TokenBar.App\RefreshHold.cs" Link="RefreshHold.cs" />
     <Compile Include="..\TokenBar.App\AppViews.cs" Link="AppViews.cs" />
     <!-- The device overlay's request decisions (which pages a lens asks for,
          the clients argument): pure, but they take the lens enum above. -->

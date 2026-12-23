@@ -51,8 +51,19 @@ public static class RefreshTip
 
 public static class GraphResumePolicy
 {
+    /// <summary>Opening the flyout twice in a row does not scan twice.</summary>
+    public static readonly TimeSpan FreshFor = TimeSpan.FromSeconds(10);
+
+    /// <summary>Whether opening the flyout asks for new numbers now instead of
+    /// at the next 60 s tick. The tray refreshes the all-time graph only every
+    /// 5 minutes and a selected year never, so what is shown first can be that
+    /// old. An age below zero is a clock that was set back.</summary>
     public static bool ShouldRefreshAfterAttach(GraphAttachment attachment) =>
-        attachment.RequestId.Query.Year is not null && !attachment.InFlight;
+        !attachment.InFlight
+        && (attachment.RequestId.Query.Year is not null
+            || attachment.LatestAge is not { } age
+            || age >= FreshFor
+            || age < TimeSpan.Zero);
 }
 
 public static class GraphYearPolicy

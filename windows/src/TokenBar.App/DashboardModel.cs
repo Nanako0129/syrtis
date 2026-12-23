@@ -67,6 +67,12 @@ public sealed class DashboardModel
     private GraphRequestId? _pendingModelRequestId;
     private ModelReport? _pendingModel;
 
+    // A refresh of a complete snapshot is assembled here and swapped in whole.
+    private readonly RefreshHold _hold = new();
+    // The open-flyout refresh, waiting for the replayed result to be swapped
+    // in first (starting it at once would discard that result).
+    private GraphRequestId? _refreshAfterSwap;
+
     // Hourly/Agents are already aggregated across clients, so their FFI scans
     // capture one immutable selection generation. Graph/Models stay all-client.
     private readonly object _selectionGate = new();
@@ -931,9 +937,23 @@ public sealed class DashboardModel
             OnGraphPublished(latest);
         }
 
+        if (!attachment.InFlight)
+        {
+            // No completion will arrive for this request here. Queued behind
+            // the replayed publication.
+            _ = _dispatcher.TryEnqueue(() => EndHeldPipeline(attachment.RequestId));
+        }
+
         if (GraphResumePolicy.ShouldRefreshAfterAttach(attachment))
         {
-            RefreshSlow();
+            if (!attachment.InFlight && _hold.Holds(attachment.RequestId))
+            {
+                _refreshAfterSwap = attachment.RequestId;
+            }
+            else
+            {
+                RefreshSlow();
+            }
         }
     }
 
@@ -983,6 +1003,7 @@ public sealed class DashboardModel
 
         if (ModelsLineage.DropsSnapshot(previous, requestId))
         {
+            _hold.Drop();
             // Year payloads cannot reconstruct hidden-only year visibility.
             // Keep the retained all-time graph while clearing the rendered query.
             Current = null;
@@ -991,14 +1012,26 @@ public sealed class DashboardModel
             return;
         }
 
-        if (Current is not { } current)
+        var current = Current;
+        _hold.Begin(
+            requestId,
+            current is { ModelsCostAuthoritative: true, RestoredAt: null });
+        if (current is null)
         {
             return;
         }
 
-        // Same query: keep the previous Models and rank basis, revoke cost
-        // authority (ModelsLineage.Begin). Models costs stay "Checking" until
-        // the report for this request lands.
+        // Same query, complete snapshot: leave it as it is until the request
+        // delivers (RefreshHold). The repaint is for the header spinner.
+        if (_hold.Holds(requestId))
+        {
+            Updated?.Invoke();
+            return;
+        }
+
+        // Same query, incomplete snapshot: keep the previous Models and rank
+        // basis, revoke cost authority (ModelsLineage.Begin). Models costs
+        // stay "Checking" until the report for this request lands.
         var lineage = current.ToLineage().Begin(requestId);
         Current = current.WithLineage(lineage) with { FetchedAt = DateTimeOffset.Now };
         _lastSnapshot = Current;
@@ -1051,18 +1084,19 @@ public sealed class DashboardModel
                 return;
             }
 
+            var held = Current is not null && _hold.Holds(publication.RequestId);
+            // A snapshot restored from disk is no newer than the complete one
+            // being held.
+            if (held && publication.RestoredFrom is not null)
+            {
+                return;
+            }
+
             RememberYears(publication.Payload);
             LocalRecordClients.Record(AppSettings.Store, publication.Payload.Summary.Clients);
             if (year is null)
             {
                 _allTimeGraph = publication.Payload;
-            }
-
-            var baseline = Current;
-            if (baseline is null)
-            {
-                baseline = CreateBaseline(publication.Payload);
-                DevLog.Write("first snapshot ready");
             }
 
             var pendingModel = _pendingModelRequestId == publication.RequestId
@@ -1074,17 +1108,38 @@ public sealed class DashboardModel
                 _pendingModel = null;
             }
 
-            Current = baseline.WithLineage(baseline.ToLineage().Publish(
-                publication.RequestId, pendingModel, _graphState.CostAuthoritative)) with
+            if (held)
             {
-                Graph = publication.Payload,
-                FetchedAt = DateTimeOffset.Now,
-                RestoredAt = publication.RestoredFrom,
-                RestoreFailed = publication.RestoredFrom is not null
-                    && _settledRequestId == publication.RequestId,
-            };
-            _lastSnapshot = Current;
-            Updated?.Invoke();
+                if (pendingModel is not null)
+                {
+                    _ = _hold.Model(publication.RequestId, pendingModel);
+                }
+
+                ApplyHeld(_hold.Graph(
+                    publication.RequestId, publication.Payload, _graphState.CostAuthoritative));
+            }
+            else
+            {
+                var baseline = Current;
+                if (baseline is null)
+                {
+                    baseline = CreateBaseline(publication.Payload);
+                    DevLog.Write("first snapshot ready");
+                }
+
+                Current = baseline.WithLineage(baseline.ToLineage().Publish(
+                    publication.RequestId, pendingModel, _graphState.CostAuthoritative)) with
+                {
+                    Graph = publication.Payload,
+                    FetchedAt = DateTimeOffset.Now,
+                    RestoredAt = publication.RestoredFrom,
+                    RestoreFailed = publication.RestoredFrom is not null
+                        && _settledRequestId == publication.RequestId,
+                };
+                _lastSnapshot = Current;
+                Updated?.Invoke();
+            }
+
             if (GraphLazyRefreshPolicy.ShouldRequest(
                     _lazyGraphRequestId, publication.RequestId))
             {
@@ -1094,13 +1149,46 @@ public sealed class DashboardModel
         });
     }
 
+    // Dispatcher side: a held request delivered everything it is going to.
+    private void ApplyHeld(RefreshHold.Arrived? arrived)
+    {
+        if (arrived is null || Current is not { } current)
+        {
+            return;
+        }
+
+        Current = current.WithLineage(arrived.Onto(current.ToLineage())) with
+        {
+            Graph = arrived.Graph ?? current.Graph,
+            FetchedAt = DateTimeOffset.Now,
+        };
+        _lastSnapshot = Current;
+        Updated?.Invoke();
+        if (_refreshAfterSwap == arrived.RequestId)
+        {
+            _refreshAfterSwap = null;
+            RefreshSlow();
+        }
+    }
+
+    private void EndHeldPipeline(GraphRequestId requestId)
+    {
+        if (_graphState.IsCurrent(requestId))
+        {
+            ApplyHeld(_hold.PipelineEnded(requestId));
+        }
+    }
+
     private void StartModelReport(GraphRequestId requestId)
     {
         _ = Task.Run(() =>
         {
             var report = TryFetch(
                 () => TbCore.ModelReport(requestId.Query.Year), "modelReport");
-            if (report is null || !_graphState.TryAcceptModel(requestId, report))
+            // A failed fetch (null) goes on too: a held refresh waits for it.
+            if (report is null
+                ? !_graphState.IsCurrent(requestId)
+                : !_graphState.TryAcceptModel(requestId, report))
             {
                 return;
             }
@@ -1108,8 +1196,22 @@ public sealed class DashboardModel
             _ = _dispatcher.TryEnqueue(() =>
             {
                 // Repeat the exact generation guard at the UI boundary.
-                if (!_graphState.TryAcceptModel(requestId, report)
+                if ((report is null
+                        ? !_graphState.IsCurrent(requestId)
+                        : !_graphState.TryAcceptModel(requestId, report))
                     || _year != requestId.Query.Year)
+                {
+                    return;
+                }
+
+                if (Current is not null && _snapshotRequestId == requestId
+                    && _hold.Holds(requestId))
+                {
+                    ApplyHeld(_hold.Model(requestId, report));
+                    return;
+                }
+
+                if (report is null)
                 {
                     return;
                 }
@@ -1176,6 +1278,7 @@ public sealed class DashboardModel
                 _lastSnapshot = Current;
             }
 
+            EndHeldPipeline(requestId);
             Updated?.Invoke();
         });
     }
