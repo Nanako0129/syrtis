@@ -4770,6 +4770,8 @@ fn claude_profile_uuid(value: String) -> Option<String> {
 
 /// `claude_max` + `default_claude_max_5x` -> `Max 5x`; `claude_pro` -> `Pro`.
 /// The multiplier only exists on the rate-limit tier (ported from macOS).
+/// Anthropic renamed the Max 20x plan to Ultra but the profile still reports
+/// `claude_max` + `..._20x`, so that exact pair is shown as `Ultra`.
 fn claude_profile_plan(org: &ClaudeProfileOrganization) -> Option<String> {
     let kind = org
         .organization_type
@@ -4787,6 +4789,7 @@ fn claude_profile_plan(org: &ClaudeProfileOrganization) -> Option<String> {
                 && part[..part.len() - 1].chars().all(|c| c.is_ascii_digit())
         });
     Some(match multiplier {
+        Some("20x") if kind == "claude_max" => "Ultra".to_string(),
         Some(multiplier) => format!("{base} {multiplier}"),
         None => base,
     })
@@ -10748,6 +10751,52 @@ mod tests {
     }
 
     #[test]
+    fn claude_profile_plan_reports_the_live_subscription() {
+        let profile = |body: &str| {
+            let parsed: ClaudeProfileResponse = serde_json::from_str(body).unwrap();
+            parsed.organization.as_ref().and_then(claude_profile_plan)
+        };
+
+        // The account this endpoint was added for: Keychain still says "pro".
+        assert_eq!(
+            profile(
+                r#"{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_5x"}}"#
+            )
+            .as_deref(),
+            Some("Max 5x")
+        );
+        assert_eq!(
+            profile(
+                r#"{"organization":{"organization_type":"claude_pro","rate_limit_tier":"default_claude_ai"}}"#
+            )
+            .as_deref(),
+            Some("Pro")
+        );
+        // Max 20x is now sold as Ultra; the API identifiers did not change.
+        assert_eq!(
+            profile(
+                r#"{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x"}}"#
+            )
+            .as_deref(),
+            Some("Ultra")
+        );
+        // Only that exact pair is renamed: another type with a 20x tier keeps its multiplier.
+        assert_eq!(
+            profile(
+                r#"{"organization":{"organization_type":"claude_team","rate_limit_tier":"default_claude_team_20x"}}"#
+            )
+            .as_deref(),
+            Some("Team 20x")
+        );
+        // No organization type -> nothing to report, so the caller keeps its fallback.
+        assert_eq!(
+            profile(r#"{"organization":{"rate_limit_tier":"default_claude_max_20x"}}"#),
+            None
+        );
+        assert_eq!(profile(r#"{}"#), None);
+    }
+
+    #[test]
     fn profile_identity_requires_both_uuids_and_compares_only_hmac_scopes() {
         let scope = TestRefreshScope::new("claude", "profile-identity");
         let identity = |json: &str| {
@@ -10769,7 +10818,7 @@ mod tests {
 
         let lower = identity(&full(ACCOUNT, ORG));
         let upper = identity(&full(&ACCOUNT.to_uppercase(), &ORG.to_uppercase()));
-        assert_eq!(lower.plan.as_deref(), Some("Max 20x"));
+        assert_eq!(lower.plan.as_deref(), Some("Ultra"));
         let (merge, history) = lower.scopes.clone().unwrap();
         assert_eq!(upper.scopes.as_ref().map(|(merge, _)| merge), Some(&merge));
         // Opaque: neither UUID appears in either scope.
@@ -10810,7 +10859,7 @@ mod tests {
             |provider, authoritative| scope.resolve_history(provider, authoritative),
         );
         assert!(failed.scopes.is_none());
-        assert_eq!(failed.plan.as_deref(), Some("Max 20x"));
+        assert_eq!(failed.plan.as_deref(), Some("Ultra"));
         scope.cleanup();
     }
 
