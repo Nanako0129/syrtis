@@ -24,6 +24,9 @@ public class MacTranslationParityTests
         ],
         ["zh-Hans"] =
         [
+            // macOS words the singular and the plural differently; Windows
+            // uses the singular's text for both. macOS is to follow.
+            "{0} active days",
             // Credential text, left as each platform shipped it.
             "Cursor stores its sign-in encrypted. Syrtis needs your permission to read it.",
         ],
