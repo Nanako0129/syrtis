@@ -602,3 +602,37 @@ jobs:
       - name: Authenticode signing and verification self-test
         shell: pwsh
         run: pwsh -File ./scripts/tests/test-authenticode-signing.ps1
+
+  # Whether this change touches the release workflow or the shared jsign build.
+  # HEAD^1 is the base branch for a pull request's merge commit and the previous
+  # main for a merge into main.
+  release-workflow-changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      jsign: ${{ steps.diff.outputs.jsign }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        run: |
+          set -euo pipefail
+          rc=0
+          git diff --quiet HEAD^1 HEAD -- .github/workflows/release.yml .github/workflows/build-jsign.yml || rc=$?
+          case "$rc" in
+            0) jsign=false ;;
+            1) jsign=true ;;
+            *) echo "git diff failed (exit code $rc)" >&2; exit "$rc" ;;
+          esac
+          printf 'jsign=%s\n' "$jsign" >> "$GITHUB_OUTPUT"
+          echo "jsign build needed: $jsign"
+
+  # Builds jsign exactly as release.yml does and compares the pinned SHA-256.
+  build-jsign:
+    needs: release-workflow-changes
+    if: needs.release-workflow-changes.outputs.jsign == 'true'
+    permissions: {}
+    uses: ./.github/workflows/build-jsign.yml
