@@ -43,6 +43,7 @@ mod opencode_integrations;
 mod remote_agent;
 #[cfg(windows)]
 mod remote_pages;
+mod replace_file;
 mod usage_graph;
 mod usage_tail;
 mod user_scanner_settings;

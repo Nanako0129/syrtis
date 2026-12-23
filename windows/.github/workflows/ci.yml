@@ -79,6 +79,9 @@ jobs:
         with:
           name: crosscheck-swift-out
           path: tokenbar-windows/crosscheck/swift-out
+          # Both crosscheck outputs keep the same window: rerunning only the
+          # failed crosscheck-compare job needs both to still exist.
+          retention-days: 14
 
   build:
     runs-on: windows-latest
@@ -183,7 +186,7 @@ jobs:
           name: crosscheck-csharp-out
           path: crosscheck/csharp-out
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 14
       # Hermetic runtime check: point HOME at a synthetic Claude tree and put
       # one valid Codex session under a different CODEX_HOME root. The strict
       # client assertions make a pre-A1 binary fail instead of silently passing

@@ -1435,17 +1435,15 @@ fn a_junction_at_the_sync_dir_is_refused() {
 }
 
 /// A Rust std reader (the engine's scan; it opens with FILE_SHARE_DELETE)
-/// holding the usage file makes that walk fail cleanly: `write_failed`, the
-/// old bytes intact, no temp left. The next walk writes it.
+/// holding the usage file does not stop a walk: the file is replaced and the
+/// reader keeps the bytes it opened (#238).
 ///
-/// Measured on 188 (Windows 10.0.26200, NTFS): the secure replace
-/// (`tokscale_core::fs_atomic::replace_file`, `MoveFileExW`
-/// REPLACE_EXISTING|WRITE_THROUGH, 5 attempts) returns ERROR_ACCESS_DENIED
-/// (code 5) while such a reader is open, whereas `std::fs::rename` of the
-/// same files succeeds. Accepted as transient (Plan B1 decision
-/// 2026-10-08); `agent_storage_windows` and `fs_atomic` stay as they are.
+/// Measured on 188 (Windows 10.0.26200, NTFS): `MoveFileExW` returns
+/// ERROR_ACCESS_DENIED (code 5) while such a reader is open, whereas
+/// `std::fs::rename` of the same files succeeds; `crate::replace_file` falls
+/// back to it.
 #[test]
-fn a_std_reader_holding_the_file_fails_the_walk_cleanly() {
+fn a_std_reader_holding_the_file_does_not_stop_the_walk() {
     let f = fixture();
     let (url, _) = serve(vec![json_ok(&page(1, &["a"]))]);
     assert_eq!(run_with(&f.db, &f.dir, &url, limits(), &|| true).stop.state, State::Ok);
@@ -1458,20 +1456,14 @@ fn a_std_reader_holding_the_file_fails_the_walk_cleanly() {
     let mut held = Vec::new();
     reader.read_to_end(&mut held).unwrap();
     drop(reader);
-    eprintln!("measured: replace with a share-delete reader open -> {outcome:?}");
+    assert_eq!(outcome.stop.state, State::Ok, "{outcome:?}");
     assert_eq!(held, old, "the reader sees the bytes it opened");
-    assert_eq!(outcome, stop(State::Error, Some("write_failed")));
-    assert_eq!(std::fs::read(&path).unwrap(), old, "the old file must stay intact");
+    assert_ne!(std::fs::read(&path).unwrap(), old, "the file was replaced");
     assert!(
         names(&f.dir).iter().all(|n| !n.starts_with(TEMP_FILE_PREFIX)),
         "{:?}",
         names(&f.dir)
     );
-
-    // Control: with the reader gone the same walk replaces the file.
-    let (url, _) = serve(vec![json_ok(&page(1, &["b"]))]);
-    assert_eq!(run_with(&f.db, &f.dir, &url, limits(), &|| true).stop.state, State::Ok);
-    assert_ne!(std::fs::read(&path).unwrap(), old, "the file was replaced");
 }
 
 /// A reader that does not share delete (some scanners): the replace fails
@@ -3798,8 +3790,8 @@ fn a_profile_moved_to_another_root_is_cleaned() {
 /// bytes equal the file's does not rewrite it and is not `changed` (the app
 /// refreshes on `changed`); its modified time still moves, so
 /// `lastSuccessMs` dates this walk. New content is `changed`. "Not
-/// rewritten" is observed through a std reader held open: a replace fails
-/// under one (`a_std_reader_holding_the_file_fails_the_walk_cleanly`).
+/// rewritten" is observed through the NTFS file id: a commit installs a new
+/// file.
 #[test]
 fn an_identical_walk_changes_nothing() {
     let _guard = lock();
@@ -3815,10 +3807,10 @@ fn an_identical_walk_changes_nothing() {
     let path = expected_file(&f.dir);
     let bytes = std::fs::read(&path).unwrap();
     std::thread::sleep(Duration::from_millis(50));
-    let reader = std::fs::File::open(&path).unwrap();
+    let id = file_id(&path);
     let again = sync_status(&f, &url, &on);
-    drop(reader);
-    assert_eq!(states(&again), ["ok"], "the identical file was replaced");
+    assert_eq!(states(&again), ["ok"]);
+    assert_eq!(file_id(&path), id, "the identical file was replaced");
     assert_eq!(again["changed"], false, "an identical rewrite read as a change");
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert!(
@@ -3827,6 +3819,20 @@ fn an_identical_walk_changes_nothing() {
     );
     let new = sync_status(&f, &url, &on);
     assert_eq!(new["changed"], true);
+    assert_ne!(file_id(&path), id, "control: new bytes are a new file");
+}
+
+fn file_id(path: &Path) -> (u32, u32) {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let file = std::fs::File::open(path).unwrap();
+    // SAFETY: an open handle and a writable struct of the expected type.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+    assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+    (info.nFileIndexHigh, info.nFileIndexLow)
 }
 
 // Round 2 of the /code-review findings ------------------------------------------
@@ -6472,7 +6478,7 @@ fn only_the_dir_a_commit_uses_can_refuse_the_round() {
 }
 
 /// Review round 1, item 3: an old walk whose live write fails (a reader
-/// holds the live file) leaves the V2 sidecar in place, so the next V2 round
+/// that does not share delete holds the live file) leaves the V2 sidecar in place, so the next V2 round
 /// still trusts it: frozen rows and cutover unchanged, no V2 row frozen as
 /// old history. Mutation: in `commit_file`, delete the sidecar before
 /// `write_payload` (the earlier order).
@@ -6481,7 +6487,14 @@ fn a_failed_old_commit_keeps_the_v2_sidecar() {
     let f = fixture();
     assert_eq!(first_v2_round(&f).stop.state, State::Ok);
     let side = std::fs::read(sidecar_path(&f.dir)).unwrap();
-    let reader = std::fs::File::open(expected_file(&f.dir)).unwrap();
+    let reader = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
+            .open(expected_file(&f.dir))
+            .unwrap()
+    };
     let cutover = v2_cutover();
     let (outcome, _) = run_v2(
         &f,

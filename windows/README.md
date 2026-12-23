@@ -1,13 +1,13 @@
 # Syrtis
 
-Windows port of [TokenBar](https://github.com/Nanako0129/TokenBar) — the
+Windows port of [Syrtis](https://github.com/Nanako0129/syrtis) — the
 menu-bar/tray AI coding-agent token-usage monitor. Same Rust parsing core,
 a native WinUI 3 shell.
 
-Syrtis is the name this port ships under; the macOS build is still called
-TokenBar. Solution and namespace identifiers remain `TokenBar.*` — they are
+Both builds are called Syrtis; the macOS one was named TokenBar until version
+2.0. Solution and namespace identifiers here remain `TokenBar.*` — they are
 internal, and the Velopack package id `Nyanako.Syrtis` is deliberately
-independent of both so a rename cannot move an installed app.
+independent of them so a rename cannot move an installed app.
 
 > **Status: [`v1.6.1`](https://github.com/Nanako0129/Syrtis-Windows/releases/tag/v1.6.1) is the
 > latest release.** See the [release list](https://github.com/Nanako0129/Syrtis-Windows/releases)
@@ -26,7 +26,9 @@ independent of both so a rename cannot move an installed app.
   quota-remaining, hidden), drawn directly into the icon with bars/ring/popsicle gauge styles.
 - **3D contribution graph** — a real-time D3D11-rendered activity grid with orbit/pan/zoom.
 - **In-app updates** — a Sparkle-style update dialog backed by Velopack.
-- **Traditional Chinese** UI, alongside English.
+- **Devices** — Settings → Devices links other PCs and Macs running Syrtis and combines their
+  usage totals with this PC's. Sharing is off until you turn it on.
+- **Traditional and Simplified Chinese** UI, alongside English.
 
 ## Install
 
@@ -69,20 +71,21 @@ submission pull request to `microsoft/winget-pkgs`.
 
 ## Supported providers
 
-The app reads quota for seven agent CLIs, using credentials already written to disk by a login
+The app reads quota for the providers below, using credentials already written to disk by a login
 you have performed. That is usually the provider's own CLI — with one exception worth knowing
 before you go looking for a missing card:
 
 | Provider | Mechanism |
 |---|---|
-| Claude | OAuth via the OS keychain / Claude Code login credentials |
+| Claude | OAuth via `CLAUDE_CODE_OAUTH_TOKEN` or the Claude Code login in `~/.claude/.credentials.json`. Claude Desktop's login, and each extra config folder added under Settings → Accounts → Claude, get their own card |
 | Codex | OAuth via `~/.codex/auth.json` (`$CODEX_HOME` honored) |
 | GitHub Copilot | OAuth via **opencode's** `auth.json` — signing into the GitHub Copilot CLI alone is not enough, and the card is omitted rather than shown as an error |
 | OpenCode Go | The `opencode-go` API key in **opencode's** `auth.json` (read-only, never copied; sent only to `opencode.ai`). The quota appears on the OpenCode tab |
 | Grok | OAuth via `~/.grok/auth.json` |
 | Grok Bot | The Grok Bot app's sign-in (`%APPDATA%\Grok Bot\sand-secrets.json`, Electron safeStorage via DPAPI). Syrtis checks that file each refresh to see whether Grok Bot is signed in, and unlocks and uses the sign-in **only after you allow it**, with Allow on the card or the "Use Grok Bot's sign-in" switch in Settings → Agent limits; Windows does not ask separately. Sent only to `api2.cursor.sh`. Turning the switch off takes effect from the next refresh; a refresh already under way may finish. When Grok Bot is signed out, the Cursor IDE sign-in (`%APPDATA%\Cursor\User\globalStorage\state.vscdb`, read-only) is used instead, if there is one, and sent only to `cursor.com`; while Grok Bot is signed in it is not used, switch off included. Syrtis keeps no copy of either, only a one-way fingerprint to tell accounts apart |
 | Kiro | Bearer token from the Kiro IDE sign-in, expected at `~/.aws/sso/cache/kiro-auth-token.json` (not yet observed on a Windows device; read-only, never refreshed or copied; sent only to `codewhisperer.us-east-1.amazonaws.com`). Kiro CLI's own store is not read on Windows |
-| Antigravity | OAuth or local IDE credentials, whichever the installed client itself uses |
+| Antigravity | By default the signed-in `agy` CLI (`agy -p /usage`). Reading the running Antigravity IDE, the direct OAuth API, and multi-account capture are separate switches under Settings → Accounts → Antigravity |
+| Cursor | Off until you turn on "Cursor quota" under Settings → Accounts → Cursor. Uses the Cursor desktop app's sign-in (`state.vscdb`, read-only); an encrypted sign-in is opened only while Cursor sync is on and you have allowed it. Sent only to `cursor.com` |
 
 ## Claude Code usage in WSL
 
@@ -120,7 +123,7 @@ Then restart Syrtis.
 | Layer | Path | Notes |
 |---|---|---|
 | Rust core | `crates/tb_core_ffi` + `vendor/tokscale-core` | Public shared engine pinned as a Git submodule; consumer provenance is recorded in `vendor/ENGINE.md`. C ABI, JSON envelope, built as `cdylib` for P/Invoke |
-| C ABI contract | `include/ctb.h` | 16 entry points, `{"ok":true,"data":…}` / `{"ok":false,"err":…}` — except `tb_probe`, which keeps its Phase 0 top-level shape `{"ok":true,"messages":N,"opencodeDb":{…}}`; `opencodeDb` reports the last read of the user's OpenCode DB settings (`settingsFile`, `handedToEngine`, `issues[]` of `{source,index,reason}`; fixed codes in `ctb.h`) |
+| C ABI contract | `include/ctb.h` | Entry points answer `{"ok":true,"data":…}` / `{"ok":false,"err":…}` — except `tb_probe`, which keeps its Phase 0 top-level shape `{"ok":true,"messages":N,"opencodeDb":{…}}`; `opencodeDb` reports the last read of the user's OpenCode DB settings (`settingsFile`, `handedToEngine`, `issues[]` of `{source,index,reason}`; fixed codes in `ctb.h`) |
 | Interop | `src/TokenBar.Interop` | `net10.0`, platform-neutral — P/Invoke facade + envelope decode |
 | Logic | `src/TokenBar.Core` | `net10.0`, platform-neutral — C# port of the macOS `TokenBarCore` |
 | Shell | `src/TokenBar.App` | WinUI 3, unpackaged. Windows-only build (not in the slnx): `dotnet build src/TokenBar.App/TokenBar.App.csproj -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64` |
@@ -221,10 +224,8 @@ Branch naming and merge conventions are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Known limitations
 
-Windows does not yet have macOS parity on: Discord Rich Presence, per-client tray items,
-Simplified Chinese, menu-bar font colour, a flat-heatmap chart mode, agent brand icons, an
-Agent-limits sparkline/chart layout, a Stats attribution-breakdown card, and multi-account
-Claude.
+The macOS app has these and the Windows app does not: per-client tray items, SSH machines
+(reading usage from a remote host over SSH), and an opt-in beta update channel.
 
 ## Credits
 
