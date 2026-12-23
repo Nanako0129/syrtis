@@ -31,7 +31,11 @@ jobs:
     # out instead would ship a release without it (see #343 in
     # GlassBackground.swift). `xcode-27` is a GitHub public-preview image as of
     # 2026-09 — expect occasional queueing.
-    runs-on: xcode-27
+    # With the repository variable MACOS_TRUSTED_RUNNER set, pushes to main use a
+    # throwaway VM on the maintainer's Mac: GitHub's xcode-27 machines are too
+    # few (14 of 38 jobs got none on 2026-12-23). Unset, all is as before.
+    # Pull requests never use it: they can hold anybody's code.
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Nanako0129/syrtis' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt) || 'xcode-27' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

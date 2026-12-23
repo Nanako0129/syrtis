@@ -27,7 +27,11 @@ jobs:
   release:
     name: mac-release-build
     # Same image as ci.yml's build job; see the comment there for why xcode-27.
-    runs-on: xcode-27
+    # With the repository variable MACOS_TRUSTED_RUNNER set, pushes to main use a
+    # throwaway VM on the maintainer's Mac: GitHub's xcode-27 machines are too
+    # few (14 of 38 jobs got none on 2026-12-23). Unset, all is as before.
+    # See ci.yml.
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Nanako0129/syrtis' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt) || 'xcode-27' }}
     steps:
       # No step after checkout needs the token: the submodule is fetched by
       # checkout itself and SwiftPM clones Sparkle anonymously.

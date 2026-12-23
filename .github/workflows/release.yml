@@ -140,7 +140,11 @@ jobs:
     # out instead would ship a release without it (see #343 in
     # GlassBackground.swift). `xcode-27` is a GitHub public-preview image as of
     # 2026-09 — expect occasional queueing.
-    runs-on: xcode-27
+    # With the repository variable MACOS_TRUSTED_RUNNER set, releases use a
+    # throwaway VM on the maintainer's Mac: GitHub's xcode-27 machines are too
+    # few (14 of 38 jobs got none on 2026-12-23). Unset, all is as before.
+    # This job has no secrets; signing stays on GitHub's machines.
+    runs-on: ${{ ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.repository == 'Nanako0129/syrtis' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt) || 'xcode-27' }}
     permissions:
       contents: read
     outputs:
@@ -215,7 +219,10 @@ jobs:
   # built app, and never a tool taken from the build artifact.
   sign:
     needs: [resolve, build]
-    runs-on: xcode-27
+    # Not xcode-27: that image is scarce (a build waited 18 minutes and was
+    # dropped, 3.0.0), and signing, notarizing and generate_appcast compile
+    # nothing.
+    runs-on: macos-26
     # Two notarizations (app, then DMG), each allowed 60 min by
     # notarize_app.sh; they usually take minutes. This bounds a stalled queue.
     timeout-minutes: 150
