@@ -2,7 +2,7 @@
 
 當前的發佈合約，涵蓋 `v0.2.2` 起的所有 Velopack 安裝版發佈。
 
-[`docs/release.md`](release.md) 是 `v0.1.0` 無簽章可攜版的**已封存紀錄**，不再更新；
+[`windows-release-v0.1.0.md`](../../docs/knowledge/history/windows-release-v0.1.0.md) 是 `v0.1.0` 無簽章可攜版的**已封存紀錄**，不再更新；
 它預告的「Phase 11 自己的 release contract」就是本文件。
 
 ## 核心原則

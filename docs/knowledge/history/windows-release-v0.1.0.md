@@ -1,3 +1,13 @@
+---
+id: kb-history-windows-release-v0.1.0
+kind: reference
+status: archived
+scope: repository
+read_when: reconstructing the unsigned portable v0.1.0 release of the Windows app
+last_verified: 2026-12-23
+sources: ["public project history"]
+---
+
 # TokenBar Windows Release Contract
 
 ## 目錄
@@ -27,7 +37,7 @@ dependency/toolchain、產物、evidence，以及哪些檢查必須在 Windows �
 > `TbProductName` 推導名稱，所以**今天**執行同一條命令會得到
 > `Syrtis-App-<version>-win-<rid>.zip` 與 `Syrtis.App.exe`。下一次發布屬於
 > Phase 11（Velopack installer/updater），其 release contract 是
-> [`docs/release-velopack.md`](release-velopack.md)；本文件不再更新為當前命名。
+> [`docs/release-velopack.md`](../../../windows/docs/release-velopack.md)；本文件不再更新為當前命名。
 
 Preview history: [`v0.1.0-preview.1` published prerelease](https://github.com/Nanako0129/Syrtis-Windows/releases/tag/v0.1.0-preview.1).
 
@@ -93,8 +103,8 @@ literal and the props file.
 | AssemblyVersion | `0.1.0.0` | `v0.1.0-preview.1` and stable `v0.1.0` use the same numeric identity |
 | FileVersion | `0.1.0.0` | PE/file metadata |
 | Win32 manifest version | `0.1.0.0` | `src/TokenBar.App/app.manifest`; verifier rejects drift |
-| .NET SDK | `10.0.301` | [`global.json`](../global.json), roll-forward disabled |
-| Rust toolchain | `1.96.1`, minimal profile | [`rust-toolchain.toml`](../rust-toolchain.toml) |
+| .NET SDK | `10.0.301` | [`global.json`](../../../windows/global.json), roll-forward disabled |
+| Rust toolchain | `1.96.1`, minimal profile | [`rust-toolchain.toml`](../../../windows/rust-toolchain.toml) |
 | NuGet graph | Lock files required | `RestorePackagesWithLockFile=true`; release restore uses `--locked-mode` |
 | Cargo graph | `Cargo.lock` required | Native build uses `cargo ... --locked` |
 

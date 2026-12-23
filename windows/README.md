@@ -12,7 +12,7 @@ independent of them so a rename cannot move an installed app.
 Syrtis for Windows is released together with the macOS app, under the same version number, in the
 [releases of this repository](https://github.com/Nanako0129/syrtis/releases/latest).
 [`docs/release-velopack.md`](docs/release-velopack.md) is the current packaging contract, and
-[`docs/release.md`](docs/release.md) the earlier portable one.
+[`windows-release-v0.1.0.md`](../docs/knowledge/history/windows-release-v0.1.0.md) the earlier portable one.
 
 ## Features
 

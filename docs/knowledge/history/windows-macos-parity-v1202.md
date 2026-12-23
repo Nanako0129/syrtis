@@ -1,10 +1,20 @@
+---
+id: kb-history-windows-macos-parity-v1202
+kind: reference
+status: superseded
+scope: repository
+read_when: reconstructing how the Windows port was compared with macOS v1.20.2
+last_verified: 2026-09-25
+sources: ["public project history"]
+---
+
 # macOS parity 落差調查（對照 v1.20.2）
 
 > **這份文件會過期。** 它記錄兩個特定 commit 之間的差集，不是「現況」。
 > 使用前先跑下面的查證指令；若 macOS 已前進，重跑調查而不是相信這裡。
 > 這份文件原名 `macos-parity-v1180.md`（對照 v1.18.0），本次重跑把對照基準
 > 前進到 v1.20.2 並改名去掉版號，往後每次重跑直接覆蓋本檔，不再另開新檔案。
-> 也取代 [`macos-parity-v1143.md`](macos-parity-v1143.md)——那份的對照基準更早、
+> 也取代 [`windows-macos-parity-v1143.md`](windows-macos-parity-v1143.md)——那份的對照基準更早、
 > 已作廢。
 
 | 項目 | 值 |
