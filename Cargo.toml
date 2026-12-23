@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["crates/tb_core_ffi", "vendor/tokscale-core"]
+# The Windows app is its own workspace with its own lock file; build it from
+# windows/, where its .cargo/config.toml and rust-toolchain.toml apply.
+exclude = ["windows"]
 
 # One engine in the binary: `syrtis-agent` depends on tokscale-core by git
 # rev, the app by path. This points that git source at the vendored checkout,

@@ -1,3 +1,6 @@
 [submodule "vendor/tokscale-core"]
 	path = vendor/tokscale-core
 	url = https://github.com/Nanako0129/tokscale-core.git
+[submodule "windows/vendor/tokscale-core"]
+	path = windows/vendor/tokscale-core
+	url = https://github.com/Nanako0129/tokscale-core.git

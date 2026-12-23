@@ -19,3 +19,6 @@ src/**/obj/
 # was protected and a fresh clone, another machine and CI were not.
 .agent-local/
 scratchpad/
+
+spike/**/bin/
+spike/**/obj/
