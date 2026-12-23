@@ -1,16 +1,11 @@
 {
     "version": "1.6.1",
-    "description": "Tray monitor for AI coding-agent token usage, cost, and subscription quota. Windows port of TokenBar.",
+    "description": "Tray monitor for AI coding-agent token usage, cost, and subscription quota. Syrtis for Windows.",
     "homepage": "https://github.com/Nanako0129/syrtis",
     "license": "MIT",
     "notes": [
         "Syrtis is managed by Scoop here, not by its own installer. Update it with",
         "`scoop update syrtis`.",
-        "",
-        "If the in-app 'Check for updates' button reports a failure, that is expected",
-        "on a Scoop install and nothing is broken - that button talks to the",
-        "installer's own update feed, which does not manage this copy. It is not the",
-        "update path here either way.",
         "",
         "If you turn on Launch at login, the registry entry it writes points at this",
         "Scoop directory and is left in place on uninstall. It does nothing while the",
@@ -18,8 +13,9 @@
         "Scoop's path stays the same. Remove it by hand from Task Manager's Startup",
         "tab if you would rather it were not there.",
         "",
-        "Usage data lives in %APPDATA%\\tokscale and %LOCALAPPDATA%\\TokenBar, outside",
-        "the Scoop directory, so it survives updates and is left behind on uninstall."
+        "Settings live in %APPDATA%\\TokenBar, and usage data in %APPDATA%\\tokscale and",
+        "%LOCALAPPDATA%\\TokenBar. All are outside the Scoop directory, so they survive",
+        "updates and are left behind on uninstall."
     ],
     "architecture": {
         "64bit": {

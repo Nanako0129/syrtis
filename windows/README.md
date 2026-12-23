@@ -1,6 +1,6 @@
 # Syrtis
 
-Windows port of [Syrtis](https://github.com/Nanako0129/syrtis) — the
+The Windows app of [Syrtis](../README.md) — the
 menu-bar/tray AI coding-agent token-usage monitor. Same Rust parsing core,
 a native WinUI 3 shell.
 
@@ -9,10 +9,10 @@ Both builds are called Syrtis; the macOS one was named TokenBar until version
 internal, and the Velopack package id `Nyanako.Syrtis` is deliberately
 independent of them so a rename cannot move an installed app.
 
-> **Status: [`v1.6.1`](https://github.com/Nanako0129/Syrtis-Windows/releases/tag/v1.6.1) is the
-> latest release.** See the [release list](https://github.com/Nanako0129/Syrtis-Windows/releases)
-> for history, [`docs/release-velopack.md`](docs/release-velopack.md) for the current packaging
-> contract, and [`docs/release.md`](docs/release.md) for the earlier portable one.
+Syrtis for Windows is released together with the macOS app, under the same version number, in the
+[releases of this repository](https://github.com/Nanako0129/syrtis/releases/latest).
+[`docs/release-velopack.md`](docs/release-velopack.md) is the current packaging contract, and
+[`docs/release.md`](docs/release.md) the earlier portable one.
 
 ## Features
 
@@ -33,7 +33,7 @@ independent of them so a rename cannot move an installed app.
 ## Install
 
 Download the installer for your architecture from the
-[releases page](https://github.com/Nanako0129/Syrtis-Windows/releases). Four channels, permanent
+[latest release](https://github.com/Nanako0129/syrtis/releases/latest). Four channels, permanent
 and non-interchangeable once installed:
 
 | Channel | .NET runtime |
@@ -52,14 +52,14 @@ channel/package-identity contract.
 **Scoop**, from this repository's own bucket:
 
 ```powershell
-scoop bucket add syrtis https://github.com/Nanako0129/Syrtis-Windows
+scoop bucket add syrtis https://github.com/Nanako0129/syrtis
 scoop install syrtis
 ```
 
+If you added the bucket from the former Syrtis-Windows repository, run `scoop bucket rm syrtis` first.
+
 Scoop manages the app itself, so `scoop update syrtis` is how it updates, and the bucket is
 refreshed after each release by [`scripts/update-scoop-manifest.sh`](scripts/update-scoop-manifest.sh).
-If the in-app **Check for updates** button reports a failure, that is expected here and nothing is
-broken: it talks to the installer's own update feed, which does not manage this copy.
 
 Only the Full channel is published this way — Lite relies on the installer to fetch .NET 10, and a
 Scoop install never runs that installer. Your usage data lives outside the Scoop directory, so it
@@ -139,8 +139,8 @@ Windows native packaging is opt-in for `TokenBar.App`, `TokenBar.Smoke`, and
 
 Prereqs: Rust `1.96.1`, .NET SDK `10.0.301`, PowerShell `7.0+`; on Windows the MSVC toolchain.
 
-The root `global.json` pins that SDK with `rollForward: disable`, so a machine carrying only a
-later 10.0.x cannot run `dotnet` from the repository root at all. [`tools/sdkfree/`](tools/sdkfree/)
+Run the commands below from `windows/`. Its `global.json` pins that SDK with `rollForward: disable`, so a machine carrying only a
+later 10.0.x cannot run `dotnet` from `windows/` at all. [`tools/sdkfree/`](tools/sdkfree/)
 is a deliberate escape hatch for that.
 
 On macOS and Linux the Windows native targets are inert, but the tests still load the release
@@ -160,7 +160,7 @@ prerequisites.
 
 `TokenBar.Core.Tests` points `TOKSCALE_CONFIG_DIR` at a throwaway temp directory when it is unset (`ConfigDirIsolation.cs`), so a run never touches the real `%APPDATA%\tokscale`; a value you set is kept.
 
-Use it for tests only. Builds and packaging go through the root pin, which is what makes them
+Use it for tests only. Builds and packaging go through that pin, which is what makes them
 reproducible.
 
 ```bash
@@ -224,8 +224,16 @@ Branch naming and merge conventions are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Known limitations
 
-The macOS app has these and the Windows app does not: per-client tray items, SSH machines
-(reading usage from a remote host over SSH), and an opt-in beta update channel.
+The macOS app has these and the Windows app does not:
+
+- per-client tray items;
+- SSH machines (reading usage from a remote host over SSH);
+- an opt-in beta update channel;
+- the Droid (Factory) quota card;
+- Settings entries for additional Pi and DeepSeek Harness session folders;
+- a way in Settings to add more Cursor profile folders;
+- reading the logins that opencode v2 keeps in its database. The GitHub Copilot and OpenCode Go
+  cards only read opencode's `auth.json`.
 
 ## Credits
 
