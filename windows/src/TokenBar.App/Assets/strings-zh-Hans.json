@@ -624,7 +624,7 @@
   "Extra accounts join your totals.": "额外的账户会并入你的总计。",
   "Uses agy CLI (-p) by default; risky routes are off by default.": "默认通过 agy CLI（-p）查询；有风险的路线默认关闭。",
   "A Factory API key shows Droid's plan limits.": "填入 Factory API 密钥后显示 Droid 的套餐额度。",
-  "Create an API key in Factory's settings (app.factory.ai/settings/api-keys) and paste it here. Syrtis stores it in Windows Credential Manager as com.nyanako.tokenbar.factory-api-key and doesn't log it. Outside Credential Manager, Syrtis keeps only a one-way fingerprint of the key to tell accounts apart.": "在 Factory 的设置（app.factory.ai/settings/api-keys）中创建一个 API 密钥并粘贴到这里。Syrtis 会把它存入 Windows 凭据管理器，名称为 com.nyanako.tokenbar.factory-api-key，不会写入日志。在凭据管理器之外，Syrtis 只保留密钥的单向指纹，用来区分账户。",
+  "Create an API key in Factory's settings (app.factory.ai/settings/api-keys) and paste it here. Syrtis stores it in Windows Credential Manager and doesn't log it. Outside Credential Manager, Syrtis keeps only a one-way fingerprint of the key to tell accounts apart.": "在 Factory 的设置（app.factory.ai/settings/api-keys）中创建一个 API 密钥并粘贴到这里。Syrtis 会把它存入 Windows 凭据管理器，不会写入日志。在凭据管理器之外，Syrtis 只保留密钥的单向指纹，用来区分账户。",
   "To show the limits, Syrtis sends the key to api.factory.ai each time the quota refreshes. The key can act as your Factory account, so delete it in Factory's settings when you no longer need it.": "为了显示额度，Syrtis 会在每次刷新额度时把密钥发送到 api.factory.ai。这个密钥可以代表你的 Factory 账户执行操作，不再需要时请到 Factory 的设置中删除它。",
   "Paste API key": "粘贴 API 密钥",
   "Save": "保存",

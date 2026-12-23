@@ -159,7 +159,7 @@ public sealed partial class FactoryKey(
         public const string Header = "Factory";
         public const string Summary = "A Factory API key shows Droid's plan limits.";
         public const string HowTo =
-            "Create an API key in Factory's settings (app.factory.ai/settings/api-keys) and paste it here. Syrtis stores it in Windows Credential Manager as com.nyanako.tokenbar.factory-api-key and doesn't log it. Outside Credential Manager, Syrtis keeps only a one-way fingerprint of the key to tell accounts apart.";
+            "Create an API key in Factory's settings (app.factory.ai/settings/api-keys) and paste it here. Syrtis stores it in Windows Credential Manager and doesn't log it. Outside Credential Manager, Syrtis keeps only a one-way fingerprint of the key to tell accounts apart.";
         public const string Transport =
             "To show the limits, Syrtis sends the key to api.factory.ai each time the quota refreshes. The key can act as your Factory account, so delete it in Factory's settings when you no longer need it.";
         public const string Placeholder = "Paste API key";
