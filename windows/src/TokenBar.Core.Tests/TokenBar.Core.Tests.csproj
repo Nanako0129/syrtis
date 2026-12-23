@@ -193,14 +193,10 @@
           CopyToOutputDirectory="PreserveNewest" />
     <!-- The real release bodies, not a fixture, for the same reason as the
          translation table below: the changelog renderer's job is to survive
-         the markdown this repository actually publishes. Every file, not one
-         pinned name, so a new release body is covered the day it is written. -->
-    <None Include="..\..\.github\release-notes\*.md"
-          Link="Fixtures\release-notes\%(Filename)%(Extension)"
-          CopyToOutputDirectory="PreserveNewest" />
-    <!-- Since 3.0.0 the bodies are in the repository's own release-notes/, for
-         the Mac and the Windows app together: the one this version packs. -->
-    <None Include="..\..\..\release-notes\v$(TbSemanticVersion).md"
+         the markdown this repository actually publishes. Up to 1.6.1 the
+         Windows app had its own, now in release-notes/windows/; since 3.0.0
+         one body is for both apps, and the one this version packs is read. -->
+    <None Include="..\..\..\release-notes\windows\*.md;..\..\..\release-notes\v$(TbSemanticVersion).md"
           Link="Fixtures\release-notes\%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
     <!-- The shipped translation table, not a fixture: the i18n tests exist to
