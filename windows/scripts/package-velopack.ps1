@@ -938,6 +938,9 @@ foreach ($file in $releaseFiles) {
 # Lite win-x64 Setup.exe re-baselined 2026-12-06: measured 55684096 on the
 # Quick/Full sync PR's first CI run + ~5%. Previous: 55683088. The arm64
 # Setup.exe passed that run and keeps its budget.
+# Lite win-arm64 Setup.exe re-baselined 2026-12-23: 53292032 unsigned on the CI
+# run of syrtis#651, 8 KB below the old 53300043, and signing adds to it. ~5%
+# above. write-package-evidence.ps1 repeats these numbers; change both.
 $nupkgSetupBudgetByModeRid = @{
     "Full|win-x64|nupkg" = [int64]86355526
     "Full|win-x64|setup" = [int64]91040173
@@ -946,7 +949,7 @@ $nupkgSetupBudgetByModeRid = @{
     "Lite|win-x64|nupkg" = [int64]53569208
     "Lite|win-x64|setup" = [int64]58468300
     "Lite|win-arm64|nupkg" = [int64]51051497
-    "Lite|win-arm64|setup" = [int64]53300043
+    "Lite|win-arm64|setup" = [int64]56045875
 }
 function Assert-SizeBudget {
     param(
