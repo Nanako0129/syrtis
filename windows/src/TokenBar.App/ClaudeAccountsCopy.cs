@@ -2,8 +2,9 @@ namespace TokenBar.App;
 
 /// <summary>
 /// The Settings copy for extra Claude accounts. Every claim is checked against
-/// <c>agent_usage.rs</c> (credential read, the three api.anthropic.com
-/// requests, the header probe's model, prompt, token cap and 300 s cache,
+/// <c>agent_usage.rs</c> (credential read, the renewal at platform.claude.com
+/// and its write-back, the three api.anthropic.com requests, the header probe's
+/// model, prompt, token cap and 300 s cache,
 /// <c>claude_account_requests</c>' primary profile lookup) and against the
 /// registries' path rule; change them together. Kept out of SettingsWindow.cs,
 /// which no test project compiles, so the reason mapping and the translations
@@ -36,10 +37,10 @@ internal static class ClaudeAccountsCopy
         + "its usage also joins your totals.";
 
     internal const string Reads =
-        "For each folder, Syrtis reads the sign-in in .credentials.json and the transcripts under projects and transcripts. It never refreshes or rewrites that sign-in and keeps no copy of the token, only a one-way fingerprint to tell accounts apart. The folder path is saved in Syrtis's settings file.";
+        "For each folder, Syrtis reads the sign-in in .credentials.json and the transcripts under projects and transcripts. It keeps no copy of the token, only a one-way fingerprint to tell accounts apart. The folder path is saved in Syrtis's settings file.";
 
     internal const string Transport =
-        "The token is sent only to api.anthropic.com, in requests that identify as Claude Code, for that account's usage and profile. If the sign-in can't read its usage, Syrtis sends one real request to Claude Haiku instead (a fixed one-word prompt, 1 output token, counted against that account), usually no more than once every 5 minutes. With any folder added, your main account's profile is also looked up.";
+        "The access token is sent only to api.anthropic.com, in requests that identify as Claude Code, for that account's usage and profile. Once it has expired, Syrtis sends the refresh token to platform.claude.com for a new one and writes the new sign-in back into the same .credentials.json file. If the sign-in can't read its usage, Syrtis sends one real request to Claude Haiku instead (a fixed one-word prompt, 1 output token, counted against that account), usually no more than once every 5 minutes. With any folder added, your main account's profile is also looked up.";
 
     internal const string Locations =
         "A folder on a network drive is read over the network on every refresh. Network paths (\\\\server\\share) can't be added, and folders inside WSL can't be added yet.";

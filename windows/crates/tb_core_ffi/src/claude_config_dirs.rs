@@ -2,8 +2,8 @@
 //! configured (`CLAUDE_CONFIG_DIR`-isolated accounts). Written by
 //! `tb_set_claude_config_dirs`, read once per run by the Claude quota fetch.
 //!
-//! Each directory is one Claude card: its credential is read from
-//! `<dir>\.credentials.json` only, its `accountKey` is the directory exactly as
+//! Each directory is one Claude card: its credential is read from, and once
+//! expired renewed in, `<dir>\.credentials.json` only, its `accountKey` is the directory exactly as
 //! registered, and its durable history is keyed on that exact string.
 //!
 //! A `RwLock` static rather than an env var: the process is resident and a

@@ -1024,7 +1024,8 @@ pub extern "C" fn tb_agent_usage() -> *mut c_char {
             // unbounded), and they run concurrently via tokio::join!. A single outer
             // ceiling would instead collapse the whole payload to one error — losing
             // the providers that already succeeded — and could cut off the legitimate
-            // expired-token path (sequential refresh + fetch, up to ~60s).
+            // expired-token path (sequential refresh + fetch, up to ~60s; expired
+            // Claude accounts refresh one after another, up to 30s each).
             let payload = RUNTIME.block_on(agent_usage::run(generation));
             envelope(
                 serde_json::to_value(payload).map_err(|e| format!("serialize agent usage: {}", e)),
@@ -1255,9 +1256,10 @@ pub(crate) fn apply_scan_roots_for_test(
 /// (`CLAUDE_CONFIG_DIR`-isolated accounts) with a JSON array of absolute drive
 /// paths, e.g. `["C:\\Users\\me\\.claude-work"]`. Full-replace: `[]`
 /// clears every extra account. Each registered directory becomes its own
-/// Claude quota card on the next `tb_agent_usage`, read only from
-/// `<dir>\.credentials.json`; a removed directory's cached state is dropped
-/// here.
+/// Claude quota card on the next `tb_agent_usage`, with the login in
+/// `<dir>\.credentials.json` and no other; once expired, that login is renewed
+/// and written back to the same file. A removed directory's cached state is
+/// dropped here.
 ///
 /// Success data is `{"registeredCount":N,"rejected":[{"index":i,"reason":code}]}`.
 /// Every error and reason is a fixed code (`nullPayload`, `invalidUtf8`,
