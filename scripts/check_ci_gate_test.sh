@@ -52,13 +52,17 @@ check() {
     fails=$((fails + 1))
   fi
 }
-scenario() { mkdir -p "$work/$1"; }
+# Every scenario starts with a green Windows run; the Windows ones overwrite it.
+scenario() {
+  mkdir -p "$work/$1"
+  put "$1" windows-ci.yml.1 "$(runs "$(run_json completed success)")"
+}
 put() { printf '%s\n' "$3" >"$work/$1/$2"; }
 
 scenario both-green
 put both-green ci.yml.1 "$(runs "$(run_json completed success)")"
 put both-green ci-release.yml.1 "$(runs "$(run_json completed success)")"
-check both-green 0 "both CI workflows are green"
+check both-green 0 "all 3 CI workflows are green"
 
 scenario one-failed
 put one-failed ci.yml.1 "$(runs "$(run_json completed success)")"
@@ -94,14 +98,14 @@ scenario many-polls
 for i in 1 2 3 4 5 6 7 8 9 10; do put many-polls "ci.yml.$i" "$(runs "$(run_json queued null)")"; done
 put many-polls ci.yml.11 "$(runs "$(run_json completed success)")"
 put many-polls ci-release.yml.1 "$(runs "$(run_json completed success)")"
-check many-polls 0 "both CI workflows are green"
+check many-polls 0 "all 3 CI workflows are green"
 
 scenario wait-then-green
 put wait-then-green ci.yml.1 "$(runs "$(run_json queued null)")"
 put wait-then-green ci.yml.2 "$(runs "$(run_json in_progress null)")"
 put wait-then-green ci.yml.3 "$(runs "$(run_json completed success)")"
 put wait-then-green ci-release.yml.1 "$(runs "$(run_json completed success)")"
-check wait-then-green 0 "both CI workflows are green"
+check wait-then-green 0 "all 3 CI workflows are green"
 
 # A tag pushed right after a merge: no run yet, then one appears.
 scenario empty-then-green
@@ -110,7 +114,7 @@ put empty-then-green ci.yml.2 "$(runs "$(run_json in_progress null)")"
 put empty-then-green ci.yml.3 "$(runs "$(run_json completed success)")"
 put empty-then-green ci-release.yml.1 "$(runs)"
 put empty-then-green ci-release.yml.2 "$(runs "$(run_json completed success)")"
-check empty-then-green 0 "both CI workflows are green"
+check empty-then-green 0 "all 3 CI workflows are green"
 
 scenario never-a-run
 put never-a-run ci.yml.1 "$(runs)"
@@ -132,7 +136,7 @@ scenario api-blip
 put api-blip ci.yml.1 "EXIT 1"
 put api-blip ci.yml.2 "$(runs "$(run_json completed success)")"
 put api-blip ci-release.yml.1 "$(runs "$(run_json completed success)")"
-check api-blip 0 "both CI workflows are green"
+check api-blip 0 "all 3 CI workflows are green"
 
 # The second workflow failing every time must still refuse after three passes,
 # even though the first one reads fine in each of them.
@@ -161,6 +165,20 @@ check bad-json 1 "could not read the runs of ci.yml"
 
 scenario bad-sha
 check bad-sha 2 "expected a 40-character commit SHA" "v1.0.0"
+
+# The Windows workflow counts like the other two: a red run or no run refuses
+# the tag although both macOS workflows are green.
+scenario windows-failed
+put windows-failed ci.yml.1 "$(runs "$(run_json completed success)")"
+put windows-failed ci-release.yml.1 "$(runs "$(run_json completed success)")"
+put windows-failed windows-ci.yml.1 "$(runs "$(run_json completed failure)")"
+check windows-failed 1 "windows-ci.yml for $sha concluded 'failure'"
+
+scenario windows-never-run
+put windows-never-run ci.yml.1 "$(runs "$(run_json completed success)")"
+put windows-never-run ci-release.yml.1 "$(runs "$(run_json completed success)")"
+put windows-never-run windows-ci.yml.1 "$(runs)"
+GRACE=0 check windows-never-run 1 "no CI run of windows-ci.yml on main for $sha"
 
 # The recovery instruction is part of every CI-state failure.
 check one-failed 1 "re-run this Release run"
