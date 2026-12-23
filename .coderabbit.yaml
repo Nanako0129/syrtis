@@ -70,9 +70,54 @@ reviews:
         verified and the canonical knowledge updated, rather than a second
         version being copied into the guide.
 
+    # The Windows app, merged in under windows/. Its own AGENTS.md and docs/
+    # are its source of truth; the macOS rules above do not apply to it.
+    - path: "windows/**"
+      instructions: |
+        Public repository (windows/AGENTS.md). Never put private paths,
+        credentials, or machine-specific tooling details in tracked files.
+
+        The distinction that matters is not "local" but "particular to one
+        machine". windows/tools/sdkfree/global.json is tracked because it
+        encodes no path and no identity — it is an escape hatch any machine can
+        use. "dotnet lives at /opt/homebrew/... on this laptop" is not, and
+        belongs in the untracked .agent-local/ overlay.
+
+    - path: "windows/{global.json,tools/sdkfree/**}"
+      instructions: |
+        windows/global.json pins .NET SDK 10.0.301 with rollForward: disable,
+        so a machine carrying only a later 10.0.x cannot run dotnet from
+        windows/ at all. windows/tools/sdkfree/ lifts the SDK pin and nothing
+        else.
+
+        Flag a change that widens the pin to work around one machine's missing
+        SDK. That failure looks like "this machine cannot run the suite", which
+        is a sentence about the machine rather than about a missing line of
+        configuration, and it survives being written into a commit message as
+        though it were a fact.
+
+    - path: "windows/vendor/**"
+      instructions: |
+        Shared-engine boundary. Shared Rust changes land in tokscale-core; this
+        repository advances only a reviewed gitlink. Flag a patch that edits
+        vendored engine source in place.
+
+    - path: "windows/docs/*.md"
+      instructions: |
+        These documents are where the Windows app's facts are written down:
+        release channels and what they promise (lite-distribution.md), how a
+        release is cut (release-velopack.md), and which gate proved which claim
+        and when (verification-history.md). A change to release behaviour that
+        does not update the matching document leaves the claim and the
+        mechanism disagreeing.
+
 knowledge_base:
   code_guidelines:
     filePatterns:
       - "AGENTS.md"
       - "CONTRIBUTING.md"
       - "docs/knowledge/**/*.md"
+      - "windows/AGENTS.md"
+      - "windows/CONTRIBUTING.md"
+      - "windows/README.md"
+      - "windows/docs/*.md"

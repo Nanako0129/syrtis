@@ -21,7 +21,9 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-manifest="$repo_root/bucket/syrtis.json"
+# Scoop only looks for bucket/ at the root of a repository, one level above
+# windows/.
+manifest="$repo_root/../bucket/syrtis.json"
 
 check_only=false
 if [ "${1:-}" = "--check" ]; then

@@ -18,6 +18,9 @@ LEDGER_IDS = {f'SRC-{n:03d}' for n in range(1, 59)}
 LINK = re.compile(r'!?\[[^]]*\]\(([^)]+)\)')
 SKIP = {'.agent-local','.omo','.git','.build','target','.swiftpm','node_modules','dist'}
 EXTERNAL_DOC_ROOT = ('vendor', 'tokscale-core')
+# The Windows app keeps its own documents, links and engine pin under windows/.
+# The knowledge contract below is the macOS app's and does not cover them.
+WINDOWS_ROOT = 'windows'
 MACHINE = [
     re.compile(r'/Users/[^\s`"\']+'),
     re.compile(r'/home/[^\s`"\']+'),
@@ -115,7 +118,7 @@ def relative_links(root,p,text):
 
 def validate(root):
     root=Path(root).resolve(); errors=[]
-    files=sorted(p for p in root.rglob('*.md') if not (set(p.relative_to(root).parts)&SKIP) and p.relative_to(root).parts[:2] != EXTERNAL_DOC_ROOT)
+    files=sorted(p for p in root.rglob('*.md') if not (set(p.relative_to(root).parts)&SKIP) and p.relative_to(root).parts[:2] != EXTERNAL_DOC_ROOT and p.relative_to(root).parts[0] != WINDOWS_ROOT)
     required_adapters = [root/'AGENTS.md', root/'CLAUDE.md', root/'vendor'/'AGENTS.md', root/'landing'/'AGENTS.md']
     for p in required_adapters:
         label=p.relative_to(root)
@@ -180,7 +183,7 @@ def validate(root):
     while changed:
         changed=False
         for p in list(reachable):
-            if not p.exists(): continue
+            if not p.is_file(): continue
             for target,_,_ in relative_links(root,p,p.read_text(encoding='utf-8')):
                 if isinstance(target,Path) and target not in reachable: reachable.add(target); changed=True
     for p,d in meta.items():
@@ -826,6 +829,10 @@ def self_test():
             self.assertEqual(validate(r),[])
         def test_skip_named_parent_does_not_hide_repo(self):
             result='\n'.join(map(str,validate(self.root(True,'target')))); self.assertIn('invalid scope',result); self.assertNotIn('knowledge tree is missing',result)
+        def test_windows_tree_is_outside_the_contract(self):
+            r=self.root(); (r/'windows').mkdir()
+            (r/'windows/AGENTS.md').write_text('[missing](nope.md)')
+            self.assertNotIn('windows/','\n'.join(map(str,validate(r))))
         def test_root_adapter_contract(self):
             r=self.root(); (r/'CLAUDE.md').write_text('[missing](nope.md) /Users/local/file')
             s='\n'.join(map(str,validate(r))); self.assertIn('missing adapter link target',s); self.assertIn('machine-local path',s); self.assertIn('root CLAUDE.md must route',s)
