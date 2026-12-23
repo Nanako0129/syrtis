@@ -340,7 +340,7 @@ Items 6 and 7 cannot be automated: no test project compiles the dialog.
 ## Non-goals
 
 - Unattended download and install (the checkbox) — separate slice
-- Beta channel — unrelated, and `release.yml` publishes no pre-releases, so a toggle would be inert (see [`macos-parity-v1143.md`](macos-parity-v1143.md))
+- Beta channel — unrelated, and `release.yml` publishes no pre-releases, so a toggle would be inert (see [`windows-macos-parity-v1143.md`](../../../docs/knowledge/history/windows-macos-parity-v1143.md))
 - No change to `packId` or the channel contract
 
 ## Corrections to this document, found while implementing it

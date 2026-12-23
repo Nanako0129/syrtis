@@ -24,6 +24,7 @@ permissions:
 
 jobs:
   build:
+    name: mac-build
     # Xcode 27 (the macOS 27 SDK): the dashboard's glass panel is built on
     # NSStatusItem.expandedInterfaceDelegate, which older SDKs do not have.
     # macos-26 carries Xcode 26.6 and fails to compile it; compiling the panel
@@ -32,7 +33,7 @@ jobs:
     # 2026-09 — expect occasional queueing.
     runs-on: xcode-27
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
           submodules: recursive
@@ -105,7 +106,7 @@ jobs:
 
       # A PR that only changes prose needs the knowledge and release-notes
       # checks above, not a 5-minute app build. Everything below is skipped for
-      # it, so the `build` check still ends green or red rather than disappearing
+      # it, so the `mac-build` check still ends green or red rather than disappearing
       # (a missing check reads as "nothing pending" to a merge loop).
       #
       # The Windows app (windows/, its Scoop bucket/ and its workflows) is the
@@ -134,7 +135,7 @@ jobs:
           printf '%s\n' "$files"
           echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         if: steps.scope.outputs.docs_only != 'true'
 
       # The embedded syrtis-agent and the app must share one engine commit
@@ -198,7 +199,7 @@ jobs:
       - name: Restore Rust library
         id: rustlib-restore
         if: steps.scope.outputs.docs_only != 'true' && (github.event_name == 'pull_request')
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/rustlib/libtb_core_ffi.a
           key: ${{ steps.rustlib.outputs.key }}
@@ -218,7 +219,7 @@ jobs:
       # added: rust-cache never re-saves a key that already exists, so under
       # the old name the dev/test-profile dependencies would never have been
       # stored and both steps would have compiled them cold on every run.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.scope.outputs.docs_only != 'true' && (steps.rustlib-restore.outputs.cache-hit != 'true')
         with:
           shared-key: build-with-tests
@@ -244,11 +245,10 @@ jobs:
       # turn CI red before any change. What fails here is an error-level lint,
       # which includes Clippy's deny-by-default correctness group.
       #
-      # tb_core_ffi only: vendor/tokscale-core declares `#![deny(clippy::all)]`
-      # and the toolchain is the floating stable, so a new Rust release adding
-      # a lint the engine trips would turn every PR and main red at once, and
-      # the tag gate would then hold releases on code nobody here changed. The
-      # engine's lints stay with the local gate (`cargo clippy --workspace
+      # tb_core_ffi only: vendor/tokscale-core declares `#![deny(clippy::all)]`,
+      # and its lints are that repository's to fix: a Rust update here would
+      # otherwise turn every PR and main red on code nobody here changed. They
+      # stay with the local gate (`cargo clippy --workspace
       # --all-targets`) and with the upstream sync.
       #
       # `-p` alone does not do that: the engine is a path dependency and a
@@ -275,7 +275,7 @@ jobs:
       - name: Check for an existing Rust library entry
         id: rustlib-exists
         if: steps.scope.outputs.docs_only != 'true' && (github.event_name == 'push')
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/rustlib/libtb_core_ffi.a
           key: ${{ steps.rustlib.outputs.key }}
@@ -302,7 +302,7 @@ jobs:
       # library bytes do not depend on its outcome.
       - name: Save Rust library
         if: steps.scope.outputs.docs_only != 'true' && (github.event_name == 'push' && steps.rustlib-exists.outputs.cache-hit != 'true')
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/rustlib/libtb_core_ffi.a
           key: ${{ steps.rustlib.outputs.key }}

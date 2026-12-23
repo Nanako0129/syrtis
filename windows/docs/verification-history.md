@@ -8,7 +8,7 @@ They describe how a past gate was satisfied, not how to build the app today — 
 
 The M19-B1 real-ARM64 gate result, the `v0.1.0-preview.1` non-disposable active-profile
 exception, and the `tray-ready`/exit-`0` startup-smoke results for both the preview and
-`v0.1.0` stable are recorded in full in [`docs/release.md`](release.md) (Startup gate and
+`v0.1.0` stable are recorded in full in [`windows-release-v0.1.0.md`](../../docs/knowledge/history/windows-release-v0.1.0.md) (Startup gate and
 Published stable outcome sections) — they are not duplicated here.
 
 ## CI record predating the Phase 10 gates

@@ -12,7 +12,7 @@ independent of them so a rename cannot move an installed app.
 Syrtis for Windows is released together with the macOS app, under the same version number, in the
 [releases of this repository](https://github.com/Nanako0129/syrtis/releases/latest).
 [`docs/release-velopack.md`](docs/release-velopack.md) is the current packaging contract, and
-[`docs/release.md`](docs/release.md) the earlier portable one.
+[`windows-release-v0.1.0.md`](../docs/knowledge/history/windows-release-v0.1.0.md) the earlier portable one.
 
 ## Features
 
@@ -59,7 +59,7 @@ scoop install syrtis
 If you added the bucket from the former Syrtis-Windows repository, run `scoop bucket rm syrtis` first.
 
 Scoop manages the app itself, so `scoop update syrtis` is how it updates, and the bucket is
-refreshed after each release by [`scripts/update-scoop-manifest.sh`](scripts/update-scoop-manifest.sh).
+updated by the release workflow once a stable release is public.
 
 Only the Full channel is published this way — Lite relies on the installer to fetch .NET 10, and a
 Scoop install never runs that installer. Your usage data lives outside the Scoop directory, so it

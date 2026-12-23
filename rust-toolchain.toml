@@ -1,0 +1,6 @@
+# The macOS workspace. windows/ and vendor/tokscale-core carry their own file
+# with the same version; scripts/release_scripts_test.py keeps them equal.
+[toolchain]
+channel = "1.96.1"
+profile = "minimal"
+components = ["clippy"]

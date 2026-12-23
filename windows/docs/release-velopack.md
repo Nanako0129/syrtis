@@ -2,7 +2,7 @@
 
 當前的發佈合約，涵蓋 `v0.2.2` 起的所有 Velopack 安裝版發佈。
 
-[`docs/release.md`](release.md) 是 `v0.1.0` 無簽章可攜版的**已封存紀錄**，不再更新；
+[`windows-release-v0.1.0.md`](../../docs/knowledge/history/windows-release-v0.1.0.md) 是 `v0.1.0` 無簽章可攜版的**已封存紀錄**，不再更新；
 它預告的「Phase 11 自己的 release contract」就是本文件。
 
 ## 核心原則
@@ -53,7 +53,7 @@ Windows 與 Mac 用同一個版號、同一個 tag、同一個 GitHub Release，
    → sign-and-package（單一簽章步驟、驗簽並產出 SHA256SUMS.txt）
 5. publish 等待核准時，下載同一次 run 的 signed-release-bundle，在乾淨 VM 上驗證（見下）
 6. 核准 publish：Mac 與 Windows 的檔案一起公開
-7. windows/scripts/update-scoop-manifest.sh vX.Y.Z  → 提交根目錄的 bucket/syrtis.json
+7. publish 最後一步用 scripts/publish_scoop.sh 更新根目錄的 bucket/syrtis.json 並推上 main（只有穩定版）
 ```
 
 第 5 步先確認檔案就是這次 run 簽出來的：
@@ -69,12 +69,14 @@ D="$(mktemp -d)" && gh run download <run-id> -n signed-release-bundle -D "$D" &&
 `Generated SHA256SUMS.txt (sha256=…)`；16 個檔案必須全部顯示 `OK`。安裝測試用這份檔案（在 `$D/upload`）。
 核准之後 `publish` 會自己再驗一次同樣的內容，並把 GitHub 回報的每個檔案雜湊和本機比對，全部相同才公開。
 
-第 7 步不能提前。Scoop bucket 記的是 `.nupkg` 的雜湊，讀自已公開的 Release。
+第 7 步只能在公開之後：Scoop bucket 記的是 `.nupkg` 的雜湊，取自剛公開的 `SHA256SUMS.txt`。
 
 **漏掉它的後果是無聲的**：`bucket/syrtis.json` 裡的 `checkver`／`autoupdate` 是給維護者
 的 `scoop checkver <app> -u` 用的，client 端的 `scoop update syrtis` 只會重讀 bucket、
 看到 bucket 寫的版本。沒更新 bucket，Scoop 使用者就永遠停在上一次提交的版本，而且
-不會有任何錯誤訊息。
+不會有任何錯誤訊息。所以這一步失敗會讓 run 變紅（已公開的東西不受影響）。重跑該 job 即可；
+若它說 `main` 上的檔案在 tag 之後改過，就在 `main` 手動執行
+`windows/scripts/update-scoop-manifest.sh vX.Y.Z` 並提交。
 
 驗證用 `windows/scripts/update-scoop-manifest.sh --check vX.Y.Z`，檔案過時就以非零結束。
 
