@@ -153,7 +153,7 @@ The bridge population is shrinking and the beta cask is not the normal installat
 
 The current tap name is intentionally retained until a second app justifies a tap migration. A future migration must move all casks, delete their old copies in the same old-tap commit, retain the old public repository, and provide an app-level migration path because users who rely on Sparkle may not run Homebrew often enough to see a tap warning.
 
-The install-count workflow writes a single JSON file to an orphan branch rather than adding a noisy commit to `main`. Its count paginates the GitHub Releases API (default page size is 30), filters assets by installable archive extensions, and intentionally excludes update metadata downloads.
+The install-count workflow writes a single JSON file to an orphan branch rather than adding a noisy commit to `main`. Its count paginates the GitHub Releases API (default page size is 30) over this repository and Nanako0129/Syrtis-Windows, which holds the Windows releases before 3.0.0. It counts installers and the archives that updates download (DMG and `tar.gz` for Mac, `Setup.exe` and `-full.nupkg` for Windows, plus older `zip` and `pkg` assets) and intentionally excludes update metadata downloads.
 
 ## Landing deployment
 
