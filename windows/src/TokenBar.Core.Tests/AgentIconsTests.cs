@@ -10,7 +10,7 @@ public class AgentIconsTests
         var dir = AppContext.BaseDirectory;
         for (var i = 0; i < 10 && dir is not null; i++)
         {
-            var candidate = Path.Combine(dir, "src", "TokenBar.App", "Assets", "agent-icons");
+            var candidate = Path.Combine(dir, "Sources", "Syrtis", "Resources", "agent-icons");
             if (Directory.Exists(candidate))
             {
                 return candidate;

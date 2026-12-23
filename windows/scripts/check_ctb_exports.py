@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Check that include/ctb.h declares exactly the tb_* function names the crate exports.
+"""Check that each ctb.h declares exactly the tb_* function names its crate exports.
 
-Names only: parameter lists and return types are not compared.
+Both apps are checked: windows/include/ctb.h against windows/crates, and
+Sources/CTB/include/ctb.h (macOS) against crates/. Names only: parameter lists and return types are not compared.
 
 Usage: check_ctb_exports.py [--self-test]
 Exit 1 and print both differences when the sets differ.
@@ -10,7 +11,13 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+WINDOWS = Path(__file__).resolve().parent.parent
+REPO = WINDOWS.parent
+# (header, the FFI crate's sources) for each app.
+APPS = (
+    (WINDOWS / "include" / "ctb.h", WINDOWS / "crates" / "tb_core_ffi" / "src"),
+    (REPO / "Sources" / "CTB" / "include" / "ctb.h", REPO / "crates" / "tb_core_ffi" / "src"),
+)
 
 # Exported only behind `feature = "test-support"`; never in the shipping DLL or header.
 TEST_SUPPORT = {"tb_test_set_cursor_sync"}
@@ -39,11 +46,11 @@ def diff(header_text, sources):
     return sorted(exported - declared), sorted(declared - exported)
 
 
-def report(missing, extra):
+def report(header, missing, extra):
     for n in missing:
-        print(f"exported but not declared in ctb.h: {n}")
+        print(f"{header}: exported but not declared: {n}")
     for n in extra:
-        print(f"declared in ctb.h but not exported: {n}")
+        print(f"{header}: declared but not exported: {n}")
     return 1 if missing or extra else 0
 
 
@@ -77,12 +84,16 @@ def main():
     if sys.argv[1:]:
         print(__doc__)
         return 2
-    header = (ROOT / "include" / "ctb.h").read_text(encoding="utf-8")
-    sources = [p.read_text(encoding="utf-8") for p in sorted((ROOT / "crates" / "tb_core_ffi" / "src").rglob("*.rs"))]
-    missing, extra = diff(header, sources)
-    rc = report(missing, extra)
-    if rc == 0:
-        print(f"ctb.h matches the exports ({len(header_names(header))} functions)")
+    rc = 0
+    for header_path, crate in APPS:
+        name = header_path.relative_to(REPO).as_posix()
+        header = header_path.read_text(encoding="utf-8")
+        sources = [p.read_text(encoding="utf-8") for p in sorted(crate.rglob("*.rs"))]
+        missing, extra = diff(header, sources)
+        if report(name, missing, extra):
+            rc = 1
+        else:
+            print(f"{name} matches the exports ({len(header_names(header))} functions)")
     return rc
 
 

@@ -10,7 +10,7 @@ namespace TokenBar.Core.Tests;
 public sealed class ProviderQuotaPaceV3FixtureTests
 {
     private const string ExpectedSha256 =
-        "412f6ffd05f23f00266820c243376f265d29024d9e419217e55f8e1559b36c50";
+        "a0d8090a5dd990e47b16465beb9810c351c616032b2005654143cf3a97a08654";
     private static readonly JsonSerializerOptions Web =
         new(JsonSerializerDefaults.Web);
     private static string FixturePath => Path.Combine(
@@ -22,7 +22,7 @@ public sealed class ProviderQuotaPaceV3FixtureTests
         Assert.True(File.Exists(FixturePath), FixturePath);
         var bytes = File.ReadAllBytes(FixturePath);
 
-        Assert.Equal(7625, bytes.Length);
+        Assert.Equal(9491, bytes.Length);
         Assert.Equal(
             ExpectedSha256,
             Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
@@ -40,12 +40,14 @@ public sealed class ProviderQuotaPaceV3FixtureTests
 
         Assert.NotNull(payload);
         var agent = Assert.Single(payload!.Agents);
-        Assert.Equal(7, agent.Windows.Count);
+        Assert.Equal(9, agent.Windows.Count);
         Assert.Equal(
             new[]
             {
                 "ahead.invalid",
                 "behind.invalid",
+                "current-fit.invalid",
+                "exhausted.invalid",
                 "learning-history.invalid",
                 "learning-duration.invalid",
                 "missing-reset.invalid",
@@ -58,6 +60,8 @@ public sealed class ProviderQuotaPaceV3FixtureTests
             {
                 UsagePaceState.Available,
                 UsagePaceState.Available,
+                UsagePaceState.Available,
+                UsagePaceState.Available,
                 UsagePaceState.LearningHistory,
                 UsagePaceState.LearningDuration,
                 UsagePaceState.Unavailable,
@@ -65,7 +69,10 @@ public sealed class ProviderQuotaPaceV3FixtureTests
                 UsagePaceState.LearningHistory,
             },
             agent.Windows.Select(window => window.PaceStatus.State));
-        Assert.Equal(2, agent.Windows.Count(window => window.HistoricalPace is not null));
+        Assert.Equal(4, agent.Windows.Count(window => window.HistoricalPace is not null));
+        Assert.Null(agent.Windows[2].HistoricalPace!.RunOutProbability);
+        Assert.Equal(1.0, agent.Windows[3].HistoricalPace!.RunOutProbability);
+        Assert.Equal(0.0, agent.Windows[3].HistoricalPace!.EtaSeconds);
 
         var ahead = agent.Windows[0];
         Assert.Equal(18_000L, ahead.DurationSeconds);
@@ -75,19 +82,19 @@ public sealed class ProviderQuotaPaceV3FixtureTests
         Assert.Equal(604_800L, behind.DurationSeconds);
         Assert.Equal(UsagePaceDurationSource.Contract, behind.PaceStatus.DurationSource);
 
-        var learningHistory = agent.Windows[2];
+        var learningHistory = agent.Windows[4];
         Assert.Equal(18_000L, learningHistory.DurationSeconds);
         Assert.Equal(
             UsagePaceDurationSource.Provider,
             learningHistory.PaceStatus.DurationSource);
 
-        var learningDuration = agent.Windows[3];
+        var learningDuration = agent.Windows[5];
         Assert.Null(learningDuration.DurationSeconds);
         Assert.Equal(
             UsagePaceDurationSource.Observed,
             learningDuration.PaceStatus.DurationSource);
 
-        var missingReset = agent.Windows[4];
+        var missingReset = agent.Windows[6];
         Assert.Null(missingReset.DurationSeconds);
         Assert.Null(missingReset.PaceStatus.DurationSource);
         Assert.Equal(
@@ -102,8 +109,8 @@ public sealed class ProviderQuotaPaceV3FixtureTests
         var cases = fixture.RootElement.GetProperty("cases");
         var caseItems = cases.EnumerateArray().ToArray();
 
-        Assert.Equal(12, caseItems.Length);
-        Assert.Equal(3, caseItems.Count(item => item.GetProperty("kind").GetString() == "pace"));
+        Assert.Equal(14, caseItems.Length);
+        Assert.Equal(5, caseItems.Count(item => item.GetProperty("kind").GetString() == "pace"));
         Assert.Equal(3, caseItems.Count(item => item.GetProperty("kind").GetString() == "selection"));
         Assert.Equal(1, caseItems.Count(item => item.GetProperty("kind").GetString() == "legacy"));
         Assert.Equal(5, caseItems.Count(item => item.GetProperty("kind").GetString() == "malformed"));

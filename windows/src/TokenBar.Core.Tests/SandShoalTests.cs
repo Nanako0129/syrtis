@@ -125,15 +125,16 @@ public class SandShoalTests
     [Fact]
     public void EachSetShipsExactly144Frames()
     {
-        // Walk up from the test binary to the repo's Assets folder.
+        // Walk up from the test binary to the frames, stored in the macOS
+        // app's resources; the App project links them into Assets.
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "src", "TokenBar.App", "Assets")))
+        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "Sources", "Syrtis", "Resources")))
         {
             dir = dir.Parent;
         }
 
         Assert.NotNull(dir);
-        var assets = Path.Combine(dir!.FullName, "src", "TokenBar.App", "Assets");
+        var assets = Path.Combine(dir!.FullName, "Sources", "Syrtis", "Resources");
         foreach (var level in Enumerable.Range(0, SandShoal.Levels))
         {
             foreach (var dark in new[] { true, false })
