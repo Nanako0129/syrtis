@@ -322,7 +322,7 @@ public static class TbCore
             CursorSyncRequest.ValidationJson(root, existing)));
 
     /// <summary>One Cursor sync now. Blocking (SQLite read + network, up to
-    /// 10 minutes): never on the UI thread. Single-flight.</summary>
+    /// 45 minutes): never on the UI thread. Single-flight.</summary>
     public static CursorSyncStatus CursorSync(CursorSyncMode mode) =>
         Unwrap<CursorSyncStatus>(NativeMethods.tb_cursor_sync(NativeMode(mode)));
 

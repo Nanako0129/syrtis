@@ -92,9 +92,11 @@
 //!   `0` and `2`) behave as the earlier `user_initiated` zero and non-zero:
 //!   the old walk reads the whole history (`startDate "0"`) and replaces the
 //!   file; Billing V2 reads, newest first, every month in range (Full) or
-//!   the last three months plus months never read (Background). Budget:
-//!   `FULL_BUDGET` for Full and Quick; Background `BACKGROUND_BUDGET`, or
-//!   `FULL_BUDGET` while a profile that could write a file has none.
+//!   the last three months plus months never read (Background). Budget, per
+//!   profile and capped (`round_budget`): `FULL_BUDGET` for Full and Quick;
+//!   Background `BACKGROUND_BUDGET`, or `FULL_BUDGET` while a profile that
+//!   could write a file has none. A page that times out or gets a 5xx is asked
+//!   again up to twice (`fetch_page_body`).
 //! - Quick Sync (`2`, the user's button) is a delta per account. Only an
 //!   account whose own live file exists in the dir its commit will use
 //!   (`planned_dir`), readable through the storage contract, gets one; any
@@ -181,8 +183,16 @@ const DEFAULT_PROFILE_ID: &str = "default";
 const MAX_PROFILES: usize = 32;
 
 const PAGE_SIZE: u32 = 500;
-/// Upstream's per-page timeout (`CURSOR_HTTP_TIMEOUT`), clamped to the budget.
-const PAGE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Per-page HTTP timeout, clamped to the remaining round budget. macOS
+/// measured pages of up to ~32 s (Syrtis #520); 90 s is about three times
+/// that. With the two retries (`TRANSIENT_PAGE_BACKOFFS`) one stalled page can
+/// hold the round for about 4.5 min before it stops.
+const PAGE_TIMEOUT: Duration = Duration::from_secs(90);
+/// Backoffs before the 2nd and 3rd attempts when a page fails transiently
+/// (Cursor 5xx or a request/body timeout), in every round, old walk and
+/// Billing V2 alike (#520). Tests override them through `Limits::backoffs`.
+const TRANSIENT_PAGE_BACKOFFS: [Duration; 2] =
+    [Duration::from_millis(500), Duration::from_secs(1)];
 /// 256 pages × 500 = 128k events. The byte cap below normally binds first.
 const MAX_PAGES: u32 = 256;
 /// Billing V2 pages hold 100 items (`cursor_billing_v2::PAGE_SIZE`), a fifth
@@ -216,12 +226,20 @@ fn stored_cap() -> u64 {
     }
     MAX_STORED_FILE_BYTES
 }
-/// The first sync (no complete file yet) and every round the user starts
-/// (Full Sync, Quick Sync). A cap: a Quick round that reads three days ends
-/// long before it, but one whose profile falls back to Full needs the room.
-const FULL_BUDGET: Duration = Duration::from_secs(10 * 60);
-/// Later background syncs (macOS D4: ≥ 2× the measured full walk, ≤ 10 min).
-const BACKGROUND_BUDGET: Duration = Duration::from_secs(60);
+/// Per-profile allowance for the first sync (no complete file yet) and every
+/// round the user starts (Full Sync, Quick Sync); the round multiplies it by
+/// the profile count up to [`FULL_BUDGET_CAP`]. Same values as macOS, which
+/// measured up to ~598 s for one Billing V2 profile (#520). A cap: a Quick
+/// round that reads three days ends long before it, but one whose profile
+/// falls back to Full needs the room.
+const FULL_BUDGET: Duration = Duration::from_secs(15 * 60);
+/// Cap on such a round across every profile.
+const FULL_BUDGET_CAP: Duration = Duration::from_secs(45 * 60);
+/// Per-profile allowance for later background syncs. A walk that does not fit
+/// leaves the existing complete file in place and reports `partial`.
+const BACKGROUND_BUDGET: Duration = Duration::from_secs(3 * 60);
+/// Cap on a background round across every profile; it binds from 7 profiles.
+const BACKGROUND_BUDGET_CAP: Duration = Duration::from_secs(20 * 60);
 /// Quick Sync's window: the old API reads `[now − this, now]`; Billing V2
 /// reads from `max(cutover, now − this)`.
 const QUICK_LOOKBACK_MS: i64 = 3 * 24 * 60 * 60 * 1000;
@@ -2194,6 +2212,8 @@ pub(crate) struct Limits {
     /// Round mode (`SyncMode`); `run` turns a Quick round into Full for an
     /// account without its own live file.
     mode: SyncMode,
+    /// Waits before the 2nd and 3rd attempt of a transiently failed page.
+    pub(crate) backoffs: [Duration; 2],
 }
 
 impl Limits {
@@ -2206,6 +2226,7 @@ impl Limits {
             max_v2_pages: MAX_V2_PAGES,
             max_body_bytes: MAX_BODY_BYTES,
             mode,
+            backoffs: TRANSIENT_PAGE_BACKOFFS,
         }
     }
 }
@@ -2615,13 +2636,13 @@ fn token_user(login: &CursorLogin) -> Result<(String, f64), Stop> {
     Ok((user.to_string(), exp))
 }
 
-pub(crate) enum BodyError {
+enum BodyError {
     TooLarge,
     Timeout,
     Transport,
 }
 
-pub(crate) async fn read_capped(
+async fn read_capped(
     response: &mut reqwest::Response,
     cap: usize,
 ) -> Result<Vec<u8>, BodyError> {
@@ -2648,7 +2669,7 @@ pub(crate) async fn read_capped(
 }
 
 /// A send that failed: a timeout is `partial`, anything else `offline`.
-pub(crate) fn send_stop(error: &reqwest::Error) -> Stop {
+fn send_stop(error: &reqwest::Error) -> Stop {
     if error.is_timeout() {
         Stop::new(State::Partial, Some("timeout"))
     } else {
@@ -2656,7 +2677,7 @@ pub(crate) fn send_stop(error: &reqwest::Error) -> Stop {
     }
 }
 
-pub(crate) fn body_stop(error: BodyError) -> Stop {
+fn body_stop(error: BodyError) -> Stop {
     match error {
         BodyError::TooLarge => Stop::error("body_too_large"),
         BodyError::Timeout => Stop::new(State::Partial, Some("timeout")),
@@ -2666,7 +2687,7 @@ pub(crate) fn body_stop(error: BodyError) -> Stop {
 
 /// The stop for a response that is not a 2xx, or None for a 2xx. Shared by
 /// both walks, so V2 answers each status the way the old walk does.
-pub(crate) async fn refusal(response: &mut reqwest::Response) -> Option<Stop> {
+async fn refusal(response: &mut reqwest::Response) -> Option<Stop> {
     let status = response.status();
     if status.is_redirection() || status.as_u16() == 401 {
         return Some(Stop::new(State::Expired, None));
@@ -2696,6 +2717,53 @@ pub(crate) async fn refusal(response: &mut reqwest::Response) -> Option<Stop> {
         return Some(Stop::error("http_status"));
     }
     None
+}
+
+/// A page failure that is worth retrying: Cursor 5xx, or a send/body timeout.
+fn transient_page_stop(stop: Stop) -> bool {
+    stop == Stop::error("server_error") || stop == Stop::new(State::Partial, Some("timeout"))
+}
+
+/// Fetch one page's body, for both walks. A transient failure
+/// (`transient_page_stop`) is asked again once per entry of
+/// `limits.backoffs`; 429, auth answers and redirects never are. `deadline`
+/// and the live switch (S-3) are read again before every send.
+pub(crate) async fn fetch_page_body(
+    deadline: Instant,
+    limits: Limits,
+    enabled: &dyn Fn() -> bool,
+    cap: usize,
+    request: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<Vec<u8>, Stop> {
+    let mut backoffs = limits.backoffs.into_iter();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Stop::new(State::Partial, Some("budget_exhausted")));
+        }
+        if !enabled() {
+            return Err(Stop::new(State::Disabled, None));
+        }
+        let timeout = limits.page_timeout.min(remaining);
+        let stop = match send_page(request().timeout(timeout), cap).await {
+            Ok(body) => return Ok(body),
+            Err(stop) => stop,
+        };
+        let Some(delay) = backoffs.next().filter(|_| transient_page_stop(stop)) else {
+            return Err(stop);
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        tokio::time::sleep(delay.min(remaining)).await;
+    }
+}
+
+/// One send of a page: the body of a 2xx, or the stop for anything else.
+async fn send_page(request: reqwest::RequestBuilder, cap: usize) -> Result<Vec<u8>, Stop> {
+    let mut response = request.send().await.map_err(|error| send_stop(&error))?;
+    if let Some(stop) = refusal(&mut response).await {
+        return Err(stop);
+    }
+    read_capped(&mut response, cap).await.map_err(body_stop)
 }
 
 /// D1a: page 1 is a Billing V2 account shim. True for a JSON object with no
@@ -2791,38 +2859,26 @@ async fn walk(
     let mut events: Vec<Event> = Vec::new();
     let mut bytes_read = 0usize;
     for page in 1..=limits.max_pages {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(Stop::new(State::Partial, Some("budget_exhausted")));
-        }
-        // S-3: the switch is re-read before every send.
-        if !enabled() {
-            return Err(Stop::new(State::Disabled, None));
-        }
-        let body = serde_json::json!({
+        let request_body = serde_json::json!({
             "startDate": start_date,
             "endDate": end_ms.to_string(),
             "page": page,
             "pageSize": limits.page_size,
         });
-        let sent = client
-            .post(target.url)
-            .header(header::COOKIE, cookie.clone())
-            .header(header::ORIGIN, "https://cursor.com")
-            .header(header::REFERER, "https://cursor.com/dashboard")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json")
-            .header(header::USER_AGENT, "TokenBar")
-            .body(body.to_string())
-            .timeout(limits.page_timeout.min(remaining))
-            .send()
-            .await;
-        let mut response = sent.map_err(|error| send_stop(&error))?;
-        if let Some(stop) = refusal(&mut response).await {
-            return Err(stop);
-        }
         let cap = limits.max_body_bytes.saturating_sub(bytes_read);
-        let body = read_capped(&mut response, cap).await.map_err(body_stop)?;
+        // S-3: the switch is re-read before every send, inside.
+        let body = fetch_page_body(deadline, limits, enabled, cap, || {
+            client
+                .post(target.url)
+                .header(header::COOKIE, cookie.clone())
+                .header(header::ORIGIN, "https://cursor.com")
+                .header(header::REFERER, "https://cursor.com/dashboard")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json")
+                .header(header::USER_AGENT, "TokenBar")
+                .body(request_body.to_string())
+        })
+        .await?;
         bytes_read += body.len();
         let unexpected = || Stop::error("unexpected_response");
         let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| unexpected())?;
@@ -3194,9 +3250,9 @@ struct LastRound {
     /// it, so its first round may take the full budget; a respelling is. The
     /// dir is not compared: a slot coming back from `storage_unavailable` with
     /// the same root is still in it, so in a background round its first walk
-    /// gets the 60 s budget (and may end `partial`, completed under the full
+    /// gets the background budget (and may end `partial`, completed under the full
     /// budget the round after). Full or Quick Sync, or another profile that still
-    /// needs the full budget, gives that round 10 min.
+    /// needs the full budget, gives that round the full one.
     no_file: Vec<Slot>,
 }
 
@@ -3211,9 +3267,11 @@ thread_local! {
     static ROUND_BUDGET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
-/// The round's budget: full for a round the user started (Full or Quick
-/// Sync), and while some profile has no complete file but could write one;
-/// background otherwise. A profile whose last round could not write a file
+/// The round's budget: 15 min × profiles capped at 45 min for a round the user
+/// started (Full or Quick Sync), and while some profile has no complete file
+/// but could write one; 3 min × profiles capped at 20 min otherwise (#520).
+/// Shared by the round, not per profile: an earlier profile may use all of
+/// it. A profile whose last round could not write a file
 /// however long it ran (duplicate, not signed in, refused) does not hold
 /// every later round at the full budget.
 fn round_budget(
@@ -3226,10 +3284,13 @@ fn round_budget(
         .iter()
         .zip(files)
         .any(|(slot, file)| file.is_none() && !no_file.iter().any(|s| s.same_slot(slot)));
+    let profiles = u32::try_from(slots.len()).unwrap_or(u32::MAX).max(1);
     if mode.user_started() || wants_full {
-        FULL_BUDGET
+        FULL_BUDGET.saturating_mul(profiles).min(FULL_BUDGET_CAP)
     } else {
         BACKGROUND_BUDGET
+            .saturating_mul(profiles)
+            .min(BACKGROUND_BUDGET_CAP)
     }
 }
 
@@ -3304,8 +3365,8 @@ fn sync_with(
     #[cfg(test)]
     ROUND_BUDGET.with(|cell| cell.set(Some(budget)));
     let limits = test_limits.unwrap_or(Limits::production(budget, mode));
-    // One budget for the whole round, so several profiles cannot hold
-    // IN_FLIGHT longer than one would. (A database read that blocks in the
+    // One budget for the whole round (scaled by profile count, capped), so
+    // several profiles cannot hold IN_FLIGHT unboundedly. (A database read that blocks in the
     // kernel is not bounded by it; added profiles are on fixed drives only.)
     let deadline = Instant::now() + limits.budget;
     let mut walked: Vec<(String, usize)> = Vec::new();
