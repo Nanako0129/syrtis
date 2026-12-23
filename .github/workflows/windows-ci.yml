@@ -1,14 +1,26 @@
-name: CI
+name: Windows CI
 
-# Docs-only changes (markdown anywhere) don't touch anything CI builds.
+# The Windows app under windows/. A pull request runs this only when it changes
+# something there (Markdown aside: nothing here builds it) or one of the Windows
+# workflow files. Every push to main runs it, unfiltered, because release.yml
+# refuses a tag whose commit has no green run (scripts/check_ci_gate.sh).
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "**.md"
   pull_request:
-    paths-ignore:
-      - "**.md"
+    paths:
+      - "windows/**"
+      - "!windows/**.md"
+      - ".github/workflows/windows-ci.yml"
+      - ".github/workflows/windows-release.yml"
+      - ".github/workflows/build-jsign.yml"
+
+# `run` steps start in windows/, where global.json, rust-toolchain.toml and
+# .cargo/config.toml apply. `uses` inputs are still relative to the repository
+# root.
+defaults:
+  run:
+    working-directory: windows
 
 # A second push to the same branch makes the first run's answer worthless, but
 # the runners do not know that: a 30-run sample held seven same-branch pairs
@@ -25,7 +37,7 @@ on:
 # That makes cancel-in-progress moot on main, so it is stated unconditionally
 # rather than carrying a second condition that no longer decides anything.
 concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && format('ci-main-{0}', github.run_id) || format('ci-{0}', github.ref) }}
+  group: ${{ github.ref == 'refs/heads/main' && format('windows-ci-main-{0}', github.run_id) || format('windows-ci-{0}', github.ref) }}
   cancel-in-progress: true
 
 jobs:
@@ -34,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          repository: Nanako0129/TokenBar
+          repository: Nanako0129/syrtis
           ref: 6e7a4fbc924b9c639d16b041eeedb4de019fe42e
           path: tokenbar-mac
           submodules: recursive
@@ -50,8 +62,10 @@ jobs:
           workspaces: tokenbar-mac -> target
       - name: build Swift expected outputs (canonical SHA)
         shell: bash
+        # This job checks out into two subfolders, so there is no windows/ here.
+        working-directory: .
         env:
-          TOKENBAR_WINDOWS: ${{ github.workspace }}/tokenbar-windows
+          TOKENBAR_WINDOWS: ${{ github.workspace }}/tokenbar-windows/windows
           TOKENBAR_MAC_CANONICAL: ${{ github.workspace }}/tokenbar-mac
         run: |
           (
@@ -78,12 +92,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: crosscheck-swift-out
-          path: tokenbar-windows/crosscheck/swift-out
+          path: tokenbar-windows/windows/crosscheck/swift-out
           # Both crosscheck outputs keep the same window: rerunning only the
           # failed crosscheck-compare job needs both to still exist.
           retention-days: 14
 
   build:
+    name: windows-build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -93,6 +108,8 @@ jobs:
         with:
           toolchain: 1.96.1
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows -> target
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.301
@@ -120,8 +137,7 @@ jobs:
           python scripts/check_agent_engine_pin.py
       # Full x64 artifact (also covered by deployment-matrix). Kept here so the
       # primary build job still fails closed on the release contract early.
-      # Run the clean-checkout artifact contract before any legacy tracked
-      # spike obj/ files can be refreshed by later restores.
+      # The artifact contract requires a clean checkout, so it runs first.
       - name: Phase 10 App artifact evidence (x64 Full)
         shell: pwsh
         run: |
@@ -184,7 +200,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: crosscheck-csharp-out
-          path: crosscheck/csharp-out
+          path: windows/crosscheck/csharp-out
           if-no-files-found: error
           retention-days: 14
       # Hermetic runtime check: point HOME at a synthetic Claude tree and put
@@ -322,7 +338,7 @@ jobs:
           $codexJsonl = Get-Content -LiteralPath $codexSession -Raw
           $codexJsonl = $codexJsonl -replace '"timestamp":"[^"]+"', ('"timestamp":"{0}"' -f $now)
           Set-Content -LiteralPath $codexSession -Value $codexJsonl -Encoding utf8
-          Push-Location (Join-Path $env:GITHUB_WORKSPACE "out\smoke-win-x64")
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE "windows\out\smoke-win-x64")
           try {
             & ".\TokenBar.Smoke.exe"
             if ($LASTEXITCODE -ne 0) {
@@ -335,7 +351,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: smoke-win-x64
-          path: out/smoke-win-x64
+          path: windows/out/smoke-win-x64
           retention-days: 3
 
   # Moved out of build in #109. Same runner OS, same toolchain pin, same
@@ -396,12 +412,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: cargo-test-ci-test
+          workspaces: windows -> target
       - name: cargo test (workspace, locked)
         run: cargo test --workspace --profile ci-test --locked --tests --timings
       - uses: actions/upload-artifact@v4
         with:
           name: cargo-timings
-          path: target/cargo-timings
+          path: windows/target/cargo-timings
           if-no-files-found: error
           retention-days: 3
 
@@ -424,11 +441,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: crosscheck-swift-out
-          path: crosscheck/swift-out
+          path: windows/crosscheck/swift-out
       - uses: actions/download-artifact@v4
         with:
           name: crosscheck-csharp-out
-          path: crosscheck/csharp-out
+          path: windows/crosscheck/csharp-out
       - name: compare CrossCheck outputs
         env:
           PYTHONUTF8: "1"
@@ -447,6 +464,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: arm64
+          workspaces: windows -> target
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.301
@@ -480,7 +498,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: smoke-win-arm64
-          path: out/smoke-win-arm64
+          path: windows/out/smoke-win-arm64
           retention-days: 3
 
   # Full/Lite × win-x64/win-arm64 packaging matrix. Lite asserts are enforced
@@ -515,6 +533,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: deploy-${{ matrix.rid }}-${{ matrix.mode }}
+          workspaces: windows -> target
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.301
@@ -621,10 +640,11 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - id: diff
+        working-directory: .
         run: |
           set -euo pipefail
           rc=0
-          git diff --quiet HEAD^1 HEAD -- .github/workflows/release.yml .github/workflows/build-jsign.yml || rc=$?
+          git diff --quiet HEAD^1 HEAD -- .github/workflows/windows-release.yml .github/workflows/build-jsign.yml || rc=$?
           case "$rc" in
             0) jsign=false ;;
             1) jsign=true ;;
@@ -633,7 +653,7 @@ jobs:
           printf 'jsign=%s\n' "$jsign" >> "$GITHUB_OUTPUT"
           echo "jsign build needed: $jsign"
 
-  # Builds jsign exactly as release.yml does and compares the pinned SHA-256.
+  # Builds jsign exactly as windows-release.yml does and compares the pinned SHA-256.
   build-jsign:
     needs: release-workflow-changes
     if: needs.release-workflow-changes.outputs.jsign == 'true'
