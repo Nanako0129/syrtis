@@ -1,7 +1,7 @@
 {
     "version": "1.6.1",
     "description": "Tray monitor for AI coding-agent token usage, cost, and subscription quota. Windows port of TokenBar.",
-    "homepage": "https://github.com/Nanako0129/Syrtis-Windows",
+    "homepage": "https://github.com/Nanako0129/syrtis",
     "license": "MIT",
     "notes": [
         "Syrtis is managed by Scoop here, not by its own installer. Update it with",
@@ -40,21 +40,21 @@
         ]
     ],
     "checkver": {
-        "github": "https://github.com/Nanako0129/Syrtis-Windows"
+        "github": "https://github.com/Nanako0129/syrtis"
     },
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://github.com/Nanako0129/Syrtis-Windows/releases/download/v$version/Nyanako.Syrtis-$version-win-x64-full.nupkg#/syrtis.zip",
+                "url": "https://github.com/Nanako0129/syrtis/releases/download/v$version/Nyanako.Syrtis-$version-win-x64-full.nupkg#/syrtis.zip",
                 "hash": {
-                    "url": "https://github.com/Nanako0129/Syrtis-Windows/releases/download/v$version/SHA256SUMS.txt",
+                    "url": "https://github.com/Nanako0129/syrtis/releases/download/v$version/SHA256SUMS.txt",
                     "regex": "(?<sha256>[0-9a-f]{64})\\s+Nyanako\\.Syrtis-$version-win-x64-full\\.nupkg"
                 }
             },
             "arm64": {
-                "url": "https://github.com/Nanako0129/Syrtis-Windows/releases/download/v$version/Nyanako.Syrtis-$version-win-arm64-full.nupkg#/syrtis.zip",
+                "url": "https://github.com/Nanako0129/syrtis/releases/download/v$version/Nyanako.Syrtis-$version-win-arm64-full.nupkg#/syrtis.zip",
                 "hash": {
-                    "url": "https://github.com/Nanako0129/Syrtis-Windows/releases/download/v$version/SHA256SUMS.txt",
+                    "url": "https://github.com/Nanako0129/syrtis/releases/download/v$version/SHA256SUMS.txt",
                     "regex": "(?<sha256>[0-9a-f]{64})\\s+Nyanako\\.Syrtis-$version-win-arm64-full\\.nupkg"
                 }
             }
