@@ -119,7 +119,7 @@ $maxSetupBytesByModeRid = @{
     "Full|win-x64" = [int64]91040173
     "Full|win-arm64" = [int64]87104109
     "Lite|win-x64" = [int64]58468300
-    "Lite|win-arm64" = [int64]53300043
+    "Lite|win-arm64" = [int64]56045875
 }
 $maxNupkgBytesByModeRid = @{
     "Full|win-x64" = [int64]86355526

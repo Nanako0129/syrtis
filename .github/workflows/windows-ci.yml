@@ -424,8 +424,14 @@ jobs:
           key: cargo-test-ci-test
           workspaces: windows -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The skipped engine test rewrites a file within one step of the Windows
+      # file clock and then expects a new change time; the app trusts a file
+      # only after two seconds. Fixed in tokscale-core#124: drop the skip when
+      # the engine pin contains it (after 2d9d8ec9).
       - name: cargo test (workspace, locked)
-        run: cargo test --workspace --profile ci-test --locked --tests --timings
+        run: >-
+          cargo test --workspace --profile ci-test --locked --tests --timings --
+          --skip message_cache::tests::test_grok_memory_does_not_hide_a_change
       # The command ci.yml runs for the macOS crate: error-level lints fail,
       # warnings do not, and the engine submodule is not linted here.
       - name: Clippy
