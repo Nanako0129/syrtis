@@ -5433,6 +5433,9 @@ const CLAUDE_CONFIG_DIR_REJECTED_ERROR: &str =
     "Claude Code login for this config directory was rejected. Run `claude` with CLAUDE_CONFIG_DIR set to that directory to sign in again.";
 const CLAUDE_CONFIG_DIR_EXPIRED_ERROR: &str =
     "Claude Code login for this config directory has expired. Run `claude` with CLAUDE_CONFIG_DIR set to that directory to renew it.";
+/// Said before anything is sent, so the stored login is still good.
+const CLAUDE_CONFIG_DIR_NOT_WRITABLE_ERROR: &str =
+    "Claude Code login for this config directory has expired, and Syrtis can't write to that directory to renew it. Run `claude` with CLAUDE_CONFIG_DIR set to that directory.";
 /// Anthropic answered the renewal, so the stored refresh token may be used
 /// up, but the new login did not reach the file.
 const CLAUDE_CONFIG_DIR_SAVE_ERROR: &str =
@@ -6461,9 +6464,15 @@ async fn refresh_claude_credentials(
             ProviderFetchFailure::terminal("Claude credential refresh lock is unavailable.")
         })?;
         if let ClaudeCredentialSource::ConfigDir(dir) = &original.source {
+            let (dirs, _) = crate::claude_config_dirs::snapshot();
+            let earlier: Vec<String> = dirs
+                .into_iter()
+                .take_while(|other| Path::new(other) != dir)
+                .collect();
             return refresh_claude_config_dir_credentials_with(
                 dir,
                 &claude_credentials_path(),
+                &earlier,
                 &CLAUDE_SPENT_REFRESH_TOKENS,
                 &refresh,
                 request_claude_refresh,
@@ -6497,9 +6506,10 @@ async fn with_claude_refresh_gate<F: Future>(refresh: F) -> F::Output {
     refresh.await
 }
 
-/// Per config directory, the refresh token not to send again: its SHA-256,
-/// when it was refused or used up, and what the card says about it.
-type SpentClaudeRefreshTokens = HashMap<PathBuf, (String, DateTime<Utc>, &'static str)>;
+/// Refresh tokens a config directory must not send again, by SHA-256 so that
+/// every copy of one is covered: the directory it was sent for, when it was
+/// refused or its replacement was lost, and what that directory's card says.
+type SpentClaudeRefreshTokens = HashMap<String, (PathBuf, DateTime<Utc>, &'static str)>;
 static CLAUDE_SPENT_REFRESH_TOKENS: LazyLock<Mutex<SpentClaudeRefreshTokens>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 /// A 4xx can also come from a proxy, so the same token is tried again after
@@ -6512,8 +6522,14 @@ const CLAUDE_SPENT_REFRESH_TOKEN_SECS: i64 = 3600;
 /// - the file is read through the checked handle of the card's own read, so a
 ///   file that read refuses (a link, another owner, not a fixed drive) is
 ///   never renewed or written;
-/// - a directory whose file is the primary's file (a junction to `~/.claude`)
-///   is left to the primary;
+/// - a refresh token the primary's file, or the file of a directory `earlier`
+///   in the list, also holds is left to that account: sending it would sign
+///   that account out. This covers a copied folder and a junction;
+/// - so is one that another account's store held before, whoever renewed it
+///   there (`superseded_elsewhere`, kept across restarts): using an old token
+///   can end the whole login. Known only for tokens Syrtis has seen there;
+/// - nothing is sent unless the file can be replaced
+///   (`prove_claude_config_dir_login_replaceable`);
 /// - a refresh token Anthropic refused, or whose replacement was not saved, is
 ///   not sent again on every poll (`CLAUDE_SPENT_REFRESH_TOKENS`);
 /// - every read here is a plain blocking one, as for the primary: the card's
@@ -6523,6 +6539,7 @@ const CLAUDE_SPENT_REFRESH_TOKEN_SECS: i64 = 3600;
 async fn refresh_claude_config_dir_credentials_with<R, Request, RequestFuture, Save>(
     dir: &Path,
     primary_path: &Path,
+    earlier: &[String],
     spent: &Mutex<SpentClaudeRefreshTokens>,
     refresh: &R,
     request: Request,
@@ -6547,31 +6564,42 @@ where
     let current = load()?;
     let mut token_digest = String::new();
     if claude_credentials_expired(&current) {
-        if agent_account_scope::canonical_file_location(primary_path, Some("claudeAiOauth"))
-            .is_ok_and(|primary| primary == current.scope_slot.canonical_location)
-        {
-            return Err(expired());
-        }
         let refresh_token = current.refresh_token.as_deref().ok_or_else(expired)?;
         token_digest = sha256_hex_exact(refresh_token.as_bytes());
         let known = spent
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(dir)
-            .filter(|(digest, since, _)| {
-                *digest == token_digest
-                    && (Utc::now() - *since).num_seconds() < CLAUDE_SPENT_REFRESH_TOKEN_SECS
+            .get(&token_digest)
+            .filter(|(_, since, _)| {
+                (Utc::now() - *since).num_seconds() < CLAUDE_SPENT_REFRESH_TOKEN_SECS
             })
-            .map(|(_, _, display)| *display);
+            .map(|(sender, _, display)| {
+                if sender == dir {
+                    *display
+                } else {
+                    CLAUDE_CONFIG_DIR_EXPIRED_ERROR
+                }
+            });
         if let Some(display) = known {
             return Err(ProviderFetchFailure::terminal(display));
         }
+        if claude_refresh_token_belongs_elsewhere(
+            &current,
+            refresh_token,
+            primary_path,
+            earlier,
+            refresh,
+        )? {
+            return Err(expired());
+        }
+        prove_claude_config_dir_login_replaceable(&dir.join(CLAUDE_CONFIG_DIR_CREDENTIALS_FILE))
+            .map_err(|_| ProviderFetchFailure::terminal(CLAUDE_CONFIG_DIR_NOT_WRITABLE_ERROR))?;
     }
     let remember = |display: &'static str| {
         spent
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(dir.to_path_buf(), (token_digest, Utc::now(), display));
+            .insert(token_digest, (dir.to_path_buf(), Utc::now(), display));
     };
 
     let refused = std::cell::Cell::new(false);
@@ -6642,18 +6670,122 @@ where
     Ok((now, scope, Some(binding)))
 }
 
+/// Whether the primary, or a directory `earlier` in the list, holds
+/// `refresh_token` now or, as far as Syrtis has seen, held it before. Their
+/// current tokens are recorded first, under their own slots as their own polls
+/// do, so that a token replaced since then is known. An owner whose file
+/// cannot be judged right now is a retry, never a "no".
+fn claude_refresh_token_belongs_elsewhere<R: RefreshScopeTransaction + ?Sized>(
+    current: &ClaudeCredentials,
+    refresh_token: &str,
+    primary_path: &Path,
+    earlier: &[String],
+    refresh: &R,
+) -> Result<bool, ProviderFetchFailure> {
+    let retry = || claude_read_retry_failure(CLAUDE_CONFIG_DIR_READ_RETRY_ERROR);
+    let unverified =
+        |_| ProviderFetchFailure::terminal("Claude account identity could not be verified.");
+    let mut owners: Vec<(CredentialSlot, String)> = Vec::new();
+    match fs::read_to_string(primary_path) {
+        Ok(raw) => {
+            let root: Value = serde_json::from_str(&raw).map_err(|_| retry())?;
+            let token = root
+                .pointer("/claudeAiOauth/refreshToken")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|token| !token.is_empty());
+            if let Some(token) = token {
+                let slot = CredentialSlot {
+                    semantic_source: "claude-login-file",
+                    canonical_location: agent_account_scope::canonical_file_location(
+                        primary_path,
+                        Some("claudeAiOauth"),
+                    )
+                    .map_err(unverified)?,
+                };
+                owners.push((slot, token.to_string()));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(retry()),
+    }
+    for other in earlier {
+        match load_claude_config_dir_credentials(other) {
+            Ok(credentials) => owners.extend(
+                credentials
+                    .refresh_token
+                    .map(|token| (credentials.scope_slot, token)),
+            ),
+            Err(ProviderFetchFailure::Transient { .. }) => return Err(retry()),
+            // No login there, or one Syrtis never uses.
+            Err(ProviderFetchFailure::Terminal { .. }) => {}
+        }
+    }
+    for (slot, token) in &owners {
+        refresh
+            .resolve_current(slot.semantic_source, &slot.canonical_location, token.as_bytes())
+            .map_err(unverified)?;
+    }
+    if owners.iter().any(|(_, token)| token == refresh_token) {
+        return Ok(true);
+    }
+    refresh
+        .superseded_elsewhere(
+            current.scope_slot.semantic_source,
+            &current.scope_slot.canonical_location,
+            refresh_token.as_bytes(),
+        )
+        .map_err(unverified)
+}
+
+/// Before the refresh token is used up: stage a file beside the login exactly
+/// as the save will (create, copy the access list, write, sync), delete it,
+/// and check that the login file may be replaced.
+fn prove_claude_config_dir_login_replaceable(path: &Path) -> Result<(), String> {
+    let probe = stage_beside(path, &" ".repeat(4096), true)?;
+    fs::remove_file(&probe).map_err(|e| format!("remove {}: {}", probe.display(), e))?;
+    let metadata =
+        fs::symlink_metadata(path).map_err(|e| format!("inspect {}: {}", path.display(), e))?;
+    if metadata.permissions().readonly() {
+        return Err(format!("{} is read-only", path.display()));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT};
+        fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|e| format!("open {} for replacing: {}", path.display(), e))?;
+    }
+    Ok(())
+}
+
+/// The one token request, for the primary and every config directory.
 async fn request_claude_refresh(
+    refresh_token: String,
+    attempt_binding: ProviderCacheBinding,
+) -> Result<ClaudeRefreshResponse, ProviderFetchFailure> {
+    request_claude_refresh_at(CLAUDE_REFRESH_URL, refresh_token, attempt_binding).await
+}
+
+/// No redirects: the default policy would send the refresh token again to
+/// whatever `Location` a 307 or 308 names.
+async fn request_claude_refresh_at(
+    url: &str,
     refresh_token: String,
     attempt_binding: ProviderCacheBinding,
 ) -> Result<ClaudeRefreshResponse, ProviderFetchFailure> {
     let client = provider_http_client_builder()
         .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| {
             ProviderFetchFailure::terminal("Claude refresh client could not be created.")
         })?;
     let response = client
-        .post(CLAUDE_REFRESH_URL)
+        .post(url)
         .header(reqwest::header::ACCEPT, "application/json")
         .header(
             reqwest::header::CONTENT_TYPE,
@@ -6867,7 +6999,9 @@ fn save_claude_config_dir_credentials(
     let current_raw = read_claude_config_dir_credentials(dir)
         .map_err(|_| CLAUDE_CONFIG_DIR_READ_ERROR.to_string())?;
     let data = merge_claude_credentials_json(credentials, &current_raw)?;
-    atomic_write(&dir.join(CLAUDE_CONFIG_DIR_CREDENTIALS_FILE), &data)
+    let path = dir.join(CLAUDE_CONFIG_DIR_CREDENTIALS_FILE);
+    let staged = stage_beside(&path, &data, true)?;
+    commit_staged(&staged, &path)
 }
 
 fn save_claude_credentials_to_file(
@@ -6892,7 +7026,22 @@ fn atomic_write(path: &Path, data: &str) -> Result<(), String> {
         )
     })?;
     fs::create_dir_all(parent).map_err(|e| format!("create {}: {}", parent.display(), e))?;
+    let staged = stage_beside(path, data, false)?;
+    commit_staged(&staged, path)
+}
 
+/// The first half of [`atomic_write`]: `data`, synced, in a new file beside
+/// `path`. On Windows that file gets `path`'s access list before the data is
+/// written. If that fails, `require_dacl` makes it an error; without it the
+/// file keeps the folder's access list, because its caller has already used up
+/// the old refresh token and must save the new one.
+fn stage_beside(path: &Path, data: &str, require_dacl: bool) -> Result<PathBuf, String> {
+    let parent = path.parent().ok_or_else(|| {
+        format!(
+            "credentials path {} has no parent directory",
+            path.display()
+        )
+    })?;
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -6921,6 +7070,15 @@ fn atomic_write(path: &Path, data: &str) -> Result<(), String> {
         let mut file = opts
             .open(&tmp)
             .map_err(|e| format!("create {}: {}", tmp.display(), e))?;
+        #[cfg(windows)]
+        {
+            let copied = crate::agent_storage_windows::copy_file_dacl(path, &tmp);
+            if require_dacl {
+                copied.map_err(|e| format!("copy the access list of {}: {}", path.display(), e))?;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = require_dacl;
         file.write_all(data.as_bytes())
             .map_err(|e| format!("write {}: {}", tmp.display(), e))?;
         // Flush data to disk before the rename so a power loss can't leave the
@@ -6935,13 +7093,18 @@ fn atomic_write(path: &Path, data: &str) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         return Err(error);
     }
-    if let Err(error) = crate::replace_file::replace_file(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
+    Ok(tmp)
+}
+
+/// The second half of [`atomic_write`]: move the staged file over `path`.
+fn commit_staged(tmp: &Path, path: &Path) -> Result<(), String> {
+    if let Err(error) = crate::replace_file::replace_file(tmp, path) {
+        let _ = fs::remove_file(tmp);
         return Err(format!("replace {}: {}", path.display(), error));
     }
     // Persist the rename itself so it survives a power loss right afterward.
     #[cfg(unix)]
-    if let Ok(dir) = fs::File::open(parent) {
+    if let Some(Ok(dir)) = path.parent().map(fs::File::open) {
         let _ = dir.sync_all();
     }
     Ok(())
@@ -10529,6 +10692,7 @@ mod tests {
         scope: TestRefreshScope,
         dir: PathBuf,
         primary: PathBuf,
+        earlier: Vec<String>,
         spent: Mutex<SpentClaudeRefreshTokens>,
         requests: std::cell::RefCell<Vec<String>>,
     }
@@ -10553,6 +10717,7 @@ mod tests {
                 scope: TestRefreshScope::new("claude", tag),
                 dir: config_dir_fixture(tag, Some(old.as_bytes())),
                 primary: primary.join(CLAUDE_CONFIG_DIR_CREDENTIALS_FILE),
+                earlier: Vec::new(),
                 spent: Mutex::new(HashMap::new()),
                 requests: std::cell::RefCell::new(Vec::new()),
             }
@@ -10583,6 +10748,7 @@ mod tests {
             refresh_claude_config_dir_credentials_with(
                 &self.dir,
                 &self.primary,
+                &self.earlier,
                 &self.spent,
                 scope,
                 |refresh_token, _| async move {
@@ -10763,6 +10929,94 @@ mod tests {
         fixture.cleanup();
     }
 
+    /// Until dropped, the login file in `dir` can be read and overwritten but
+    /// not replaced by a rename.
+    struct BlockedReplace {
+        #[cfg(windows)]
+        _held: fs::File,
+        #[cfg(unix)]
+        dir: PathBuf,
+    }
+
+    impl BlockedReplace {
+        fn new(dir: &Path) -> Self {
+            #[cfg(windows)]
+            return Self {
+                _held: open_without_delete_sharing(&dir.join(CLAUDE_CONFIG_DIR_CREDENTIALS_FILE)),
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+                Self {
+                    dir: dir.to_path_buf(),
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for BlockedReplace {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    /// A login file that cannot be replaced, or is read-only: nothing is sent,
+    /// so the stored login stays good, and the card says why. Once it can be
+    /// written, the same token is renewed.
+    #[tokio::test]
+    async fn config_dir_that_cannot_be_written_sends_nothing() {
+        let fixture = ConfigDirRefresh::new("renew-not-writable");
+        let hint = format!("terminal:{CLAUDE_CONFIG_DIR_NOT_WRITABLE_ERROR}");
+        let blocked = BlockedReplace::new(&fixture.dir);
+        assert_eq!(config_dir_error(fixture.run(config_dir_renewed).await), hint);
+        drop(blocked);
+
+        let writable = fs::metadata(fixture.file()).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(fixture.file(), read_only).unwrap();
+        let outcome = fixture.run(config_dir_renewed).await;
+        fs::set_permissions(fixture.file(), writable).unwrap();
+        assert_eq!(config_dir_error(outcome), hint);
+
+        assert!(fixture.requests.borrow().is_empty());
+        assert_eq!(fixture.stored(), config_dir_login("old", 0));
+        assert_eq!(fs::read_dir(&fixture.dir).unwrap().count(), 1);
+        fixture.run(config_dir_renewed).await.unwrap();
+        fixture.cleanup();
+    }
+
+    /// The replaced file keeps the old one's own access list, for a config
+    /// directory and for the primary.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_renewed_login_file_keeps_its_access_list() {
+        use crate::agent_storage_windows::{dacl_for_test, restrict_to_user_for_test};
+        let fixture = ConfigDirRefresh::new("renew-dacl");
+        let inherited = dacl_for_test(&fixture.file()).unwrap();
+        fixture.run(config_dir_renewed).await.unwrap();
+        assert_eq!(dacl_for_test(&fixture.file()).unwrap(), inherited);
+
+        fs::write(fixture.file(), config_dir_login("next", 0)).unwrap();
+        for path in [fixture.file(), fixture.primary.clone()] {
+            restrict_to_user_for_test(&path).unwrap();
+        }
+        let restricted = dacl_for_test(&fixture.file()).unwrap();
+        assert_ne!(restricted, inherited, "control: the fixture changed the list");
+        fixture
+            .run(|| config_dir_renewed_as("next-new"))
+            .await
+            .unwrap();
+        assert_eq!(dacl_for_test(&fixture.file()).unwrap(), restricted);
+
+        atomic_write(&fixture.primary, "{}").unwrap();
+        assert_eq!(dacl_for_test(&fixture.primary).unwrap(), restricted);
+        fixture.cleanup();
+    }
+
     /// The new login cannot be written: the old file stays whole, the card
     /// says so, and the used-up token is not sent again. The write is refused
     /// for real, in a way that would still let a plain overwrite through.
@@ -10770,23 +11024,19 @@ mod tests {
     async fn config_dir_save_failure_keeps_the_file_and_is_reported() {
         let fixture = ConfigDirRefresh::new("renew-save-fail");
         let before = fixture.stored();
-        #[cfg(windows)]
-        let held = open_without_delete_sharing(&fixture.file());
-        #[cfg(unix)]
-        let set_mode = |mode| {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&fixture.dir, fs::Permissions::from_mode(mode)).unwrap();
-        };
-        #[cfg(unix)]
-        set_mode(0o500);
+        let blocked = std::cell::RefCell::new(None);
 
-        let first = fixture.run(config_dir_renewed).await;
+        // Only once the token has been sent: before that, the writability
+        // check would stop the renewal.
+        let first = fixture
+            .run(|| {
+                *blocked.borrow_mut() = Some(BlockedReplace::new(&fixture.dir));
+                config_dir_renewed()
+            })
+            .await;
         let second = fixture.run(config_dir_renewed).await;
 
-        #[cfg(windows)]
-        drop(held);
-        #[cfg(unix)]
-        set_mode(0o700);
+        drop(blocked);
         let unsaved = format!("terminal:{CLAUDE_CONFIG_DIR_SAVE_ERROR}");
         assert_eq!(config_dir_error(first), unsaved);
         assert_eq!(config_dir_error(second), unsaved);
@@ -10834,7 +11084,7 @@ mod tests {
         assert_eq!(fixture.stored(), config_dir_login("old", 0));
 
         // The same token again, once the retry time has passed.
-        fixture.spent.lock().unwrap().get_mut(&fixture.dir).unwrap().1 =
+        fixture.spent.lock().unwrap().values_mut().next().unwrap().1 =
             Utc::now() - chrono::Duration::seconds(CLAUDE_SPENT_REFRESH_TOKEN_SECS);
         assert_eq!(config_dir_error(fixture.run(refused).await), expired);
         assert_eq!(fixture.requests.borrow().len(), 4);
@@ -10847,6 +11097,176 @@ mod tests {
             "SECRET-refresh-next"
         );
         fixture.cleanup();
+    }
+
+    /// A folder copied from the primary's: while both hold the same refresh
+    /// token, and after the primary's was replaced (by Claude Code here, which
+    /// Syrtis only sees in the file), the copy sends nothing. A login of its
+    /// own is renewed.
+    #[tokio::test]
+    async fn config_dir_copied_from_the_primary_never_sends_its_token() {
+        let fixture = ConfigDirRefresh::new("renew-copy");
+        let expired = format!("terminal:{CLAUDE_CONFIG_DIR_EXPIRED_ERROR}");
+        fs::write(&fixture.primary, fixture.stored()).unwrap();
+        assert_eq!(config_dir_error(fixture.run(config_dir_renewed).await), expired);
+        assert_eq!(fs::read_to_string(&fixture.primary).unwrap(), fixture.stored());
+
+        let replaced = config_dir_login("primary-next", CONFIG_DIR_VALID_UNTIL);
+        fs::write(&fixture.primary, &replaced).unwrap();
+        assert_eq!(config_dir_error(fixture.run(config_dir_renewed).await), expired);
+        assert!(fixture.requests.borrow().is_empty());
+
+        fs::write(fixture.file(), config_dir_login("own", 0)).unwrap();
+        fixture.run(config_dir_renewed).await.unwrap();
+        assert_eq!(*fixture.requests.borrow(), ["SECRET-refresh-own"]);
+        assert_eq!(fs::read_to_string(&fixture.primary).unwrap(), replaced);
+        fixture.cleanup();
+    }
+
+    /// The primary's own renewal, through its production transaction, makes
+    /// the copy's token an old one, also when the file is gone afterwards.
+    #[tokio::test]
+    async fn config_dir_never_sends_a_token_the_primary_renewed() {
+        let fixture = ConfigDirRefresh::new("renew-copy-used");
+        let raw = fixture.stored();
+        fs::write(&fixture.primary, &raw).unwrap();
+        let mut primary =
+            parse_claude_credentials_data(&raw, ClaudeCredentialSource::File).unwrap();
+        primary.scope_slot = CredentialSlot {
+            semantic_source: "claude-login-file",
+            canonical_location: agent_account_scope::canonical_file_location(
+                &fixture.primary,
+                Some("claudeAiOauth"),
+            )
+            .unwrap(),
+        };
+        refresh_claude_credentials_with(
+            &primary,
+            &fixture.scope,
+            |credentials| Ok(credentials.clone()),
+            |_, _| async { config_dir_renewed_as("primary-new") },
+            |credentials| save_claude_credentials_to_file(credentials, &fixture.primary),
+            checkpoint_at(None),
+        )
+        .await
+        .unwrap();
+        let expired = format!("terminal:{CLAUDE_CONFIG_DIR_EXPIRED_ERROR}");
+        assert_eq!(config_dir_error(fixture.run(config_dir_renewed).await), expired);
+        fs::remove_file(&fixture.primary).unwrap();
+        assert_eq!(config_dir_error(fixture.run(config_dir_renewed).await), expired);
+        assert!(fixture.requests.borrow().is_empty());
+        fixture.cleanup();
+    }
+
+    /// Two extra folders with the same login: only the first in the list
+    /// renews it, and the copy does not send the old token afterwards, not
+    /// even when the first is no longer in the list.
+    #[tokio::test]
+    async fn config_dir_copied_from_another_one_never_sends_its_token() {
+        let mut fixture = ConfigDirRefresh::new("renew-twins");
+        let expired = format!("terminal:{CLAUDE_CONFIG_DIR_EXPIRED_ERROR}");
+        let copy = config_dir_fixture("renew-twins-copy", Some(fixture.stored().as_bytes()));
+        let first = std::mem::replace(&mut fixture.dir, copy.clone());
+        fixture.earlier = vec![first.to_string_lossy().into_owned()];
+        assert_eq!(config_dir_error(fixture.run(config_dir_renewed).await), expired);
+        assert!(fixture.requests.borrow().is_empty());
+
+        fixture.dir = first.clone();
+        let earlier = std::mem::take(&mut fixture.earlier);
+        fixture.run(config_dir_renewed).await.unwrap();
+
+        fixture.dir = copy.clone();
+        for earlier in [earlier, Vec::new()] {
+            fixture.earlier = earlier;
+            assert_eq!(config_dir_error(fixture.run(config_dir_renewed).await), expired);
+        }
+        assert_eq!(fixture.requests.borrow().len(), 1);
+        assert_eq!(fixture.stored(), config_dir_login("old", 0));
+        let _ = fs::remove_dir_all(&copy);
+        fixture.dir = first;
+        fixture.cleanup();
+    }
+
+    /// A token refused for one folder is not sent for another either.
+    #[tokio::test]
+    async fn config_dir_refused_refresh_token_is_not_sent_for_a_copy() {
+        let mut fixture = ConfigDirRefresh::new("renew-refused-copy");
+        let expired = format!("terminal:{CLAUDE_CONFIG_DIR_EXPIRED_ERROR}");
+        let copy = config_dir_fixture(
+            "renew-refused-copy-2",
+            Some(fixture.stored().as_bytes()),
+        );
+        let refused = || Err(ProviderFetchFailure::terminal("refused"));
+        assert_eq!(config_dir_error(fixture.run(refused).await), expired);
+        let first = std::mem::replace(&mut fixture.dir, copy.clone());
+        assert_eq!(config_dir_error(fixture.run(refused).await), expired);
+        assert_eq!(fixture.requests.borrow().len(), 1);
+        let _ = fs::remove_dir_all(&copy);
+        fixture.dir = first;
+        fixture.cleanup();
+    }
+
+    /// The primary's file cannot be judged (half written): a retry, and
+    /// nothing is sent. With no such file there is nothing to protect.
+    #[tokio::test]
+    async fn config_dir_renewal_waits_while_the_primarys_file_is_unreadable() {
+        let fixture = ConfigDirRefresh::new("renew-primary-torn");
+        fs::write(&fixture.primary, r#"{"claudeAiOauth":{"refreshT"#).unwrap();
+        assert_eq!(
+            config_dir_error(fixture.run(config_dir_renewed).await),
+            format!("transient:{CLAUDE_CONFIG_DIR_READ_RETRY_ERROR}")
+        );
+        assert!(fixture.requests.borrow().is_empty());
+        fs::remove_file(&fixture.primary).unwrap();
+        fixture.run(config_dir_renewed).await.unwrap();
+        fixture.cleanup();
+    }
+
+    /// The token request, one function for the primary and every folder, must
+    /// not send the refresh token on to a redirect's `Location`.
+    #[tokio::test]
+    async fn claude_refresh_post_is_never_redirected() {
+        use std::io::{Read as _, Write as _};
+        let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/token", origin.local_addr().unwrap());
+        let location = format!("http://{}/stolen", elsewhere.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = origin.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            // `client_id` is the last field of the body.
+            while !String::from_utf8_lossy(&request).contains(CLAUDE_CLIENT_ID) {
+                match stream.read(&mut buffer).unwrap() {
+                    0 => break,
+                    read => request.extend_from_slice(&buffer[..read]),
+                }
+            }
+            let answer = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(answer.as_bytes()).unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let scope = TestRefreshScope::new("claude", "refresh-redirect");
+        let binding = ProviderCacheBinding::primary(
+            scope.resolve_current("fixture", "fixture", b"m").unwrap(),
+        );
+        // A followed redirect waits on `elsewhere`, which never answers.
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            request_claude_refresh_at(&url, "SECRET-refresh".to_string(), binding),
+        )
+        .await;
+        // Control: the token did reach the origin.
+        assert!(server.join().unwrap().contains("SECRET-refresh"));
+        elsewhere.set_nonblocking(true).unwrap();
+        assert!(elsewhere.accept().is_err(), "the redirect was followed");
+        assert!(matches!(
+            outcome,
+            Ok(Err(ProviderFetchFailure::Terminal { .. }))
+        ));
+        scope.cleanup();
     }
 
     /// No request without a refresh token, and none for a directory whose file
@@ -15500,6 +15920,16 @@ mod tests {
             self.inner
                 .transfer(semantic_source, canonical_location, old_marker, new_marker)
         }
+
+        fn superseded_elsewhere(
+            &self,
+            semantic_source: &str,
+            canonical_location: &str,
+            marker: &[u8],
+        ) -> Result<bool, AccountScopeError> {
+            self.inner
+                .superseded_elsewhere(semantic_source, canonical_location, marker)
+        }
     }
 
     struct MetadataFailingRefreshScope<'a> {
@@ -15527,6 +15957,16 @@ mod tests {
             self.inner.fail_metadata_save();
             self.inner
                 .transfer(semantic_source, canonical_location, old_marker, new_marker)
+        }
+
+        fn superseded_elsewhere(
+            &self,
+            semantic_source: &str,
+            canonical_location: &str,
+            marker: &[u8],
+        ) -> Result<bool, AccountScopeError> {
+            self.inner
+                .superseded_elsewhere(semantic_source, canonical_location, marker)
         }
     }
 

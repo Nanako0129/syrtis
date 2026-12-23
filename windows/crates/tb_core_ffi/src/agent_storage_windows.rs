@@ -20,14 +20,12 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER,
     ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
 };
-#[cfg(test)]
-use windows_sys::Win32::Security::Authorization::SetSecurityInfo;
-use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::Authorization::{
+    GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT,
+};
 use windows_sys::Win32::Security::Cryptography::{
     BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
 };
-#[cfg(test)]
-use windows_sys::Win32::Security::PROTECTED_DACL_SECURITY_INFORMATION;
 use windows_sys::Win32::Security::{
     AclSizeInformation, AddAccessAllowedAceEx, CopySid, CreateWellKnownSid, GetAce,
     GetAclInformation, GetLengthSid, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
@@ -36,9 +34,10 @@ use windows_sys::Win32::Security::{
     SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, TokenUser,
     WinBuiltinAdministratorsSid, WinLocalSystemSid,
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, ACL_SIZE_INFORMATION,
-    DACL_SECURITY_INFORMATION, NO_INHERITANCE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
-    WELL_KNOWN_SID_TYPE,
+    DACL_SECURITY_INFORMATION, NO_INHERITANCE, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    SECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
+    UNPROTECTED_DACL_SECURITY_INFORMATION, WELL_KNOWN_SID_TYPE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, FileAttributeTagInfo, FileIdInfo, FlushFileBuffers,
@@ -48,7 +47,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FILE_TYPE_DISK, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, VOLUME_NAME_DOS,
-    VOLUME_NAME_GUID,
+    VOLUME_NAME_GUID, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -1153,6 +1152,94 @@ impl CreationSecurity {
             bInheritHandle: 0,
         }
     }
+}
+
+/// Give the file at `to` the access list of the file at `from`, so that a file
+/// replacing it lets in nobody new. A protected list stays protected;
+/// otherwise the entries set on the file itself are copied and the inherited
+/// ones come from `to`'s folder, the same folder for every caller. A missing
+/// list, which would let everyone in, is an error and is not copied.
+pub(crate) fn copy_file_dacl(from: &Path, to: &Path) -> io::Result<()> {
+    let flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
+    let source = open_windows_path(from, READ_CONTROL, OPEN_EXISTING, flags)?;
+    let target = open_windows_path(to, READ_CONTROL | WRITE_DAC, OPEN_EXISTING, flags)?;
+    let mut dacl: *mut ACL = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    let status = unsafe {
+        GetSecurityInfo(
+            source.as_raw_handle() as HANDLE,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    // Owns the memory `dacl` points into.
+    let descriptor = LocalAllocation(descriptor);
+    if status != ERROR_SUCCESS {
+        return Err(win32_status_error(status));
+    }
+    if descriptor.0.is_null() || dacl.is_null() {
+        return Err(security_verification_failed());
+    }
+    let mut control = 0u16;
+    let mut revision = 0u32;
+    if unsafe { GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) } == 0 {
+        return Err(last_win32_error());
+    }
+    let inheritance = if control & SE_DACL_PROTECTED != 0 {
+        PROTECTED_DACL_SECURITY_INFORMATION
+    } else {
+        UNPROTECTED_DACL_SECURITY_INFORMATION
+    };
+    let status = unsafe {
+        SetSecurityInfo(
+            target.as_raw_handle() as HANDLE,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | inheritance,
+            null_mut(),
+            null_mut(),
+            dacl,
+            null(),
+        )
+    };
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(win32_status_error(status))
+    }
+}
+
+/// Let only the current user into `path`, with a protected access list.
+#[cfg(test)]
+pub(crate) fn restrict_to_user_for_test(path: &Path) -> io::Result<()> {
+    let file = open_windows_path(
+        path,
+        READ_CONTROL | WRITE_DAC,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+    )?;
+    let user = current_process_user_sid()?;
+    let acl = build_full_control_acl(&[&user])?;
+    set_protected_handle_dacl(file.as_raw_handle() as HANDLE, acl.as_ptr())
+}
+
+/// `path`'s access list: protected or not, and each entry's type, flags, mask
+/// and SID.
+#[cfg(test)]
+pub(crate) fn dacl_for_test(path: &Path) -> io::Result<(bool, Vec<(u8, u8, u32, Vec<u8>)>)> {
+    let file = open_windows_path(path, READ_CONTROL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL)?;
+    let acl = read_acl_snapshot(file.as_raw_handle() as HANDLE)?;
+    Ok((
+        acl.protected,
+        acl.aces
+            .into_iter()
+            .map(|ace| (ace.ace_type, ace.flags, ace.mask, ace.sid))
+            .collect(),
+    ))
 }
 
 #[cfg(test)]

@@ -2416,6 +2416,16 @@ mod tests {
             self.inner
                 .transfer(semantic_source, canonical_location, old_marker, new_marker)
         }
+
+        fn superseded_elsewhere(
+            &self,
+            semantic_source: &str,
+            canonical_location: &str,
+            marker: &[u8],
+        ) -> Result<bool, AccountScopeError> {
+            self.inner
+                .superseded_elsewhere(semantic_source, canonical_location, marker)
+        }
     }
 
     #[derive(Clone, PartialEq, Eq)]
