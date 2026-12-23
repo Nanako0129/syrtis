@@ -10,8 +10,8 @@ app consumer advances its reviewed pin.
 |---|---|
 | Path | `vendor/tokscale-core` |
 | Repository | `https://github.com/Nanako0129/tokscale-core.git` |
-| Reviewed pin | `e35c98f012ff4ad1ed3b7d73633fb6c45d0a3df6` |
-| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/e35c98f012ff4ad1ed3b7d73633fb6c45d0a3df6/UPSTREAM.md) |
+| Reviewed pin | `2d9d8ec9b27b182a2f97f568779bca2f8a6ef7b0` |
+| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/2d9d8ec9b27b182a2f97f568779bca2f8a6ef7b0/UPSTREAM.md) |
 
 > **Warning:** Do not edit shared source on a consumer branch. Engine changes
 > must pass review in `tokscale-core`; this repository then advances only the
@@ -22,17 +22,20 @@ What each pin advance changed in the engine is recorded once, for both apps, in
 This file keeps only what was measured or observed on Windows, under the pin it
 was measured with. The longer text it held before 2026-12-23 is in git history.
 
-## Current pin: `e35c98f0`, engine PRs #110 to #122 (pricing, Grok cost, refresh cost, unreadable sources)
+## Current pin: `2d9d8ec9`, engine PRs #110 to #123 (pricing, Grok cost, refresh cost, unreadable sources)
 
 Consumer changes made with this pin:
 
 - `tb_flush_caches` (flush, then `save_held_sources`), called on the app's one
   quit path beside the remote agent's stop, both under one 2 s bound. A Windows
   sign-out or shutdown is not handled by the app and does not run it.
-- Holding is turned on in the FFI entry guard. On Windows it holds no Claude or
-  Codex source; it adds path hashing and set lookups to a scan (read from the
-  engine source, not measured) and keeps the parsed Antigravity databases
-  across restarts.
+- Holding is turned on in the FFI entry guard. Since engine PR #123 it holds
+  unchanged Claude and Codex sources on Windows too, on local NTFS volumes.
+  Measured on 188 (2026-12-23) with a generated history of 16,500 files, one
+  line added, median of three: graph 4.07 to 2.04 s, models 2.99 to 0.94 s,
+  window usage 3.53 to 1.55 s, graph after a restart 4.67 to 3.00 s. The first
+  graph of a process without a saved file takes 5.84 instead of 4.80 s. 126
+  reports over 20 random edits had the same values as before.
 - The graph cache is stamped with the time a compute started, and an older
   compute no longer replaces a newer entry.
 - An incomplete graph (a source could not be read) is kept without its source
