@@ -51,7 +51,6 @@ public sealed partial class DashboardView
     private const double HeatmapEmptyOpacity = 0.05;
 
     private const double StripHeight = 26;
-    private const double StripBarGap = 1.5;
     /// <summary>A recorded cycle always draws something. A cycle that consumed
     /// 1% is not the same as one that was never recorded, and a bar rounding to
     /// zero height would make them identical.</summary>
@@ -1500,14 +1499,23 @@ public sealed partial class DashboardView
     /// ones, which is the one comparison this strip exists to support.</summary>
     private FrameworkElement Strip(QuotaWindowSummary summary)
     {
-        var bars = new Grid { Height = StripHeight, ColumnSpacing = StripBarGap };
-        var accent = AccentColor();
-        for (var index = 0; index < summary.Recent.Count; index++)
+        var bars = new Grid
+        {
+            Height = StripHeight,
+            ColumnSpacing = QuotaLensText.StripBarGap,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        for (var slot = 0; slot < QuotaOverviewFold.StripLength; slot++)
         {
             bars.ColumnDefinitions.Add(new ColumnDefinition
             {
                 Width = new GridLength(1, GridUnitType.Star),
             });
+        }
+
+        var accent = AccentColor();
+        for (var index = 0; index < summary.Recent.Count; index++)
+        {
             var value = summary.Recent[index];
             var latest = index == summary.Recent.Count - 1;
             var column = new Grid
@@ -1526,11 +1534,13 @@ public sealed partial class DashboardView
             var ago = summary.Recent.Count - 1 - index;
             var peak = index < summary.RecentPeaks.Count ? summary.RecentPeaks[index] : 0;
             HoverTip.AttachRich(column, () => StripTip(summary, ago, value, peak));
-            Grid.SetColumn(column, index);
+            Grid.SetColumn(column, QuotaLensText.StripColumn(summary.Recent.Count, index));
             bars.Children.Add(column);
         }
 
         var host = new Grid();
+        // Right-aligned star columns have no width of their own.
+        host.SizeChanged += (_, e) => bars.Width = QuotaLensText.StripWidth(e.NewSize.Width);
         host.Children.Add(bars);
         host.Children.Add(new Rectangle
         {
