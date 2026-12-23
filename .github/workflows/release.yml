@@ -501,6 +501,7 @@ jobs:
       # Draft with all 20 files, compare each with GitHub's digest, then make
       # that draft public. scripts/publish_release.py lists what a re-run does.
       - name: Publish the GitHub release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
@@ -575,3 +576,11 @@ jobs:
           if git diff --cached --quiet; then echo "the tap already has $VERSION"; exit 0; fi
           git commit -m "syrtis $VERSION"
           git push
+
+      # Scoop users stay on the old version until bucket/syrtis.json on main
+      # names this one. Last, and run whatever the steps after the release
+      # did: a failure here turns the run red but holds nothing back. Re-running
+      # the job is safe (scripts/publish_scoop.sh).
+      - name: Update the Scoop manifest on main
+        if: ${{ !cancelled() && steps.release.outcome == 'success' && !contains(github.ref_name, '-') }}
+        run: scripts/publish_scoop.sh "$RUNNER_TEMP/assets/SHA256SUMS.txt"

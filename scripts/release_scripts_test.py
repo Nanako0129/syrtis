@@ -423,5 +423,63 @@ class PublishAppcast(GitCase):
         self.check(self.appcast("push"), 1, "has no item for v3.0.0")
 
 
+class PublishScoop(GitCase):
+    def setUp(self):
+        super().setUp()
+        script = "windows/scripts/update-scoop-manifest.sh"
+        source = (SCRIPTS.parent / script).read_text()
+        self.commit(script, source)
+        arch = {"url": "old", "hash": "old"}
+        self.old = json.dumps({"version": "1.0.0", "architecture": {"64bit": arch, "arm64": arch}}, indent=4) + "\n"
+        self.sha = self.commit("bucket/syrtis.json", self.old)
+        self.git("push", "-q", "origin", "main")
+        self.sums = self.tmp / "SHA256SUMS.txt"
+        self.sums.write_text("# Syrtis v3.0.0\n\n" + "".join(
+            f"{digit * 64}  Nyanako.Syrtis-3.0.0-win-{arch}-full.nupkg\n"
+            for digit, arch in (("a", "x64"), ("b", "arm64"))))
+
+    def scoop(self):
+        self.git("checkout", "-q", self.sha)
+        return run(["bash", SCRIPTS / "publish_scoop.sh", self.sums],
+                   {**self.extra, "GITHUB_SHA": self.sha, "GITHUB_REF_NAME": "v3.0.0"}, self.repo)
+
+    def main_manifest(self):
+        self.git("fetch", "-q", "origin")
+        return self.git("show", "origin/main:bucket/syrtis.json")
+
+    def test_publishes_once(self):
+        self.git("checkout", "-q", "main")
+        self.commit("other", "main moved on\n")
+        self.git("push", "-q", "origin", "main")
+        done = self.scoop()
+        self.assertEqual(done.returncode, 0, done.stdout)
+        manifest = json.loads(self.main_manifest())
+        self.assertEqual(manifest["version"], "3.0.0")
+        for key, digit, arch in (("64bit", "a", "x64"), ("arm64", "b", "arm64")):
+            self.assertEqual(manifest["architecture"][key], {
+                "url": "https://github.com/Nanako0129/syrtis/releases/download/v3.0.0/"
+                       f"Nyanako.Syrtis-3.0.0-win-{arch}-full.nupkg#/syrtis.zip",
+                "hash": digit * 64})
+        self.assertEqual(self.git("show", "origin/main:other"), "main moved on")
+        head = self.git("rev-parse", "origin/main")
+        self.check(self.scoop(), 0, "already has the manifest")
+        self.assertEqual(self.git("rev-parse", "origin/main"), head)
+
+    def test_manifest_changed_after_the_tag_stops(self):
+        self.git("checkout", "-q", "main")
+        self.commit("bucket/syrtis.json", self.old.replace("1.0.0", "1.0.1"))
+        self.git("push", "-q", "origin", "main")
+        head = self.git("rev-parse", "origin/main")
+        self.check(self.scoop(), 1, "changed after the tag")
+        self.assertEqual(self.git("rev-parse", "origin/main"), head)
+
+    def test_missing_checksum_stops(self):
+        self.sums.write_text("")
+        self.check(self.scoop(), 1, "no checksums")
+        self.sums.write_text("# Syrtis v3.0.0\n")
+        self.check(self.scoop(), 1, "no checksum for")
+        self.assertEqual(self.main_manifest(), self.old.strip())
+
+
 if __name__ == "__main__":
     unittest.main()

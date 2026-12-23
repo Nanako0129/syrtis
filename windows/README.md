@@ -59,7 +59,7 @@ scoop install syrtis
 If you added the bucket from the former Syrtis-Windows repository, run `scoop bucket rm syrtis` first.
 
 Scoop manages the app itself, so `scoop update syrtis` is how it updates, and the bucket is
-refreshed after each release by [`scripts/update-scoop-manifest.sh`](scripts/update-scoop-manifest.sh).
+updated by the release workflow once a stable release is public.
 
 Only the Full channel is published this way — Lite relies on the installer to fetch .NET 10, and a
 Scoop install never runs that installer. Your usage data lives outside the Scoop directory, so it
