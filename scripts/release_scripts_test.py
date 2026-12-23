@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Tests for the scripts that release.yml and windows-release.yml run.
+
+    python3 scripts/release_scripts_test.py
+
+No network and no keys: gh is a fake that keeps its releases in a JSON file,
+and git works on repositories made in a temporary folder.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+sys.dont_write_bytecode = True
+from publish_release import CHANNELS, expected_names  # noqa: E402
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+OTHER_SHA = "f" * 40
+
+# The fake accepts exactly the calls publish_release.py needs; any other call
+# exits 9. $FAKE_GH/state.json: tag_type, tag_sha, releases, calls.
+FAKE_GH = r'''#!/usr/bin/env python3
+import hashlib, json, os, re, sys
+folder = os.environ["FAKE_GH"]
+state_path = os.path.join(folder, "state.json")
+state = json.load(open(state_path))
+args = sys.argv[1:]
+state["calls"].append(args)
+def save(): json.dump(state, open(state_path, "w"))
+def out(value): save(); print(json.dumps(value)); sys.exit(0)
+def public(r): return {k: v for k, v in r.items() if k != "assets"}
+if args[:2] == ["release", "create"]:
+    files = [a for a in args[3:] if os.path.isabs(a) and a != args[args.index("--notes-file") + 1]]
+    assert "--draft" in args and "--verify-tag" in args
+    assets = []
+    for f in files:
+        data = open(f, "rb").read()
+        if os.path.basename(f) == state.get("corrupt_upload"): data += b"x"
+        assets.append({"name": os.path.basename(f), "state": "uploaded",
+                       "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
+    if state.get("drop_upload"):
+        assets = [a for a in assets if a["name"] != state["drop_upload"]]
+    state["releases"].append({"id": 77, "tag_name": args[2], "draft": True,
+                              "prerelease": "--prerelease" in args, "html_url": "https://example.invalid/r",
+                              "assets": assets})
+    if state.get("move_tag_on_create"): state["tag_sha"] = state["move_tag_on_create"]
+    save(); sys.exit(state.get("create_exit", 0))
+assert args[0] == "api", args
+path = args[1]
+if re.fullmatch(r"repos/o/r/git/ref/tags/v[^/]+", path):
+    out({"ref": "refs/tags/" + path.rsplit("/", 1)[1],
+         "object": {"type": state["tag_type"], "sha": "a" * 40 if state["tag_type"] == "tag" else state["tag_sha"]}})
+if path == "repos/o/r/git/tags/" + "a" * 40:
+    out({"object": {"type": "commit", "sha": state["tag_sha"]}})
+if path == "repos/o/r/releases?per_page=100":
+    out([[], [public(r) for r in state["releases"]]])
+m = re.fullmatch(r"repos/o/r/releases/(\d+)(/assets\?per_page=100)?", path)
+if m:
+    release = next(r for r in state["releases"] if r["id"] == int(m[1]))
+    if m[2]:
+        assets = [dict(a) for a in release["assets"]]
+        if state.get("digest_after", 0) > 0:
+            state["digest_after"] -= 1
+            assets[0]["digest"] = None
+        out([assets])
+    if args[2:] == ["--method", "PATCH", "--input", "-"]:
+        release.update(json.load(sys.stdin))
+        out(public(release))
+sys.exit(9)
+'''
+
+
+def run(command, extra=None, cwd=None):
+    return subprocess.run([str(c) for c in command], text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, timeout=60, cwd=cwd,
+                          env=dict(os.environ, LC_ALL="C", **(extra or {})))
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def check(self, done, code, text):
+        self.assertEqual(done.returncode, code, done.stdout)
+        self.assertIn(text, done.stdout)
+
+
+class ArtifactDigest(Case):
+    def digest(self, *args):
+        return run([sys.executable, "-I", SCRIPTS / "artifact_digest.py", *args])
+
+    def tree(self, name, files):
+        for path, text in files.items():
+            target = self.tmp / name / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+        return self.tmp / name
+
+    def test_same_tree_same_digest(self):
+        files = {"unsigned.tar": "app", "sub/b": "2"}
+        made = self.digest("compute", self.tree("made", files)).stdout.strip()
+        got = self.tree("got", dict(reversed(files.items())))
+        self.check(self.digest("verify", got, made), 0, "artifact digest verified")
+
+    # Design, negative test 1: another job uploads its own `unsigned`.
+    def test_swapped_unsigned_is_refused(self):
+        made = self.digest("compute", self.tree("made", {"unsigned.tar": "app", "release-notes.txt": "n"})).stdout.strip()
+        swaps = {"content": {"unsigned.tar": "evil", "release-notes.txt": "n"},
+                 "added": {"unsigned.tar": "app", "release-notes.txt": "n", "x": ""},
+                 "removed": {"unsigned.tar": "app"},
+                 "renamed": {"unsigned.tar": "app", "release-notes.md": "n"}}
+        for name, files in swaps.items():
+            with self.subTest(name):
+                self.check(self.digest("verify", self.tree(name, files), made), 1,
+                           "is not what the producing job uploaded")
+
+    def test_missing_output_or_artifact_is_refused(self):
+        tree = self.tree("made", {"unsigned.tar": "app"})
+        self.check(self.digest("verify", tree, ""), 1, "gave no usable digest")
+        self.check(self.digest("verify", self.tmp / "absent", "0" * 64), 1, "not a directory")
+        (self.tmp / "empty").mkdir()
+        self.check(self.digest("compute", self.tmp / "empty"), 1, "no files under")
+
+    def test_symlink_is_refused(self):
+        tree = self.tree("made", {"unsigned.tar": "app"})
+        (tree / "link").symlink_to("unsigned.tar")
+        self.check(self.digest("compute", tree), 1, "not a regular file")
+
+
+class PublishRelease(Case):
+    def setUp(self):
+        super().setUp()
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "gh").write_text(FAKE_GH)
+        (bin_dir / "gh").chmod(0o755)
+        self.extra = {"PATH": f"{bin_dir}{os.pathsep}{os.defpath}{os.pathsep}{Path(sys.executable).parent}",
+                      "FAKE_GH": str(self.tmp), "PUBLISH_RETRY_DELAY": "0"}
+        self.assets = self.tmp / "assets"
+        self.use_version("3.0.0")
+        self.notes = self.tmp / "notes.md"
+        self.notes.write_text("the notes\n")
+        self.set_state()
+
+    def use_version(self, version):
+        shutil.rmtree(self.assets, ignore_errors=True)
+        self.assets.mkdir()
+        self.tag = f"v{version}"
+        for name in expected_names(version):
+            (self.assets / name).write_text(f"content of {name}")
+
+    def set_state(self, **values):
+        state = {"tag_type": "tag", "tag_sha": SHA, "releases": [], "calls": [], **values}
+        (self.tmp / "state.json").write_text(json.dumps(state))
+
+    def state(self):
+        return json.loads((self.tmp / "state.json").read_text())
+
+    def release(self, draft, **values):
+        assets = [{"name": p.name, "state": "uploaded",
+                   "digest": "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()}
+                  for p in sorted(self.assets.iterdir())]
+        return {"id": 5, "tag_name": self.tag, "draft": draft, "prerelease": False,
+                "html_url": "https://example.invalid/r", "assets": assets, **values}
+
+    def publish(self):
+        return run([sys.executable, SCRIPTS / "publish_release.py", "--repo", "o/r", "--tag", self.tag,
+                    "--sha", SHA, "--assets", self.assets, "--notes", self.notes], self.extra)
+
+    def writes(self):
+        return [c for c in self.state()["calls"] if c[0] == "release" or "PATCH" in c]
+
+    def refused(self, text, writes=0):
+        self.check(self.publish(), 1, text)
+        self.assertEqual(len(self.writes()), writes, self.writes())
+        self.assertFalse([r for r in self.state()["releases"] if not r["draft"]], "something became public")
+
+    def test_twenty_files(self):
+        self.assertEqual(len(expected_names("3.0.0")), 20)
+        self.assertNotIn("latest.json", expected_names("3.1.0-beta.1"))
+
+    def test_first_run(self):
+        self.check(self.publish(), 0, "published v3.0.0")
+        release, = self.state()["releases"]
+        self.assertEqual((release["id"], release["draft"], release["prerelease"], release["make_latest"],
+                          release["name"], release["body"]),
+                         (77, False, False, "true", "Syrtis 3.0.0", "the notes\n"))
+        self.assertEqual(len(release["assets"]), 20)
+
+    def test_prerelease_is_not_latest(self):
+        self.use_version("3.1.0-beta.1")
+        self.check(self.publish(), 0, "published")
+        release, = self.state()["releases"]
+        self.assertEqual((release["prerelease"], release["make_latest"]), (True, "false"))
+
+    def test_waits_for_a_late_digest(self):
+        self.set_state(digest_after=2)
+        self.check(self.publish(), 0, "published")
+
+    def test_digest_that_never_comes_stops(self):
+        self.set_state(digest_after=1000)
+        self.refused("GitHub None", writes=1)
+
+    def test_rerun_with_equal_draft_reuses_it(self):
+        self.set_state(releases=[self.release(True)])
+        self.check(self.publish(), 0, "published v3.0.0")
+        release, = self.state()["releases"]
+        self.assertEqual((release["id"], release["draft"]), (5, False))
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_rerun_after_publication_changes_nothing(self):
+        self.set_state(releases=[self.release(False)])
+        self.check(self.publish(), 0, "already public")
+        self.assertEqual(self.writes(), [])
+
+    # Design, negative test 2: a draft file is missing or altered.
+    def test_changed_draft_stops(self):
+        good = self.release(True)["assets"]
+        cases = {"missing: ": good[1:],
+                 "different: ": [{**good[0], "digest": "sha256:" + "0" * 64}] + good[1:],
+                 "unexpected: ": good + [{**good[0], "name": "extra.exe"}],
+                 "not fully uploaded: ": [{**good[0], "state": "starter"}] + good[1:]}
+        for text, assets in cases.items():
+            with self.subTest(text):
+                self.set_state(releases=[self.release(True, assets=assets)])
+                self.refused(text)
+
+    def test_upload_that_loses_or_changes_a_file_stops(self):
+        for key, text in (("drop_upload", "missing: SHA256SUMS.txt"),
+                          ("corrupt_upload", "different: SHA256SUMS.txt")):
+            with self.subTest(key):
+                self.set_state(**{key: "SHA256SUMS.txt"})
+                self.refused(text, writes=1)
+
+    def test_failed_create_stops(self):
+        self.set_state(create_exit=1)
+        self.refused("gh release create v3.0.0 failed", writes=1)
+
+    def test_public_release_with_other_files_stops(self):
+        release = self.release(False)
+        release["assets"][3]["digest"] = "sha256:" + "0" * 64
+        self.set_state(releases=[release])
+        self.check(self.publish(), 1, "different: ")
+        self.assertEqual(self.writes(), [])
+
+    def test_two_releases_for_the_tag_stop(self):
+        self.set_state(releases=[self.release(True), self.release(True, id=6)])
+        self.refused("2 releases exist")
+
+    def test_moved_tag_stops(self):
+        for tag_type in ("tag", "commit"):
+            with self.subTest(tag_type):
+                self.set_state(tag_type=tag_type, tag_sha=OTHER_SHA)
+                self.refused("is now at commit")
+
+    def test_tag_moved_while_uploading_stops(self):
+        self.set_state(move_tag_on_create=OTHER_SHA)
+        self.refused("is now at commit", writes=1)
+
+    def test_incomplete_local_files_stop(self):
+        (self.assets / "Syrtis.app.tar.gz").unlink()
+        self.refused("missing ['Syrtis.app.tar.gz']")
+        self.use_version("3.0.0")
+        (self.assets / "Portable.zip").write_text("")
+        self.refused("unexpected ['Portable.zip']")
+
+    def test_empty_notes_stop(self):
+        self.notes.write_text("\n")
+        self.refused("is empty")
+
+
+class WindowsBundle(Case):
+    def setUp(self):
+        super().setUp()
+        self.upload = self.tmp / "upload"
+        self.upload.mkdir()
+        self.names = sorted(n for c in CHANNELS for n in (
+            f"Nyanako.Syrtis-3.0.0-{c}-full.nupkg", f"Nyanako.Syrtis-{c}-Setup.exe",
+            f"releases.{c}.json", f"RELEASES-{c}"))
+        for name in self.names:
+            (self.upload / name).write_text(name)
+        lines = ["# Syrtis v3.0.0", f"# built from {SHA} by Release run 1", ""]
+        lines += [f"{hashlib.sha256(n.encode()).hexdigest()}  {n}" for n in self.names]
+        self.sums = self.tmp / "SHA256SUMS.txt"
+        self.sums.write_text("\n".join(lines) + "\n")
+        self.expected = hashlib.sha256(self.sums.read_bytes()).hexdigest()
+
+    def verify(self, **changes):
+        return run(["bash", SCRIPTS / "verify_windows_bundle.sh", self.tmp],
+                   {"TAG": "v3.0.0", "SHA": SHA, "EXPECTED_SUMS_SHA256": self.expected, **changes})
+
+    def test_good_bundle(self):
+        self.check(self.verify(), 0, "all 16 signed release assets")
+
+    def test_bad_bundles(self):
+        self.check(self.verify(TAG="v3.0.1"), 1, "header line 1")
+        self.check(self.verify(SHA=OTHER_SHA), 1, "header line 2")
+        self.check(self.verify(EXPECTED_SUMS_SHA256="0" * 64), 1, "digest mismatch")
+        done = self.verify(EXPECTED_SUMS_SHA256="")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("gave no sums_sha256", done.stdout)
+        (self.upload / self.names[0]).write_text("evil")
+        done = self.verify()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("FAILED", done.stdout)
+        (self.upload / self.names[0]).unlink()
+        self.check(self.verify(), 1, "file set does not match")
+
+
+class GitCase(Case):
+    """A clone of a bare origin whose main has one tagged commit."""
+
+    def setUp(self):
+        super().setUp()
+        self.extra = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        for who in ("AUTHOR", "COMMITTER"):
+            self.extra[f"GIT_{who}_NAME"] = "t"
+            self.extra[f"GIT_{who}_EMAIL"] = "t@example.invalid"
+        self.repo = self.tmp / "repo"
+        self.git("init", "-q", "--bare", "-b", "main", "origin.git", cwd=self.tmp)
+        self.git("clone", "-q", "origin.git", "repo", cwd=self.tmp)
+        self.git("checkout", "-q", "-B", "main")
+        self.commit("windows/Directory.Build.props",
+                    "<P>\n  <TbSemanticVersion>3.0.0</TbSemanticVersion>\n</P>\n")
+        self.sha = self.commit("appcast.xml", "old feed\n")
+        self.git("tag", "-a", "v3.0.0", "-m", "Syrtis 3.0.0")
+        self.git("push", "-q", "origin", "main", "v3.0.0")
+
+    def git(self, *args, cwd=None):
+        done = run(["git", *args], self.extra, cwd or self.repo)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        return done.stdout.strip()
+
+    def commit(self, name, text):
+        path = self.repo / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+        self.git("add", name)
+        self.git("commit", "-q", "-m", name)
+        return self.git("rev-parse", "HEAD")
+
+
+class ResolveRelease(GitCase):
+    def resolve(self, event, ref, sha=None):
+        output = self.tmp / "output"
+        output.write_text("")
+        done = run(["bash", SCRIPTS / "resolve_release.sh"],
+                   {**self.extra, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
+                    "GITHUB_SHA": sha or self.sha, "GITHUB_OUTPUT": str(output)}, self.repo)
+        self.output = output.read_text()
+        return done
+
+    def test_modes(self):
+        self.check(self.resolve("push", "refs/tags/v3.0.0"), 0, "pinned release v3.0.0")
+        self.assertEqual(self.output, f"mode=release\ntag=v3.0.0\nsha={self.sha}\n")
+        self.check(self.resolve("workflow_dispatch", "refs/heads/main"), 0, "pinned rehearsal v3.0.0")
+        self.assertIn("mode=rehearsal\n", self.output)
+
+    def test_refused(self):
+        for event, ref in (("workflow_dispatch", "refs/tags/v3.0.0"), ("workflow_dispatch", "refs/heads/x"),
+                           ("push", "refs/heads/main"), ("pull_request", "refs/pull/1/merge")):
+            with self.subTest(event=event, ref=ref):
+                self.check(self.resolve(event, ref), 1, "refused")
+                self.assertEqual(self.output, "")
+
+    def test_commit_must_be_on_main(self):
+        self.git("checkout", "-q", "-b", "side")
+        side = self.commit("x", "x")
+        self.check(self.resolve("workflow_dispatch", "refs/heads/main", side), 1, "is not on origin/main")
+
+    def test_tag_must_match_version_and_commit(self):
+        self.git("tag", "v3.0.1")
+        self.check(self.resolve("push", "refs/tags/v3.0.1"), 1, "does not match TbSemanticVersion 3.0.0")
+        self.git("tag", "-f", "v3.0.0", "HEAD~1")
+        self.check(self.resolve("push", "refs/tags/v3.0.0"), 1, "but this run was started for")
+
+
+class PublishAppcast(GitCase):
+    def setUp(self):
+        super().setUp()
+        self.new = self.tmp / "new.xml"
+        self.new.write_text("old feed\nhttps://example.invalid/releases/download/v3.0.0/a\n")
+
+    def appcast(self, mode):
+        return run(["bash", SCRIPTS / "publish_appcast.sh", mode, self.new],
+                   {**self.extra, "GITHUB_SHA": self.sha, "GITHUB_REF_NAME": "v3.0.0"}, self.repo)
+
+    def main_feed(self):
+        self.git("fetch", "-q", "origin")
+        return self.git("show", "origin/main:appcast.xml")
+
+    def test_publishes_once(self):
+        self.commit("other", "main moved on\n")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", self.sha)
+        self.check(self.appcast("check"), 0, "still matches")
+        self.assertEqual(self.main_feed(), "old feed")
+        done = self.appcast("push")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(self.main_feed(), self.new.read_text().strip())
+        head = self.git("rev-parse", "origin/main")
+        for mode in ("check", "push"):
+            self.check(self.appcast(mode), 0, "already has the feed")
+        self.assertEqual(self.git("rev-parse", "origin/main"), head)
+
+    def test_another_release_in_between_stops(self):
+        self.commit("appcast.xml", "another feed\n")
+        self.git("push", "-q", "origin", "main")
+        for mode in ("check", "push"):
+            self.check(self.appcast(mode), 1, "changed after v3.0.0 was tagged")
+        self.assertEqual(self.main_feed(), "another feed")
+
+    def test_wrong_feed_stops(self):
+        self.new.write_text("old feed\n")
+        self.check(self.appcast("push"), 1, "has no item for v3.0.0")
+
+
+if __name__ == "__main__":
+    unittest.main()
