@@ -29,31 +29,25 @@ public static class UsageAttributionPage
         public const string Section = "Usage attribution";
 
         public const string ClassifyHint =
-            "Classify each observed client/provider source against the subscription it "
-            + "should count toward. Nothing here is inferred as a billing event.";
+            "Choose the subscription each source counts toward. This only changes grouping; "
+            + "Syrtis doesn't read your bills.";
 
         public const string CanonicalizationHint =
-            "Provider IDs are compared exactly as the source emitted them, so "
-            + "related-looking routes may appear as separate rows and be classified "
-            + "independently. Some clients merge them before reporting — Vertex AI "
-            + "arriving as Anthropic, Codex as OpenAI — and a row that arrived merged "
-            + "cannot be split here.";
+            "Providers are matched exactly as each tool reports them, so similar ones can be "
+            + "on separate rows. Some tools merge providers first (Vertex AI shows up as "
+            + "Anthropic, Codex as OpenAI); those rows can't be split.";
 
         public const string DeclarationHint =
             "A declaration is your classification, not a billing fact.";
 
-        public const string NoRows = "No provider-split usage in this range.";
+        public const string NoRows = "No usage in this range lists a provider.";
 
         /// <summary>The report request finished without one. Distinct from
         /// <see cref="NoRows"/>, which is an answer about a report that did
         /// arrive.</summary>
-        public const string Unavailable =
-            "Usage could not be loaded, so there is nothing to classify yet.";
+        public const string Unavailable = "Usage couldn't be loaded.";
 
         public const string AcceptSuggestions = "Accept all suggestions ({0})";
-
-        public const string SuggestionsHint =
-            "Suggestions are proposals; they do not change your classification until accepted.";
 
         public const string Source = "{0} · {1}";
 

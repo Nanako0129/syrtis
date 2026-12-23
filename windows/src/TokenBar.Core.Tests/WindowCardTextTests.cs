@@ -828,7 +828,7 @@ public class WindowCardTextTests
     [Fact]
     public void ThePendingAndUnattributedStatesHaveTheirOwnCopy()
     {
-        Assert.Equal("Placing the window", WindowCardText.Subtitle(WindowCardState.PlacementPending, null, Now));
+        Assert.Equal("Placing the window…", WindowCardText.Subtitle(WindowCardState.PlacementPending, null, Now));
         Assert.Equal("Placing the window…", WindowCardText.EmptyBody(WindowCardState.PlacementPending));
         Assert.Equal("Window start unknown", WindowCardText.Subtitle(WindowCardState.IdleUnattributed, null, Now));
         Assert.StartsWith("The last window ended. Local usage can't", WindowCardText.EmptyBody(WindowCardState.IdleUnattributed));
@@ -1224,7 +1224,7 @@ public class WindowCardTextTests
             start, start + (FiveHours * 1000), start + 600_000, [])[0];
 
         var empty = WindowCardText.ZoneUsage(WindowCardText.InZone([], zone));
-        Assert.Equal("No usage in this interval", empty.Empty);
+        Assert.Equal("No usage in this range", empty.Empty);
         Assert.Null(empty.Tokens);
 
         var used = WindowCardText.ZoneUsage(

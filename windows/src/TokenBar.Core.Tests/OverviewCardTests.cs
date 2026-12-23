@@ -275,9 +275,9 @@ public class OverviewCardVisibilityTests
         string[] keys =
         [
             "Overview cards",
-            "Choose which cards Overview shows. The usage chart always stays.",
+            "The usage chart always stays.",
             "Show Agent limits card",
-            "Off hides the quota card on Overview and on every client tab.",
+            "Applies to Overview and every client tab.",
             .. OverviewCards.Toggleable.Select(OverviewCards.Label),
         ];
         foreach (var file in new[] { "strings-zh-Hant.json", "strings-zh-Hans.json" })

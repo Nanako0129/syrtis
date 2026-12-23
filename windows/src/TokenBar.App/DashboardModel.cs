@@ -436,7 +436,7 @@ public sealed class DashboardModel
         /// null</c> conflates "still asking" with "asked and it failed":
         /// RefreshQuota publishes nothing when the fetch throws, so a payload
         /// that never arrives is indistinguishable from one that has not
-        /// arrived yet, and the Overview sat on "Checking agent limits…"
+        /// arrived yet, and the Overview sat on "Loading quotas…"
         /// forever. macOS passes the same signal in as `usageAttempted` rather
         /// than deriving it; this port had let it degrade into a
         /// derivation.</para></summary>

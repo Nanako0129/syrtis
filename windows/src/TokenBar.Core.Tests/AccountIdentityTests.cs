@@ -632,7 +632,7 @@ public class AccountIdentityTests
     [Fact]
     public void ZoneUsageSaysUnattributedNotNoneForANonPrimaryCard()
     {
-        Assert.Equal("No usage in this interval", WindowCardText.ZoneUsage([]).Empty);
+        Assert.Equal("No usage in this range", WindowCardText.ZoneUsage([]).Empty);
         Assert.Equal(
             WindowCardText.LocalUsageUnattributed(), WindowCardText.ZoneUsage([], unattributed: true).Empty);
     }

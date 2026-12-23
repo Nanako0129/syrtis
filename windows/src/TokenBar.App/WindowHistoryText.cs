@@ -198,7 +198,7 @@ public static class WindowHistoryText
     /// <summary>Counts the rows ON SCREEN, not the cycles retained: the
     /// subtitle names what the reader can see, and grows with each press.</summary>
     public static string? Subtitle(IReadOnlyList<WindowHistoryRow> rows) =>
-        rows.Count == 0 ? null : "{0} windows".Localized(rows.Count);
+        rows.Count == 0 ? null : QuotaLensText.WindowCount(rows.Count);
 
     /// <summary>The grow control's label, shared verbatim with the Hourly
     /// lens's timeline so the two grown lists read as the same gesture.</summary>
@@ -228,7 +228,7 @@ public static class WindowHistoryText
     /// summarized — "Antigravity" — rather than the tab's own display name
     /// ("Antigravity CLI"), which the raw id would have produced.</param>
     public static string Disclaimer(string owner) =>
-        "Amounts are API list-price equivalents for usage you declared as {0} — not what the subscription charged."
+        "API list-price equivalent of usage you declared as {0}, not what you were charged."
             .Localized(ClientRegistry.Style(owner).DisplayName);
 
     /// <summary>The row's own numbers, formatted the way the rest of the app

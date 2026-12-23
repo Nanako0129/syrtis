@@ -61,7 +61,7 @@ internal static class AttributionOnboardingCard
         /// <summary>Under window history whose rows are unattributed
         /// (macOS AttributionOnboardingCard.swift:39-40).</summary>
         internal const string HistoryZeroNote =
-            "The tokens and amounts below stay at 0 until usage is attributed to this subscription.";
+            "Tokens and amounts stay at 0 until usage is attributed to this subscription.";
 
         internal const string SetUpLink = "Set up usage attribution…";
 

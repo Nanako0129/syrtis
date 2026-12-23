@@ -846,11 +846,11 @@ public static class WindowCardText
     public static string Subtitle(WindowCardState state, WindowCardTab? tab, DateTimeOffset now) =>
         state switch
         {
-            WindowCardState.Loading => "Waiting for quota".Localized(),
+            WindowCardState.Loading => "Loading".Localized(),
             WindowCardState.NoQuotaHistory => "No quota history".Localized(),
             WindowCardState.HistoryFetchFailed => "Quota history could not be read. It will be retried.".Localized(),
             WindowCardState.Idle => "No window running".Localized(),
-            WindowCardState.PlacementPending => "Placing the window".Localized(),
+            WindowCardState.PlacementPending => "Placing the window…".Localized(),
             WindowCardState.IdleUnattributed => "Window start unknown".Localized(),
             WindowCardState.Unplaceable => "Window unavailable".Localized(),
             _ => ResetsIn(tab!, now),
@@ -873,17 +873,17 @@ public static class WindowCardText
     {
         WindowCardState.Loading => "Waiting for quota…".Localized(),
         WindowCardState.NoQuotaHistory =>
-            "This window has no recorded quota history, so there is no line to draw.".Localized(),
+            "The line appears once Syrtis has recorded readings.".Localized(),
         WindowCardState.HistoryFetchFailed =>
             "Quota history could not be read. It will be retried.".Localized(),
         WindowCardState.Idle =>
-            "The last window ended and nothing has been used since — no window is running."
+            "Nothing used since the last window ended."
                 .Localized(),
         WindowCardState.PlacementPending => "Placing the window…".Localized(),
         WindowCardState.IdleUnattributed =>
             "The last window ended. Local usage can't be attributed to this account, so the current window's start can't be determined."
                 .Localized(),
-        _ => "This subscription did not report a usable reset time, so the window cannot be placed."
+        _ => "This subscription didn't report a usable reset time."
             .Localized(),
     };
 
@@ -1001,7 +1001,7 @@ public static class WindowCardText
 
         if (messages.Count == 0)
         {
-            return (null, null, "No usage in this interval".Localized());
+            return (null, null, "No usage in this range".Localized());
         }
 
         long tokens = 0;

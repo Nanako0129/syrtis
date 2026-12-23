@@ -83,7 +83,7 @@ public class SubscriptionTrendTextTests
             Assert.Equal(SubscriptionTrendState.NoUsage,
                 SubscriptionTrendText.State(trend, metric));
             Assert.Equal(
-                "No usage recorded in this range.",
+                "No usage in this range",
                 SubscriptionTrendText.EmptyBody(SubscriptionTrendState.NoUsage, metric));
         }
 
@@ -119,7 +119,7 @@ public class SubscriptionTrendTextTests
             var state = SubscriptionTrendText.State(trend, ChartMetric.Cost, pastYearSelected: true);
             Assert.Equal(SubscriptionTrendState.PastYear, state);
             Assert.NotEqual(
-                "No usage recorded in this range.",
+                "No usage in this range",
                 SubscriptionTrendText.EmptyBody(state, ChartMetric.Cost));
         }
 

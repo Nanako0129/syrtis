@@ -137,10 +137,11 @@ public static class QuotaLensText
     public static int StripColumn(int count, int index) =>
         QuotaOverviewFold.StripLength - count + index;
 
-    public static string WindowCount(int cycles) => "{0} windows".Localized(cycles);
+    public static string WindowCount(int cycles) =>
+        cycles == 1 ? "1 window".Localized() : "{0} windows".Localized(cycles);
 
     public static string NoCompletedWindows() =>
-        "No completed windows recorded yet. They accumulate as Syrtis runs.".Localized();
+        "No earlier windows recorded yet. They accumulate as Syrtis runs.".Localized();
 
     /// <summary>The strip is oldest-to-newest, so counting back from the end is
     /// what turns a bar into "how many windows ago".</summary>
@@ -171,8 +172,8 @@ public static class QuotaLensText
         ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
     public static string UnplacedBody(double unplacedPercent) =>
-        ("{0}% consumed, but every pair of readings was too far apart to place on the grid. "
-         + "It fills in as sampling gets denser.").Localized(Percent(unplacedPercent));
+        ("{0}% consumed, but the readings were too far apart to plot. It fills in as "
+            + "sampling gets denser.").Localized(Percent(unplacedPercent));
 
     /// <summary>Stated, not swallowed: consumption we could not place in time is
     /// consumption the grid is not showing, and a reader comparing it against the

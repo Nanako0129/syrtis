@@ -73,7 +73,7 @@ public sealed partial class SettingsWindow : Window
         // the content column at its pre-existing ~380.
         OpenPaneLength = 180,
     };
-    private readonly NavigationViewItem _menuBarItem = new() { Content = "Menu bar".Localized(), Tag = "menubar" };
+    private readonly NavigationViewItem _menuBarItem = new() { Content = "Tray".Localized(), Tag = "menubar" };
     private readonly NavigationViewItem _dashboardItem = new() { Content = "Dashboard".Localized(), Tag = "dashboard" };
     private readonly NavigationViewItem _attributionItem = new()
     {
@@ -500,7 +500,7 @@ public sealed partial class SettingsWindow : Window
         var panel = new StackPanel { Spacing = 16, MaxWidth = 380 };
 
         // ── Menubar title (tray value) ─────────────────────────────────
-        panel.Children.Add(Section("Tray shows".Localized(), RadioGroup(
+        panel.Children.Add(Section("Tray title".Localized(), RadioGroup(
             "tray.mode",
             TrayModes.All.Select(m => (m.RawValue(), m.Label())),
             TrayModes.Parse(store.GetString(TrayModes.StorageKey)).RawValue(),
@@ -555,7 +555,7 @@ public sealed partial class SettingsWindow : Window
             };
             animate.Toggled += (_, _) =>
                 store.SetBool("tokenbar.tray.animate", animate.IsOn);
-            icon.Children.Add(ToggleRow("Animate with token rate".Localized(), animate));
+            icon.Children.Add(ToggleRow("Animate based on token usage".Localized(), animate));
             // The cat and parrot speed up with the rate; the sand plays at a
             // fixed 24 fps and shows usage by how much falls, so this hint
             // would describe the wrong animation for it (macOS shows no such
@@ -585,10 +585,7 @@ public sealed partial class SettingsWindow : Window
                     }));
                 icon.Children.Add(detail);
                 icon.Children.Add(Hint(
-                    ("The cat and parrot speed up and the sand gets busier as the live token "
-                        + "rate climbs. The pace "
-                        + "sets how much traffic reaches the top: Light at 600K tokens/min, "
-                        + "Moderate at 3M, Heavy at 10M.").Localized()));
+                    ("Fastest at: Light 600K tokens/min, Moderate 3M, Heavy 10M.").Localized()));
             }
         }
         else
@@ -629,7 +626,8 @@ public sealed partial class SettingsWindow : Window
             raw => store.SetString("tokenbar.quota.source", raw),
             disabledRaw: unavailable?.Selection));
         quotaGroup.Children.Add(Hint(
-            "Feeds the gauge icon and the Quota left tray mode.".Localized()));
+            "For the gauge icon and the \"Quota left\" title. Auto follows the window with the "
+            + "least left, across all agents.".Localized()));
         panel.Children.Add(Section("Quota source".Localized(), quotaGroup));
 
         return panel;
@@ -655,7 +653,7 @@ public sealed partial class SettingsWindow : Window
             store.SetBool(OverviewCards.LimitsEnabledKey, limitsEnabled.IsOn);
         limits.Children.Add(ToggleRow("Show Agent limits card".Localized(), limitsEnabled));
         limits.Children.Add(Hint(
-            "Off hides the quota card on Overview and on every client tab.".Localized()));
+            "Applies to Overview and every client tab.".Localized()));
         var limitOptions = new StackPanel { Spacing = 8 };
         var asUsed = new ToggleSwitch
         {
@@ -678,15 +676,16 @@ public sealed partial class SettingsWindow : Window
             limitOptions.Children.Add(RadioGroup(
                 "limits.paceMode",
                 [
-                    ("historical", "Historical pace".Localized()),
-                    ("linear", "Linear pace".Localized()),
-                    ("off", "Pace off".Localized()),
+                    ("historical", "Pace: Historical".Localized()),
+                    ("linear", "Pace: Linear".Localized()),
+                    ("off", "Pace: Off".Localized()),
                 ],
                 store.GetString("tokenbar.limits.paceMode", "historical") ?? "historical",
                 raw => store.SetString("tokenbar.limits.paceMode", raw)));
             limitOptions.Children.Add(Hint(
-                ("The deficit/reserve marker. Historical learns your weekly "
-                    + "usage curve; Linear paces evenly by the clock; Off hides it.")
+                ("Pace shows whether you use quota faster or slower than expected. "
+                    + "Historical: past windows (Linear until there is enough history). Linear: "
+                    + "even use until the reset.")
                 .Localized()));
         }
         limitOptions.Children.Add(BuildLimitsClientToggles(store));
@@ -749,7 +748,7 @@ public sealed partial class SettingsWindow : Window
         panel.Children.Add(Section("View tabs".Localized(), BuildViewTabs(store)));
 
         // ── Client tabs ────────────────────────────────────────────────
-        panel.Children.Add(Section("Client tabs".Localized(), BuildClientTabs(store)));
+        panel.Children.Add(Section("Client tabs (top bar)".Localized(), BuildClientTabs(store)));
 
         // ── Live trace ─────────────────────────────────────────────────
         var detailed = new ToggleSwitch
@@ -1021,7 +1020,6 @@ public sealed partial class SettingsWindow : Window
             accept.Click += (_, _) => ApplyAttributionWrite(
                 UsageAttributionPage.AcceptAll(store, view.Rows));
             body.Children.Add(accept);
-            body.Children.Add(Hint(UsageAttributionPage.Copy.SuggestionsHint.Localized()));
         }
 
         switch (view.State)
@@ -1165,15 +1163,15 @@ public sealed partial class SettingsWindow : Window
                 autostart.IsOn = AutostartService.IsEnabled; // stay honest
             }
         };
-        panel.Children.Add(Section("Startup".Localized(), ToggleRow("Launch at login".Localized(), autostart)));
+        panel.Children.Add(Section("Startup".Localized(), ToggleRow("Start at login".Localized(), autostart)));
 
         // ── Data refresh ───────────────────────────────────────────────
         var refresh = new StackPanel { Spacing = 8 };
         refresh.Children.Add(RadioGroup(
             "refresh.interval",
             [
-                ("1", "Every minute".Localized()), ("5", "Every 5 minutes".Localized()),
-                ("15", "Every 15 minutes".Localized()), ("30", "Every 30 minutes".Localized()),
+                ("1", "Every {0} min".Localized(1)), ("5", "Every {0} min".Localized(5)),
+                ("15", "Every {0} min".Localized(15)), ("30", "Every {0} min".Localized(30)),
                 ("60", "Every hour".Localized()),
             ],
             Math.Max(1, store.GetInt("tokenbar.refresh.intervalMin", 30)).ToString(),
@@ -1191,7 +1189,7 @@ public sealed partial class SettingsWindow : Window
         var languageStored = store.GetString(AppLanguage.StorageKey, AppLanguage.System)
             ?? AppLanguage.System;
         var language = new StackPanel { Spacing = 2 };
-        var relaunchNotice = Hint("Restart to apply the new language.".Localized());
+        var relaunchNotice = Hint("Restart Syrtis to apply the new language.".Localized());
         void SyncRelaunchNotice() =>
             relaunchNotice.Visibility = AppLanguage.NeedsRelaunch(
                 store.GetString(AppLanguage.StorageKey, AppLanguage.System)
@@ -1548,7 +1546,7 @@ public sealed partial class SettingsWindow : Window
         }
 
         panel.Children.Add(Hint(
-            "Choose which cards Overview shows. The usage chart always stays.".Localized()));
+            "The usage chart always stays.".Localized()));
         return panel;
     }
 
@@ -1589,9 +1587,6 @@ public sealed partial class SettingsWindow : Window
             panel.Children.Add(ToggleRow(AppViews.Label(view), toggle));
         }
 
-        panel.Children.Add(Hint(
-            ("Off removes a tab from the flyout's tab row. "
-                + "Cost and token data are unaffected.").Localized()));
         return panel;
     }
 
@@ -1774,7 +1769,7 @@ public sealed partial class SettingsWindow : Window
         }
 
         panel.Children.Add(Hint(
-            "Hide one client's quota card and keep its tab. Grayed out when the tab is hidden, which already hides the card."
+            "Hides the card, keeps the tab. Gray means the tab is hidden, so the card is too."
                 .Localized()));
         return panel;
     }
@@ -2004,7 +1999,7 @@ public sealed partial class SettingsWindow : Window
         var detailed = store.GetBool("tokenbar.trace.detailed", false);
         // Always shown, like the macOS preview's UsageTraceCard: an idle
         // session reads "No activity in this window" rather than vanishing.
-        _preview.Children.Add(Ui.Text("LIVE SESSION".Localized(), 10, 0.55, bold: true));
+        _preview.Children.Add(Ui.Text("Live session".Localized(), 10, 0.55, bold: true));
         _preview.Children.Add(Ui.TraceRows(_trace(), selected, detailed));
     }
 

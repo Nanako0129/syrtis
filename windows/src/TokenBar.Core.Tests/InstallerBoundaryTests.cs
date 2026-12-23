@@ -541,4 +541,16 @@ public class InstallerBoundaryTests
     {
         Assert.Equal(expected, Strings.DetectChinese(tag));
     }
+
+    [Theory]
+    [InlineData("zh-Hans", true)]
+    [InlineData("zh-CN", true)]
+    [InlineData("zh-SG", true)]
+    [InlineData("zh-TW", false)]
+    [InlineData("en-US", false)]
+    [InlineData("zh", false)]
+    public void DetectSimplified_matches_the_app_rule(string tag, bool expected)
+    {
+        Assert.Equal(expected, Strings.DetectSimplified(tag));
+    }
 }

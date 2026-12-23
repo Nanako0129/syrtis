@@ -2500,7 +2500,7 @@ public sealed partial class DashboardView : UserControl
 
         if (entries.Count == 0)
         {
-            panel.Children.Add(Ui.Dim("No model data yet.".Localized()));
+            panel.Children.Add(Ui.Dim("No model usage in this range".Localized()));
             return panel;
         }
 
@@ -2803,7 +2803,7 @@ public sealed partial class DashboardView : UserControl
         var days = DailyRows.Build(snapshot.Graph, SliceClients);
         if (days.Count == 0)
         {
-            panel.Children.Add(Ui.Dim("No usage in this range.".Localized()));
+            panel.Children.Add(Ui.Dim("No usage in this range".Localized()));
         }
         else if (DrillDownSummary.ScopeLine(DailyRows.TurnScope(SliceClients)) is { } scope)
         {
@@ -2866,7 +2866,7 @@ public sealed partial class DashboardView : UserControl
         var months = MonthlyRows.Build(snapshot.Graph, SliceClients);
         if (months.Count == 0)
         {
-            panel.Children.Add(Ui.Dim("No usage in this range.".Localized()));
+            panel.Children.Add(Ui.Dim("No usage in this range".Localized()));
         }
         else if (DrillDownSummary.ScopeLine(DailyRows.TurnScope(SliceClients)) is { } scope)
         {
@@ -2956,7 +2956,7 @@ public sealed partial class DashboardView : UserControl
         var panel = new StackPanel { Spacing = 3 };
         if (!HourlyLens.HasData(_hourlyMode, timeline, profile))
         {
-            panel.Children.Add(Ui.Dim("No usage in this range.".Localized()));
+            panel.Children.Add(Ui.Dim("No usage in this range".Localized()));
         }
         else if (_hourlyMode == HourlyMode.Profile)
         {
@@ -3205,7 +3205,7 @@ public sealed partial class DashboardView : UserControl
                 // A link, as macOS makes it a button into Settings → Usage
                 // attribution (UsageAttributionBreakdownCard.swift:95-104).
                 panel.Children.Add(SettingsLink(
-                    "Nothing is classified yet. Classify sources in Settings → Usage attribution.".Localized(),
+                    "Nothing is classified yet. Classify sources in Settings › Usage attribution.".Localized(),
                     () => TrayService.OpenAttributionSettings?.Invoke()));
             }
 
@@ -3341,7 +3341,7 @@ public sealed partial class DashboardView : UserControl
 
         if (entries.Count == 0)
         {
-            panel.Children.Add(Ui.Dim("No sub-agent usage recorded.".Localized()));
+            panel.Children.Add(Ui.Dim("No agent activity in this range".Localized()));
         }
 
         stack.Children.Add(Ui.Card(

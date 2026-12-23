@@ -114,7 +114,7 @@ public static class SubscriptionTrendText
         SubscriptionTrendState.MetricUnavailable => metric == ChartMetric.Cost
             ? "Usage recorded, but none of it is priced.".Localized()
             : "Usage recorded, but it carries no token counts.".Localized(),
-        SubscriptionTrendState.NoUsage => "No usage recorded in this range.".Localized(),
+        SubscriptionTrendState.NoUsage => "No usage in this range".Localized(),
         SubscriptionTrendState.PastYear =>
             "Always shows the most recent 14 days, not the selected year.".Localized(),
         _ => "Reading daily usage…".Localized(),
@@ -126,8 +126,7 @@ public static class SubscriptionTrendText
     /// subscription".</summary>
     public static string? UndeclaredHint(SubscriptionTrend trend) =>
         trend.Targets.Count == 1 && trend.Targets[0] == SubscriptionTrendFold.UnassignedTarget
-            ? ("Nothing is classified yet. Settings › Usage attribution splits this "
-                + "by subscription.").Localized()
+            ? ("Nothing is classified yet. Classify sources in Settings › Usage attribution.").Localized()
             : null;
 
     public static string MetricLabel(ChartMetric metric) =>

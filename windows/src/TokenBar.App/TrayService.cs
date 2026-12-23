@@ -484,7 +484,7 @@ public sealed class TrayService : IDisposable
         menu.Items.Add(new Microsoft.UI.Xaml.Controls.MenuFlyoutSeparator());
 
         // Menu bar shows — the seven TrayModes as a radio group.
-        var modes = new Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem { Text = "Menu bar shows".Localized() };
+        var modes = new Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem { Text = "Tray title".Localized() };
         var current = TrayModes.Parse(AppSettings.Store.GetString(TrayModes.StorageKey));
         foreach (var mode in TrayModes.All)
         {
