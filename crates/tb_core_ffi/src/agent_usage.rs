@@ -12868,8 +12868,23 @@ mod tests {
         let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/token", origin.local_addr().unwrap());
         let location = format!("http://{}/stolen", elsewhere.local_addr().unwrap());
+        origin.set_nonblocking(true).unwrap();
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = origin.accept().unwrap();
+            // Bounded, so a request that never arrives fails the test.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut stream = loop {
+                match origin.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("the token request never arrived: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
             let mut request = Vec::new();
             let mut buffer = [0u8; 4096];
             // `client_id` is the last field of the body.
