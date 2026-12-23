@@ -1,8 +1,9 @@
 name: Windows CI
 
 # The Windows app under windows/. A pull request runs this only when it changes
-# something there (Markdown aside: nothing here builds it) or one of the Windows
-# workflow files. Every push to main runs it, unfiltered, because release.yml
+# something there (Markdown aside: nothing here builds it), one of the Windows
+# workflow files, or a file outside windows/ that the Windows build, tests or
+# crosscheck read. Every push to main runs it, unfiltered, because release.yml
 # refuses a tag whose commit has no green run (scripts/check_ci_gate.sh).
 on:
   push:
@@ -14,6 +15,20 @@ on:
       - ".github/workflows/windows-ci.yml"
       - ".github/workflows/windows-release.yml"
       - ".github/workflows/build-jsign.yml"
+      # Tray frames, agent icons and macOS strings, shared fixtures, and the
+      # release notes the app and package read.
+      - "Sources/Syrtis/Resources/**"
+      - "Fixtures/**"
+      - "Tests/fixtures/**"
+      - "release-notes/**"
+      - "scripts/check_agent_engine_pin.py"
+      - "scripts/fixtures/agent-engine-pin/**"
+      # The Swift side of the crosscheck is built from the same commit.
+      - "Sources/TokenBarCore/**"
+      - "Sources/CrossCheckHarness/**"
+      - "Sources/CTB/**"
+      - "Package.swift"
+      - "Package.resolved"
 
 permissions:
   contents: read
@@ -47,61 +62,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The expected values come from the macOS app's own Swift at this commit, so
+  # a change to Sources/TokenBarCore that windows/ has not ported fails here.
   crosscheck-swift:
-    runs-on: macos-26
+    # The image ci.yml builds Sources/ with.
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          repository: Nanako0129/syrtis
-          ref: 6e7a4fbc924b9c639d16b041eeedb4de019fe42e
-          path: tokenbar-mac
-          submodules: recursive
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          path: tokenbar-windows
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.96.1
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: tokenbar-mac -> target
+          workspaces: . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: build Swift expected outputs (canonical SHA)
+      - name: build Swift expected outputs
         shell: bash
-        # This job checks out into two subfolders, so there is no windows/ here.
+        # Package.swift links target/release/libtb_core_ffi.a from the root.
         working-directory: .
-        env:
-          TOKENBAR_WINDOWS: ${{ github.workspace }}/tokenbar-windows/windows
-          TOKENBAR_MAC_CANONICAL: ${{ github.workspace }}/tokenbar-mac
         run: |
-          (
-            cd "$TOKENBAR_MAC_CANONICAL"
-            cargo build --release --locked
-          )
-          rm -rf "$TOKENBAR_WINDOWS/crosscheck/swift-out"
-          mkdir -p "$TOKENBAR_WINDOWS/crosscheck/swift-out"
-          (
-            cd "$TOKENBAR_MAC_CANONICAL"
-            TZ=Asia/Taipei swift run crosscheck-harness \
-              "$TOKENBAR_WINDOWS/crosscheck/fixtures" \
-              "$TOKENBAR_WINDOWS/crosscheck/swift-out" \
-              -AppleLanguages "(en)"
-          )
-          (
-            cd "$TOKENBAR_MAC_CANONICAL"
-            TZ=Asia/Taipei swift run crosscheck-harness \
-              "$TOKENBAR_WINDOWS/crosscheck/fixtures" \
-              "$TOKENBAR_WINDOWS/crosscheck/swift-out" \
-              provider-quota-pace-v3 \
-              -AppleLanguages "(en)"
-          )
+          set -euo pipefail
+          cargo build --release --locked
+          rm -rf windows/crosscheck/swift-out
+          mkdir -p windows/crosscheck/swift-out
+          TZ=Asia/Taipei swift run crosscheck-harness \
+            windows/crosscheck/fixtures windows/crosscheck/swift-out \
+            -AppleLanguages "(en)"
+          TZ=Asia/Taipei swift run crosscheck-harness \
+            windows/crosscheck/fixtures windows/crosscheck/swift-out \
+            provider-quota-pace-v3 -AppleLanguages "(en)"
       - uses: actions/upload-artifact@v4
         with:
           name: crosscheck-swift-out
-          path: tokenbar-windows/windows/crosscheck/swift-out
+          path: windows/crosscheck/swift-out
           # Both crosscheck outputs keep the same window: rerunning only the
           # failed crosscheck-compare job needs both to still exist.
           retention-days: 14
