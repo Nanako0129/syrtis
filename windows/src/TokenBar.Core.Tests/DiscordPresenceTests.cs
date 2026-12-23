@@ -356,7 +356,7 @@ public sealed class DiscordPresenceTests : IDisposable
             keys);
         Assert.Equal(
             Sorted("SET_ACTIVITY", "4242", "1.2M tokens today", "Claude Code · $10-50", "syrtis",
-                "View on GitHub", "https://github.com/Nanako0129/Syrtis-Windows", "nonce-1"),
+                "View on GitHub", "https://github.com/Nanako0129/syrtis", "nonce-1"),
             leaves);
     }
 
@@ -383,7 +383,7 @@ public sealed class DiscordPresenceTests : IDisposable
     {
         Assert.Equal("1534085299163107348", DiscordIpc.ApplicationId);
         Assert.Equal("View on GitHub", DiscordIpc.ButtonLabel);
-        Assert.Equal("https://github.com/Nanako0129/Syrtis-Windows", DiscordIpc.ButtonUrl);
+        Assert.Equal("https://github.com/Nanako0129/syrtis", DiscordIpc.ButtonUrl);
         Assert.Equal("syrtis", DiscordPresence.LargeImageKey);
     }
 }

@@ -65,7 +65,7 @@ python3 - "$manifest" "$version" "$tag" \
 import json, sys
 
 path, version, tag, x64_name, x64_hash, arm_name, arm_hash, check_only = sys.argv[1:9]
-base = f"https://github.com/Nanako0129/Syrtis-Windows/releases/download/{tag}"
+base = f"https://github.com/Nanako0129/syrtis/releases/download/{tag}"
 
 with open(path, encoding="utf-8") as f:
     original = f.read()

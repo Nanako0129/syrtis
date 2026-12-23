@@ -36,7 +36,7 @@ public static class DiscordIpc
     /// to either — no query, no fragment, nothing from the machine.</summary>
     public const string ButtonLabel = "View on GitHub";
 
-    public const string ButtonUrl = "https://github.com/Nanako0129/Syrtis-Windows";
+    public const string ButtonUrl = "https://github.com/Nanako0129/syrtis";
 
     public const string ReadyEvent = "ready";
 
