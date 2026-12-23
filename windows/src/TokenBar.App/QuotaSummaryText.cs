@@ -218,7 +218,7 @@ public static class QuotaSummaryText
     public static string NoWindowReporting() =>
         "No subscription is reporting a usage window right now.".Localized();
 
-    public static string CheckingLimits() => "Checking agent limits…".Localized();
+    public static string CheckingLimits() => "Loading quotas…".Localized();
 
     /// <summary>Own wording rather than reusing <c>QuotaLensText.Failed</c>'s
     /// "Quota history could not be read" — that string names the store lane

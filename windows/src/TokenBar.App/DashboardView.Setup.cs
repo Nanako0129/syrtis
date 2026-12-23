@@ -175,7 +175,6 @@ public sealed partial class DashboardView
     {
         var store = AppSettings.Store;
         var body = new StackPanel { Spacing = 8 };
-        body.Children.Add(SetupBody(OnboardingSetup.Copy.TitleBody));
         body.Children.Add(SetupChoices(
             [.. TrayModes.All.Select(m => (m.RawValue(), m.Label()))],
             TrayModes.Parse(store.GetString(TrayModes.StorageKey)).RawValue(),

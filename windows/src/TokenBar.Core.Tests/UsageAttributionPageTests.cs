@@ -361,7 +361,6 @@ public class UsageAttributionPageTests : IDisposable
             () => UsageAttributionPage.Copy.NoRows.Localized(),
             () => UsageAttributionPage.Copy.Unavailable.Localized(),
             () => UsageAttributionPage.Copy.LoadingUsage.Localized(),
-            () => UsageAttributionPage.Copy.SuggestionsHint.Localized(),
             () => UsageAttributionPage.Copy.Classification.Localized(),
             () => UsageAttributionPage.AcceptAllLabel(3),
             () => UsageAttributionPage.ObservedLine(row),

@@ -196,8 +196,9 @@ public static class CostSurfaceProjection
         ChartMetric requested)
     {
         var metric = EffectiveMetric(authoritative, requested);
+        // Unpriced segments all cost 0; tokens order them, as macOS does.
         var query = metric == ChartMetric.Cost
-            ? segments.OrderByDescending(s => s.Cost)
+            ? segments.OrderByDescending(s => s.Cost).ThenByDescending(s => s.Tokens)
             : segments.OrderByDescending(s => s.Tokens);
         return [.. query.ThenBy(s => s.Key, StringComparer.Ordinal)];
     }

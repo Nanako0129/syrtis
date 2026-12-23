@@ -4770,6 +4770,8 @@ fn claude_profile_uuid(value: String) -> Option<String> {
 
 /// `claude_max` + `default_claude_max_5x` -> `Max 5x`; `claude_pro` -> `Pro`.
 /// The multiplier only exists on the rate-limit tier (ported from macOS).
+/// Anthropic renamed the Max 20x plan to Ultra but the profile still reports
+/// `claude_max` + `..._20x`, so that exact pair is shown as `Ultra`.
 fn claude_profile_plan(org: &ClaudeProfileOrganization) -> Option<String> {
     let kind = org
         .organization_type
@@ -4787,6 +4789,7 @@ fn claude_profile_plan(org: &ClaudeProfileOrganization) -> Option<String> {
                 && part[..part.len() - 1].chars().all(|c| c.is_ascii_digit())
         });
     Some(match multiplier {
+        Some("20x") if kind == "claude_max" => "Ultra".to_string(),
         Some(multiplier) => format!("{base} {multiplier}"),
         None => base,
     })
@@ -10748,6 +10751,52 @@ mod tests {
     }
 
     #[test]
+    fn claude_profile_plan_reports_the_live_subscription() {
+        let profile = |body: &str| {
+            let parsed: ClaudeProfileResponse = serde_json::from_str(body).unwrap();
+            parsed.organization.as_ref().and_then(claude_profile_plan)
+        };
+
+        // The account this endpoint was added for: Keychain still says "pro".
+        assert_eq!(
+            profile(
+                r#"{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_5x"}}"#
+            )
+            .as_deref(),
+            Some("Max 5x")
+        );
+        assert_eq!(
+            profile(
+                r#"{"organization":{"organization_type":"claude_pro","rate_limit_tier":"default_claude_ai"}}"#
+            )
+            .as_deref(),
+            Some("Pro")
+        );
+        // Max 20x is now sold as Ultra; the API identifiers did not change.
+        assert_eq!(
+            profile(
+                r#"{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x"}}"#
+            )
+            .as_deref(),
+            Some("Ultra")
+        );
+        // Only that exact pair is renamed: another type with a 20x tier keeps its multiplier.
+        assert_eq!(
+            profile(
+                r#"{"organization":{"organization_type":"claude_team","rate_limit_tier":"default_claude_team_20x"}}"#
+            )
+            .as_deref(),
+            Some("Team 20x")
+        );
+        // No organization type -> nothing to report, so the caller keeps its fallback.
+        assert_eq!(
+            profile(r#"{"organization":{"rate_limit_tier":"default_claude_max_20x"}}"#),
+            None
+        );
+        assert_eq!(profile(r#"{}"#), None);
+    }
+
+    #[test]
     fn profile_identity_requires_both_uuids_and_compares_only_hmac_scopes() {
         let scope = TestRefreshScope::new("claude", "profile-identity");
         let identity = |json: &str| {
@@ -10769,7 +10818,7 @@ mod tests {
 
         let lower = identity(&full(ACCOUNT, ORG));
         let upper = identity(&full(&ACCOUNT.to_uppercase(), &ORG.to_uppercase()));
-        assert_eq!(lower.plan.as_deref(), Some("Max 20x"));
+        assert_eq!(lower.plan.as_deref(), Some("Ultra"));
         let (merge, history) = lower.scopes.clone().unwrap();
         assert_eq!(upper.scopes.as_ref().map(|(merge, _)| merge), Some(&merge));
         // Opaque: neither UUID appears in either scope.
@@ -10810,7 +10859,7 @@ mod tests {
             |provider, authoritative| scope.resolve_history(provider, authoritative),
         );
         assert!(failed.scopes.is_none());
-        assert_eq!(failed.plan.as_deref(), Some("Max 20x"));
+        assert_eq!(failed.plan.as_deref(), Some("Ultra"));
         scope.cleanup();
     }
 
@@ -17115,6 +17164,42 @@ mod tests {
                         }),
                     ),
                     window(
+                        "current-fit.invalid",
+                        "Current fit",
+                        36.0,
+                        Some("2026-07-10T15:00:00Z"),
+                        Some("quota.current-fit.invalid"),
+                        PaceState::Available,
+                        Some(18_000),
+                        Some(DurationSource::Provider),
+                        0,
+                        None,
+                        Some(HistoricalPacePayload {
+                            expected_used_percent: 30.0,
+                            eta_seconds: Some(5_400.0),
+                            will_last_to_reset: false,
+                            run_out_probability: None,
+                        }),
+                    ),
+                    window(
+                        "exhausted.invalid",
+                        "Exhausted quota",
+                        100.0,
+                        Some("2026-07-10T15:00:00Z"),
+                        Some("quota.exhausted.invalid"),
+                        PaceState::Available,
+                        Some(18_000),
+                        Some(DurationSource::Provider),
+                        0,
+                        None,
+                        Some(HistoricalPacePayload {
+                            expected_used_percent: 80.0,
+                            eta_seconds: Some(0.0),
+                            will_last_to_reset: false,
+                            run_out_probability: Some(1.0),
+                        }),
+                    ),
+                    window(
                         "learning-history.invalid",
                         "Learning history",
                         40.0,
@@ -17189,19 +17274,49 @@ mod tests {
         };
 
         let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../Fixtures/CrossCheck/provider-quota-pace-v3.json");
+            .join("../../../Fixtures/CrossCheck/provider-quota-pace-v3.json");
         let fixture: Value = serde_json::from_str(
             &fs::read_to_string(&fixture_path)
                 .unwrap_or_else(|error| panic!("read {}: {error}", fixture_path.display())),
         )
         .unwrap_or_else(|error| panic!("decode {}: {error}", fixture_path.display()));
         assert_eq!(fixture["schemaVersion"], 3);
+        // The CrossCheck CI job reads its own directory, so that file has to
+        // stay; it must say the same thing as the shared one.
+        let crosscheck: Value = serde_json::from_str(include_str!(
+            "../../../crosscheck/fixtures/provider-quota-pace-v3.json"
+        ))
+        .expect("decode the CrossCheck copy");
+        assert_eq!(crosscheck, fixture);
         let mut serialized = serde_json::to_value(payload).unwrap();
         assert_eq!(serialized["publicationGeneration"], 1);
         serialized
             .as_object_mut()
             .expect("payload serializes as an object")
             .remove("publicationGeneration");
+        assert_eq!(
+            serialized["agents"][0]["windows"][2]["paceStatus"]["state"],
+            "available"
+        );
+        assert_eq!(
+            serialized["agents"][0]["windows"][2]["paceStatus"]["completeCycles"],
+            0
+        );
+        assert!(serialized["agents"][0]["windows"][2]["historicalPace"]
+            .get("runOutProbability")
+            .is_none());
+        assert_eq!(
+            serialized["agents"][0]["windows"][3]["historicalPace"]["etaSeconds"],
+            0.0
+        );
+        assert_eq!(
+            serialized["agents"][0]["windows"][3]["historicalPace"]["willLastToReset"],
+            false
+        );
+        assert_eq!(
+            serialized["agents"][0]["windows"][3]["historicalPace"]["runOutProbability"],
+            1.0
+        );
         // Asserted before it is stripped, the way `publicationGeneration` is
         // above. Stripping a field without first stating its shape leaves the
         // wire contract untested on this side, and this particular field fails
@@ -18369,10 +18484,10 @@ mod opencode_go_tests {
                 Utc::now().timestamp_nanos_opt().unwrap()
             ));
             fs::create_dir_all(&dir).unwrap();
-            let auth = dir.join("auth.json");
             if let Some(contents) = auth_json {
-                fs::write(&auth, contents).unwrap();
+                fs::write(dir.join("auth.json"), contents).unwrap();
             }
+            let data_dir = dir.clone();
             let scope = Arc::new(TestRefreshScope::new("opencode", tag));
             let enrich_calls = Arc::new(AtomicUsize::new(0));
             let recorded_observations = Arc::new(AtomicUsize::new(0));
@@ -18386,7 +18501,7 @@ mod opencode_go_tests {
                 enrich_calls,
                 recorded_observations,
                 load: Box::new(move || {
-                    crate::opencode_integrations::opencode_go_credential_at(&auth)
+                    crate::opencode_integrations::opencode_go_credential_in(&data_dir)
                 }),
                 resolve_credential: Box::new(move |provider, source, location, marker| {
                     assert_eq!(provider, "opencode");
@@ -18547,6 +18662,36 @@ mod opencode_go_tests {
         assert!(!metadata.contains(COPILOT_SENTINEL));
         assert_eq!(harness.enrich_calls(), 1);
         assert_eq!(harness.recorded_observations.load(Ordering::SeqCst), 3);
+    }
+
+    /// opencode v2: the key in the `credential` table makes the card, and the
+    /// older key still in `auth.json` is not sent.
+    #[tokio::test]
+    async fn fetch_opencode_go_sends_the_key_from_the_v2_database() {
+        const DATABASE_KEY: &str = "opencode-go-database-key-77c1";
+        let (url, server) = usage_mock(vec![(200, USAGE_OK)]).await;
+        let harness = Harness::new("v2-database", Some(fixture_auth_json()), url);
+        let conn = rusqlite::Connection::open(harness.dir.join("opencode.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE credential (id text PRIMARY KEY, integration_id text, \
+             value text NOT NULL, active integer, time_created integer NOT NULL);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO credential VALUES ('row', 'opencode-go', ?1, 1, 1)",
+            [serde_json::json!({ "type": "key", "key": DATABASE_KEY }).to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let snapshot = fetch_opencode_go_with(&harness.deps()).await.unwrap();
+        assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+        assert_eq!(snapshot.windows.len(), 3);
+        assert!(!serde_json::to_string(&snapshot).unwrap().contains(DATABASE_KEY));
+        let heads = server.await.unwrap();
+        assert_eq!(heads.len(), 1);
+        assert!(heads[0].contains(&format!("Bearer {DATABASE_KEY}")));
+        assert!(!heads[0].contains(SENTINEL_KEY));
     }
 
     /// B + F: no `auth.json` is Absent (no card, no request, no enrich).

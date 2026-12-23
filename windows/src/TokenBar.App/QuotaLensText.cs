@@ -117,10 +117,31 @@ public static class QuotaLensText
             : "Peaked at {0}% · ran out at least once".Localized(peak);
     }
 
-    public static string WindowCount(int cycles) => "{0} windows".Localized(cycles);
+    /// <summary>Width of one strip slot and the gap between slots, as macOS
+    /// QuotaHistoryStripCard: the same on every row so bars compare across
+    /// rows.</summary>
+    public const double StripSlotWidth = 20.5;
+    public const double StripBarGap = 1.5;
+
+    /// <summary>Every strip has <see cref="QuotaOverviewFold.StripLength"/>
+    /// slots, filled or not, so one recorded cycle is one bar and never reads
+    /// as a full progress line. Narrower cards shrink the slots.</summary>
+    public static double StripWidth(double available) => Math.Min(
+        available,
+        QuotaOverviewFold.StripLength * StripSlotWidth
+            + (QuotaOverviewFold.StripLength - 1) * StripBarGap);
+
+    /// <summary>The slot of bar <paramref name="index"/> (oldest first) among
+    /// <paramref name="count"/>: filled from the right, so the newest cycle is
+    /// at the trailing edge.</summary>
+    public static int StripColumn(int count, int index) =>
+        QuotaOverviewFold.StripLength - count + index;
+
+    public static string WindowCount(int cycles) =>
+        cycles == 1 ? "1 window".Localized() : "{0} windows".Localized(cycles);
 
     public static string NoCompletedWindows() =>
-        "No completed windows recorded yet. They accumulate as Syrtis runs.".Localized();
+        "No earlier windows recorded yet. They accumulate as Syrtis runs.".Localized();
 
     /// <summary>The strip is oldest-to-newest, so counting back from the end is
     /// what turns a bar into "how many windows ago".</summary>
@@ -151,8 +172,8 @@ public static class QuotaLensText
         ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
     public static string UnplacedBody(double unplacedPercent) =>
-        ("{0}% consumed, but every pair of readings was too far apart to place on the grid. "
-         + "It fills in as sampling gets denser.").Localized(Percent(unplacedPercent));
+        ("{0}% consumed, but the readings were too far apart to plot. It fills in as "
+            + "sampling gets denser.").Localized(Percent(unplacedPercent));
 
     /// <summary>Stated, not swallowed: consumption we could not place in time is
     /// consumption the grid is not showing, and a reader comparing it against the

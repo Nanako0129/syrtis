@@ -647,7 +647,7 @@ public class DeviceOverlayCopyTableTests : IDisposable
     [InlineData(C.CostIncomplete, "{0} 的費用可能不完整（那台的價格資料不齊）。token 與訊息數已合計。")]
     [InlineData(C.ThisPc, "這台電腦")]
     [InlineData(C.ThisPcLive, "(這台)")]
-    [InlineData(C.WindowUsageThisPcOnly, "窗內用量只計這台電腦")]
+    [InlineData(C.WindowUsageThisPcOnly, "時間窗內用量只計這台電腦")]
     public void TheZhHantSentenceIsTheApprovedCopy(string key, string expected) =>
         Assert.Equal(expected, Table("zh-Hant")[key]);
 

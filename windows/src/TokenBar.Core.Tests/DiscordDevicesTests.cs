@@ -1020,11 +1020,11 @@ public sealed class DiscordDevicesTests : IDisposable
         // macOS SettingsPanel.swift :1019-1020; Localizable.strings zh-Hant
         // :275-276, zh-Hans :274-275. Read from the shipped tables.
         Assert.Equal("Include other devices selected in the dashboard", DiscordCopy.IncludeDevices);
-        Assert.Equal("Other devices' usage for today updates about every 5 minutes.", DiscordCopy.IncludeDevicesHint);
+        Assert.Equal("Updates about every 5 minutes.", DiscordCopy.IncludeDevicesHint);
         foreach (var (file, toggle, hint) in new[]
                  {
-                     ("strings-zh-Hant.json", "計入儀表板選的其他裝置", "其他裝置的今日用量約每 5 分鐘更新一次。"),
-                     ("strings-zh-Hans.json", "计入仪表板所选的其他设备", "其他设备的今日用量约每 5 分钟更新一次。"),
+                     ("strings-zh-Hant.json", "計入儀表板選的其他裝置", "約每 5 分鐘更新一次。"),
+                     ("strings-zh-Hans.json", "计入仪表板所选的其他设备", "约每 5 分钟更新一次。"),
                  })
         {
             var table = JsonSerializer.Deserialize<Dictionary<string, string>>(

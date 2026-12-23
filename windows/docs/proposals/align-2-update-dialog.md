@@ -262,7 +262,7 @@ red the moment `--releaseNotes` stops reaching `vpk pack`.
 | `**bold**` | Bold run | Must be **inline**: `**Unsigned.** Windows SmartScreen…` is bold followed by plain text on one line |
 | `*italic*` | Italic run | 3 occurrences in the real body |
 | `` `code` `` | Monospace run | 10+ occurrences in the real body |
-| `[text](url)` | **Text only, URL discarded** | **Never** render `text (url)` — the common "helpful" variant, and strictly worse |
+| `[text](https://…)` | **Text only, URL discarded** | **Never** render `text (url)` — the common "helpful" variant, and strictly worse |
 | Table | Plain text | |
 | Consecutive plain lines | **One paragraph**, joined with a space | Markdown's soft wrap. Added after the first visual check: without it a hard-wrapped changelog renders every fragment of a sentence as its own spaced block. A blank line, a heading or a bullet ends the paragraph |
 
@@ -340,7 +340,7 @@ Items 6 and 7 cannot be automated: no test project compiles the dialog.
 ## Non-goals
 
 - Unattended download and install (the checkbox) — separate slice
-- Beta channel — unrelated, and `release.yml` publishes no pre-releases, so a toggle would be inert (see [`macos-parity-v1143.md`](macos-parity-v1143.md))
+- Beta channel — unrelated, and `release.yml` publishes no pre-releases, so a toggle would be inert (see [`windows-macos-parity-v1143.md`](../../../docs/knowledge/history/windows-macos-parity-v1143.md))
 - No change to `packId` or the channel contract
 
 ## Corrections to this document, found while implementing it

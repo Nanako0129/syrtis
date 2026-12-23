@@ -6,19 +6,20 @@ Before you update: some past costs change.
 - DeepSeek goes down outside peak hours (thanks @kizaki-R).
 - 39 other models now use the vendor's own listed price.
 
-Mac:
-- New usage shows up about three seconds after you open the panel: 1.6 to 3.5 s instead of 14.5 s on a busy Mac with a large history, and 1.3 to 3.3 s after a restart instead of about 26 s (#647, #648).
-- The menu bar tooltip no longer gets stuck in the middle of the screen (#641; thanks @olilllioli287).
-- Claude's Max 20x plan is shown as Ultra, its new name (#639; thanks @olilllioli287).
-- Settings are easier to read: an opaque window and shorter explanations (#644, #645).
-- Fixes to the light-mode heatmap, quota history, the chart tooltip and Hourly (#646).
+Features:
+- New usage shows up seconds after you open the panel: 1.6 to 3.5 s instead of 14.5 s on a busy Mac with a large history, and 1.3 to 3.3 s after a restart instead of about 26 s (#647, #648).
 - Syrtis checks for updates every hour, and when you open the panel or wake the Mac (#631).
+- Settings are easier to read: an opaque window and shorter explanations (#644, #645).
 
-Mac and Windows:
-- The total no longer drops for a while and comes back when a session file can't be read for a moment (thanks @olilllioli287 for reporting #636).
-- Newer agy sign-ins are found (#643; thanks @qqeet for the Windows fix).
-- Antigravity CLI sessions started by Orca are counted (#633; thanks @sin6626 for reporting #627).
-- A short Antigravity error no longer replaces the quota windows with a list of models (#632).
-- More than 4,096 Antigravity conversations no longer slow down every refresh.
+Fixes:
+- The total dropped for a while and came back when a session file couldn't be read for a moment (thanks @olilllioli287 for reporting #636).
+- Syrtis said agy was signed out when it was not (#643; thanks @qqeet for the Windows fix).
+- Antigravity CLI sessions started by Orca were not counted (#633; thanks @sin6626 for reporting #627).
+- A short Antigravity error replaced the quota windows with a list of models (#632).
+- With more than 4,096 Antigravity conversations, every refresh read all of them again.
+- The menu bar tooltip could get stuck in the middle of the screen (#641; thanks @olilllioli287).
+- Claude's Max 20x plan is now shown under its new name, Ultra (#639; thanks @olilllioli287).
+- Fixes to the light-mode heatmap, quota history, the chart tooltip and Hourly (#646).
+- The updater, Sparkle, is now 2.11.1, which fixes a memory error when a small update file is applied (#651).
 
-Windows changes are listed on the release page.
+What is new on Windows is on the release page.

@@ -498,8 +498,8 @@ public sealed class DiscordWiringTests : IDisposable
         ("A range keeps you among everyone else in that band. A figure is rounded to the dollar, never cents, but still says more about you — every day. With one client named above, it becomes that tool's daily spend.",
             "級距讓你和同一區間裡的其他人混在一起。金額會取整到整數美元、不含分位，但仍然每天多透露一些。若上方指定了單一用戶端，它就等於那個工具的每日花費。"),
         ("Whichever client you used most", "用量最高的用戶端"),
-        ("Naming one client publishes only its usage, so the totals can differ from the menu bar, which counts every client including ones TokenBar does not recognise. The cost becomes that one tool's daily spend rather than the whole day's.",
-            "指定單一用戶端後只會發布它的用量，因此數字可能與選單列不同——選單列會計入所有用戶端，包含 TokenBar 未收錄的。花費也會變成那一個工具的當日金額，而非整天的總額。"),
+        ("Naming one client publishes only its usage, so the totals can differ from the system tray, which counts every client including ones TokenBar does not recognise. The cost becomes that one tool's daily spend rather than the whole day's.",
+            "指定單一用戶端後只會發布它的用量，因此數字可能與系統匣不同——系統匣會計入所有用戶端，包含 TokenBar 未收錄的。花費也會變成那一個工具的當日金額，而非整天的總額。"),
     ];
 
     /// <summary>Every product-name occurrence renamed, as (macOS, Windows)

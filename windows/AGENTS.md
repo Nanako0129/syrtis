@@ -27,9 +27,9 @@ identity — it is an escape hatch any machine can use. "dotnet lives at
 
 ## Running the tests when the pinned SDK is missing
 
-The root `global.json` pins .NET SDK 10.0.301 with `rollForward: disable`, so a
-machine carrying only a later 10.0.x cannot run `dotnet` from the repository
-root at all. Run it from `tools/sdkfree/` instead — the Build section of the
+`global.json` in this folder pins .NET SDK 10.0.301 with `rollForward: disable`,
+so a machine carrying only a later 10.0.x cannot run `dotnet` from `windows/`
+at all. Run it from `tools/sdkfree/` instead — the Build section of the
 README has the command, including the `cargo build --release --locked` the
 tests need first and the Windows caveat, where the test project also needs its
 native tuple. The escape hatch lifts the SDK pin and nothing else.

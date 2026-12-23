@@ -31,7 +31,9 @@ internal static class ClaudeAccountsCopy
         "Folder not found. Kept in case the drive is disconnected or the path needs fixing.";
 
     internal const string HowTo =
-        "For another Claude account, run Claude Code with CLAUDE_CONFIG_DIR set to its own folder and add that folder here. Each folder gets its own quota card, and its usage joins your totals.";
+        "For another Claude account, run Claude Code with CLAUDE_CONFIG_DIR set to its own "
+        + "folder and add that folder here. Each folder you add gets its own Claude card, and "
+        + "its usage also joins your totals.";
 
     internal const string Reads =
         "For each folder, Syrtis reads the sign-in in .credentials.json and the transcripts under projects and transcripts. It never refreshes or rewrites that sign-in and keeps no copy of the token, only a one-way fingerprint to tell accounts apart. The folder path is saved in Syrtis's settings file.";

@@ -185,6 +185,15 @@ public partial class App : Application
                 tray.Disposing += CancelBackgroundUpdateChecks;
             }
 
+            // B29: macOS also checks when the popover opens or the Mac wakes.
+            if (_flyout is { } flyout)
+            {
+                flyout.Shown += () => _ = Task.Run(ProbeForUpdateIfStaleAsync);
+            }
+
+            _resumeWatcher = ResumeWatcher.TryStart(
+                () => _ = Task.Run(ProbeForUpdateAfterResumeAsync));
+
             _ = Task.Run(RunPeriodicUpdateChecksAsync);
         }
         catch (Exception ex)
@@ -218,6 +227,41 @@ public partial class App : Application
         {
             LogUpdateFailure("update-check", ex);
         }
+    }
+
+    private readonly UpdateProbeGate _updateProbe = new();
+    private ResumeWatcher? _resumeWatcher;
+
+    /// <summary>A background check, so it never opens a window and
+    /// <see cref="PublishUpdate"/> does not repeat an offer already made.</summary>
+    private async Task ProbeForUpdateIfStaleAsync()
+    {
+        try
+        {
+            if (_tray is { CanHandoff: true } && _updateProbe.IsStale(DateTimeOffset.Now))
+            {
+                await CheckForUpdatesAsync(userInitiated: false).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            LogUpdateFailure("update-check", ex);
+        }
+    }
+
+    private async Task ProbeForUpdateAfterResumeAsync()
+    {
+        try
+        {
+            await Task.Delay(UpdateProbeGate.ResumeProbeDelay, _updateCheckCts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        await ProbeForUpdateIfStaleAsync().ConfigureAwait(false);
     }
 
     private sealed class UpdateCheckAttempt
@@ -315,6 +359,15 @@ public partial class App : Application
     private async Task<UpdateCheckResult> RunUpdateCheckAsync(
         UpdateCheckAttempt attempt, bool userInitiated)
     {
+        _updateProbe.Started(DateTimeOffset.Now);
+        var result = await FindUpdateAsync(attempt, userInitiated).ConfigureAwait(false);
+        _updateProbe.Finished(result.State, DateTimeOffset.Now);
+        return result;
+    }
+
+    private async Task<UpdateCheckResult> FindUpdateAsync(
+        UpdateCheckAttempt attempt, bool userInitiated)
+    {
         try
         {
             var flow = new UpdateFlow();
@@ -357,7 +410,7 @@ public partial class App : Application
     /// <c>UpdateCheckResult.Available</c>, and <c>CheckForUpdatesAsync</c> is
     /// the single entry shared by the startup check and Settings' "Check now" —
     /// so Settings would report "You are up to date." while an update existed,
-    /// the exact shape <c>.github/release-notes/v0.2.2.md</c> describes as a
+    /// the exact shape <c>release-notes/windows/v0.2.2.md</c> describes as a
     /// bug. Putting it in <c>TrayService.PublishUpdate</c> would conflate
     /// "skipped" with "already downloading". A skipped version still reports
     /// honestly to a manual check; it is only not <em>offered</em>.</para>

@@ -212,24 +212,23 @@ internal static class OnboardingSetup
         // Windows wording: "this PC" for "this Mac" (OnboardingSetupCards.swift:11-12).
         internal const string AgentsTitle = "Agents on this PC";
         internal const string AgentsBody =
-            "Syrtis found these agents on this PC. Choose which ones get a tab, or keep them all.";
+            "Choose which agents get a tab, or keep them all.";
         internal const string AgentsNone =
             "No agents found yet. A tab appears once an agent writes its logs or reports a limit.";
         internal const string ChooseTabs = "Choose tabs…";
         internal const string LooksGood = "Looks good";
 
-        internal const string IconTitle = "Menu-bar icon";
+        internal const string IconTitle = "Tray icon";
         internal const string IconBody =
-            "Animated icons follow your token rate; gauges drain as a quota window empties.";
+            "Animated icons follow your token rate; gauges show the quota left.";
 
-        internal const string TitleTitle = "Menu-bar text";
-        internal const string TitleBody = "What shows next to the icon.";
+        internal const string TitleTitle = "Tray title";
 
         internal const string Done = "Done";
 
         internal const string LoginTitle = "Start at login";
         internal const string LoginBody =
-            "Open Syrtis when you sign in to Windows, so your usage is always in the menu bar.";
+            "Keeps your usage in the system tray after you sign in.";
         internal const string LoginOn = "Start at login";
         internal const string LoginOff = "Not now";
         internal const string LoginAlreadyOn = "Syrtis already starts at login.";
@@ -247,13 +246,14 @@ internal static class OnboardingSetup
         // AnimationPaceOnboardingCard.swift:10-14
         internal const string PaceTitle = "How busy are your agents?";
         internal const string PaceBody =
-            "The menu-bar animation follows your live token rate. Pick the range that fits how you work; you can change it later in Settings.";
+            "The system tray animation follows your live token rate. Pick the range that fits "
+            + "how you work.";
         internal const string PaceRecommended = "Most people: Moderate";
 
         internal static readonly string[] All =
         [
             HeaderTitle, HeaderRemaining, SkipAll, AgentsTitle, AgentsBody, AgentsNone, ChooseTabs,
-            LooksGood, IconTitle, IconBody, TitleTitle, TitleBody, Done, LoginTitle, LoginBody,
+            LooksGood, IconTitle, IconBody, TitleTitle, Done, LoginTitle, LoginBody,
             LoginOn, LoginOff, LoginAlreadyOn, LoginFailed, DiscordTitle, DiscordBody,
             DiscordAlreadyOn, DiscordSetUp, DiscordNo, PaceTitle, PaceBody, PaceRecommended,
         ];

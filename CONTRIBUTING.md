@@ -16,7 +16,7 @@ Syrtis welcomes focused fixes, well-supported bug reports, and carefully scoped 
 - [Review, credit, and integration](#review-credit-and-integration)
 - [Public repository safety](#public-repository-safety)
 
-The Windows app lives in [`windows/`](windows/README.md), with its own [agent routing](windows/AGENTS.md), build steps, and documents. Run its commands from `windows/`; the rest of this guide describes the macOS app.
+Syrtis is a macOS app (the repository root) and a Windows app in [`windows/`](windows/README.md), which has its own [agent routing](windows/AGENTS.md), build steps, and documents. The workflow, pull-request, review, and safety rules here apply to both. The guardrail and verification tables describe the macOS app; see [Windows](#windows) for the Windows build.
 
 ---
 
@@ -49,11 +49,13 @@ If you use an automated coding client, it must also follow [`AGENTS.md`](AGENTS.
 | Sparkle, appcast, Homebrew, Pages, or release notes | [`release.md`](docs/knowledge/release.md) and [`workflow.md`](docs/knowledge/workflow.md) |
 | Landing site structure, deployment, or product claims | [`landing/AGENTS.md`](landing/AGENTS.md) and [`release.md`](docs/knowledge/release.md) |
 
-Durable architecture, verification, workflow, and release facts belong in `docs/knowledge/`. The engine's exact upstream baseline and local patch records belong in its immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/e35c98f012ff4ad1ed3b7d73633fb6c45d0a3df6/UPSTREAM.md); Syrtis's source and pin belong in `vendor/README.md`. A reviewed Native pin advance normally uses only the exact `tokscale-core` gitlink; when it travels with an app-owned C ABI change, as the `tb_window_usage` account parameter does, that change is named and the Windows port is notified under the `ctb.h` signature rule. Consumer gates re-establish build-decoder compatibility, and the engine's LocalOnly, CostCoverage, embedded-cost, and partial-estimation semantics are not claimed to have reached Swift.
+Durable architecture, verification, workflow, and release facts belong in `docs/knowledge/`. The engine's exact upstream baseline and local patch records belong in its immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/2d9d8ec9b27b182a2f97f568779bca2f8a6ef7b0/UPSTREAM.md); Syrtis's source and pin belong in `vendor/README.md`. A reviewed Native pin advance normally uses only the exact `tokscale-core` gitlink; when it travels with an app-owned C ABI change, as the `tb_window_usage` account parameter does, that change is named and the Windows port is notified under the `ctb.h` signature rule. Consumer gates re-establish build-decoder compatibility, and the engine's LocalOnly, CostCoverage, embedded-cost, and partial-estimation semantics are not claimed to have reached Swift.
 
 ## Development environment
 
-The supported application target is Apple Silicon on macOS 14 or later. Building it needs Swift 6.2 or newer (Xcode 26+), which is a separate thing from that target and stricter than it: the Liquid Glass surfaces are compiled against the macOS 26 SDK, and `if #available(macOS 26.0, *)` guards them at runtime rather than at compile time, so an older toolchain cannot type-check them at all. `Package.swift` declares `swift-tools-version: 6.0`, which is the manifest format and not the floor — `Sources/Syrtis/GlassBackground.swift` states the floor with a `#error` so an older toolchain fails on that line instead of on the symbols it cannot see. CI uses stable Rust. Clone with `--recurse-submodules`, or run `git submodule update --init --recursive` before building. Run build and Swift commands from the repository root because the Rust static-library search path in [`Package.swift`](Package.swift) is relative.
+### macOS
+
+The supported application target is Apple Silicon on macOS 14 or later. Building it needs Swift 6.2 or newer (Xcode 26+), which is a separate thing from that target and stricter than it: the Liquid Glass surfaces are compiled against the macOS 26 SDK, and `if #available(macOS 26.0, *)` guards them at runtime rather than at compile time, so an older toolchain cannot type-check them at all. `Package.swift` declares `swift-tools-version: 6.0`, which is the manifest format and not the floor — `Sources/Syrtis/GlassBackground.swift` states the floor with a `#error` so an older toolchain fails on that line instead of on the symbols it cannot see. CI builds with the Rust version pinned in `rust-toolchain.toml`. Clone with `--recurse-submodules`, or run `git submodule update --init --recursive` before building. Run build and Swift commands from the repository root because the Rust static-library search path in [`Package.swift`](Package.swift) is relative.
 
 Build the Rust static library first, link the Swift package, and run the UI-free contract checks:
 
@@ -71,15 +73,22 @@ swift run Syrtis --open-popover
 
 These commands are onboarding checks, not the complete gate for every change. The canonical change-specific gates are in [`docs/knowledge/verification.md`](docs/knowledge/verification.md).
 
+### Windows
+
+Run Windows commands from `windows/`. Prerequisites are Rust 1.96.1, .NET SDK 10.0.301 (pinned by `windows/global.json`), PowerShell 7.0 or later, and on Windows the MSVC toolchain. Initialize the submodules as above.
+
+On macOS or Linux, `scripts/check.sh` is the inner loop. The Windows build, test, and packaging commands are in [`windows/README.md`](windows/README.md#build), and `windows-ci.yml` is the gate for them.
+
 ## Repository workflow
 
 Create a topic branch from the current upstream `main` branch, and keep each branch, commit, and pull request focused on one reviewable concern.
 
 | Area | Convention |
 |---|---|
-| Branch name | `<type>/<kebab-summary>`, where `type` is the Conventional Commit prefix of the branch's primary concern — the type its pull-request title carries (`feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `build`, `perf`, or any other prefix this repository's commits already use; the list is not closed) — such as `fix/registry-sleep-cancellation` or `docs/contributing-guide`. Supporting commits on the branch may use other types. The same rule applies in Syrtis-Windows and tokscale-core. Existing `<type>-<summary>` branches keep their names. |
+| Branch name | `<type>/<kebab-summary>`, where `type` is the Conventional Commit prefix of the branch's primary concern — the type its pull-request title carries (`feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `build`, `perf`, or any other prefix this repository's commits already use; the list is not closed) — such as `fix/registry-sleep-cancellation` or `docs/contributing-guide`. Supporting commits on the branch may use other types. The same rule applies to Windows changes and in tokscale-core. Existing `<type>-<summary>` branches keep their names. |
 | Commit subject | `type(scope): imperative subject` |
 | Commit scope | One reviewable concern; do not mix unrelated cleanup with the functional change |
+| Merging | Pull requests merge with a merge commit; the commits on the branch are preserved, not squashed |
 | Submission | Open a pull request for the completed topic; core, FFI, vendor, contract, release-chain, user-visible, or multi-file changes require full review |
 | Durable project facts | Update the appropriate canonical knowledge document in the same change |
 | Generated or local artifacts | Keep build outputs, private fixtures, and machine-local instructions out of the patch |
@@ -142,7 +151,7 @@ Contributors may use the normal fork and pull-request flow. Submission is a prop
 | Stage | Project expectation |
 |---|---|
 | Review | Maintainers read the complete diff and revalidate important paths against the current base |
-| Authorship | Rebase-and-merge preserves contributor authorship; no `Co-Authored-By` trailer is required |
+| Authorship | Merge commits preserve contributor authorship; no `Co-Authored-By` trailer is required |
 | Credit | Public credit follows actual code, reproduction, logs, or root-cause evidence and names contributors by GitHub handle |
 | Integration | Maintainers control merge or fast-forward changes into `main` |
 | Release | Tags, GitHub Releases, appcast changes, Homebrew updates, and published assets remain maintainer-controlled |

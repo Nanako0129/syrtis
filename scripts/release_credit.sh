@@ -1,5 +1,8 @@
 #!/bin/bash
-# Append GitHub's contributor credit and changelog tail to a release body:
+# Append the download table, GitHub's contributor credit and the changelog tail
+# to a release body:
+#
+#   ## Which file to download     one row per installer; 20 files are attached
 #
 #   Contributors: @a, @b          plain mentions, which is what fills the
 #                                 Contributors avatars on the release page
@@ -45,7 +48,16 @@ CONTRIB="$( { printf '%s\n' "$AUTO" | grep -oE 'by @[A-Za-z0-9_-]+(\[bot\])?' \
   grep -oE '\[@[A-Za-z0-9_-]+\]' "$MD" | tr -d '[]'; } \
   | sort -fu | grep -vix "@${OWNER}" || true)"
 
+BASE="https://github.com/${REPO}/releases/download/${TAG}"
 {
+  printf '\n## Which file to download\n\n| Computer | File |\n|---|---|\n'
+  printf '| %s | [%s](%s) |\n' \
+    "Mac" "Syrtis-${TAG#v}.dmg" "$BASE/Syrtis-${TAG#v}.dmg" \
+    "Windows" "Nyanako.Syrtis-win-x64-Setup.exe" "$BASE/Nyanako.Syrtis-win-x64-Setup.exe" \
+    "Windows on ARM" "Nyanako.Syrtis-win-arm64-Setup.exe" "$BASE/Nyanako.Syrtis-win-arm64-Setup.exe" \
+    "Windows, smaller, installs .NET 10 if it is missing" "Nyanako.Syrtis-win-x64-lite-Setup.exe" "$BASE/Nyanako.Syrtis-win-x64-lite-Setup.exe" \
+    "Windows on ARM, smaller, installs .NET 10 if it is missing" "Nyanako.Syrtis-win-arm64-lite-Setup.exe" "$BASE/Nyanako.Syrtis-win-arm64-lite-Setup.exe"
+  printf '\nThe other files are for the built-in updates. An installed app updates itself.\n'
   if [[ -n "$CONTRIB" ]]; then
     printf '\nContributors: %s\n' "$(printf '%s\n' "$CONTRIB" | paste -sd, - | sed 's/,/, /g')"
   fi

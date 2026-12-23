@@ -1,7 +1,7 @@
 <h1 align="center">Syrtis</h1>
 
 <p align="center">
-  <strong>macOS 菜单栏 AI token 用量与额度监控工具 — 原生 Swift、Liquid Glass 设计。</strong>
+  <strong>macOS 菜单栏与 Windows 系统托盘的 AI token 用量与额度监控工具 — 原生 Swift 与 WinUI 3。</strong>
 </p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-TW.md">繁體中文</a> · <b>简体中文</b></p>
@@ -10,6 +10,7 @@
   <img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Nanako0129/syrtis/badges/install-count.json&style=flat-square" alt="Total installs">
   <img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square" alt="MIT Licence">
   <img src="https://img.shields.io/badge/macOS-14%2B-black?style=flat-square&logo=apple" alt="macOS 14+">
+  <img src="https://img.shields.io/badge/Windows-10%201809%2B-0078D4?style=flat-square" alt="Windows 10 1809+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-success?style=flat-square" alt="Apple Silicon">
   <img src="https://img.shields.io/badge/Swift-6.4%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6.4+">
   <img src="https://img.shields.io/badge/Liquid%20Glass-macOS%2026-7c6cff?style=flat-square" alt="Liquid Glass">
@@ -17,9 +18,9 @@
 
 <br>
 
-**Syrtis** 是一款免费、基于 MIT 协议的开源 macOS 菜单栏软件，直接读取电脑上 AI 编程工具已有的会话日志，实时显示 token 用量、花费与订阅额度。它支持超过 25 款工具——包括 Claude Code、Codex、Cursor、OpenCode、Gemini CLI、Copilot、Kiro 与 Antigravity——完全在本地设备完成解析，无 Dock 图标、不收集遥测数据、无需注册账户，亦不同步至云端。
+**Syrtis** 是一款免费、基于 MIT 协议的开源软件，常驻在 macOS 菜单栏或 Windows 系统托盘，直接读取电脑上 AI 编程工具已有的会话日志，实时显示 token 用量、花费与订阅额度。它支持超过 25 款工具——包括 Claude Code、Codex、Cursor、OpenCode、Gemini CLI、Copilot、Kiro 与 Antigravity——完全在本地设备完成解析，不收集遥测数据、无需注册账户，亦不同步至云端。
 
-在 2.0 版本之前，本软件在 macOS 上名为 TokenBar；升级至 2.0 会完整保留原有的偏好设置、历史记录与开机启动项。同时提供基于相同 Rust 核心构建的 Windows 系统托盘版本，同样名为 Syrtis，代码位于本仓库的 [`windows/`](windows/README.md)。
+在 2.0 版本之前，本软件在 macOS 上名为 TokenBar；升级至 2.0 会完整保留原有的偏好设置、历史记录与开机启动项。Windows 版基于相同的 Rust 核心，代码位于 [`windows/`](windows/README.md)，与 Mac 版以同一版本号一起发布。以下的截图与键盘快捷键取自 Mac 版。
 
 <p align="center">
   <img src="docs/screenshots/zh-CN/og-card.png" alt="Syrtis：积沙成洲" width="800">
@@ -63,15 +64,30 @@
 
 ## 安装
 
+### macOS
+
 ```sh
 brew install --cask nanako0129/tap/syrtis
 ```
 
 应用内更新通过 Sparkle 交付；可在设置（Settings → "Receive beta updates"）中选择接收测试版本。正式版以 Developer ID 签名并经 Apple 公证（notarized），macOS 打开时不会出现 Gatekeeper 警告。每个 [GitHub Release](https://github.com/Nanako0129/syrtis/releases/latest) 也附带 DMG，拖到“应用程序”即可安装。运行需要搭载 Apple Silicon 芯片的 Mac 且系统为 macOS 14+（Liquid Glass 视觉效果需 macOS 26，毛玻璃面板需 macOS 27；更早的系统会回退至系统材质效果 vibrancy fallback）。从源代码编译需使用 Xcode 27。若仍在 macOS 11–13 环境，最终的 Tauri 构建版本仍以 [`tokenbar@legacy`](https://github.com/Nanako0129/TokenBar-Tauri) 保留。
 
+### Windows
+
+到[最新版本](https://github.com/Nanako0129/syrtis/releases/latest)下载安装程序：一般电脑选 `Nyanako.Syrtis-win-x64-Setup.exe`，Windows on ARM 选 `Nyanako.Syrtis-win-arm64-Setup.exe`。体积较小的 `-lite-Setup.exe` 版本会在缺少 .NET 10 时一并安装。安装后由软件自行更新。需要 Windows 10 版本 1809 及以上。
+
+也可以用 [Scoop](https://scoop.sh) 安装：
+
+```powershell
+scoop bucket add syrtis https://github.com/Nanako0129/syrtis
+scoop install syrtis
+```
+
+安装通道、支持的供应商、WSL 设置与已知限制，请参阅 [`windows/README.md`](windows/README.md)（英文）。
+
 ## 工作原理
 
-数据层完全由 Rust 驱动：以 Git submodule 引入的开源共享引擎 [tokscale-core](https://github.com/Nanako0129/tokscale-core) 负责会话解析、数据去重与费用计算；应用内置的 `crates/tb_core_ffi` 负责额度拉取并导出 C ABI 接口。界面与系统集成由 Swift 构建：包括 SwiftUI 视图、`NSStatusItem` 菜单栏外壳及 Sparkle 更新机制。
+数据层完全由 Rust 驱动：以 Git submodule 引入的开源共享引擎 [tokscale-core](https://github.com/Nanako0129/tokscale-core) 负责会话解析、数据去重与费用计算；应用内置的 `crates/tb_core_ffi` 负责额度拉取并导出 C ABI 接口。界面与系统集成由 Swift 构建：包括 SwiftUI 视图、`NSStatusItem` 菜单栏外壳及 Sparkle 更新机制（macOS）。Windows 版则由 C# 与 WinUI 3 构建，并有自己的 FFI crate 与[构建步骤](windows/README.md#build)。
 
 ```sh
 make                        # cargo build --release, then swift build
@@ -86,7 +102,7 @@ swift run Syrtis --smoke  # run the FFI smoke test
 
 ## 赞助 Syrtis
 
-Syrtis 采用本地优先架构，无需注册 Syrtis 账户，但在 25+ 款 AI 编程工具间保持数据准确是一项繁杂的兼容性工作。解析逻辑的变更涉及 Rust、FFI、Swift 与 Windows 版本；实时额度卡片需要维护真实的 OAuth 或订阅账户及上游 API；发布流程覆盖 macOS 原生行为、Sparkle 签名与 appcast、Homebrew 以及历史版本迁移元数据。
+Syrtis 采用本地优先架构，无需注册 Syrtis 账户，但在 25+ 款 AI 编程工具间保持数据准确是一项繁杂的兼容性工作。解析逻辑的变更涉及 Rust、FFI、Swift 与 Windows 版本；实时额度卡片需要维护真实的 OAuth 或订阅账户及上游 API；发布流程覆盖 macOS 原生行为、Sparkle 签名与 appcast、Homebrew、Windows 安装程序、Scoop 以及历史版本迁移元数据。
 
 赞助有助于分担测试账户成本、CI 与发布基础设施费用，并支持维护者在上游文件格式变动时持续跟进适配。如果 Syrtis 帮助你清晰掌握了 AI 开销，欢迎在 Patreon 上支持项目的持续开发。
 

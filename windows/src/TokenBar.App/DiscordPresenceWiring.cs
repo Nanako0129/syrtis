@@ -759,7 +759,7 @@ internal static class DiscordCopy
     internal const string MostUsed = "Whichever client you used most";
 
     internal const string NamingHint =
-        "Naming one client publishes only its usage, so the totals can differ from the menu bar, which counts every client including ones Syrtis does not recognise. The cost becomes that one tool's daily spend rather than the whole day's.";
+        "Naming one client publishes only its usage, so the totals can differ from the system tray, which counts every client including ones Syrtis does not recognise. The cost becomes that one tool's daily spend rather than the whole day's.";
 
     internal const string WholeDollars = "Show cost as a figure instead of a range";
 
@@ -767,7 +767,7 @@ internal static class DiscordCopy
     // zh-Hant :275-276, zh-Hans :274-275.
     internal const string IncludeDevices = "Include other devices selected in the dashboard";
 
-    internal const string IncludeDevicesHint = "Other devices' usage for today updates about every 5 minutes.";
+    internal const string IncludeDevicesHint = "Updates about every 5 minutes.";
 
     internal const string WholeDollarsHint =
         "A range keeps you among everyone else in that band. A figure is rounded to the dollar, never cents, but still says more about you — every day. With one client named above, it becomes that tool's daily spend.";

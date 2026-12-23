@@ -118,6 +118,5 @@ knowledge_base:
       - "CONTRIBUTING.md"
       - "docs/knowledge/**/*.md"
       - "windows/AGENTS.md"
-      - "windows/CONTRIBUTING.md"
       - "windows/README.md"
       - "windows/docs/*.md"

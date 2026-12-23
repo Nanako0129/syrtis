@@ -2,45 +2,38 @@ namespace TokenBar.App;
 
 /// <summary>Settings copy shared word for word with macOS: each string is the
 /// English key of macOS <c>Localizable.strings</c>, so the two apps read the
-/// same and the translations stay in step. A pure file so the test project can
-/// pin the wording — SettingsWindow.cs compiles under no test project.</summary>
+/// same, except <see cref="MoreInfo"/>, which only Windows has. The test
+/// project pins that the shared translations match. A pure file so it can:
+/// SettingsWindow.cs compiles under no test project.</summary>
 internal static class SettingsCopy
 {
-    // macOS SettingsPanel.swift:1188.
+    // macOS SettingsPanel.swift, About.
     internal const string About =
-        "Syrtis started as a fork of tokcat by handlecusion. Log parsing and pricing come "
-        + "from tokscale by Junho Yeo, the menu bar design draws on CodexBar by Peter "
-        + "Steinberger, and the running cat comes from RunCat by Takuto Nakamura. MIT licensed.";
+        "Forked from tokcat by handlecusion. Log parsing and pricing: tokscale by Junho Yeo. "
+        + "Menu bar design draws on CodexBar by Peter Steinberger. Running cat: RunCat by "
+        + "Takuto Nakamura. MIT licensed.";
 
-    // macOS SettingsPanel.swift:301.
-    internal const string TextColorHint =
-        "Custom colors follow remaining quota: normal above 25%, low at 25% or less, very "
-        + "low at 10% or less. A stale reading always turns grey.";
+    // macOS SettingsPanel.swift, text color.
+    internal const string TextColorHint = "Colors follow the quota left. A stale reading turns gray.";
 
-    // macOS SettingsPanel.swift:321.
+    // macOS SettingsPanel.swift, gauge coloring.
     internal const string GaugeColoringHint =
-        "Gauge icons empty as quota is used. \"Color on warning only\" keeps one color "
-        + "until 25% is left, then amber, and red at 10%.";
+        "\"Color on warning only\" stays one color, then amber at 25% left and red at 10%.";
 
-    // macOS SettingsPanel.swift:668-669.
+    // macOS SettingsPanel.swift, live session card.
     internal const string LiveTraceToggle = "Split by agent / model";
-    internal const string LiveTraceHint =
-        "On: the live session card gives each agent and model its own row. Off: one row per app.";
+    internal const string LiveTraceHint = "One row per agent and model instead of one per app.";
 
-    // macOS SettingsPanel.swift:938. True here as well: TrayFeed's 300 s slow
+    // macOS SettingsPanel.swift, data refresh. True here as well: TrayFeed's 300 s slow
     // timer requests an unforced read between the full ones.
     internal const string RefreshHint =
-        "How often Syrtis rereads all logs in full. In between, new activity still shows up "
-        + "within 5 minutes.";
+        "How often all logs are reread in full. New activity still shows within 5 minutes.";
 
-    // Windows only: macOS has no hint under the layout picker. It names the
-    // three "Layout: X" options, so each translation must quote them as the
-    // picker shows them.
+    // It names the three "Layout: X" options, so each translation must quote
+    // them as the picker shows them.
     internal const string LayoutHint =
-        "Full is the wide card with the pace bar; Classic is the original compact layout "
-        + "without pace; Chart draws each window's quota over time, with the pace estimate "
-        + "as a second line. Chart needs recorded quota history and falls back to a bar for "
-        + "windows that have none.";
+        "Full: bar with a pace marker. Classic: bar only. Chart: quota over time with a pace "
+        + "line, or a bar when there is no history.";
 
     // The Accounts page (macOS SettingsPanel, built in parallel): nav label and
     // the info button's accessible name (the {0} is its section).

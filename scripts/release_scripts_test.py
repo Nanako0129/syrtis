@@ -9,6 +9,7 @@ and git works on repositories made in a temporary folder.
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -421,6 +422,93 @@ class PublishAppcast(GitCase):
     def test_wrong_feed_stops(self):
         self.new.write_text("old feed\n")
         self.check(self.appcast("push"), 1, "has no item for v3.0.0")
+
+
+class PublishScoop(GitCase):
+    def setUp(self):
+        super().setUp()
+        script = "windows/scripts/update-scoop-manifest.sh"
+        source = (SCRIPTS.parent / script).read_text()
+        self.commit(script, source)
+        arch = {"url": "old", "hash": "old"}
+        self.old = json.dumps({"version": "1.0.0", "architecture": {"64bit": arch, "arm64": arch}}, indent=4) + "\n"
+        self.sha = self.commit("bucket/syrtis.json", self.old)
+        self.git("push", "-q", "origin", "main")
+        self.sums = self.tmp / "SHA256SUMS.txt"
+        self.sums.write_text("# Syrtis v3.0.0\n\n" + "".join(
+            f"{digit * 64}  Nyanako.Syrtis-3.0.0-win-{arch}-full.nupkg\n"
+            for digit, arch in (("a", "x64"), ("b", "arm64"))))
+
+    def scoop(self):
+        self.git("checkout", "-q", self.sha)
+        return run(["bash", SCRIPTS / "publish_scoop.sh", self.sums],
+                   {**self.extra, "GITHUB_SHA": self.sha, "GITHUB_REF_NAME": "v3.0.0"}, self.repo)
+
+    def main_manifest(self):
+        self.git("fetch", "-q", "origin")
+        return self.git("show", "origin/main:bucket/syrtis.json")
+
+    def test_publishes_once(self):
+        self.git("checkout", "-q", "main")
+        self.commit("other", "main moved on\n")
+        self.git("push", "-q", "origin", "main")
+        done = self.scoop()
+        self.assertEqual(done.returncode, 0, done.stdout)
+        manifest = json.loads(self.main_manifest())
+        self.assertEqual(manifest["version"], "3.0.0")
+        for key, digit, arch in (("64bit", "a", "x64"), ("arm64", "b", "arm64")):
+            self.assertEqual(manifest["architecture"][key], {
+                "url": "https://github.com/Nanako0129/syrtis/releases/download/v3.0.0/"
+                       f"Nyanako.Syrtis-3.0.0-win-{arch}-full.nupkg#/syrtis.zip",
+                "hash": digit * 64})
+        self.assertEqual(self.git("show", "origin/main:other"), "main moved on")
+        head = self.git("rev-parse", "origin/main")
+        self.check(self.scoop(), 0, "already has the manifest")
+        self.assertEqual(self.git("rev-parse", "origin/main"), head)
+
+    def test_manifest_changed_after_the_tag_stops(self):
+        self.git("checkout", "-q", "main")
+        self.commit("bucket/syrtis.json", self.old.replace("1.0.0", "1.0.1"))
+        self.git("push", "-q", "origin", "main")
+        head = self.git("rev-parse", "origin/main")
+        self.check(self.scoop(), 1, "changed after the tag")
+        self.assertEqual(self.git("rev-parse", "origin/main"), head)
+
+    def test_missing_checksum_stops(self):
+        self.sums.write_text("")
+        self.check(self.scoop(), 1, "no checksums")
+        self.sums.write_text("# Syrtis v3.0.0\n")
+        self.check(self.scoop(), 1, "no checksum for")
+        self.assertEqual(self.main_manifest(), self.old.strip())
+
+
+class OneRustVersion(unittest.TestCase):
+    def test_every_pin_is_the_same(self):
+        root = SCRIPTS.parent
+        files = ("rust-toolchain.toml", "windows/rust-toolchain.toml",
+                 "vendor/tokscale-core/rust-toolchain.toml")
+        # CI checks out the engine for the build jobs only.
+        pins = {name: re.search(r'^channel = "([^"]+)"', (root / name).read_text(), re.M)[1]
+                for name in files if (root / name).exists()}
+        script = (root / "windows/scripts/build-app-artifact.ps1").read_text()
+        pins["build-app-artifact.ps1"] = re.search(r'^\$ExpectedRustVersion = "([^"]+)"', script, re.M)[1]
+        self.assertEqual(len(set(pins.values())), 1, pins)
+
+
+class OneWindowsVersion(unittest.TestCase):
+    """windows/Directory.Build.props states the version; the copies follow it."""
+
+    def test_copies_match_directory_build_props(self):
+        windows = SCRIPTS.parent / "windows"
+        props = (windows / "Directory.Build.props").read_text()
+        semantic = re.search(r"<TbSemanticVersion>([^<]+)<", props)[1]
+        assembly = re.search(r"<TbAssemblyVersion>([^<]+)<", props)[1]
+        self.assertEqual(assembly, semantic.split("-")[0] + ".0")
+        manifest = (windows / "src/TokenBar.App/app.manifest").read_text()
+        self.assertIn(f'<assemblyIdentity version="{assembly}"', manifest)
+        script = (windows / "scripts/build-app-artifact.ps1").read_text()
+        for name, value in (("Semantic", semantic), ("Assembly", assembly)):
+            self.assertIn(f'\n$Expected{name}Version = "{value}"\n', script.replace("\r\n", "\n"))
 
 
 if __name__ == "__main__":

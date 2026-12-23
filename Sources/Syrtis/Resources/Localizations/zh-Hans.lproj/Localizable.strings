@@ -84,7 +84,7 @@
 "Longest" = "最长";
 "Current" = "当前";
 "Your total spending is " = "你的总支出为";
-"%lld active days" = "%lld 个活跃日";
+"%lld active days" = "%lld 天有用量";
 "%@ tokens" = "%@ token";
 "%@ msgs" = "%@ 条消息";
 "%@ turns" = "%@ 轮";

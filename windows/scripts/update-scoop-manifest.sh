@@ -17,13 +17,17 @@
 #   scripts/update-scoop-manifest.sh [TAG]        # defaults to the latest release
 #   scripts/update-scoop-manifest.sh --check TAG  # exit 1 if the file would change
 #
-# Requires: gh (authenticated), python3.
+# scripts/publish_scoop.sh (the release workflow) sets SCOOP_SUMS to the
+# SHA256SUMS.txt it has just published, and SCOOP_MANIFEST to the file to
+# rewrite.
+#
+# Requires: gh (authenticated; not with SCOOP_SUMS), python3.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Scoop only looks for bucket/ at the root of a repository, one level above
 # windows/.
-manifest="$repo_root/../bucket/syrtis.json"
+manifest="${SCOOP_MANIFEST:-$repo_root/../bucket/syrtis.json}"
 
 check_only=false
 if [ "${1:-}" = "--check" ]; then
@@ -37,7 +41,11 @@ if [ -z "$tag" ]; then
 fi
 version="${tag#v}"
 
-sums="$(gh release download "$tag" --pattern SHA256SUMS.txt --output - 2>/dev/null)"
+if [ -n "${SCOOP_SUMS:-}" ]; then
+    sums="$(cat "$SCOOP_SUMS")"
+else
+    sums="$(gh release download "$tag" --pattern SHA256SUMS.txt --output - 2>/dev/null)"
+fi
 if [ -z "$sums" ]; then
     echo "no SHA256SUMS.txt on release $tag" >&2
     exit 1
@@ -57,10 +65,14 @@ hash_for() {
 
 x64_name="Nyanako.Syrtis-${version}-win-x64-full.nupkg"
 arm64_name="Nyanako.Syrtis-${version}-win-arm64-full.nupkg"
+# Assigned on their own lines: a failed $(...) stops the script here, but not
+# when it is written as an argument below.
+x64_hash="$(hash_for "$x64_name")"
+arm64_hash="$(hash_for "$arm64_name")"
 
 python3 - "$manifest" "$version" "$tag" \
-    "$x64_name" "$(hash_for "$x64_name")" \
-    "$arm64_name" "$(hash_for "$arm64_name")" \
+    "$x64_name" "$x64_hash" \
+    "$arm64_name" "$arm64_hash" \
     "$check_only" <<'PY'
 import json, sys
 

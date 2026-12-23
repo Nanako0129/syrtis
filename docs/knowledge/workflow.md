@@ -4,7 +4,7 @@ id: kb-workflow
 kind: canonical
 scope: repository
 read_when: creating a branch, reviewing a change, touching external contributions, or preparing integration
-last_verified: 2026-09-27
+last_verified: 2026-12-23
 sources: ["AGENTS.md", ".github/workflows/ci.yml", ".github/workflows/ci-release.yml", ".github/workflows/release.yml", "vendor/README.md", "public GitHub contribution history"]
 ---
 
@@ -45,7 +45,7 @@ flowchart LR
 
 | 規則 | 做法 |
 |---|---|
-| Branch naming | 使用 `<type>/<kebab-summary>`，`type` 是這條分支主要 concern 的 Conventional Commit 前綴——也就是 PR 標題會帶的那個（`feat`、`fix`、`docs`、`chore`、`refactor`、`test`、`ci`、`build`、`perf`，或這個 repo 的 commit 已在用的其他前綴，清單不封閉），例如 `fix/registry-sleep-cancellation` 或 `docs/knowledge-base`；分支上的輔助 commit 可以用別的 type；Syrtis-Windows 與 tokscale-core 同一條規則。既有的 `<type>-<summary>` 分支不改名。 |
+| Branch naming | 使用 `<type>/<kebab-summary>`，`type` 是這條分支主要 concern 的 Conventional Commit 前綴——也就是 PR 標題會帶的那個（`feat`、`fix`、`docs`、`chore`、`refactor`、`test`、`ci`、`build`、`perf`，或這個 repo 的 commit 已在用的其他前綴，清單不封閉），例如 `fix/registry-sleep-cancellation` 或 `docs/knowledge-base`；分支上的輔助 commit 可以用別的 type；`windows/` 的改動與 tokscale-core 同一條規則。既有的 `<type>-<summary>` 分支不改名。 |
 | Worktree | 需要隔離 dirty checkout 時使用獨立 worktree；不要以 stash、reset 或切 branch 方式碰使用者未提交的主 checkout。 |
 | Commit scope | 讓每個 commit 對應單一可審查 concern；文件遷移可拆成 routing 與 canonical knowledge 兩個批次。 |
 | Commit subject | 使用 `type(scope): imperative subject`；不把協作者署名要求當成 commit convention。 |
@@ -71,7 +71,7 @@ flowchart LR
 | Review branch | 可以 rebase 以便理解 diff，但不可把 rebase 後的 review branch force-push 回 contributor。 |
 | Supplement | 若 maintainerCanModify 已確認，將補修套在未 rebase 的 PR head，並以 fast-forward 推送。 |
 | Reply | 先準備技術回覆給使用者過目；回應 AI reviewer 只寫事實、根因、處置與 commit，不加社交肯定。 |
-| Merge | 使用 rebase-and-merge 保留 authorship；合併後才清理乾淨的 topic worktree 與 branch。 |
+| Merge | 使用 merge commit（不 squash、不 rebase-and-merge），保留 commit 與 authorship；合併後才清理乾淨的 topic worktree 與 branch。 |
 
 ## Authorization gates
 

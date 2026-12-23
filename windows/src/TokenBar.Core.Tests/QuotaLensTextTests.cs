@@ -24,6 +24,20 @@ public class QuotaLensTextTests
             NeverExhausted: peak < QuotaOverviewFold.ExhaustedPercent,
             CycleCount: 1);
 
+    [Theory] // one recorded cycle sits in the last of 16 slots, not across all of them
+    [InlineData(1, 0, 15)]
+    [InlineData(3, 0, 13)]
+    [InlineData(16, 0, 0)]
+    public void AStripIsFilledFromTheRight(int count, int index, int column) =>
+        Assert.Equal(column, QuotaLensText.StripColumn(count, index));
+
+    [Fact]
+    public void AStripIsNeverWiderThanSixteenSlots()
+    {
+        Assert.Equal(350.5, QuotaLensText.StripWidth(400));
+        Assert.Equal(300, QuotaLensText.StripWidth(300));
+    }
+
     // All five, in macOS's order (QuotaHeatmapCard.swift:59-82) plus the
     // round-9 Failed state, each on the input that separates it from its
     // neighbour.

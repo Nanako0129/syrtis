@@ -1,7 +1,7 @@
 <h1 align="center">Syrtis</h1>
 
 <p align="center">
-  <strong>AI token usage &amp; quota monitor for the macOS menu bar — native Swift, Liquid Glass.</strong>
+  <strong>AI token usage &amp; quota monitor for the macOS menu bar and the Windows tray — native Swift and WinUI 3.</strong>
 </p>
 
 <p align="center"><b>English</b> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.zh-CN.md">简体中文</a></p>
@@ -10,6 +10,7 @@
   <img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Nanako0129/syrtis/badges/install-count.json&style=flat-square" alt="Total installs">
   <img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square" alt="MIT Licence">
   <img src="https://img.shields.io/badge/macOS-14%2B-black?style=flat-square&logo=apple" alt="macOS 14+">
+  <img src="https://img.shields.io/badge/Windows-10%201809%2B-0078D4?style=flat-square" alt="Windows 10 1809+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-success?style=flat-square" alt="Apple Silicon">
   <img src="https://img.shields.io/badge/Swift-6.4%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6.4+">
   <img src="https://img.shields.io/badge/Liquid%20Glass-macOS%2026-7c6cff?style=flat-square" alt="Liquid Glass">
@@ -17,9 +18,9 @@
 
 <br>
 
-**Syrtis** is a free, open-source macOS menu-bar app that reads the session logs your AI coding tools already write to disk and displays your tokens, costs, and subscription quotas. It supports 25+ tools—including Claude Code, Codex, Cursor, OpenCode, Gemini CLI, Copilot, Kiro, and Antigravity—completely on-device, with no Dock icon, no telemetry, no user account, and no cloud sync.
+**Syrtis** is a free, open-source app for the macOS menu bar and the Windows system tray that reads the session logs your AI coding tools already write to disk and displays your tokens, costs, and subscription quotas. It supports 25+ tools—including Claude Code, Codex, Cursor, OpenCode, Gemini CLI, Copilot, Kiro, and Antigravity—completely on-device, with no telemetry, no user account, and no cloud sync.
 
-Until version 2.0, the app was called TokenBar on macOS; upgrading preserves your settings, history, and login item unchanged. A companion Windows tray version, also named Syrtis and built on the same Rust core, lives in [`windows/`](windows/README.md) in this repository.
+Until version 2.0, the app was called TokenBar on macOS; upgrading preserves your settings, history, and login item unchanged. The Windows app is built on the same Rust core, lives in [`windows/`](windows/README.md), and is released together with the Mac app under one version number. The screenshots and keyboard shortcuts below are from the Mac app.
 
 <p align="center">
   <img src="docs/screenshots/og-card.png" alt="Syrtis — where your tokens settle" width="800">
@@ -63,15 +64,30 @@ The dashboard also provides **OAuth quota cards** with pace projections, a live 
 
 ## Install
 
+### macOS
+
 ```sh
 brew install --cask nanako0129/tap/syrtis
 ```
 
 In-app updates arrive via Sparkle; betas ride an opt-in channel (Settings → "Receive beta updates"). Releases are signed with a Developer ID and notarized by Apple, so macOS opens them without a Gatekeeper warning. Each [GitHub Release](https://github.com/Nanako0129/syrtis/releases/latest) also carries a DMG for a drag-to-Applications install. Requires an Apple Silicon Mac on macOS 14+ (Liquid Glass needs macOS 26 and the glass panel macOS 27; earlier systems get a vibrancy fallback). Building from source needs Xcode 27. Still on macOS 11–13? The final Tauri build stays as [`tokenbar@legacy`](https://github.com/Nanako0129/TokenBar-Tauri).
 
+### Windows
+
+Download the installer from the [latest release](https://github.com/Nanako0129/syrtis/releases/latest): `Nyanako.Syrtis-win-x64-Setup.exe` for most PCs, `Nyanako.Syrtis-win-arm64-Setup.exe` for Windows on ARM. The smaller `-lite-Setup.exe` variants install .NET 10 if it is missing. An installed app updates itself. Requires Windows 10 version 1809 or later.
+
+Or install with [Scoop](https://scoop.sh):
+
+```powershell
+scoop bucket add syrtis https://github.com/Nanako0129/syrtis
+scoop install syrtis
+```
+
+See [`windows/README.md`](windows/README.md) for the channels, supported providers, WSL, and known limitations.
+
 ## How it works
 
-Rust owns the data: the public [tokscale-core](https://github.com/Nanako0129/tokscale-core) shared engine, pinned as a Git submodule, handles session parsing, aggregation, and pricing; the app-owned `crates/tb_core_ffi` adds quota fetching and exposes the C ABI. Swift owns the rest: SwiftUI views, the `NSStatusItem` shell, Sparkle updates.
+Rust owns the data: the public [tokscale-core](https://github.com/Nanako0129/tokscale-core) shared engine, pinned as a Git submodule, handles session parsing, aggregation, and pricing; the app-owned `crates/tb_core_ffi` adds quota fetching and exposes the C ABI. On macOS, Swift owns the rest: SwiftUI views, the `NSStatusItem` shell, Sparkle updates. On Windows, C# and WinUI 3 do, with their own FFI crate and [build steps](windows/README.md#build).
 
 ```sh
 make                        # cargo build --release, then swift build
@@ -86,7 +102,7 @@ The [project knowledge base](docs/knowledge/README.md) is the canonical guide to
 
 ## Support Syrtis
 
-Syrtis is local-first and needs no Syrtis account, but maintaining trustworthy numbers across 25+ AI coding agents is a wide compatibility job. Parser changes cross Rust, FFI, Swift, and the Windows sibling; live quota cards require real OAuth or subscription accounts and provider APIs; releases cover native macOS behavior, Sparkle signing and appcasts, Homebrew, and legacy migration metadata.
+Syrtis is local-first and needs no Syrtis account, but maintaining trustworthy numbers across 25+ AI coding agents is a wide compatibility job. Parser changes cross Rust, FFI, Swift, and the Windows app; live quota cards require real OAuth or subscription accounts and provider APIs; releases cover native macOS behavior, Sparkle signing and appcasts, Homebrew, the Windows installers and Scoop, and legacy migration metadata.
 
 Sponsorship helps cover test accounts, CI and release infrastructure, and the maintainer time required to keep readings accurate as upstream formats change. If Syrtis helps you understand where your AI budget goes, you can support its continued development on Patreon.
 

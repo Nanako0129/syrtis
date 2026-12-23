@@ -1,0 +1,29 @@
+# Installs the Rust version a Cargo workspace pins in its rust-toolchain.toml,
+# so no workflow states a version of its own.
+name: Pinned Rust toolchain
+description: Install the version in <workspace>/rust-toolchain.toml, with clippy.
+inputs:
+  workspace:
+    description: Directory that holds rust-toolchain.toml.
+    default: "."
+  targets:
+    description: Extra compilation targets.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Read the pinned version
+      id: pin
+      shell: bash
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+      run: |
+        set -euo pipefail
+        channel=$(sed -n 's/^channel = "\([^"]*\)".*/\1/p' "$WORKSPACE/rust-toolchain.toml")
+        [ -n "$channel" ] || { echo "::error::no channel in $WORKSPACE/rust-toolchain.toml"; exit 1; }
+        echo "channel=$channel" >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      with:
+        toolchain: ${{ steps.pin.outputs.channel }}
+        targets: ${{ inputs.targets }}
+        components: clippy

@@ -126,8 +126,9 @@ fn default_connection(db_path: &Path) -> rusqlite::Result<rusqlite::Connection> 
 
 /// Read-only, `DEFENSIVE`, `trusted_schema=OFF`: a database another program
 /// wrote can neither run schema-defined SQL functions nor corrupt itself
-/// through this connection.
-fn open_hardened(db_path: &Path) -> rusqlite::Result<rusqlite::Connection> {
+/// through this connection. Also opens opencode's credential database
+/// (`opencode_integrations`).
+pub(crate) fn open_hardened(db_path: &Path) -> rusqlite::Result<rusqlite::Connection> {
     let conn =
         rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;

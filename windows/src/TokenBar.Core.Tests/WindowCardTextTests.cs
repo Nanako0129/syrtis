@@ -828,7 +828,7 @@ public class WindowCardTextTests
     [Fact]
     public void ThePendingAndUnattributedStatesHaveTheirOwnCopy()
     {
-        Assert.Equal("Placing the window", WindowCardText.Subtitle(WindowCardState.PlacementPending, null, Now));
+        Assert.Equal("Placing the window…", WindowCardText.Subtitle(WindowCardState.PlacementPending, null, Now));
         Assert.Equal("Placing the window…", WindowCardText.EmptyBody(WindowCardState.PlacementPending));
         Assert.Equal("Window start unknown", WindowCardText.Subtitle(WindowCardState.IdleUnattributed, null, Now));
         Assert.StartsWith("The last window ended. Local usage can't", WindowCardText.EmptyBody(WindowCardState.IdleUnattributed));
@@ -1224,7 +1224,7 @@ public class WindowCardTextTests
             start, start + (FiveHours * 1000), start + 600_000, [])[0];
 
         var empty = WindowCardText.ZoneUsage(WindowCardText.InZone([], zone));
-        Assert.Equal("No usage in this interval", empty.Empty);
+        Assert.Equal("No usage in this range", empty.Empty);
         Assert.Null(empty.Tokens);
 
         var used = WindowCardText.ZoneUsage(
@@ -1271,6 +1271,9 @@ public class WindowCardTextTests
         Assert.Equal("Gemini · Weekly", WindowCardText.TabLabel(Labelled(gemini)));
         Assert.Equal("Claude/GPT · 5h", WindowCardText.TabLabel(Labelled(claudeGpt)));
         Assert.Equal("Gemini · Weekly window", WindowCardText.Title(Labelled(gemini)));
+        Assert.Equal("Gemini · Weekly", WindowCardText.TabLabel(Labelled("Gemini Models · Weekly Limit")));
+        Assert.Equal("Claude/GPT · 5h", WindowCardText.TabLabel(Labelled("Claude and GPT models · Five Hour Limit")));
+        Assert.Equal("Gemini Models · Other Limit", WindowCardText.TabLabel(Labelled("Gemini Models · Other Limit")));
         Assert.Equal("Session", WindowCardText.TabLabel(Labelled("Session")));
         Assert.Equal("Codex Spark · 5h", WindowCardText.TabLabel(Labelled("Codex Spark · 5h")));
 

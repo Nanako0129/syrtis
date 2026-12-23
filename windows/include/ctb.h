@@ -361,12 +361,13 @@ char *tb_set_cursor_sync(const char *json);
 char *tb_set_cursor_quota(const char *json);
 
 // Sync Cursor usage now, every profile in turn (default first). Blocking
-// (SQLite reads + network, up to 10 min for the round): never on the UI
+// (SQLite reads + network, up to 45 min for the round): never on the UI
 // thread. `user_initiated` is the round's mode:
-//   0 = background (the timer: 60 s budget, 10 min while a profile that
-//       could write a file has none);
-//   1 = Full Sync (10 min budget; whole history; what non-zero meant before);
-//   2 = Quick Sync (10 min budget cap; per account, the last 3 days merged
+//   0 = background (the timer: 3 min budget per profile, at most 20 min; the
+//       Full Sync budget while a profile that could write a file has none);
+//   1 = Full Sync (15 min budget per profile, at most 45 min; whole history;
+//       what non-zero meant before);
+//   2 = Quick Sync (the same budget cap; per account, the last 3 days merged
 //       into its own stored file; a profile with no file of its own, or
 //       whose 3-day first page reads as Billing V2, runs Full);
 //   any other value = Full. Single-flight.

@@ -14,19 +14,14 @@ diagnostic only because serializer formatting and line endings differ by host.
 |---|---|
 | Legacy `usage-pace.json` and `format.json` | macOS commit `2ed256ee` |
 | Provider quota pace v3 | CORE-X1N Native consumer baseline `704426e8df9acfb8e82fe4bf3b7ed3e5adbc2fea` |
-| Swift oracle actually run | macOS `6e7a4fbc924b9c639d16b041eeedb4de019fe42e` (the `ref:` in `crosscheck-swift`) |
+| Swift oracle actually run | `Sources/` of the commit under test (`crosscheck-swift` in `windows-ci.yml`) |
 
-The first two rows are where each fixture was authored. The third is the macOS
-commit whose shipping Swift produces the expected outputs, and it advances
-whenever a cross-checked behavior is corrected on the authoritative side: this
+The first two rows are where each fixture was authored. The third is the Swift
+that produces the expected outputs: the macOS sources of the same commit. This
 port is a per-file port of `Sources/TokenBarCore`, so a Swift correction makes
-the C# wrong until it follows. Pinning the oracle at the authoring baseline
-instead would freeze the gate against a macOS that no longer exists and hide
-every later divergence.
-
-Run the Swift side from a clean recursive clone or worktree at that oracle SHA,
-with its submodules initialized. Do not use an unrelated dirty macOS checkout as
-the reference.
+the C# wrong until it follows, and the job fails in the pull request that makes
+the correction. Until 2026-12-23 the job checked out a pinned macOS commit
+(`6e7a4fbc`); both sides of the same commit agreed on all 119 cases that day.
 
 `format.json` no longer matches `2ed256ee` byte for byte: two case *names* were
 corrected when the `compactTokens` tier promotion landed (macOS
@@ -41,7 +36,7 @@ Canonical fixture fingerprints:
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
-| `fixtures/provider-quota-pace-v3.json` | 7,625 | `412f6ffd05f23f00266820c243376f265d29024d9e419217e55f8e1559b36c50` |
+| `fixtures/provider-quota-pace-v3.json` | 9,491 | `a0d8090a5dd990e47b16465beb9810c351c616032b2005654143cf3a97a08654` |
 | `fixtures/usage-pace.json` | 13,532 | `9a83616ea5053b2073dcfbcfb975c923d8597c0c41ddd5877ac0ddd8a9b7806c` |
 | `fixtures/format.json` | 7,583 | `6f67a77af7ba85c451a07a2099a5334bb292ca5b1c1d842e9990fa16cd1d6eb3` |
 
@@ -206,25 +201,15 @@ projection differences.
 
 ## Running
 
-Set `TOKENBAR_MAC_CANONICAL` to a clean recursive clone or worktree at the
-Swift oracle SHA
-`6e7a4fbc924b9c639d16b041eeedb4de019fe42e`. A Git archive is insufficient
-because it does not contain submodule contents.
-
-`Package.swift` links `target/release/libtb_core_ffi.a` by a path relative to
-the canonical macOS repo root. Build the Rust static library first, and run the
-Swift harness from that same root; otherwise the linker can fail or pick up an
-unrelated checkout's `target/` artifact.
+Run from `windows/` in a checkout with submodules initialized.
+`Package.swift` is at the repository root, one level up, and links
+`target/release/libtb_core_ffi.a` there, so build the Rust static library first.
 
 ```bash
 export TOKENBAR_WINDOWS="$(pwd)"
-export TOKENBAR_MAC_CANONICAL="${TMPDIR:-/tmp}/tokenbar-mac-6e7a4fbc"
+export TOKENBAR_MAC="$(cd .. && pwd)"
 
-(
-  cd "$TOKENBAR_MAC_CANONICAL"
-  git submodule update --init --recursive
-  cargo build --release --locked
-)
+(cd "$TOKENBAR_MAC" && cargo build --release --locked)
 ```
 
 ### Provider quota pace v3
@@ -234,7 +219,7 @@ rm -rf crosscheck/swift-out crosscheck/csharp-out
 mkdir -p crosscheck/swift-out crosscheck/csharp-out
 
 (
-  cd "$TOKENBAR_MAC_CANONICAL"
+  cd "$TOKENBAR_MAC"
   TZ=Asia/Taipei swift run crosscheck-harness \
     "$TOKENBAR_WINDOWS/crosscheck/fixtures" \
     "$TOKENBAR_WINDOWS/crosscheck/swift-out" \
@@ -265,7 +250,7 @@ rm -rf crosscheck/swift-out crosscheck/csharp-out
 mkdir -p crosscheck/swift-out crosscheck/csharp-out
 
 (
-  cd "$TOKENBAR_MAC_CANONICAL"
+  cd "$TOKENBAR_MAC"
   TZ=Asia/Taipei swift run crosscheck-harness \
     "$TOKENBAR_WINDOWS/crosscheck/fixtures" \
     "$TOKENBAR_WINDOWS/crosscheck/swift-out" \

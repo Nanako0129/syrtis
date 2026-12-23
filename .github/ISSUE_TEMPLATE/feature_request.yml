@@ -1,0 +1,35 @@
+name: Feature request
+description: Something you would like the Mac or Windows app to do.
+body:
+  - type: markdown
+    attributes:
+      value: Do not paste tokens, API keys, or logs and screenshots that contain private content.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      multiple: true
+      options:
+        - Mac
+        - Windows
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: The version you use now.
+    validations:
+      required: true
+  - type: textarea
+    id: happens
+    attributes:
+      label: What happens today
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you would like instead
+    validations:
+      required: true

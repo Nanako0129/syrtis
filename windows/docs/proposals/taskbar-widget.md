@@ -21,7 +21,7 @@ Idea: render the readout directly on the taskbar's empty area, the way
 
 ## 2. Research: how existing tools do it
 
-Source read in full (cloned at `~/side-project/taskbar-monitor`; **GPL-3.0 —
+Source read in full (local clone; **GPL-3.0 —
 technique reference only, no code may be copied**).
 
 taskbar-monitor is really two implementations:

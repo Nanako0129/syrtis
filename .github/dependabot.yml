@@ -8,7 +8,7 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    directories: [/, /.github/actions/rust-toolchain]
     schedule:
       interval: weekly
     groups:
@@ -25,6 +25,18 @@ updates:
       interval: weekly
     groups:
       cargo:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: nuget
+    directory: /windows
+    schedule:
+      interval: weekly
+    groups:
+      nuget:
         patterns: ["*"]
         update-types: [minor, patch]
     ignore:

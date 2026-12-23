@@ -18,9 +18,11 @@ LEDGER_IDS = {f'SRC-{n:03d}' for n in range(1, 59)}
 LINK = re.compile(r'!?\[[^]]*\]\(([^)]+)\)')
 SKIP = {'.agent-local','.omo','.git','.build','target','.swiftpm','node_modules','dist'}
 EXTERNAL_DOC_ROOT = ('vendor', 'tokscale-core')
-# The Windows app keeps its own documents, links and engine pin under windows/.
-# The knowledge contract below is the macOS app's and does not cover them.
+# The Windows app keeps its own documents and engine pin under windows/. The
+# knowledge contract below does not cover them; only their links and
+# machine-local paths are checked (check_windows_docs).
 WINDOWS_ROOT = 'windows'
+WINDOWS_SKIP = SKIP | {'bin','obj','out'}
 MACHINE = [
     re.compile(r'/Users/[^\s`"\']+'),
     re.compile(r'/home/[^\s`"\']+'),
@@ -205,6 +207,7 @@ def validate(root):
     check_engine_delta(root,files,errors)
     check_advance_claims(root,files,errors)
     check_last_verified_moves(root,docs,errors)
+    check_windows_docs(root,errors)
     ledger=next((p for p,d in meta.items() if d.get('kind')=='ledger'),None)
     if ledger: check_ledger(root,ledger,meta,errors)
     else: errors.append(Issue('docs/knowledge',1,'migration ledger document is missing'))
@@ -518,11 +521,26 @@ def check_adapter(root,p):
     if not re.search(r'(?:docs/knowledge|canonical|knowledge|AGENTS\.md)',text,re.I): out.append(Issue(rel,1,'adapter does not route to canonical knowledge'))
     return out
 
-def scan_text(rel,text):
+def check_windows_docs(root,errors):
+    for p in sorted((root/WINDOWS_ROOT).rglob('*.md')):
+        rel=p.relative_to(root)
+        # The engine submodule's documents belong to tokscale-core.
+        if set(rel.parts)&WINDOWS_SKIP or rel.parts[1:3]==EXTERNAL_DOC_ROOT: continue
+        text=p.read_text(encoding='utf-8')
+        for target,number,_ in relative_links(root,p,text):
+            if target is None: errors.append(Issue(rel,number,'link escapes repository'))
+            elif not target.exists(): errors.append(Issue(rel,number,f'missing link target {target.relative_to(root)}'))
+        errors += machine_paths(rel,text)
+
+def machine_paths(rel,text):
     out=[]
     for pattern in MACHINE:
         m=pattern.search(text)
         if m: out.append(Issue(rel,line_no(text,m.start()),'machine-local path is not allowed'))
+    return out
+
+def scan_text(rel,text):
+    out=machine_paths(rel,text)
     for m in SECRET.finditer(text): out.append(Issue(rel,line_no(text,m.start()),'secret value assignment is not allowed'))
     return out
 
@@ -829,10 +847,17 @@ def self_test():
             self.assertEqual(validate(r),[])
         def test_skip_named_parent_does_not_hide_repo(self):
             result='\n'.join(map(str,validate(self.root(True,'target')))); self.assertIn('invalid scope',result); self.assertNotIn('knowledge tree is missing',result)
-        def test_windows_tree_is_outside_the_contract(self):
-            r=self.root(); (r/'windows').mkdir()
-            (r/'windows/AGENTS.md').write_text('[missing](nope.md)')
-            self.assertNotIn('windows/','\n'.join(map(str,validate(r))))
+        def test_windows_docs_check_links_and_machine_paths(self):
+            r=self.root(); (r/'windows/docs').mkdir(parents=True)
+            (r/'windows/docs/a.md').write_text('[missing](nope.md) [out](../../../x.md)\n/Users/alice/notes')
+            s='\n'.join(map(str,validate(r)))
+            self.assertIn('windows/docs/a.md:1: missing link target',s); self.assertIn('windows/docs/a.md:1: link escapes repository',s); self.assertIn('windows/docs/a.md:2: machine-local path',s)
+        def test_windows_docs_skip_the_knowledge_contract_and_external_files(self):
+            r=self.root()
+            for name in ('windows','windows/vendor/tokscale-core','windows/src/App/bin'): (r/name).mkdir(parents=True,exist_ok=True)
+            (r/'windows/AGENTS.md').write_text('No frontmatter or routing needed. [root](../README.md)')
+            for name in ('windows/vendor/tokscale-core','windows/src/App/bin'): (r/name/'x.md').write_text('[missing](nope.md) /Users/alice/x')
+            self.assertEqual(validate(r),[])
         def test_root_adapter_contract(self):
             r=self.root(); (r/'CLAUDE.md').write_text('[missing](nope.md) /Users/local/file')
             s='\n'.join(map(str,validate(r))); self.assertIn('missing adapter link target',s); self.assertIn('machine-local path',s); self.assertIn('root CLAUDE.md must route',s)

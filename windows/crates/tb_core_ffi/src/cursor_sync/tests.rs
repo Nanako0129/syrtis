@@ -167,37 +167,47 @@ fn read_request(stream: &mut TcpStream) -> Seen {
 }
 
 /// Serves `replies` in order (then 404s) forever; records every request.
+/// Each connection runs on its own thread so a timed-out client can retry
+/// while a Delayed/Hang reply is still sleeping (#520).
 fn serve(replies: Vec<Reply>) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/api/usage", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
+    let replies = Arc::new(Mutex::new(replies.into_iter()));
     std::thread::spawn(move || {
-        let mut replies = replies.into_iter();
         for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let request = read_request(&mut stream);
-            log.lock().unwrap().push(request);
-            match replies.next() {
-                Some(Reply::Raw(bytes)) => {
-                    let _ = stream.write_all(&bytes);
+            let Ok(stream) = stream else { continue };
+            let log = log.clone();
+            let replies = replies.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let request = read_request(&mut stream);
+                log.lock().unwrap().push(request);
+                // Taken before the match: a Delayed/Hang reply must not sleep
+                // holding the lock, or every other connection waits for it.
+                let next = replies.lock().unwrap().next();
+                match next {
+                    Some(Reply::Raw(bytes)) => {
+                        let _ = stream.write_all(&bytes);
+                    }
+                    Some(Reply::Delayed(delay, bytes)) => {
+                        std::thread::sleep(delay);
+                        let _ = stream.write_all(&bytes);
+                    }
+                    Some(Reply::Hang) => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{\"usageEventsDisplay\":[",
+                        );
+                        std::thread::sleep(Duration::from_secs(3));
+                    }
+                    None => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
                 }
-                Some(Reply::Delayed(delay, bytes)) => {
-                    std::thread::sleep(delay);
-                    let _ = stream.write_all(&bytes);
-                }
-                Some(Reply::Hang) => {
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{\"usageEventsDisplay\":[",
-                    );
-                    std::thread::sleep(Duration::from_secs(3));
-                }
-                None => {
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    );
-                }
-            }
+            });
         }
     });
     (url, seen)
@@ -242,6 +252,8 @@ fn limits() -> Limits {
         max_v2_pages: 64,
         max_body_bytes: 1024 * 1024,
         mode: SyncMode::Background,
+        // Production waits 0.5 s and 1 s; the retry logic is the same.
+        backoffs: [Duration::from_millis(5), Duration::from_millis(10)],
     }
 }
 
@@ -471,12 +483,76 @@ fn byte_cap_is_an_error_and_keeps_the_old_file() {
 fn timeout_is_partial_and_keeps_the_old_file() {
     let f = fixture();
     let old = seed_old_file(&f.dir);
-    let (url, seen) = serve(vec![json_ok(&page(4, &["a", "b"])), Reply::Hang]);
+    // Three stalled answers: exhausted transient retries (#520), then `timeout`.
+    let (url, seen) = serve(vec![
+        json_ok(&page(4, &["a", "b"])),
+        Reply::Hang,
+        Reply::Hang,
+        Reply::Hang,
+    ]);
     let outcome = run_with(&f.db, &f.dir, &url, limits(), &|| true);
     assert_eq!(outcome, stop(State::Partial, Some("timeout")));
-    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert_eq!(seen.lock().unwrap().len(), 4);
     assert_eq!(std::fs::read(expected_file(&f.dir)).unwrap(), old);
 }
+
+/// #520: no answer within the page timeout; the page is retried and the walk
+/// can finish.
+#[test]
+fn a_transient_timeout_retries_and_succeeds() {
+    let f = fixture();
+    let Reply::Raw(late) = json_ok(&page(1, &["a"])) else {
+        unreachable!()
+    };
+    let (url, seen) = serve(vec![
+        Reply::Delayed(Duration::from_secs(3), late),
+        json_ok(&page(1, &["a"])),
+    ]);
+    assert_eq!(run_with(&f.db, &f.dir, &url, limits(), &|| true), ok(1));
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert!(expected_file(&f.dir).exists());
+}
+
+/// #520: headers arrive but the body stalls past the page timeout
+/// (`BodyError::Timeout`); the page is retried and the walk can finish.
+#[test]
+fn a_transient_body_timeout_retries_and_succeeds() {
+    let f = fixture();
+    let (url, seen) = serve(vec![Reply::Hang, json_ok(&page(1, &["a"]))]);
+    assert_eq!(run_with(&f.db, &f.dir, &url, limits(), &|| true), ok(1));
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert!(expected_file(&f.dir).exists());
+}
+
+/// S-3: the switch is read again before a retry, so turning sync off during
+/// the wait sends nothing more.
+#[test]
+fn switching_off_before_a_retry_sends_nothing_more() {
+    let f = fixture();
+    let (url, seen) = serve(vec![
+        http("500 Internal Server Error", "text/plain", "x"),
+        json_ok(&page(1, &["a"])),
+    ]);
+    let on = || seen.lock().unwrap().is_empty();
+    assert_eq!(
+        run_with(&f.db, &f.dir, &url, limits(), &on),
+        stop(State::Disabled, None)
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(!expected_file(&f.dir).exists());
+}
+
+/// The production page limits are macOS's (#520). Literal values.
+#[test]
+fn production_pages_get_ninety_seconds_and_two_retries() {
+    let limits = Limits::production(Duration::ZERO, SyncMode::Full);
+    assert_eq!(limits.page_timeout, Duration::from_secs(90));
+    assert_eq!(
+        limits.backoffs,
+        [Duration::from_millis(500), Duration::from_secs(1)]
+    );
+}
+
 
 #[test]
 fn spent_budget_is_partial() {
@@ -542,14 +618,6 @@ fn http_statuses_map_to_states() {
             stop(State::Error, Some("rate_limited")),
         ),
         (
-            http("500 Internal Server Error", "text/plain", "x"),
-            stop(State::Error, Some("server_error")),
-        ),
-        (
-            http("503 Service Unavailable", "text/plain", "x"),
-            stop(State::Error, Some("server_error")),
-        ),
-        (
             http("404 Not Found", "text/plain", "x"),
             stop(State::Error, Some("http_status")),
         ),
@@ -576,6 +644,31 @@ fn http_statuses_map_to_states() {
         assert_eq!(seen.lock().unwrap().len(), 1);
         assert_eq!(std::fs::read(expected_file(&f.dir)).unwrap(), old);
     }
+    // Exhausted 5xx retries (#520): three attempts, then `server_error`.
+    for status in ["500 Internal Server Error", "503 Service Unavailable"] {
+        let f = fixture();
+        let old = seed_old_file(&f.dir);
+        let (url, seen) = serve(vec![http(status, "text/plain", "x"); 3]);
+        assert_eq!(
+            run_with(&f.db, &f.dir, &url, limits(), &|| true),
+            stop(State::Error, Some("server_error"))
+        );
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        assert_eq!(std::fs::read(expected_file(&f.dir)).unwrap(), old);
+    }
+}
+
+/// #520: a single Cursor 5xx on a page is retried and the walk can finish.
+#[test]
+fn a_transient_server_error_retries_and_succeeds() {
+    let f = fixture();
+    let (url, seen) = serve(vec![
+        http("500 Internal Server Error", "text/plain", "x"),
+        json_ok(&page(1, &["a"])),
+    ]);
+    assert_eq!(run_with(&f.db, &f.dir, &url, limits(), &|| true), ok(1));
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert!(expected_file(&f.dir).exists());
 }
 
 #[test]
@@ -1024,7 +1117,12 @@ fn canaries_never_reach_the_file_names_status_or_errors() {
         vec![json_ok(&format!(
             r#"{{"usageEventsDisplay":{{"owningUser":"{OWNING_CANARY}"}}}}"#
         ))],
-        vec![json_ok(&page(4, &["a", "b"])), Reply::Hang],
+        vec![
+            json_ok(&page(4, &["a", "b"])),
+            Reply::Hang,
+            Reply::Hang,
+            Reply::Hang,
+        ],
     ];
     let mut outputs = Vec::new();
     for reply in replies {
@@ -2733,6 +2831,46 @@ fn one_budget_covers_every_profile() {
     assert!(seen.lock().unwrap().is_empty());
 }
 
+/// What `round_budget` gives a round of `profiles` profiles below the caps.
+/// Literal, so a changed constant fails here too.
+fn full_budget(profiles: u64) -> Duration {
+    Duration::from_secs(profiles * 15 * 60)
+}
+fn background_budget(profiles: u64) -> Duration {
+    Duration::from_secs(profiles * 3 * 60)
+}
+
+/// #520: the round's budget grows with the profile count, and both caps bind
+/// with 8 profiles (8 × 3 min = 24 min background, 8 × 15 min = 120 min for a
+/// round the user starts).
+#[test]
+fn the_round_budget_scales_with_the_profile_count_up_to_the_caps() {
+    let tmp = TempDir::new();
+    let profiles = (0..7)
+        .map(|i| {
+            let id = format!("0A1B2C3D-0000-4000-8000-00000000010{i}");
+            profile(&id, &tmp.path().join(&id))
+        })
+        .collect();
+    let slots = slots(&multi(tmp.path(), true, profiles));
+    assert_eq!(slots.len(), 8);
+    let budget = |mode, n: usize| {
+        // Every slot's last round wrote no file, so none asks for the full
+        // budget.
+        round_budget(mode, &slots[..n], &vec![None; n], &slots)
+    };
+    assert_eq!(budget(SyncMode::Background, 1), background_budget(1));
+    assert_eq!(budget(SyncMode::Background, 2), background_budget(2));
+    assert_eq!(budget(SyncMode::Full, 2), full_budget(2));
+    assert_eq!(budget(SyncMode::Quick, 2), full_budget(2));
+    assert_eq!(
+        budget(SyncMode::Background, 8),
+        Duration::from_secs(20 * 60)
+    );
+    assert_eq!(budget(SyncMode::Full, 8), Duration::from_secs(45 * 60));
+    assert_eq!(budget(SyncMode::Quick, 8), Duration::from_secs(45 * 60));
+}
+
 /// An account-wide failure (429) still covers the account for the round, so
 /// a second profile on it sends nothing.
 #[test]
@@ -3668,13 +3806,13 @@ fn a_profile_that_cannot_write_a_file_does_not_hold_the_full_budget() {
     };
     let (states, budget) = round(false);
     assert_eq!(states, ["ok", "notSignedIn", "duplicate"]);
-    assert_eq!(budget, FULL_BUDGET, "the default had no file yet");
-    assert_eq!(round(false).1, BACKGROUND_BUDGET);
-    assert_eq!(round(true).1, FULL_BUDGET, "Sync now");
-    assert_eq!(round(false).1, BACKGROUND_BUDGET);
+    assert_eq!(budget, full_budget(3), "the default had no file yet");
+    assert_eq!(round(false).1, background_budget(3));
+    assert_eq!(round(true).1, full_budget(3), "Sync now");
+    assert_eq!(round(false).1, background_budget(3));
     registry.write().unwrap().profiles[0].root = tmp.path().join("moved");
-    assert_eq!(round(false).1, FULL_BUDGET, "a changed profile's first round");
-    assert_eq!(round(false).1, BACKGROUND_BUDGET);
+    assert_eq!(round(false).1, full_budget(3), "a changed profile's first round");
+    assert_eq!(round(false).1, background_budget(3));
 }
 
 /// Finding 5: the default profile's walk does not depend on the added
@@ -3930,16 +4068,16 @@ fn no_key_or_no_storage_does_not_hold_the_full_budget() {
     };
     let (states_seen, budget) = round();
     assert_eq!(states_seen, ["ok", "error:storage_unavailable"]);
-    assert_eq!(budget, FULL_BUDGET, "the default had no file yet");
-    assert_eq!(round().1, BACKGROUND_BUDGET, "storage_unavailable held the full budget");
+    assert_eq!(budget, full_budget(2), "the default had no file yet");
+    assert_eq!(round().1, background_budget(2), "storage_unavailable held the full budget");
 
     // Storage back, same id and root: the same slot for the budget (round 3
     // keys it by id and folded root), so no full budget for this round.
     *registry.write().unwrap() = multi(tmp.path(), true, vec![profile(PROFILE_A, &other)]);
     let (states_seen, budget) = round();
     assert_eq!(states_seen, ["ok", "error:key_unavailable"]);
-    assert_eq!(budget, BACKGROUND_BUDGET);
-    assert_eq!(round().1, BACKGROUND_BUDGET, "key_unavailable held the full budget");
+    assert_eq!(budget, background_budget(2));
+    assert_eq!(round().1, background_budget(2), "key_unavailable held the full budget");
 }
 
 /// Round-2 finding 6: `changed` counts usage files only. An identical walk
@@ -4023,12 +4161,12 @@ fn a_respelled_root_keeps_the_background_budget() {
         (states(&status), ROUND_BUDGET.with(std::cell::Cell::get).unwrap())
     };
     assert_eq!(round().0, ["ok", "notSignedIn"]);
-    assert_eq!(round().1, BACKGROUND_BUDGET);
+    assert_eq!(round().1, background_budget(2));
     let respelled = PathBuf::from(empty.to_string_lossy().to_uppercase().replace('\\', "/"));
     registry.write().unwrap().profiles[0].root = respelled;
     let (states_seen, budget) = round();
     assert_eq!(states_seen, ["ok", "notSignedIn"]);
-    assert_eq!(budget, BACKGROUND_BUDGET, "a respelling reset the budget");
+    assert_eq!(budget, background_budget(2), "a respelling reset the budget");
 }
 
 /// Round-3 D: a duplicate's cleanup that removes one usage file and then
@@ -5324,9 +5462,9 @@ fn refusals_leave_the_file_and_sidecar_unchanged() {
             1,
         ),
         (
-            vec![http("500 Internal Server Error", "text/plain", "x")],
+            vec![http("500 Internal Server Error", "text/plain", "x"); 3],
             stop(State::Error, Some("server_error")),
-            1,
+            3,
         ),
         (
             vec![json_ok("[]")],
@@ -5352,6 +5490,40 @@ fn refusals_leave_the_file_and_sidecar_unchanged() {
         assert_eq!(std::fs::read(expected_file(&f.dir)).unwrap(), live);
         assert_eq!(std::fs::read(sidecar_path(&f.dir)).unwrap(), side);
     }
+}
+
+/// #520: Billing V2 retries a single page 5xx and still commits.
+#[test]
+fn billing_v2_retries_a_transient_server_error_and_commits() {
+    let f = fixture();
+    let cutover = v2_cutover();
+    seed_by_old_walk(
+        &f,
+        &[
+            old_row("a", month_start_ms(1) + HOUR),
+            old_row("b", cutover),
+        ],
+    );
+    let (outcome, seen) = run_v2(
+        &f,
+        vec![
+            old_migrated(),
+            http("500 Internal Server Error", "text/plain", "x"),
+            v2_page(&[item("v-current", month_start_ms(0))], None),
+            v2_page(
+                &[
+                    item("v-before", cutover - HOUR / 2),
+                    item("v-at", cutover),
+                    item("v-after", cutover + HOUR),
+                ],
+                None,
+            ),
+        ],
+        v2_limits(false),
+    );
+    assert_eq!(outcome, ok(4));
+    assert_eq!(v2_requests(&seen).len(), 3, "one 5xx retry plus two months");
+    assert!(sidecar_path(&f.dir).exists());
 }
 
 /// `sync_status` as a background round (not Sync Now).
@@ -7130,7 +7302,7 @@ fn sync_mode_from_i32_maps_0_1_2_and_any_other_value_to_full() {
 /// B1 item 2, budget: Full and Quick get `FULL_BUDGET`; Background gets
 /// `BACKGROUND_BUDGET` when every profile already has a file (here: none to
 /// ask for more). Mutation: `mode.user_started()` -> `mode ==
-/// SyncMode::Full` (Quick gets 60 s).
+/// SyncMode::Full` (Quick gets 3 min).
 #[test]
 fn quick_and_full_rounds_get_the_full_budget() {
     assert_eq!(round_budget(SyncMode::Full, &[], &[], &[]), FULL_BUDGET);
