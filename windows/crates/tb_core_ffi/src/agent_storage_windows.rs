@@ -302,7 +302,7 @@ pub(crate) fn replace_secure_file(
         directory_path,
         staged_path,
         destination_path,
-        |staged, destination| tokscale_core::fs_atomic::replace_file(staged, destination),
+        crate::replace_file::replace_file,
     )
 }
 
@@ -356,7 +356,7 @@ fn replace_secure_file_with(
     }
 
     // Every staged/destination validation handle has left scope before the
-    // pathname-based vendor helper runs, so it cannot block MoveFileExW.
+    // pathname-based replace runs, so it cannot block MoveFileExW.
     replace(staged_path, destination_path)?;
 
     let installed_identity = {
@@ -2922,6 +2922,67 @@ mod tests {
 
         drop(directory);
         root.cleanup().expect("remove temporary root");
+    }
+
+    /// Opens the destination the way a reader that shares `share` would, then
+    /// replaces it. Returns the replace result, the bytes the reader still
+    /// reads, and the bytes left at the destination and staged paths.
+    fn replace_under_a_reader(share: u32) -> (io::Result<()>, Vec<u8>, Vec<u8>, Option<Vec<u8>>) {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        let root = TempRoot::create().expect("create temporary root");
+        let storage_path = root.join("storage");
+        let directory =
+            ensure_secure_storage_directory(&storage_path).expect("create secure directory");
+        let staged_path = storage_path.join("history.tmp");
+        let destination_path = storage_path.join("history.json");
+        let (staged, _) =
+            create_secure_test_file(&staged_path, b"staged bytes").expect("create staged file");
+        let (destination, _) = create_secure_test_file(&destination_path, b"last-good bytes")
+            .expect("create destination file");
+        drop(destination);
+        drop(staged);
+
+        let mut reader = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share)
+            .open(&destination_path)
+            .expect("open the destination as a reader");
+        let result =
+            replace_secure_file(&directory, &storage_path, &staged_path, &destination_path);
+        let mut held = Vec::new();
+        reader.read_to_end(&mut held).expect("read the held file");
+        drop(reader);
+        let (installed, _) =
+            read_secure_test_file(&destination_path).expect("reopen the destination");
+        let staged_left = read_secure_test_file(&staged_path)
+            .ok()
+            .map(|(bytes, _)| bytes);
+
+        drop(directory);
+        root.cleanup().expect("remove temporary root");
+        (result, held, installed, staged_left)
+    }
+
+    #[test]
+    fn secure_replace_succeeds_under_a_reader_that_shares_delete() {
+        let (result, held, installed, staged_left) =
+            replace_under_a_reader(FILE_SHARE_READ | FILE_SHARE_DELETE);
+        result.expect("replace under a share-delete reader");
+        assert_eq!(held, b"last-good bytes", "the reader keeps the old file");
+        assert_eq!(installed, b"staged bytes");
+        assert_eq!(staged_left, None);
+    }
+
+    #[test]
+    fn secure_replace_fails_under_a_reader_that_does_not_share_delete() {
+        let (result, held, installed, staged_left) = replace_under_a_reader(FILE_SHARE_READ);
+        let error = result.expect_err("a reader without delete sharing blocks the replace");
+        eprintln!("measured: replace under a no-share-delete reader -> {error:?}");
+        assert!(matches!(error.raw_os_error(), Some(5 | 32)), "{error:?}");
+        assert_eq!(held, b"last-good bytes");
+        assert_eq!(installed, b"last-good bytes");
+        assert_eq!(staged_left.as_deref(), Some(&b"staged bytes"[..]));
     }
 
     #[test]
