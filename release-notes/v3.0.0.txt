@@ -20,5 +20,6 @@ Fixes:
 - The menu bar tooltip could get stuck in the middle of the screen (#641; thanks @olilllioli287).
 - Claude's Max 20x plan is now shown under its new name, Ultra (#639; thanks @olilllioli287).
 - Fixes to the light-mode heatmap, quota history, the chart tooltip and Hourly (#646).
+- The updater, Sparkle, is now 2.11.1, which fixes a memory error when a small update file is applied (#651).
 
 What is new on Windows is on the release page.
