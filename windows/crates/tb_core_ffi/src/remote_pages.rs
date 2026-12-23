@@ -3563,11 +3563,15 @@ mod tests {
                 .set_modified(SystemTime::now() + Duration::from_secs(10))
                 .unwrap();
         }
-        std::thread::sleep(PERIOD * 5);
-        clock.advance(61);
-        let priced = row(ka, Mode::Refresh);
+        let priced = poll_until(
+            "the producer to report complete costs",
+            || {
+                clock.advance(61);
+                row(ka, Mode::Refresh)
+            },
+            |priced| priced["costIncomplete"] == false,
+        );
         assert_eq!(priced["state"], "fresh", "{priced}");
-        assert_eq!(priced["costIncomplete"], false, "{priced}");
 
         // A producer that never answered: address as label, no flag.
         let unreachable = row(dead, Mode::Refresh);
@@ -3575,6 +3579,29 @@ mod tests {
         assert_eq!(unreachable["label"], unreachable["address"]);
         assert_eq!(unreachable["everAnswered"], false);
         assert_eq!(unreachable["costIncomplete"], false);
+    }
+
+    /// Runs `attempt` once per sync period until `done` accepts its answer,
+    /// and panics with the last answer if that never happens. For what the
+    /// pricing sync thread does at a time the test cannot know.
+    fn poll_until<T: std::fmt::Debug>(
+        what: &str,
+        mut attempt: impl FnMut() -> T,
+        done: impl Fn(&T) -> bool,
+    ) -> T {
+        const LIMIT: Duration = Duration::from_secs(30);
+        let started = std::time::Instant::now();
+        loop {
+            std::thread::sleep(PERIOD);
+            let answer = attempt();
+            if done(&answer) {
+                return answer;
+            }
+            assert!(
+                started.elapsed() < LIMIT,
+                "waited {LIMIT:?} for {what}; last answer: {answer:?}"
+            );
+        }
     }
 
     /// Review fix 2: a producer that completes the handshake and then never
@@ -4072,11 +4099,11 @@ mod tests {
         // A different price in the hour-old table: its cost shows that this
         // table, not the fresh one copied before it, priced the report.
         write(3_700, 10, 0.000_002);
-        std::thread::sleep(PERIOD * 5);
-        let stale = cost();
+        let stale = poll_until("the hour-old price to reach the report", cost, |stale| {
+            (stale - 2.0).abs() < 1e-9
+        });
         println!("SA4C3-PRICING fresh={fresh} stale={stale}");
         assert!((fresh - 1.0).abs() < 1e-9, "fresh pricing: {fresh}");
-        assert!((stale - 2.0).abs() < 1e-9, "hour-old pricing: {stale}");
     }
 
     // ------------------------------------------------------- fixtures ---
