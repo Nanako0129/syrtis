@@ -1175,13 +1175,22 @@ fn publish_raw_graph(key: RawGraphKey, entry: RawGraph) -> bool {
     if ROOT_GENERATION.load(Ordering::SeqCst) != entry.generation {
         return false;
     }
-    if graphs
-        .get(&key)
-        .is_some_and(|kept| kept.generation == entry.generation && kept.stamp.is_newer_than(&entry.stamp))
-    {
+    keep_newer(&mut graphs, key, entry, |kept, entry| {
+        kept.generation == entry.generation && kept.stamp.is_newer_than(&entry.stamp)
+    })
+}
+
+/// Puts `entry` in the cache unless the one kept there is newer.
+fn keep_newer<K: Eq + std::hash::Hash, V>(
+    cache: &mut HashMap<K, V>,
+    key: K,
+    entry: V,
+    is_newer: impl Fn(&V, &V) -> bool,
+) -> bool {
+    if cache.get(&key).is_some_and(|kept| is_newer(kept, &entry)) {
         return false;
     }
-    graphs.insert(key, entry);
+    cache.insert(key, entry);
     true
 }
 
@@ -1352,13 +1361,9 @@ fn publish_graph(year: &str, generation: u64, entry: GraphCacheEntry) -> bool {
     if ROOT_GENERATION.load(Ordering::SeqCst) != generation {
         return false;
     }
-    if cache
-        .get(year)
-        .is_some_and(|kept| kept.0.is_newer_than(&entry.0)) {
-        return false;
-    }
-    cache.insert(year.to_string(), entry);
-    true
+    keep_newer(&mut cache, year.to_string(), entry, |kept, entry| {
+        kept.0.is_newer_than(&entry.0)
+    })
 }
 
 /// Stamp the live tail as freshly ticked unless the root registry moved during
@@ -4473,17 +4478,10 @@ mod tests {
     }
 
     /// The compute that started first can finish last. It must not replace the
-    /// newer graph in either cache.
+    /// newer graph. On a map of its own: any test that sets scan roots or the
+    /// Cursor sync clears the process's caches.
     #[test]
     fn an_overtaken_compute_does_not_replace_a_newer_graph() {
-        // Publishing is refused when another test moves the root registry.
-        let _scan_guard = SCAN_CACHE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let _g = extra_scan_paths::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let year = "overtaken";
         let first = Instant::now();
         let at = |started: u64, good_at: u64| GraphStamp {
             started: first + Duration::from_millis(started),
@@ -4492,32 +4490,17 @@ mod tests {
         // The older one took longer, and was found unchanged after the newer
         // one had started.
         let (newer, older) = (at(1, 2), at(0, 3));
-        let generation = ROOT_GENERATION.load(Ordering::SeqCst);
-        let payload = |text: &str| Arc::new(text.to_string());
-        assert!(publish_graph(year, generation, (newer, payload("new"))));
-        assert!(!publish_graph(year, generation, (older, payload("old"))));
-        let kept = GRAPH_CACHE.lock().unwrap().remove(year);
-        assert_eq!(kept.unwrap().1.as_str(), "new");
-
-        let context = LocalSourceContext {
-            home_dir: Some(PathBuf::from("/nonexistent")),
-            use_env_roots: false,
+        let mut cache: HashMap<&str, (GraphStamp, &str)> = HashMap::new();
+        let mut keep = |stamp, text| {
+            let kept = keep_newer(&mut cache, "2026", (stamp, text), |kept, entry| {
+                kept.0.is_newer_than(&entry.0)
+            });
+            (kept, cache["2026"].1)
         };
-        let key: RawGraphKey = (context.home_dir.clone(), false, year.to_string());
-        let raw = |stamp, token| RawGraph {
-            stamp,
-            token,
-            generation,
-            graph: Arc::new(usage_graph::compute(&context, "").expect("an empty graph").0),
-        };
-        assert!(publish_raw_graph(key.clone(), raw(newer, 2)));
-        assert!(!publish_raw_graph(key.clone(), raw(older, 1)));
-        let kept = RAW_GRAPHS.lock().unwrap().remove(&key);
-        assert_eq!(kept.map(|entry| entry.token), Some(2));
-        // The other order: a refresh that started later replaces it.
-        assert!(publish_raw_graph(key.clone(), raw(older, 1)));
-        assert!(publish_raw_graph(key.clone(), raw(newer, 2)));
-        RAW_GRAPHS.lock().unwrap().remove(&key);
+        assert_eq!(keep(newer, "new"), (true, "new"));
+        assert_eq!(keep(older, "old"), (false, "new"));
+        // One that started later replaces it.
+        assert_eq!(keep(at(4, 5), "newest"), (true, "newest"));
     }
 
     /// syrtis #636: the low total of a scan that could not read a file was kept
