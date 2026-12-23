@@ -19,6 +19,9 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   build:
     # Xcode 27 (the macOS 27 SDK): the dashboard's glass panel is built on
@@ -31,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           submodules: recursive
 
       # The knowledge checks resolve engine SHAs and count commit ranges, which
@@ -96,6 +100,8 @@ jobs:
           # fake `gh`: a regression here would otherwise surface only when a
           # real tag is refused or, worse, let through.
           scripts/check_ci_gate_test.sh
+          # The scripts that resolve, compare and publish a release, likewise.
+          python3 scripts/release_scripts_test.py
 
       # A PR that only changes prose needs the knowledge and release-notes
       # checks above, not a 5-minute app build. Everything below is skipped for

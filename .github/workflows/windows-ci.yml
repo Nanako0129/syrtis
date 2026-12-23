@@ -15,6 +15,9 @@ on:
       - ".github/workflows/windows-release.yml"
       - ".github/workflows/build-jsign.yml"
 
+permissions:
+  contents: read
+
 # `run` steps start in windows/, where global.json, rust-toolchain.toml and
 # .cargo/config.toml apply. `uses` inputs are still relative to the repository
 # root.
@@ -46,12 +49,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           repository: Nanako0129/syrtis
           ref: 6e7a4fbc924b9c639d16b041eeedb4de019fe42e
           path: tokenbar-mac
           submodules: recursive
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           path: tokenbar-windows
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
@@ -103,6 +108,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -405,6 +411,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -438,6 +445,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: crosscheck-swift-out
@@ -456,6 +465,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -525,6 +535,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -618,6 +629,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.301
