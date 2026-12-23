@@ -285,11 +285,15 @@ fn an_aged_out_cache_entry_recomputes_after_a_settings_edit() {
             "an unchanged aged entry must be re-stamped"
         );
     }
-    let zero = std::time::Duration::ZERO;
-    // Control: nothing changed, so the aged-out graph entry is re-stamped and served.
-    assert!(crate::graph_cached("", zero).is_some(), "unchanged source keeps the entry");
+    let graph = || {
+        let context = crate::LocalSourceContext::current();
+        crate::raw_graph(&context, "", crate::RawGraphReuse::Unchanged).unwrap().graph
+    };
+    // Control: nothing changed, so the kept graph is served.
+    let kept = graph();
+    assert!(std::sync::Arc::ptr_eq(&kept, &graph()), "unchanged source keeps the entry");
     write_settings(&root, serde_json::json!([db]));
-    assert!(crate::graph_cached("", zero).is_none(), "the token sees the new DB path");
+    assert!(!std::sync::Arc::ptr_eq(&kept, &graph()), "the token sees the new DB path");
     let graph = unsafe { take(crate::tb_refresh_graph(std::ptr::null())) };
     assert!(has_int(&graph, OUTPUT), "{graph}");
     // The window entry: age it past the oneshot window and ask again.

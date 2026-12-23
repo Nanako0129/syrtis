@@ -4,7 +4,7 @@ id: kb-history-load-performance
 kind: canonical
 scope: repository
 read_when: investigating dashboard load latency, or planning a scan/cache optimization that might repeat one of these experiments
-last_verified: 2026-09-27
+last_verified: 2026-12-23
 sources: ["macOS sample profiles", "public TokenBar PR #187", "public TokenBar PR #192", "public tokscale-core PR #6", "public tokscale-core PR #7", "docs/knowledge/measurement.md"]
 ---
 
@@ -130,6 +130,40 @@ sample <pid> 25 1 -file <輸出路徑>
 第一組三對全部改善，而且修正後 graph 與序列在同一刻完成（共用同一次計算）。第二組不一致，只有一對改善，不宣稱量級。額度資料在兩邊都有 19–25 秒的離群值，是網路端的變異，這組資料對它不下結論。
 
 修法在 `crates/tb_core_ffi/src/lib.rs` 的 `graph_shared`／`shared_compute`：同一年份、同一 root generation 的計算同時只跑一次，`tb_graph` 加入進行中的計算，`tb_refresh_graph` 一定自己重算。領頭的計算失敗或 panic 時，等待者拿到錯誤而不是卡住。
+
+---
+
+## 沒變的來源留在記憶體，使用者不等背景（2026-12-23）
+
+打開面板到新數字，忙碌的機器上要 14.5 秒；碰上背景更新時量到一次 189 秒；app 重開後要 26.6 秒。原因：
+
+1. **每次更新都重讀全部歷史。** 只要有一個檔案變動，就讀回整份訊息快取、對每個檔案取樣、重算全部。這份語料約 16,500 個檔案，5 分鐘內只有 6 個變動。
+2. **使用者的請求加入背景那份計算。** 背景計算只有一條 utility 執行緒，機器忙時幾乎排不到 CPU。
+3. **來源檢查做了兩遍。** `tb_graph` 檢查一次決定快取能不能用，`raw_graph` 計算前又檢查一次，各約 0.5 秒。
+4. **行程結束後什麼都不留。** 重開時除了讀回快取，還要重新解析 3,900 個 Antigravity 資料庫，約佔一半的時間。
+
+修法：
+
+- 引擎的 `hold_unchanged_sources` 由 `tb_core_ffi` 啟動時打開。沒變的 Claude、Codex 來源以精簡列留在記憶體，每次只讀有變動的。判斷依據是檔案身分與變更時間（`FileStamp`），只在本機 APFS 上成立。
+- `shared_compute` 讓使用者發起的 `tb_graph` 不再加入背景計算，`raw_graph` 的鎖也分成兩把。先開始、後完成的計算不會蓋掉較新的結果。
+- 載荷快取只看時間，來源檢查只由 `raw_graph` 做一次。
+- 面板開著時的輪詢由 60 秒改為 30 秒，與載荷快取的年齡一致；有載入在進行時略過這一輪。
+- 正常離開時 `tb_flush_caches` 寫回延後的快取，並把留在記憶體的內容存成 `held-sources.bin`（28 MB），下次啟動直接讀回。被強制結束或當掉時不會存，下次第一次更新就和以前一樣慢；若當掉前 5 分鐘內讀到的 turn 又在重開前被改寫掉，那些 turn 會遺失。
+
+同一份真實語料，經 FFI 呼叫，每次先加一行紀錄，3 次取中位數：
+
+| 呼叫 | v2.13.2（load 36–45） | 修正後（load 45–51） |
+|---|---:|---:|
+| graph | 14.5 秒／CPU 6.8 | 3.2 秒／CPU 1.8 |
+| 模型 | 14.2 秒／CPU 6.5 | 2.1 秒／CPU 1.3 |
+| 每小時 | 12.4 秒／CPU 6.8 | 2.6 秒／CPU 1.5 |
+| 時間窗用量 | 17.2 秒／CPU 7.4 | 1.6 秒／CPU 1.4 |
+
+負載 10 上下時，修正後的 graph 約 1 秒。重開後的第一次更新（load 43–54）：沒有存檔 26.6 秒，有存檔 3.8–4.4 秒，行程的尖峰記憶體由約 830 MB 降到約 410 MB。
+
+打包的 app 實測（同一份語料，load 45–66，從按下選單列圖示到數字改變）：打開面板 3.5／3.3／1.6 秒；正常離開 0.7 秒；重開後打開面板 3.3 秒，沒有存檔時 24.9 秒。這些數字在引擎最後的小修正（#117、#121）之前量的，兩者不動這條路徑。
+
+正確性：四份報表（約 469,000 個值）分別從磁碟快取與記憶體讀出，清單排成固定順序後完全相同。引擎端另以隨機的檔案變動比對開啟與關閉，含刪除、同路徑重建、讀不到的檔案與重開，沒有差異。
 
 ---
 

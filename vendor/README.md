@@ -4,7 +4,7 @@ id: vendor-readme
 kind: reference
 scope: repository
 read_when: advancing or auditing the vendor/tokscale-core consumer pin
-last_verified: 2026-12-14
+last_verified: 2026-12-23
 sources: [".gitmodules", "vendor/tokscale-core", "docs/knowledge/vendor-tokscale.md"]
 ---
 
@@ -19,8 +19,8 @@ repository as a Git submodule. Consumer integration rules are documented in
 |---|---|
 | Path | `vendor/tokscale-core` |
 | Repository | `https://github.com/Nanako0129/tokscale-core.git` |
-| Reviewed pin | `a8b300229637d223c4f93a591fb9f560b1a5cfdf` |
-| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/a8b300229637d223c4f93a591fb9f560b1a5cfdf/UPSTREAM.md) |
+| Reviewed pin | `f684ddbf0a9e34482650904e95b4445672ef8d24` |
+| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/f684ddbf0a9e34482650904e95b4445672ef8d24/UPSTREAM.md) |
 
 ## Ownership
 

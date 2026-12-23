@@ -109,20 +109,23 @@ struct TokenContributionData {
 /// `PricingService` is a process-wide `OnceCell`, so the network fetch happens
 /// at most once per launch.
 pub(crate) fn run(context: &crate::LocalSourceContext, year: &str) -> Result<Value, String> {
-    to_payload(compute(context, year)?)
+    to_payload(compute(context, year)?.0)
 }
 
 /// The engine's graph for `year`, before mapping (split out of [`run`] so
-/// `remote_pages` can add remote records to it).
+/// `remote_pages` can add remote records to it), and what the scan could not
+/// read.
 pub(crate) fn compute(
     context: &crate::LocalSourceContext,
     year: &str,
-) -> Result<tokscale_core::GraphResult, String> {
+) -> Result<(tokscale_core::GraphResult, tokscale_core::ScanHealth), String> {
     let year = normalize_year(year)?;
     let options = context.report_options(year, None);
 
     crate::run_with_allocator_relief(|| {
-        crate::block_on_shared_runtime(tokscale_core::generate_local_graph_report(options))?
+        crate::block_on_shared_runtime(
+            tokscale_core::generate_local_graph_report_with_health(options),
+        )?
     })
 }
 

@@ -688,9 +688,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SSHRemoteRuntime.shared.stop()
             tunnelsStopped.signal()
         }
+        // The live tail holds its results for a few minutes at most. What is
+        // not written within the bound is parsed again at the next launch,
+        // except turns that leave their transcript before then. Each shard is
+        // replaced atomically.
+        let cachesFlushed = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            TBCore.flushCaches()
+            cachesFlushed.signal()
+        }
         let stopDeadline = DispatchTime.now() + 2
         _ = agentStopped.wait(timeout: stopDeadline)
         _ = tunnelsStopped.wait(timeout: stopDeadline)
+        _ = cachesFlushed.wait(timeout: stopDeadline)
     }
 
     /// Re-derive every menu-bar surface from the cached data and the current

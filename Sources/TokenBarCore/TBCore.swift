@@ -406,6 +406,11 @@ public enum TBCore {
         try unwrap(withYear(year) { tb_refresh_graph($0) })
     }
 
+    /// Writes the parse results the live tail still holds in memory. Blocking.
+    public static func flushCaches() {
+        tb_flush_caches()
+    }
+
     public static func modelReport(year: String? = nil) throws -> ModelReport {
         try unwrap(withYear(year) { tb_model_report($0) })
     }

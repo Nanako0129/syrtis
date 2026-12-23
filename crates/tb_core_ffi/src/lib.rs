@@ -431,9 +431,14 @@ static RAYON_INIT: LazyLock<()> = LazyLock::new(|| {
         .ok();
 });
 
+/// This process scans the same history all day, so the engine keeps what has
+/// not changed since the last scan in memory. See `hold_unchanged_sources`.
+static HOLD_SOURCES: LazyLock<()> =
+    LazyLock::new(|| tokscale_core::hold_unchanged_sources(true));
+
 /// One worker for the CPU-bound scan entries in `BACKGROUND_SCAN_ENTRIES`, when
 /// their caller runs at utility or background QoS (the tray title graph, the
-/// popover's 60 s poll of the graph and reports). Those calls serialize on this
+/// popover's 30 s poll of the graph and reports). Those calls serialize on this
 /// one worker: a second one waits in `run_on_caller_pool`, on its own thread,
 /// until the first finishes. Everything else
 /// keeps the caller's thread and the global pool, including `tb_agent_usage` and
@@ -541,11 +546,42 @@ fn run_on_caller_pool(name: &str, body: impl FnOnce() -> *mut c_char) -> *mut c_
     body()
 }
 
-/// year → (computed-at, source token, pre-serialized `{"data":...,"ok":true}`
+/// year → (stamp, pre-serialized `{"data":...,"ok":true}`
 /// envelope JSON). Storing a pre-serialized `Arc<String>` avoids keeping a
 /// `serde_json::Value` DOM tree resident and eliminates deep-cloning /
 /// re-serializing on every cache hit.
-type GraphCacheEntry = (Instant, u64, Arc<String>);
+type GraphCacheEntry = (GraphStamp, Arc<String>);
+
+#[derive(Clone, Copy)]
+pub(crate) struct GraphStamp {
+    /// When its compute started: which of two graphs is the newer one.
+    started: Instant,
+    /// When its compute ended, or when its source token was last found
+    /// unchanged: what its age is counted from. A compute can take longer
+    /// than `ONESHOT_MAX_AGE_SECS`, so counting from the start would store a
+    /// graph that has already expired.
+    good_at: Instant,
+}
+
+impl GraphStamp {
+    #[cfg(test)]
+    fn now() -> Self {
+        let now = Instant::now();
+        Self {
+            started: now,
+            good_at: now,
+        }
+    }
+
+    fn is_newer_than(&self, other: &Self) -> bool {
+        (self.started, self.good_at) > (other.started, other.good_at)
+    }
+}
+
+/// The source token of a graph that must not outlive its age: one computed
+/// while the sources could not be probed, or while one of them could not be
+/// read. Reading it again can work without anything the token covers changing.
+const NO_TOKEN: u64 = 0;
 static GRAPH_CACHE: LazyLock<Mutex<HashMap<String, GraphCacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 /// The graph computes in progress, by year. See `shared_compute`.
@@ -708,6 +744,7 @@ fn parse_envelope_data(envelope_json: &str) -> Result<serde_json::Value, String>
 /// in-flight flag without stamping on a tick panic so the tail re-parses next.
 fn guarded(name: &str, body: impl FnOnce() -> *mut c_char) -> *mut c_char {
     LazyLock::force(&RAYON_INIT);
+    LazyLock::force(&HOLD_SOURCES);
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_on_caller_pool(name, body))) {
         Ok(ptr) => ptr,
         Err(payload) => {
@@ -1002,35 +1039,14 @@ unsafe fn clients_from(clients: *const c_char) -> Result<Option<Vec<String>>, St
     Ok(if list.is_empty() { None } else { Some(list) })
 }
 
+/// The payload for `year` if it is at most `max_age` old. An older one may
+/// still be right: `raw_graph` checks that, once, on the way to a compute.
+/// Checking here as well took a second pass over every source file whenever
+/// something had changed (0.5 s for 16,500 files).
 fn graph_cached_envelope(year: &str, max_age: Duration) -> Option<Arc<String>> {
-    // Read the entry and release the lock before any filesystem I/O — never hold
-    // GRAPH_CACHE across the source-state probe below (mirrors graph_compute,
-    // which probes outside the lock too), so concurrent tb_graph callers don't
-    // queue behind one another's stat sweep.
-    let (fresh_enough, token, data) = {
-        let cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        let (at, token, data) = cache.get(year)?;
-        (at.elapsed() <= max_age, *token, Arc::clone(data))
-    };
-    if fresh_enough {
-        return Some(data);
-    }
-    // Aged out — but if no source state changed since the compute, the graph
-    // cannot have changed either. Probe with the lock released, then re-acquire
-    // briefly to re-stamp so the next calls inside the oneshot window skip the
-    // probe entirely. A lost re-stamp (entry evicted/replaced meanwhile) just
-    // degrades to the next call re-probing — benign.
-    let context = LocalSourceContext::current();
-    let fresh =
-        tokscale_core::local_source_change_token(&context.parse_options(None, None)).ok()?;
-    if fresh == token {
-        let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(entry) = cache.get_mut(year) {
-            entry.0 = Instant::now();
-        }
-        return Some(data);
-    }
-    None
+    let cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    let (stamp, data) = cache.get(year)?;
+    (stamp.good_at.elapsed() <= max_age).then(|| Arc::clone(data))
 }
 
 /// Decoded `Value` view of [`graph_cached_envelope`] for `remote_pages` (which
@@ -1043,7 +1059,7 @@ fn graph_cached(year: &str, max_age: Duration) -> Option<serde_json::Value> {
 /// One engine graph, before mapping, with the facts its freshness is judged by.
 #[derive(Clone)]
 pub(crate) struct RawGraph {
-    pub at: Instant,
+    pub stamp: GraphStamp,
     pub token: u64,
     pub generation: u64,
     pub graph: Arc<tokscale_core::GraphResult>,
@@ -1053,8 +1069,7 @@ pub(crate) struct RawGraph {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RawGraphReuse {
     /// A graph checked within `ONESHOT_MAX_AGE_SECS`, or an older one whose
-    /// source token is unchanged: the rule `graph_cached` applies to the
-    /// mapped payload. For the device pages.
+    /// source token is unchanged. For the device pages.
     Fresh,
     /// Only a graph whose source token is unchanged now, whatever its age.
     /// For `tb_graph` after `graph_cached` declined its payload: that may be
@@ -1082,19 +1097,26 @@ static RAW_GRAPHS: LazyLock<Mutex<HashMap<RawGraphKey, RawGraph>>> =
 /// A kept graph must have been computed under the current root generation.
 /// Beyond that, `reuse` says what the caller accepts; see [`RawGraphReuse`].
 /// One compute runs at a time: a caller that arrives during one waits for the
-/// lock and then finds its result.
+/// lock and then finds its result. User-initiated callers have a lock of their
+/// own, for the reason `shared_compute` gives.
 pub(crate) fn raw_graph(
     context: &LocalSourceContext,
     year: &str,
     reuse: RawGraphReuse,
 ) -> Result<RawGraph, String> {
     static ONE_COMPUTE: Mutex<()> = Mutex::new(());
+    static ONE_BACKGROUND_COMPUTE: Mutex<()> = Mutex::new(());
     let key: RawGraphKey = (
         context.home_dir.clone(),
         context.use_env_roots,
         year.trim().to_string(),
     );
-    let _one = ONE_COMPUTE.lock().unwrap_or_else(|p| p.into_inner());
+    let one = if caller_is_background() {
+        &ONE_BACKGROUND_COMPUTE
+    } else {
+        &ONE_COMPUTE
+    };
+    let _one = one.lock().unwrap_or_else(|p| p.into_inner());
     let generation = ROOT_GENERATION.load(Ordering::SeqCst);
     // Probed before the parse, as `graph_compute` always did: a write that
     // lands mid-compute changes the token, so the next aged-out read recomputes.
@@ -1108,26 +1130,33 @@ pub(crate) fn raw_graph(
             .cloned();
         if let Some(mut hit) = hit {
             if reuse == RawGraphReuse::Fresh
-                && hit.at.elapsed() <= Duration::from_secs(ONESHOT_MAX_AGE_SECS)
+                && hit.stamp.good_at.elapsed() <= Duration::from_secs(ONESHOT_MAX_AGE_SECS)
             {
                 return Ok(hit);
             }
+            let probed_at = Instant::now();
             token =
                 tokscale_core::local_source_change_token(&context.parse_options(None, None)).ok();
             if token == Some(hit.token) {
-                hit.at = Instant::now();
+                hit.stamp.good_at = probed_at;
                 publish_raw_graph(key, hit.clone());
                 return Ok(hit);
             }
         }
     }
+    let started = Instant::now();
     let token = token.unwrap_or_else(|| {
-        tokscale_core::local_source_change_token(&context.parse_options(None, None)).unwrap_or(0)
+        tokscale_core::local_source_change_token(&context.parse_options(None, None))
+            .unwrap_or(NO_TOKEN)
     });
+    let (graph, health) = usage_graph::compute(context, year)?;
     let fresh = RawGraph {
-        graph: Arc::new(usage_graph::compute(context, year)?),
-        at: Instant::now(),
-        token,
+        graph: Arc::new(graph),
+        stamp: GraphStamp {
+            started,
+            good_at: Instant::now(),
+        },
+        token: if health.is_complete() { token } else { NO_TOKEN },
         generation,
     };
     // The caller still gets this graph when the roots moved meanwhile; it
@@ -1136,12 +1165,20 @@ pub(crate) fn raw_graph(
     Ok(fresh)
 }
 
-/// Keep `entry` unless the root registry moved since it was computed. The
-/// generation is read inside the lock `invalidate_scan_caches` clears under,
-/// for the reason `publish_graph` gives.
+/// Keep `entry` unless the root registry moved since it was computed, or a
+/// compute that started later has already been kept (a background compute can
+/// finish after the user-initiated one that overtook it). The generation is
+/// read inside the lock `invalidate_scan_caches` clears under, for the reason
+/// `publish_graph` gives.
 fn publish_raw_graph(key: RawGraphKey, entry: RawGraph) -> bool {
     let mut graphs = RAW_GRAPHS.lock().unwrap_or_else(|p| p.into_inner());
     if ROOT_GENERATION.load(Ordering::SeqCst) != entry.generation {
+        return false;
+    }
+    if graphs
+        .get(&key)
+        .is_some_and(|kept| kept.generation == entry.generation && kept.stamp.is_newer_than(&entry.stamp))
+    {
         return false;
     }
     graphs.insert(key, entry);
@@ -1161,7 +1198,7 @@ fn graph_compute(year: &str, force: bool) -> Result<Arc<String>, String> {
     // recomputes rather than serving it again. Stamped with the time the graph
     // was computed, not now: a graph a device page computed 20 s ago must not
     // be served as the payload for another 30 s.
-    publish_graph(year, raw.generation, (raw.at, raw.token, Arc::clone(&data)));
+    publish_graph(year, raw.generation, (raw.stamp, Arc::clone(&data)));
     Ok(data)
 }
 
@@ -1175,8 +1212,13 @@ fn graph_compute(year: &str, force: bool) -> Result<Arc<String>, String> {
 /// popover's tasks running, against 2.2s alone, and about 3.1s with only the
 /// attributed series beside it (`--launch-timeline`, release build).
 ///
-/// `tb_graph` joins a compute already running for the same year and the same
-/// root generation; `tb_refresh_graph` always runs its own, because it
+/// A user-initiated `tb_graph` never joins a background compute. That one runs
+/// on a single utility-priority worker, and on a busy machine it does not get
+/// far: a popover opened half a second into one waited 189 s for it (12 cores
+/// at load 45, 2026-12-22). A background call joins either kind.
+///
+/// Otherwise `tb_graph` joins a compute already running for the same year and
+/// the same root generation; `tb_refresh_graph` always runs its own, because it
 /// promises a read that starts after the call. A compute started before the
 /// root registry moved is never joined, so a call after the move still reads
 /// the new roots, as it did before this existed.
@@ -1185,6 +1227,7 @@ fn graph_shared_envelope(year: &str, join: bool) -> Result<Arc<String>, String> 
         &GRAPH_FLIGHTS,
         year,
         join,
+        caller_is_background(),
         ROOT_GENERATION.load(Ordering::SeqCst),
         || graph_compute(year, !join),
     )
@@ -1199,14 +1242,16 @@ fn graph_shared(year: &str, join: bool) -> Result<serde_json::Value, String> {
 /// A compute in progress: its result, once there is one, for every caller
 /// waiting on it.
 struct Flight {
+    background: bool,
     generation: u64,
     result: Mutex<Option<Result<Arc<String>, String>>>,
     done: Condvar,
 }
 
 impl Flight {
-    fn new(generation: u64) -> Self {
+    fn new(background: bool, generation: u64) -> Self {
         Self {
+            background,
             generation,
             result: Mutex::new(None),
             done: Condvar::new(),
@@ -1240,19 +1285,23 @@ fn shared_compute(
     flights: &Mutex<HashMap<String, Arc<Flight>>>,
     key: &str,
     join: bool,
+    background: bool,
     generation: u64,
     compute: impl FnOnce() -> Result<Arc<String>, String>,
 ) -> Result<Arc<String>, String> {
     let flight = {
         let mut map = flights.lock().unwrap_or_else(|p| p.into_inner());
         if join {
-            if let Some(running) = map.get(key).filter(|f| f.generation == generation) {
+            if let Some(running) = map
+                .get(key)
+                .filter(|f| f.generation == generation && (background || !f.background))
+            {
                 let running = Arc::clone(running);
                 drop(map);
                 return running.wait();
             }
         }
-        let flight = Arc::new(Flight::new(generation));
+        let flight = Arc::new(Flight::new(background, generation));
         map.insert(key.to_string(), Arc::clone(&flight));
         flight
     };
@@ -1290,7 +1339,7 @@ fn shared_compute(
 }
 
 /// Cache a freshly computed graph unless the root registry moved while it was
-/// being computed.
+/// being computed, or a newer one is there (see `publish_raw_graph`).
 ///
 /// The generation is re-read inside the lock `invalidate_scan_caches` clears
 /// under. Reading it outside would let a replace land between the check and
@@ -1301,6 +1350,11 @@ fn shared_compute(
 fn publish_graph(year: &str, generation: u64, entry: GraphCacheEntry) -> bool {
     let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
     if ROOT_GENERATION.load(Ordering::SeqCst) != generation {
+        return false;
+    }
+    if cache
+        .get(year)
+        .is_some_and(|kept| kept.0.is_newer_than(&entry.0)) {
         return false;
     }
     cache.insert(year.to_string(), entry);
@@ -1416,6 +1470,17 @@ pub unsafe extern "C" fn tb_graph(year: *const c_char) -> *mut c_char {
             graph_shared_envelope(&year, true)
         }))
     })
+}
+
+/// Write to disk what live-tail ticks left in memory (they save at most every
+/// few minutes), then what `HOLD_SOURCES` holds, for the first refresh of the
+/// next launch. Call before the process exits.
+#[no_mangle]
+pub extern "C" fn tb_flush_caches() {
+    let _ = std::panic::catch_unwind(|| {
+        tokscale_core::flush_pending_cache_writes();
+        tokscale_core::save_held_sources();
+    });
 }
 
 /// Force-recompute the contribution graph for `year`, bypassing the cache. It
@@ -2068,8 +2133,7 @@ unsafe fn set_extra_scan_paths_from_c(json: *const c_char) -> Result<serde_json:
 ///
 /// The setter's contract is that the next report picks up the new roots, and
 /// three caches sit in front of that. `graph_cached` returns any entry younger
-/// than `ONESHOT_MAX_AGE_SECS` outright — it only probes the source token
-/// *after* aging out — so a graph computed seconds before a Settings edit
+/// than `ONESHOT_MAX_AGE_SECS` outright, without probing the source token, so a graph computed seconds before a Settings edit
 /// would keep reporting a removed account's usage, or keep omitting a
 /// just-added one. `tail_tick_if_stale` holds its event window for
 /// `TAIL_TICK_SECS` the same way. Both self-heal once their timer expires,
@@ -3099,8 +3163,7 @@ mod tests {
         // What an in-flight scan captured before the user touched Settings.
         let generation_at_scan_start = ROOT_GENERATION.load(Ordering::SeqCst);
         let stale = (
-            Instant::now(),
-            1234,
+            GraphStamp::now(),
             Arc::new(r#"{"data":{"from":"old roots"},"ok":true}"#.to_string()),
         );
 
@@ -3158,8 +3221,7 @@ mod tests {
                 "2026",
                 current,
                 (
-                    Instant::now(),
-                    5678,
+                    GraphStamp::now(),
                     Arc::new(r#"{"data":{"from":"new roots"},"ok":true}"#.to_string()),
                 ),
             ),
@@ -3210,8 +3272,7 @@ mod tests {
             .insert(
                 "2026".to_string(),
                 (
-                    Instant::now(),
-                    1234,
+                    GraphStamp::now(),
                     Arc::new(r#"{"data":{"from":"old roots"},"ok":true}"#.to_string()),
                 ),
             );
@@ -4301,13 +4362,21 @@ mod tests {
         key: &str,
         join: bool,
         generation: u64,
+        (leader_in_background, background): (bool, bool),
     ) -> (usize, Result<Arc<String>, String>, bool) {
         let flights = Mutex::new(HashMap::new());
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let (g, started, release) = gate();
         let (result, independent) = std::thread::scope(|scope| {
             let leader = scope.spawn(|| {
-                shared_compute(&flights, key_leader, true, 1, gated(&calls, Some(&g), 1))
+                shared_compute(
+                    &flights,
+                    key_leader,
+                    true,
+                    leader_in_background,
+                    1,
+                    gated(&calls, Some(&g), 1),
+                )
             });
             started.recv().unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
@@ -4317,6 +4386,7 @@ mod tests {
                     flights,
                     key,
                     join,
+                    background,
                     generation,
                     gated(calls, None, 2),
                 ))
@@ -4340,11 +4410,11 @@ mod tests {
         let (g, started, release) = gate();
         let (parked, results) = std::thread::scope(|scope| {
             let leader =
-                scope.spawn(|| shared_compute(&flights, "", true, 1, gated(&calls, Some(&g), 7)));
+                scope.spawn(|| shared_compute(&flights, "", true, false, 1, gated(&calls, Some(&g), 7)));
             started.recv().unwrap();
             let joiners: Vec<_> = (0..4)
                 .map(|_| {
-                    scope.spawn(|| shared_compute(&flights, "", true, 1, gated(&calls, None, 99)))
+                    scope.spawn(|| shared_compute(&flights, "", true, false, 1, gated(&calls, None, 99)))
                 })
                 .collect();
             let parked = waiters_parked(&flights, "", 4);
@@ -4377,7 +4447,7 @@ mod tests {
 
     #[test]
     fn shared_compute_refresh_runs_its_own_compute() {
-        let (calls, result, independent) = second_caller_while_leading("", "", false, 1);
+        let (calls, result, independent) = second_caller_while_leading("", "", false, 1, (false, false));
         assert!(independent, "a refresh never waits on a running compute");
         assert_eq!(calls, 2);
         assert_eq!(
@@ -4387,8 +4457,121 @@ mod tests {
     }
 
     #[test]
+    fn shared_compute_user_initiated_call_does_not_wait_for_a_background_compute() {
+        let two = Ok(Arc::new(r#"{"data":{"v":2},"ok":true}"#.to_string()));
+        let (calls, result, independent) =
+            second_caller_while_leading("", "", true, 1, (true, false));
+        assert!(independent, "the popover waited for the background compute");
+        assert_eq!((calls, result), (2, two));
+
+        // Controls: a background call joins whatever is running.
+        for leader_in_background in [true, false] {
+            let (calls, _, independent) =
+                second_caller_while_leading("", "", true, 1, (leader_in_background, true));
+            assert_eq!((calls, independent), (1, false), "{leader_in_background}");
+        }
+    }
+
+    /// The compute that started first can finish last. It must not replace the
+    /// newer graph in either cache.
+    #[test]
+    fn an_overtaken_compute_does_not_replace_a_newer_graph() {
+        // Publishing is refused when another test moves the root registry.
+        let _scan_guard = SCAN_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _g = extra_scan_paths::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let year = "overtaken";
+        let first = Instant::now();
+        let at = |started: u64, good_at: u64| GraphStamp {
+            started: first + Duration::from_millis(started),
+            good_at: first + Duration::from_millis(good_at),
+        };
+        // The older one took longer, and was found unchanged after the newer
+        // one had started.
+        let (newer, older) = (at(1, 2), at(0, 3));
+        let generation = ROOT_GENERATION.load(Ordering::SeqCst);
+        let payload = |text: &str| Arc::new(text.to_string());
+        assert!(publish_graph(year, generation, (newer, payload("new"))));
+        assert!(!publish_graph(year, generation, (older, payload("old"))));
+        let kept = GRAPH_CACHE.lock().unwrap().remove(year);
+        assert_eq!(kept.unwrap().1.as_str(), "new");
+
+        let context = LocalSourceContext {
+            home_dir: Some(PathBuf::from("/nonexistent")),
+            use_env_roots: false,
+        };
+        let key: RawGraphKey = (context.home_dir.clone(), false, year.to_string());
+        let raw = |stamp, token| RawGraph {
+            stamp,
+            token,
+            generation,
+            graph: Arc::new(usage_graph::compute(&context, "").expect("an empty graph").0),
+        };
+        assert!(publish_raw_graph(key.clone(), raw(newer, 2)));
+        assert!(!publish_raw_graph(key.clone(), raw(older, 1)));
+        let kept = RAW_GRAPHS.lock().unwrap().remove(&key);
+        assert_eq!(kept.map(|entry| entry.token), Some(2));
+        // The other order: a refresh that started later replaces it.
+        assert!(publish_raw_graph(key.clone(), raw(older, 1)));
+        assert!(publish_raw_graph(key.clone(), raw(newer, 2)));
+        RAW_GRAPHS.lock().unwrap().remove(&key);
+    }
+
+    /// syrtis #636: the low total of a scan that could not read a file was kept
+    /// for as long as the file itself did not change.
+    #[cfg(unix)]
+    #[test]
+    fn a_graph_of_an_unreadable_source_is_not_kept_past_its_age() {
+        use std::os::unix::fs::PermissionsExt;
+        // Its second scan needs the cache entry of the first, and other tests
+        // point the process at another cache folder. In the order of
+        // `usage_tail`'s `IsolatedTailEnv`.
+        let _scan_guard = SCAN_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _cursor_guard = cursor_sync::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _extra_guard = extra_scan_paths::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::TempDir::new().unwrap();
+        let project = home.path().join(".claude/projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.join("s.jsonl");
+        let turn = |n: u32| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"2026-10-01T10:00:0{n}.000Z","requestId":"r{n}","message":{{"id":"m{n}","model":"claude-sonnet-4-5","usage":{{"input_tokens":10,"output_tokens":1}}}}}}"#
+            ) + "\n"
+        };
+        let context = LocalSourceContext {
+            home_dir: Some(home.path().to_path_buf()),
+            use_env_roots: false,
+        };
+        let graph = |reuse| raw_graph(&context, "", reuse).unwrap();
+        std::fs::write(&path, turn(1)).unwrap();
+        let first = graph(RawGraphReuse::Never);
+        let one = first.graph.summary.total_tokens;
+        assert!(one > 0 && first.token != NO_TOKEN);
+
+        std::fs::write(&path, turn(1) + &turn(2)).unwrap();
+        let mode = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
+        mode(0o000).unwrap();
+        let unreadable = graph(RawGraphReuse::Never);
+        mode(0o644).unwrap();
+        assert_eq!(unreadable.graph.summary.total_tokens, one);
+        assert_eq!(
+            graph(RawGraphReuse::Unchanged).graph.summary.total_tokens,
+            2 * one
+        );
+    }
+
+    #[test]
     fn shared_compute_does_not_join_across_a_root_generation_change() {
-        let (calls, result, independent) = second_caller_while_leading("", "", true, 2);
+        let (calls, result, independent) = second_caller_while_leading("", "", true, 2, (false, false));
         assert!(
             independent,
             "a call after the roots moved does not wait on the old compute"
@@ -4403,7 +4586,7 @@ mod tests {
 
     #[test]
     fn shared_compute_different_years_do_not_join() {
-        let (calls, result, independent) = second_caller_while_leading("2025", "2026", true, 1);
+        let (calls, result, independent) = second_caller_while_leading("2025", "2026", true, 1, (false, false));
         assert!(independent, "another year's compute is not joined");
         assert_eq!(calls, 2);
         assert_eq!(
@@ -4424,7 +4607,7 @@ mod tests {
         let leader_flights = Arc::clone(&flights);
         std::thread::spawn(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                shared_compute(&leader_flights, "", true, 1, || {
+                shared_compute(&leader_flights, "", true, false, 1, || {
                     started_tx.send(()).unwrap();
                     let _ = release_rx.recv();
                     panic!("boom")
@@ -4435,7 +4618,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let waiter_flights = Arc::clone(&flights);
         std::thread::spawn(move || {
-            let _ = tx.send(shared_compute(&waiter_flights, "", true, 1, || {
+            let _ = tx.send(shared_compute(&waiter_flights, "", true, false, 1, || {
                 Ok(Arc::new(r#"{"data":0,"ok":true}"#.to_string()))
             }));
         });
@@ -4821,7 +5004,7 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let context = LocalSourceContext::for_home(dir.path().to_path_buf());
-        let raw = usage_graph::compute(&context, "").expect("empty graph compute");
+        let (raw, _) = usage_graph::compute(&context, "").expect("empty graph compute");
         let envelope_str = Arc::new(usage_graph::to_envelope_json(&raw).expect("envelope json"));
         let expected_data = usage_graph::to_payload(raw).expect("value payload");
         let parsed: serde_json::Value =
@@ -4832,7 +5015,7 @@ mod tests {
         let key = "s2-arc-reuse-test";
         {
             let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-            cache.insert(key.to_string(), (Instant::now(), 99, Arc::clone(&envelope_str)));
+            cache.insert(key.to_string(), (GraphStamp::now(), Arc::clone(&envelope_str)));
         }
         let hit_a =
             graph_cached_envelope(key, Duration::from_secs(ONESHOT_MAX_AGE_SECS)).expect("hit a");
