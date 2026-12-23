@@ -15,7 +15,9 @@ use std::path::Path;
 /// engine's error.
 ///
 /// `std::fs::rename` does not ask for write-through, so the moved file is
-/// flushed through a handle opened before the rename.
+/// flushed through a handle opened before the rename. A failed flush is not an
+/// error of the replace: callers take `Err` to mean that the old file is still
+/// in place, and the staged bytes were synced before.
 pub(crate) fn replace_file(staged: &Path, destination: &Path) -> io::Result<()> {
     let result = tokscale_core::fs_atomic::replace_file(staged, destination);
     #[cfg(windows)]
@@ -30,7 +32,8 @@ pub(crate) fn replace_file(staged: &Path, destination: &Path) -> io::Result<()> 
         if std::fs::rename(staged, destination).is_err() {
             return Err(error);
         }
-        moved.sync_all()
+        let _ = moved.sync_all();
+        Ok(())
     });
     result
 }
