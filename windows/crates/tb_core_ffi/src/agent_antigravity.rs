@@ -58,7 +58,7 @@ use std::sync::OnceLock;
 const LANG_SERVICE: &str = "/exa.language_server_pb.LanguageServerService/GetUserStatus";
 const LANG_QUOTA_SUMMARY: &str =
     "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary";
-/// A chosen bound, not a measured latency: the weekly request runs after
+/// A chosen bound, not a measured latency: the summary request runs after
 /// `GetUserStatus` on every local poll, and the client's 8 s would let a slow
 /// answer hold up the whole refresh.
 const LOCAL_SUMMARY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -1162,11 +1162,16 @@ async fn fetch_local_ide(now: DateTime<Utc>) -> Result<Fetched, String> {
         let Ok(text) = resp.text().await else {
             continue;
         };
-        match parse_user_status(&text, now) {
-            Ok(mut fetched) if !fetched.windows.is_empty() => {
-                fetched
-                    .windows
-                    .extend(fetch_local_weekly(&client, port, &csrf, &body, now).await);
+        let status = match parse_user_status(&text, now) {
+            Ok(status) => status,
+            Err(e) => {
+                last_err = e;
+                continue;
+            }
+        };
+        let summary = fetch_local_summary(&client, port, &csrf, &body).await;
+        match local_quota_result(summary, status, now) {
+            Ok(mut fetched) => {
                 fetched.account_scope = resolve_local_account_scope(fetched.identity.as_ref());
                 fetched.history_scope = resolve_local_history_scope(fetched.identity.as_ref());
                 fetched.cache_binding = fetched
@@ -1177,26 +1182,47 @@ async fn fetch_local_ide(now: DateTime<Utc>) -> Result<Fetched, String> {
                     .map(ProviderCacheBinding::primary);
                 return Ok(fetched);
             }
-            Ok(_) => last_err = "local API returned no model quotas".to_string(),
             Err(e) => last_err = e,
         }
     }
     Err(last_err)
 }
 
-/// `GetUserStatus` carries per-model quotas only, so the weekly allowance
-/// (#256) comes from the same server's `RetrieveUserQuotaSummary`, asked on the
-/// port and CSRF token that just answered. Only the weekly buckets are added,
-/// which is what #256 asks for; whether the per-model quotas track the group 5h
-/// buckets has not been measured. Any failure adds nothing, after at most
-/// `LOCAL_SUMMARY_TIMEOUT` on top of the `GetUserStatus` round trip.
-async fn fetch_local_weekly(
+/// The local route's windows. `status` (`GetUserStatus`) names the account, so
+/// without it the route has already failed. `RetrieveUserQuotaSummary` is the
+/// grouped view (one Gemini 5-hour and weekly bucket, one Claude/GPT pair, and
+/// Argon when the account has it) and wins because its groups are the shared
+/// pools: the per-model quotas repeat one 5-hour bucket for every effort
+/// variant (High/Medium/Low). They stay the fallback when the summary is
+/// missing or unusable.
+fn local_quota_result(
+    summary: Option<String>,
+    mut status: Fetched,
+    now: DateTime<Utc>,
+) -> Result<Fetched, String> {
+    let grouped = summary
+        .map(|body| windows_from_quota_summary(&body, now))
+        .unwrap_or_default();
+    if !grouped.is_empty() {
+        status.windows = grouped;
+    }
+    if status.windows.is_empty() {
+        return Err("local API returned no model quotas".to_string());
+    }
+    Ok(status)
+}
+
+/// The same server's `RetrieveUserQuotaSummary`, asked on the port and CSRF
+/// token that just answered `GetUserStatus`. Measured on the Windows test
+/// machine (Antigravity desktop, 2026-10-29): `{"response": {"groups":
+/// [...]}}`. Any failure is `None`, after at most `LOCAL_SUMMARY_TIMEOUT` on
+/// top of the `GetUserStatus` round trip.
+async fn fetch_local_summary(
     client: &reqwest::Client,
     port: u16,
     csrf: &str,
     body: &Value,
-    now: DateTime<Utc>,
-) -> Vec<UsageWindow> {
+) -> Option<String> {
     let resp = client
         .post(format!("https://127.0.0.1:{port}{LANG_QUOTA_SUMMARY}"))
         .timeout(LOCAL_SUMMARY_TIMEOUT)
@@ -1205,28 +1231,12 @@ async fn fetch_local_weekly(
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .json(body)
         .send()
-        .await;
-    let Ok(resp) = resp else {
-        return Vec::new();
-    };
+        .await
+        .ok()?;
     if !resp.status().is_success() {
-        return Vec::new();
+        return None;
     }
-    match resp.text().await {
-        Ok(text) => local_weekly_windows(&text, now),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// Measured on the Windows test machine (Antigravity desktop, 2026-10-29): the
-/// local server answers `{"response": {"groups": [...]}}`, the Code Assist
-/// `retrieveUserQuotaSummary` shape wrapped in `response`. An unwrapped answer
-/// is read too, so a build that drops the wrapper keeps the weekly rows.
-fn local_weekly_windows(body: &str, now: DateTime<Utc>) -> Vec<UsageWindow> {
-    let Ok(value) = serde_json::from_str::<Value>(body) else {
-        return Vec::new();
-    };
-    quota_summary_windows(value.get("response").unwrap_or(&value), now, true)
+    resp.text().await.ok()
 }
 
 fn local_api_candidates(processes: Vec<(ProcInfo, Vec<u16>)>) -> Vec<(u16, String)> {
@@ -3919,7 +3929,8 @@ fn quota_summary_code_is_ok(code: &Value) -> bool {
     }
 }
 
-/// The Code Assist answer. Envelopes follow codexbar's
+/// The Code Assist answer, and the local server's (`local_quota_result`).
+/// Envelopes follow codexbar's
 /// `AntigravityQuotaSummaryResponse` (897bff317): groups under `response`,
 /// `summary` or the root, in that order; a non-OK `code` is an error answer.
 fn windows_from_quota_summary(body: &str, now: DateTime<Utc>) -> Vec<UsageWindow> {
@@ -3943,20 +3954,15 @@ fn windows_from_quota_summary_value(response: &Value, now: DateTime<Utc>) -> Vec
     }) else {
         return Vec::new();
     };
-    quota_summary_windows(container, now, false)
+    quota_summary_windows(container, now)
 }
 
-/// The buckets of `response.groups`, shared with the local server's weekly
-/// rows (`local_weekly_windows`, `weekly_only`). Aliases follow codexbar:
+/// The buckets of `response.groups`. Aliases follow codexbar:
 /// `bucketId|id`, `displayName|name`, and the fraction as `remainingFraction`,
 /// `remaining.remainingFraction` or `remaining: {case: "remainingFraction",
 /// value}`. Unlike codexbar, a `disabled` bucket is skipped: it reports no
 /// allowance Google measures, and drawing it would fabricate a value.
-fn quota_summary_windows(
-    response: &Value,
-    now: DateTime<Utc>,
-    weekly_only: bool,
-) -> Vec<UsageWindow> {
+fn quota_summary_windows(response: &Value, now: DateTime<Utc>) -> Vec<UsageWindow> {
     fn either<'a>(value: &'a Value, first: &str, second: &str) -> Option<&'a str> {
         non_empty_str(value, first).or_else(|| non_empty_str(value, second))
     }
@@ -3982,11 +3988,6 @@ fn quota_summary_windows(
                 continue;
             }
             let window = bucket.get("window").and_then(Value::as_str);
-            if weekly_only
-                && agy_window_duration(window).map(|d| d.duration_seconds) != Some(7 * 86_400)
-            {
-                continue;
-            }
             let remaining = bucket.get("remaining");
             let Some(fraction) = bucket
                 .get("remainingFraction")
@@ -10601,11 +10602,12 @@ mod captured_account_tests {
         assert!(windows_from_quota_summary("{}", now).is_empty());
     }
 
-    /// #256: the local server's summary adds only its weekly buckets. The body
-    /// is the shape measured on the Windows test machine (2026-10-29),
-    /// descriptions left out.
+    /// Port of macOS d1674a3b: the local server's grouped summary replaces the
+    /// per-model quotas and keeps the identity. The summary is the shape
+    /// measured on the Windows test machine (2026-10-29), descriptions left
+    /// out.
     #[test]
-    fn local_quota_summary_adds_only_weekly_buckets() {
+    fn local_summary_replaces_per_model_effort_variants() {
         let now = DateTime::parse_from_rfc3339("2026-10-29T08:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
@@ -10627,38 +10629,91 @@ mod captured_account_tests {
                   "window": "weekly", "remainingFraction": 0.1598688, "resetTime": "2026-10-31T15:50:17Z" }
             ]}
         ]}});
-        let windows = local_weekly_windows(&body.to_string(), now);
-        let keys: Vec<_> = windows
-            .iter()
-            .map(|w| w.pace_window_key_for_test())
-            .collect();
-        assert_eq!(
-            keys,
-            [
-                Some("agy.gemini-weekly.v1"),
-                Some("agy.3p-weekly.v1"),
-                Some("agy.gemini-argon-wtu-weekly.v1"),
-            ]
-        );
-        assert_eq!(
-            windows[0].label_for_test(),
-            "Gemini Models · Weekly Limit Remaining"
-        );
-        // In use with its cycle started (reset 11-04, start 10-28): the 7-day
-        // contract pace reads.
-        assert_eq!(windows[0].duration_seconds_for_test(), Some(7 * 86_400));
-        // Control: the Code Assist parser keeps all five buckets of the same
-        // groups, and an unwrapped local answer still yields the weekly three.
-        let unwrapped = body["response"].to_string();
-        assert_eq!(windows_from_quota_summary(&unwrapped, now).len(), 5);
-        assert_eq!(local_weekly_windows(&unwrapped, now).len(), 3);
-        assert!(local_weekly_windows("not json", now).is_empty());
+        for summary in [body.to_string(), body["response"].to_string()] {
+            let status = parse_user_status(&local_user_status_with_effort_variants(), now).unwrap();
+            assert_eq!(status.windows.len(), 3, "fixture: one row per variant");
+            let fetched = local_quota_result(Some(summary), status, now).unwrap();
+            assert_eq!(
+                fetched.identity.as_ref().unwrap().email.as_deref(),
+                Some("local@example.com")
+            );
+            let keys: Vec<_> = fetched
+                .windows
+                .iter()
+                .map(|w| w.pace_window_key_for_test().unwrap())
+                .collect();
+            assert_eq!(keys, THREE_GROUP_IDS);
+            // In use with its cycle started (reset 11-04, start 10-28): the
+            // 7-day contract pace reads.
+            assert_eq!(
+                fetched.windows[0].duration_seconds_for_test(),
+                Some(7 * 86_400)
+            );
+        }
     }
 
-    /// S1 (WIN-P9): the local server's weekly rows share the bucket rules of
-    /// the Code Assist parser (`quota_summary_windows`), so since this slice a
-    /// `disabled` bucket and an id outside `[A-Za-z0-9._-]{1,64}` are dropped
-    /// there too. Intentional: the id becomes a card id and a history key.
+    #[test]
+    fn local_model_quotas_remain_the_fallback_when_the_summary_is_unusable() {
+        let now = summary_now();
+        let status = || parse_user_status(&local_user_status_with_effort_variants(), now).unwrap();
+        for summary in [None, Some("{}"), Some("not json")] {
+            let fetched = local_quota_result(summary.map(str::to_string), status(), now).unwrap();
+            let keys: Vec<_> = fetched
+                .windows
+                .iter()
+                .map(|w| w.pace_window_key_for_test().unwrap().to_string())
+                .collect();
+            assert_eq!(keys.len(), 3, "{keys:?}");
+            assert!(keys.iter().all(|key| key.starts_with("model.")), "{keys:?}");
+        }
+        let mut empty = status();
+        empty.windows.clear();
+        assert!(local_quota_result(None, empty, now).is_err());
+    }
+
+    /// The local IDE's three visible Gemini 3.8 Flash effort variants. They
+    /// share one 5-hour bucket, which is why the grouped summary must win.
+    fn local_user_status_with_effort_variants() -> String {
+        json!({
+            "userStatus": {
+                "email": "local@example.com",
+                "userTier": { "name": "Pro" },
+                "cascadeModelConfigData": {
+                    "clientModelConfigs": [
+                        {
+                            "label": "Gemini 3.8 Flash (High)",
+                            "modelOrAlias": { "model": "gemini-3.8-flash-high" },
+                            "quotaInfo": {
+                                "remainingFraction": 0.99,
+                                "resetTime": "2026-11-04T12:28:00Z"
+                            }
+                        },
+                        {
+                            "label": "Gemini 3.8 Flash (Medium)",
+                            "modelOrAlias": { "model": "gemini-3.8-flash" },
+                            "quotaInfo": {
+                                "remainingFraction": 0.99,
+                                "resetTime": "2026-11-04T12:28:00Z"
+                            }
+                        },
+                        {
+                            "label": "Gemini 3.8 Flash (Low)",
+                            "modelOrAlias": { "model": "gemini-3.8-flash-low" },
+                            "quotaInfo": {
+                                "remainingFraction": 0.99,
+                                "resetTime": "2026-11-04T12:28:00Z"
+                            }
+                        }
+                    ]
+                }
+            }
+        })
+        .to_string()
+    }
+
+    /// S1 (WIN-P9): a `disabled` bucket and an id outside
+    /// `[A-Za-z0-9._-]{1,64}` are dropped from the local server's answer as
+    /// from Code Assist's. The id becomes a card id and a history key.
     #[test]
     fn local_quota_summary_drops_disabled_buckets_and_unsafe_ids() {
         let now = DateTime::parse_from_rfc3339("2026-10-29T08:00:00Z")
@@ -10674,7 +10729,7 @@ mod captured_account_tests {
                   "window": "weekly", "remainingFraction": 0.5, "resetTime": "2026-11-04T09:32:38Z" }
             ]}
         ]}});
-        let keys: Vec<_> = local_weekly_windows(&body.to_string(), now)
+        let keys: Vec<_> = windows_from_quota_summary(&body.to_string(), now)
             .iter()
             .map(|w| w.pace_window_key_for_test().map(str::to_string))
             .collect();
