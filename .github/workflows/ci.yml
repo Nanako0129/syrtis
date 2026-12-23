@@ -149,6 +149,13 @@ jobs:
           python3 scripts/check_agent_engine_pin.py --self-test
           python3 scripts/check_agent_engine_pin.py
 
+      - name: ctb.h declares exactly the exported tb_* function names
+        if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          set -euo pipefail
+          python3 windows/scripts/check_ctb_exports.py --self-test
+          python3 windows/scripts/check_ctb_exports.py
+
       # Most PRs never touch Rust, yet rebuilt the staticlib every run: the
       # dependency cache hits, but the two workspace crates are path
       # dependencies it does not keep, and tb_core_ffi's fat LTO alone was 99 s
