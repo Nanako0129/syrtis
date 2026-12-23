@@ -421,11 +421,14 @@ On Windows 10.0.26200 (NTFS, the 188 test machine) `MoveFileExW`
 five attempts) fails with ERROR_ACCESS_DENIED while any reader holds the usage
 file open, even a Rust std reader that shares delete; `std::fs::rename` of the
 same files succeeds. The commit (`crates/tb_core_ffi/src/replace_file.rs`,
-#238) therefore falls back to `std::fs::rename` on that error and flushes the
-moved file: a reader that shares delete (the engine's own scan) keeps the old
-bytes and the walk commits. A reader that does not share delete (some
-scanners) still fails the walk: `write_failed`, the previous file kept, no
-temp left, and the next walk writes it. Deleting the file while a std reader
+#238) therefore falls back to `std::fs::rename` on that error and then tries to
+flush the moved file. That flush is best effort (its error is ignored), and
+power loss was not tested. A reader that shares read and delete access (the
+engine's own scan) keeps the old bytes and the walk commits. A reader that
+shares read but not delete access (some scanners) still fails the walk:
+`write_failed`, the previous file kept, no temp left, and the next walk writes
+it. A reader that does not share read access fails the walk earlier, when the
+destination is validated, before the replace and its fallback. Deleting the file while a std reader
 holds it does succeed, and the name is gone at once.
 
 ## Things that differ from macOS
