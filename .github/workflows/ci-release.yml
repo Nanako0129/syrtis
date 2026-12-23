@@ -30,7 +30,7 @@ jobs:
     steps:
       # No step after checkout needs the token: the submodule is fetched by
       # checkout itself and SwiftPM clones Sparkle anonymously.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           submodules: recursive
           persist-credentials: false
@@ -40,7 +40,7 @@ jobs:
       # Restores the dependency cache ci.yml's build job keeps (the same
       # shared-key) but never writes it: that job is the one writer, and two
       # jobs saving one key at once only race.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: build-with-tests
           save-if: false

@@ -70,12 +70,12 @@ jobs:
     # The image ci.yml builds Sources/ with.
     runs-on: xcode-27
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
           submodules: recursive
       - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -94,7 +94,7 @@ jobs:
           TZ=Asia/Taipei swift run crosscheck-harness \
             windows/crosscheck/fixtures windows/crosscheck/swift-out \
             provider-quota-pace-v3 -AppleLanguages "(en)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crosscheck-swift-out
           path: windows/crosscheck/swift-out
@@ -106,18 +106,18 @@ jobs:
     name: windows-build
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
           submodules: recursive
       - uses: ./.github/actions/rust-toolchain
         with:
           workspace: windows
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: windows -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: 10.0.301
       - name: required-desktop-MUI guard unit test
@@ -150,7 +150,7 @@ jobs:
         run: |
           $root = Join-Path $env:RUNNER_TEMP "tokenbar-phase10-x64"
           ./scripts/build-app-artifact.ps1 -Rid win-x64 -OutputRoot $root -DeploymentMode Full
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # Sanitized evidence only — never Setup.exe / nupkg / symbols ZIP binaries.
           name: app-evidence-win-x64-full
@@ -204,7 +204,7 @@ jobs:
             crosscheck/fixtures \
             crosscheck/csharp-out \
             provider-quota-pace-v3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crosscheck-csharp-out
           path: windows/crosscheck/csharp-out
@@ -355,7 +355,7 @@ jobs:
           finally {
             Pop-Location
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smoke-win-x64
           path: windows/out/smoke-win-x64
@@ -410,21 +410,21 @@ jobs:
   cargo-test:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
           submodules: recursive
       - uses: ./.github/actions/rust-toolchain
         with:
           workspace: windows
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: cargo-test-ci-test
           workspaces: windows -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo test (workspace, locked)
         run: cargo test --workspace --profile ci-test --locked --tests --timings
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cargo-timings
           path: windows/target/cargo-timings
@@ -446,14 +446,14 @@ jobs:
     needs: [build, crosscheck-swift]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: crosscheck-swift-out
           path: windows/crosscheck/swift-out
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: crosscheck-csharp-out
           path: windows/crosscheck/csharp-out
@@ -465,7 +465,7 @@ jobs:
   arm64-cross:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
           submodules: recursive
@@ -473,12 +473,12 @@ jobs:
         with:
           workspace: windows
           targets: aarch64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: arm64
           workspaces: windows -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: 10.0.301
       - name: Phase 10 App artifact evidence (ARM64 Full)
@@ -486,7 +486,7 @@ jobs:
         run: |
           $root = Join-Path $env:RUNNER_TEMP "tokenbar-phase10-arm64"
           ./scripts/build-app-artifact.ps1 -Rid win-arm64 -OutputRoot $root -DeploymentMode Full
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # Sanitized evidence only — never Setup.exe / nupkg / symbols ZIP binaries.
           name: app-evidence-win-arm64-full
@@ -508,7 +508,7 @@ jobs:
         run: dotnet build src/TokenBar.App/TokenBar.App.csproj -c Release -p:Platform=ARM64 -p:RuntimeIdentifier=win-arm64 --no-restore
       - name: publish Smoke bundle (win-arm64 cross-package validation)
         run: dotnet publish src/TokenBar.Smoke/TokenBar.Smoke.csproj -c Release -r win-arm64 --self-contained -o out/smoke-win-arm64 --no-restore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smoke-win-arm64
           path: windows/out/smoke-win-arm64
@@ -536,7 +536,7 @@ jobs:
             mode: Lite
             rust_target: aarch64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
           submodules: recursive
@@ -544,12 +544,12 @@ jobs:
         with:
           workspace: windows
           targets: ${{ matrix.rust_target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: deploy-${{ matrix.rid }}-${{ matrix.mode }}
           workspaces: windows -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: 10.0.301
       - name: RuntimeConfig unit test
@@ -614,7 +614,7 @@ jobs:
               throw "Full package must not carry Lite framework prerequisite"
             }
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # Sanitized evidence only — never Setup.exe / nupkg / App ZIP bytes.
           name: app-evidence-${{ matrix.rid }}-${{ matrix.mode }}
@@ -632,10 +632,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: 10.0.301
       - name: Authenticode signing and verification self-test
@@ -652,7 +652,7 @@ jobs:
     outputs:
       jsign: ${{ steps.diff.outputs.jsign }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 2
           persist-credentials: false
