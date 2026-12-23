@@ -1211,16 +1211,15 @@ enum ClaudeCredentialSource {
     /// out of Claude Desktop.
     Desktop,
     /// `<dir>\.credentials.json` of a configured `CLAUDE_CONFIG_DIR` (the
-    /// directory is carried). Read-only: refreshing would rotate that
-    /// account's refresh token behind Claude Code's back, and the refresh
-    /// path writes only to the primary's stores.
+    /// directory is carried). Renewed in that same file and in no other
+    /// (`refresh_claude_config_dir_credentials_with`).
     ConfigDir(PathBuf),
 }
 
 impl ClaudeCredentialSource {
     /// A credential TokenBar must never refresh, reload for refresh, or write.
     fn is_read_only(&self) -> bool {
-        matches!(self, Self::Desktop | Self::ConfigDir(_))
+        matches!(self, Self::Desktop)
     }
 }
 
@@ -3959,8 +3958,8 @@ where
         }
     }
 
-    // Never refresh a read-only credential (Claude Desktop or a configured
-    // directory): stop before the refresh lock, the network and any write.
+    // Never refresh a read-only credential (Claude Desktop): stop before the
+    // refresh lock, the network and any write.
     if let Some(expired) = claude_read_only_expired_message(&credentials.source) {
         if claude_read_only_credentials_expired(&credentials, now) {
             return (
@@ -5414,6 +5413,10 @@ const CLAUDE_CONFIG_DIR_REJECTED_ERROR: &str =
     "Claude Code login for this config directory was rejected. Run `claude` with CLAUDE_CONFIG_DIR set to that directory to sign in again.";
 const CLAUDE_CONFIG_DIR_EXPIRED_ERROR: &str =
     "Claude Code login for this config directory has expired. Run `claude` with CLAUDE_CONFIG_DIR set to that directory to renew it.";
+/// Anthropic answered the renewal, so the stored refresh token may be used
+/// up, but the new login did not reach the file.
+const CLAUDE_CONFIG_DIR_SAVE_ERROR: &str =
+    "Claude Code login for this config directory was renewed but could not be saved. Run `claude` with CLAUDE_CONFIG_DIR set to that directory to sign in again.";
 /// The credential read refuses a config directory that is not on a fixed
 /// drive (slice W item 14, MA-13): a mapped network drive is still scanned for
 /// usage, but its login file is not read.
@@ -6433,18 +6436,190 @@ async fn refresh_claude_credentials(
     ),
     ProviderFetchFailure,
 > {
-    let refresh = agent_account_scope::begin_refresh("claude").map_err(|_| {
-        ProviderFetchFailure::terminal("Claude credential refresh lock is unavailable.")
-    })?;
-    refresh_claude_credentials_with(
-        original,
-        &refresh,
-        reload_claude_credentials,
-        request_claude_refresh,
-        save_claude_credentials,
-        |_| Ok(()),
-    )
+    with_claude_refresh_gate(async {
+        let refresh = agent_account_scope::begin_refresh("claude").map_err(|_| {
+            ProviderFetchFailure::terminal("Claude credential refresh lock is unavailable.")
+        })?;
+        if let ClaudeCredentialSource::ConfigDir(dir) = &original.source {
+            return refresh_claude_config_dir_credentials_with(
+                dir,
+                &claude_credentials_path(),
+                &CLAUDE_SPENT_REFRESH_TOKENS,
+                &refresh,
+                request_claude_refresh,
+                save_claude_credentials,
+            )
+            .await;
+        }
+        refresh_claude_credentials_with(
+            original,
+            &refresh,
+            reload_claude_credentials,
+            request_claude_refresh,
+            save_claude_credentials,
+            |_| Ok(()),
+        )
+        .await
+    })
     .await
+}
+
+/// Every Claude account of one publication is polled on the same thread
+/// (`join_bounded_ordered`), and `begin_refresh("claude")` holds a blocking
+/// `std::sync::Mutex` across the refresh request. A second expired account
+/// reaching that lock would block the only thread while the first awaits its
+/// response, and the publication would never return. Waiting here yields
+/// instead (macOS 94f5a206).
+static CLAUDE_REFRESH_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn with_claude_refresh_gate<F: Future>(refresh: F) -> F::Output {
+    let _gate = CLAUDE_REFRESH_GATE.lock().await;
+    refresh.await
+}
+
+/// Per config directory, the refresh token not to send again: its SHA-256,
+/// when it was refused or used up, and what the card says about it.
+type SpentClaudeRefreshTokens = HashMap<PathBuf, (String, DateTime<Utc>, &'static str)>;
+static CLAUDE_SPENT_REFRESH_TOKENS: LazyLock<Mutex<SpentClaudeRefreshTokens>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// A 4xx can also come from a proxy, so the same token is tried again after
+/// this long. A different token in the file is tried at the next poll.
+const CLAUDE_SPENT_REFRESH_TOKEN_SECS: i64 = 3600;
+
+/// Renew the login of one configured directory in its own
+/// `.credentials.json`, through the primary's transaction
+/// (`refresh_claude_credentials_with`). What differs:
+/// - the file is read through the checked handle of the card's own read, so a
+///   file that read refuses (a link, another owner, not a fixed drive) is
+///   never renewed or written;
+/// - a directory whose file is the primary's file (a junction to `~/.claude`)
+///   is left to the primary;
+/// - a refresh token Anthropic refused, or whose replacement was not saved, is
+///   not sent again on every poll (`CLAUDE_SPENT_REFRESH_TOKENS`);
+/// - every read here is a plain blocking one, as for the primary: the card's
+///   bounded read has just succeeded on the same fixed drive;
+/// - when the save does not happen, a usable login that Claude Code stored
+///   meanwhile is used; otherwise the card says the new login was not saved.
+async fn refresh_claude_config_dir_credentials_with<R, Request, RequestFuture, Save>(
+    dir: &Path,
+    primary_path: &Path,
+    spent: &Mutex<SpentClaudeRefreshTokens>,
+    refresh: &R,
+    request: Request,
+    save: Save,
+) -> Result<
+    (
+        ClaudeCredentials,
+        AccountScope,
+        Option<ProviderCacheBinding>,
+    ),
+    ProviderFetchFailure,
+>
+where
+    R: RefreshScopeTransaction + ?Sized,
+    Request: FnOnce(String, ProviderCacheBinding) -> RequestFuture,
+    RequestFuture:
+        std::future::Future<Output = Result<ClaudeRefreshResponse, ProviderFetchFailure>>,
+    Save: FnOnce(&ClaudeCredentials) -> Result<(), String>,
+{
+    let expired = || ProviderFetchFailure::terminal(CLAUDE_CONFIG_DIR_EXPIRED_ERROR);
+    let load = || load_claude_config_dir_credentials(&dir.to_string_lossy());
+    let current = load()?;
+    let mut token_digest = String::new();
+    if claude_credentials_expired(&current) {
+        if agent_account_scope::canonical_file_location(primary_path, Some("claudeAiOauth"))
+            .is_ok_and(|primary| primary == current.scope_slot.canonical_location)
+        {
+            return Err(expired());
+        }
+        let refresh_token = current.refresh_token.as_deref().ok_or_else(expired)?;
+        token_digest = sha256_hex_exact(refresh_token.as_bytes());
+        let known = spent
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(dir)
+            .filter(|(digest, since, _)| {
+                *digest == token_digest
+                    && (Utc::now() - *since).num_seconds() < CLAUDE_SPENT_REFRESH_TOKEN_SECS
+            })
+            .map(|(_, _, display)| *display);
+        if let Some(display) = known {
+            return Err(ProviderFetchFailure::terminal(display));
+        }
+    }
+    let remember = |display: &'static str| {
+        spent
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(dir.to_path_buf(), (token_digest, Utc::now(), display));
+    };
+
+    let refused = std::cell::Cell::new(false);
+    let answered = std::cell::Cell::new(false);
+    let saved = std::cell::Cell::new(false);
+    let refused_flag = &refused;
+    let outcome = refresh_claude_credentials_with(
+        &current,
+        refresh,
+        |credentials| Ok(credentials.clone()),
+        move |refresh_token, attempt_binding| {
+            let answer = request(refresh_token, attempt_binding);
+            async move {
+                let answer = answer.await;
+                refused_flag.set(matches!(
+                    answer,
+                    Err(ProviderFetchFailure::Terminal { .. })
+                ));
+                answer
+            }
+        },
+        |credentials| {
+            let result = save(credentials);
+            saved.set(result.is_ok());
+            result
+        },
+        |checkpoint| {
+            if checkpoint == RefreshCheckpoint::NetworkReturned {
+                answered.set(true);
+            }
+            Ok(())
+        },
+    )
+    .await;
+
+    if refused.get() {
+        remember(CLAUDE_CONFIG_DIR_EXPIRED_ERROR);
+        return Err(expired());
+    }
+    if saved.get() || !answered.get() {
+        return outcome;
+    }
+    remember(CLAUDE_CONFIG_DIR_SAVE_ERROR);
+    let now = load()?;
+    if claude_credentials_expired(&now) {
+        // A different refresh token is Claude Code's own; the next poll
+        // renews it.
+        return Err(if now.refresh_token == current.refresh_token {
+            ProviderFetchFailure::terminal(CLAUDE_CONFIG_DIR_SAVE_ERROR)
+        } else {
+            expired()
+        });
+    }
+    let scope = now
+        .scope_marker()
+        .ok_or(AccountScopeError::NoTrustedEvidence)
+        .and_then(|marker| {
+            refresh.resolve_current(
+                now.scope_slot.semantic_source,
+                &now.scope_slot.canonical_location,
+                marker,
+            )
+        })
+        .map_err(|_| {
+            ProviderFetchFailure::terminal("Claude account identity could not be verified.")
+        })?;
+    let binding = ProviderCacheBinding::primary(scope.clone());
+    Ok((now, scope, Some(binding)))
 }
 
 async fn request_claude_refresh(
@@ -6640,7 +6815,9 @@ fn reload_claude_credentials(original: &ClaudeCredentials) -> Result<ClaudeCrede
             Err("Claude environment credentials cannot be refreshed in place.".to_string())
         }
         ClaudeCredentialSource::Desktop => Err(CLAUDE_DESKTOP_REFRESH_ERROR.to_string()),
-        ClaudeCredentialSource::ConfigDir(_) => Err(CLAUDE_READ_ONLY_REFRESH_ERROR.to_string()),
+        // Has its own reload, which keeps the failure's retry class
+        // (`refresh_claude_config_dir_credentials_with`).
+        ClaudeCredentialSource::ConfigDir(_) => Err(CLAUDE_CONFIG_DIR_READ_ERROR.to_string()),
     }
 }
 
@@ -6655,9 +6832,22 @@ fn save_claude_credentials(credentials: &ClaudeCredentials) -> Result<(), String
         ClaudeCredentialSource::Environment => Ok(()),
         // Never write to Claude Desktop's files.
         ClaudeCredentialSource::Desktop => Err(CLAUDE_DESKTOP_REFRESH_ERROR.to_string()),
-        // Never write to a configured directory's store either.
-        ClaudeCredentialSource::ConfigDir(_) => Err(CLAUDE_READ_ONLY_REFRESH_ERROR.to_string()),
+        ClaudeCredentialSource::ConfigDir(ref dir) => {
+            save_claude_config_dir_credentials(credentials, dir)
+        }
     }
+}
+
+/// The primary's compare and atomic replace, on the directory's own file: the
+/// current contents come from a new checked read, directly before the write.
+fn save_claude_config_dir_credentials(
+    credentials: &ClaudeCredentials,
+    dir: &Path,
+) -> Result<(), String> {
+    let current_raw = read_claude_config_dir_credentials(dir)
+        .map_err(|_| CLAUDE_CONFIG_DIR_READ_ERROR.to_string())?;
+    let data = merge_claude_credentials_json(credentials, &current_raw)?;
+    atomic_write(&dir.join(CLAUDE_CONFIG_DIR_CREDENTIALS_FILE), &data)
 }
 
 fn save_claude_credentials_to_file(
@@ -7968,13 +8158,10 @@ fn claude_read_only_credentials_expired(
 }
 
 /// The terminal message for an expired read-only credential, or `None` for a
-/// source TokenBar refreshes itself. Fixed strings: a configured directory's
-/// card is already labelled with its basename, so the message names neither
-/// the path nor a relative command.
+/// source TokenBar refreshes itself.
 fn claude_read_only_expired_message(source: &ClaudeCredentialSource) -> Option<&'static str> {
     match source {
         ClaudeCredentialSource::Desktop => Some(CLAUDE_DESKTOP_EXPIRED_ERROR),
-        ClaudeCredentialSource::ConfigDir(_) => Some(CLAUDE_CONFIG_DIR_EXPIRED_ERROR),
         _ => None,
     }
 }
@@ -10248,8 +10435,11 @@ mod tests {
         );
     }
 
+    /// A config directory follows the primary's expiry rule, with no early
+    /// cut-off: an expired login goes to the refresh, one still valid for 30 s
+    /// is used as it is.
     #[tokio::test]
-    async fn expired_config_dir_login_never_refreshes() {
+    async fn config_dir_login_is_refreshed_only_once_expired() {
         // The generic refresh check reads the wall clock, so `now` must too.
         let now = Utc::now();
         let dir = r"C:\Users\me\.claude-work";
@@ -10263,7 +10453,7 @@ mod tests {
                 )
                 .unwrap(),
         );
-        for expires_in in [-3_600, 30] {
+        for (expires_in, refreshes) in [(-3_600, 1), (30, 0)] {
             let refresh_calls = std::cell::Cell::new(0);
             let oauth_calls = std::cell::Cell::new(0);
             let (_, outcome) = fetch_claude_login_usage_with(
@@ -10286,43 +10476,385 @@ mod tests {
                 },
             )
             .await;
-            assert_eq!(refresh_calls.get(), 0, "{expires_in}");
-            assert_eq!(oauth_calls.get(), 0, "{expires_in}");
-            assert_eq!(
-                terminal_display(&outcome),
-                Some(CLAUDE_CONFIG_DIR_EXPIRED_ERROR),
-                "{expires_in}"
+            assert_eq!(refresh_calls.get(), refreshes, "{expires_in}");
+            assert_eq!(oauth_calls.get(), 1, "{expires_in}");
+            assert!(matches!(outcome, ProviderFetchOutcome::Success { .. }));
+        }
+        assert!(!ClaudeCredentialSource::ConfigDir(PathBuf::from(dir)).is_read_only());
+        assert!(ClaudeCredentialSource::Desktop.is_read_only());
+        scope.cleanup();
+    }
+
+    /// An invented login file; every token starts with `SECRET-`, so
+    /// `config_dir_error` can show that no error carries one.
+    fn config_dir_login(name: &str, expires_at: i64) -> String {
+        serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": format!("SECRET-access-{name}"),
+                "refreshToken": format!("SECRET-refresh-{name}"),
+                "expiresAt": expires_at,
+                "scopes": ["user:profile"],
+                "unknownInside": {"kept": 1}
+            },
+            "unknownSibling": ["kept"]
+        })
+        .to_string()
+    }
+
+    /// 2100-01-01, in milliseconds.
+    const CONFIG_DIR_VALID_UNTIL: i64 = 4_102_444_800_000;
+
+    /// One extra directory with an expired login, plus what a renewal needs.
+    struct ConfigDirRefresh {
+        scope: TestRefreshScope,
+        dir: PathBuf,
+        primary: PathBuf,
+        spent: Mutex<SpentClaudeRefreshTokens>,
+        requests: std::cell::RefCell<Vec<String>>,
+    }
+
+    type ConfigDirRefreshed = Result<
+        (
+            ClaudeCredentials,
+            AccountScope,
+            Option<ProviderCacheBinding>,
+        ),
+        ProviderFetchFailure,
+    >;
+
+    impl ConfigDirRefresh {
+        fn new(tag: &str) -> Self {
+            let old = config_dir_login("old", 0);
+            let primary = config_dir_fixture(
+                &format!("{tag}-primary"),
+                Some(config_dir_login("primary", 0).as_bytes()),
             );
+            Self {
+                scope: TestRefreshScope::new("claude", tag),
+                dir: config_dir_fixture(tag, Some(old.as_bytes())),
+                primary: primary.join(CLAUDE_CONFIG_DIR_CREDENTIALS_FILE),
+                spent: Mutex::new(HashMap::new()),
+                requests: std::cell::RefCell::new(Vec::new()),
+            }
         }
 
-        // The refresh path itself refuses before any request, and nothing is
-        // written back to the directory's store.
-        let request_calls = std::cell::Cell::new(0);
-        let failure = refresh_claude_credentials_with(
-            &claude_config_dir_credentials(dir, Some(now - chrono::Duration::hours(1))),
-            &scope,
-            reload_claude_credentials,
-            |_, _| {
-                request_calls.set(request_calls.get() + 1);
-                async { Err(ProviderFetchFailure::terminal("request must not be called")) }
-            },
-            save_claude_credentials,
-            |_| Ok(()),
-        )
-        .await
-        .unwrap_err();
-        assert!(matches!(
-            failure,
-            ProviderFetchFailure::Terminal { ref display } if display == CLAUDE_READ_ONLY_REFRESH_ERROR
-        ));
-        assert_eq!(request_calls.get(), 0);
-        assert_eq!(
-            save_claude_credentials(&claude_config_dir_credentials(dir, None)),
-            Err(CLAUDE_READ_ONLY_REFRESH_ERROR.to_string())
+        fn file(&self) -> PathBuf {
+            self.dir.join(CLAUDE_CONFIG_DIR_CREDENTIALS_FILE)
+        }
+
+        fn stored(&self) -> String {
+            fs::read_to_string(self.file()).unwrap()
+        }
+
+        /// Run the renewal against a fake token endpoint, saving through the
+        /// production `save_claude_credentials`.
+        async fn run(
+            &self,
+            answer: impl FnOnce() -> Result<ClaudeRefreshResponse, ProviderFetchFailure>,
+        ) -> ConfigDirRefreshed {
+            self.run_with(&self.scope, answer).await
+        }
+
+        async fn run_with<R: RefreshScopeTransaction>(
+            &self,
+            scope: &R,
+            answer: impl FnOnce() -> Result<ClaudeRefreshResponse, ProviderFetchFailure>,
+        ) -> ConfigDirRefreshed {
+            refresh_claude_config_dir_credentials_with(
+                &self.dir,
+                &self.primary,
+                &self.spent,
+                scope,
+                |refresh_token, _| async move {
+                    self.requests.borrow_mut().push(refresh_token);
+                    // Let another account's renewal run meanwhile.
+                    tokio::task::yield_now().await;
+                    answer()
+                },
+                save_claude_credentials,
+            )
+            .await
+        }
+
+        fn cleanup(self) {
+            self.scope.cleanup();
+            let _ = fs::remove_dir_all(&self.dir);
+            let _ = fs::remove_dir_all(self.primary.parent().unwrap());
+        }
+    }
+
+    fn config_dir_renewed() -> Result<ClaudeRefreshResponse, ProviderFetchFailure> {
+        config_dir_renewed_as("new")
+    }
+
+    /// A second renewal under one `TestRefreshScope` needs tokens of its own,
+    /// as the real endpoint gives: one refresh token cannot follow two.
+    fn config_dir_renewed_as(name: &str) -> Result<ClaudeRefreshResponse, ProviderFetchFailure> {
+        Ok(ClaudeRefreshResponse {
+            access_token: format!("SECRET-access-{name}"),
+            refresh_token: Some(format!("SECRET-refresh-{name}")),
+            expires_in: 3_600,
+        })
+    }
+
+    /// The failure's kind and text, after checking that nothing in it (the
+    /// binding and diagnostic included) carries a token.
+    fn config_dir_error(outcome: ConfigDirRefreshed) -> String {
+        let Err(failure) = outcome else {
+            panic!("the renewal must fail");
+        };
+        assert!(!format!("{failure:?}").contains("SECRET"));
+        match failure {
+            ProviderFetchFailure::Terminal { display } => format!("terminal:{display}"),
+            ProviderFetchFailure::Transient { display, .. } => format!("transient:{display}"),
+        }
+    }
+
+    /// The renewed login lands in the directory's own file with every unknown
+    /// field kept, and no other file changes or is left behind.
+    #[tokio::test]
+    async fn config_dir_renewal_writes_only_its_own_file_and_keeps_unknown_fields() {
+        let fixture = ConfigDirRefresh::new("renew-own");
+        let other = config_dir_fixture(
+            "renew-own-other",
+            Some(config_dir_login("other", 0).as_bytes()),
         );
-        assert!(ClaudeCredentialSource::ConfigDir(PathBuf::from(dir)).is_read_only());
-        assert!(!ClaudeCredentialSource::File.is_read_only());
-        scope.cleanup();
+        let primary_before = fs::read(&fixture.primary).unwrap();
+
+        let (credentials, scope, binding) = fixture.run(config_dir_renewed).await.unwrap();
+
+        assert_eq!(*fixture.requests.borrow(), ["SECRET-refresh-old"]);
+        assert_eq!(credentials.access_token, "SECRET-access-new");
+        assert_eq!(
+            credentials.source,
+            ClaudeCredentialSource::ConfigDir(fixture.dir.clone())
+        );
+        assert_eq!(binding, Some(ProviderCacheBinding::primary(scope)));
+        let mut stored: Value = serde_json::from_str(&fixture.stored()).unwrap();
+        let expires_at = stored["claudeAiOauth"]["expiresAt"].take().as_i64().unwrap();
+        assert!(expires_at > Utc::now().timestamp_millis());
+        assert_eq!(
+            stored,
+            serde_json::json!({
+                "claudeAiOauth": {
+                    "accessToken": "SECRET-access-new",
+                    "refreshToken": "SECRET-refresh-new",
+                    "expiresAt": null,
+                    "scopes": ["user:profile"],
+                    "unknownInside": {"kept": 1}
+                },
+                "unknownSibling": ["kept"]
+            })
+        );
+        assert_eq!(fs::read(&fixture.primary).unwrap(), primary_before);
+        assert_eq!(
+            fs::read_to_string(other.join(CLAUDE_CONFIG_DIR_CREDENTIALS_FILE)).unwrap(),
+            config_dir_login("other", 0)
+        );
+        assert_eq!(fs::read_dir(&fixture.dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&other);
+        fixture.cleanup();
+    }
+
+    /// Two renewals of one directory at once: the second waits, reads the file
+    /// again and finds the first one's login, so one request is sent.
+    #[tokio::test]
+    async fn config_dir_renewals_of_one_directory_send_one_request() {
+        let fixture = ConfigDirRefresh::new("renew-once");
+        let work: Vec<Pin<Box<dyn Future<Output = ConfigDirRefreshed> + '_>>> = (0..2)
+            .map(|_| {
+                Box::pin(with_claude_refresh_gate(fixture.run(config_dir_renewed)))
+                    as Pin<Box<dyn Future<Output = _> + '_>>
+            })
+            .collect();
+        for outcome in join_bounded_ordered(work, MAX_ACCOUNT_FETCHES_IN_FLIGHT).await {
+            assert_eq!(outcome.unwrap().0.access_token, "SECRET-access-new");
+        }
+        assert_eq!(fixture.requests.borrow().len(), 1);
+        fixture.cleanup();
+    }
+
+    /// The primary and an extra account expired in one publication: the second
+    /// refresh must wait on the gate, not reach the blocking refresh lock
+    /// while the first holds it across an await. The stand-in lock uses
+    /// `try_lock` so that case fails the test instead of hanging it. Covers
+    /// the gate, not its call site, which needs the real storage and network.
+    #[tokio::test]
+    async fn concurrent_claude_refreshes_wait_instead_of_blocking_the_thread() {
+        let refresh_lock = Mutex::new(());
+        let work: Vec<Pin<Box<dyn Future<Output = usize> + '_>>> = (0..2usize)
+            .map(|index| {
+                let refresh_lock = &refresh_lock;
+                Box::pin(with_claude_refresh_gate(async move {
+                    let _held = refresh_lock
+                        .try_lock()
+                        .expect("a second refresh reached the blocking lock");
+                    tokio::task::yield_now().await;
+                    index
+                })) as Pin<Box<dyn Future<Output = usize> + '_>>
+            })
+            .collect();
+        assert_eq!(
+            join_bounded_ordered(work, MAX_ACCOUNT_FETCHES_IN_FLIGHT).await,
+            [0, 1]
+        );
+    }
+
+    /// Claude Code stored a login of its own while the request was out: that
+    /// login is used and the file is not written.
+    #[tokio::test]
+    async fn config_dir_renewal_uses_the_login_claude_code_stored_meanwhile() {
+        let fixture = ConfigDirRefresh::new("renew-race");
+        let theirs = config_dir_login("theirs", CONFIG_DIR_VALID_UNTIL);
+        let (credentials, scope, binding) = fixture
+            .run(|| {
+                fs::write(fixture.file(), &theirs).unwrap();
+                config_dir_renewed()
+            })
+            .await
+            .unwrap();
+        assert_eq!(credentials.access_token, "SECRET-access-theirs");
+        assert_eq!(binding, Some(ProviderCacheBinding::primary(scope)));
+        assert_eq!(fixture.stored(), theirs);
+        fixture.cleanup();
+
+        // Its own login may be expired too: not written, and renewed by the
+        // next poll, because it is a different token.
+        let fixture = ConfigDirRefresh::new("renew-race-expired");
+        let expired = config_dir_login("theirs", 0);
+        let error = config_dir_error(
+            fixture
+                .run(|| {
+                    fs::write(fixture.file(), &expired).unwrap();
+                    config_dir_renewed()
+                })
+                .await,
+        );
+        assert_eq!(error, format!("terminal:{CLAUDE_CONFIG_DIR_EXPIRED_ERROR}"));
+        assert_eq!(fixture.stored(), expired);
+        fixture
+            .run(|| config_dir_renewed_as("next"))
+            .await
+            .unwrap();
+        assert_eq!(
+            *fixture.requests.borrow(),
+            ["SECRET-refresh-old", "SECRET-refresh-theirs"]
+        );
+        fixture.cleanup();
+    }
+
+    /// The new login cannot be written: the old file stays whole, the card
+    /// says so, and the used-up token is not sent again. The write is refused
+    /// for real, in a way that would still let a plain overwrite through.
+    #[tokio::test]
+    async fn config_dir_save_failure_keeps_the_file_and_is_reported() {
+        let fixture = ConfigDirRefresh::new("renew-save-fail");
+        let before = fixture.stored();
+        #[cfg(windows)]
+        let held = open_without_delete_sharing(&fixture.file());
+        #[cfg(unix)]
+        let set_mode = |mode| {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&fixture.dir, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        #[cfg(unix)]
+        set_mode(0o500);
+
+        let first = fixture.run(config_dir_renewed).await;
+        let second = fixture.run(config_dir_renewed).await;
+
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(unix)]
+        set_mode(0o700);
+        let unsaved = format!("terminal:{CLAUDE_CONFIG_DIR_SAVE_ERROR}");
+        assert_eq!(config_dir_error(first), unsaved);
+        assert_eq!(config_dir_error(second), unsaved);
+        assert_eq!(fixture.requests.borrow().len(), 1);
+        assert_eq!(fixture.stored(), before);
+        assert_eq!(fs::read_dir(&fixture.dir).unwrap().count(), 1);
+        fixture.cleanup();
+    }
+
+    /// A failure between the answer and the save loses the new refresh token
+    /// as well, and is reported the same way.
+    #[tokio::test]
+    async fn config_dir_lineage_failure_is_reported_as_not_saved() {
+        let fixture = ConfigDirRefresh::new("renew-lineage-fail");
+        let failing = MetadataFailingRefreshScope {
+            inner: &fixture.scope,
+        };
+        let error = config_dir_error(fixture.run_with(&failing, config_dir_renewed).await);
+        assert_eq!(error, format!("terminal:{CLAUDE_CONFIG_DIR_SAVE_ERROR}"));
+        assert_eq!(fixture.stored(), config_dir_login("old", 0));
+        fixture.cleanup();
+    }
+
+    /// A refused refresh token gives the expired card and is sent once, until
+    /// the file holds another token or the retry time has passed. A transient
+    /// failure keeps its own class and is not remembered.
+    #[tokio::test]
+    async fn config_dir_refused_refresh_token_is_not_sent_again() {
+        let fixture = ConfigDirRefresh::new("renew-refused");
+        let expired = format!("terminal:{CLAUDE_CONFIG_DIR_EXPIRED_ERROR}");
+        let refused = || Err(ProviderFetchFailure::terminal("refused"));
+        let transient = || Err(claude_read_retry_failure("transient"));
+
+        for _ in 0..2 {
+            assert_eq!(
+                config_dir_error(fixture.run(transient).await),
+                "transient:transient"
+            );
+        }
+        assert_eq!(fixture.requests.borrow().len(), 2);
+        for _ in 0..3 {
+            assert_eq!(config_dir_error(fixture.run(refused).await), expired);
+        }
+        assert_eq!(fixture.requests.borrow().len(), 3);
+        assert_eq!(fixture.stored(), config_dir_login("old", 0));
+
+        // The same token again, once the retry time has passed.
+        fixture.spent.lock().unwrap().get_mut(&fixture.dir).unwrap().1 =
+            Utc::now() - chrono::Duration::seconds(CLAUDE_SPENT_REFRESH_TOKEN_SECS);
+        assert_eq!(config_dir_error(fixture.run(refused).await), expired);
+        assert_eq!(fixture.requests.borrow().len(), 4);
+
+        // Another token at once.
+        fs::write(fixture.file(), config_dir_login("next", 0)).unwrap();
+        fixture.run(config_dir_renewed).await.unwrap();
+        assert_eq!(
+            fixture.requests.borrow().last().unwrap(),
+            "SECRET-refresh-next"
+        );
+        fixture.cleanup();
+    }
+
+    /// No request without a refresh token, and none for a directory whose file
+    /// is the primary's own (spelled differently here, as a junction would).
+    #[tokio::test]
+    async fn config_dir_renewal_leaves_the_primarys_file_and_a_tokenless_login_alone() {
+        let mut fixture = ConfigDirRefresh::new("renew-alias");
+        let expired = format!("terminal:{CLAUDE_CONFIG_DIR_EXPIRED_ERROR}");
+        let primary = std::mem::replace(
+            &mut fixture.primary,
+            fixture
+                .dir
+                .join("..")
+                .join(fixture.dir.file_name().unwrap())
+                .join(CLAUDE_CONFIG_DIR_CREDENTIALS_FILE),
+        );
+        assert_eq!(config_dir_error(fixture.run(config_dir_renewed).await), expired);
+        assert_eq!(fixture.stored(), config_dir_login("old", 0));
+        fixture.primary = primary;
+
+        fs::write(
+            fixture.file(),
+            r#"{"claudeAiOauth":{"accessToken":"SECRET-access","expiresAt":0}}"#,
+        )
+        .unwrap();
+        assert_eq!(config_dir_error(fixture.run(config_dir_renewed).await), expired);
+        assert!(fixture.requests.borrow().is_empty());
+        fixture.cleanup();
     }
 
     fn config_dir_fixture(tag: &str, contents: Option<&[u8]>) -> PathBuf {

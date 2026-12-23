@@ -170,15 +170,19 @@ char *tb_set_extra_scan_paths(const char *json);
 // Replace the registry of extra Claude config directories (CLAUDE_CONFIG_DIR
 // accounts) with a JSON array of absolute drive paths; [] clears it. Each
 // directory becomes its own Claude card (accountKey = the directory) on the
-// next tb_agent_usage, read only from <dir>\.credentials.json, and only when
-// the directory is on a fixed drive (a mapped drive is still accepted here and
-// scanned; its card shows a fixed "not on a local fixed drive" error). Success data:
+// next tb_agent_usage, with the login in <dir>\.credentials.json and no other,
+// and only when the directory is on a fixed drive (a mapped drive is still
+// accepted here and scanned; its card shows a fixed "not on a local fixed
+// drive" error). Once expired, that login is renewed at platform.claude.com and
+// written back to the same file. Success data:
 // {"registeredCount":N,"rejected":[{"index":i,"reason":code}]}. Errors and
 // reasons are fixed codes: empty, unsupportedPath, rootDirectory,
 // invalidComponent, homeDirectory (the home folder itself), defaultConfigDir
-// (the primary's <home>\.claude or a folder above it), duplicate,
-// limitExceeded. A directory nested in another is allowed.
-// The input is never echoed. On error the registry is unchanged.
+// (the primary's <home>\.claude or a folder above it), primaryScanRoot (at,
+// under or above a <home>\.cc-mirror root the primary scans; read from disk,
+// so call off the UI thread), duplicate, limitExceeded. A directory nested in
+// another is allowed. The input is never echoed. On error the registry is
+// unchanged.
 char *tb_set_claude_config_dirs(const char *json);
 
 // Pre-save check for one extra Claude config directory:
@@ -187,7 +191,8 @@ char *tb_set_claude_config_dirs(const char *json);
 // else tb_set_extra_scan_paths's for the account's projects/transcripts:
 // defaultConfigDir (under <home>\.claude) or overlappingRoot (at, under or
 // above a root of an account already in the list). Changes no
-// registry and touches no filesystem; the input is never echoed.
+// registry and reads only <home>\.cc-mirror, never the candidate; call off the
+// UI thread. The input is never echoed.
 char *tb_validate_claude_config_dir(const char *json);
 
 // Replace the registry of credential reads the user has agreed to with

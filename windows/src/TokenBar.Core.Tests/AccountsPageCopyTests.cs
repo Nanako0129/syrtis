@@ -91,6 +91,9 @@ public class AccountsPageCopyTests
         var claude = string.Join('\n', ClaudeAccountsCopy.InfoRows().Select(r => r.Text));
         Assert.Contains("api.anthropic.com", claude);
         Assert.Contains("nothing is revoked at Anthropic", claude);
+        Assert.Contains("sends the refresh token to platform.claude.com", claude);
+        Assert.Contains("writes the new sign-in back into the same .credentials.json file", claude);
+        Assert.DoesNotContain("never refreshes", claude);
 
         var antigravity = string.Join('\n', AgyRows(captureEnabled).Select(r => r.Text));
         Assert.Contains("Windows Credential Manager", antigravity);

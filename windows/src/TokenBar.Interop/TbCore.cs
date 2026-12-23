@@ -194,7 +194,8 @@ public static class TbCore
     /// <summary>Whether appending <paramref name="candidate"/> to the saved
     /// list <paramref name="existing"/> would add a working extra Claude
     /// account: null, or the fixed reason code the registries would give.
-    /// Changes no registry and touches no filesystem.</summary>
+    /// Changes no registry and reads only <c>&lt;home&gt;\.cc-mirror</c>,
+    /// never the candidate.</summary>
     public static string? ValidateClaudeConfigDir(string candidate, IReadOnlyList<string> existing) =>
         Unwrap<ClaudeConfigDirCheck>(NativeMethods.tb_validate_claude_config_dir(
             JsonSerializer.Serialize(new { candidate, existing }, JsonOpts))).Reason;
