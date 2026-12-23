@@ -197,6 +197,11 @@
     <None Include="..\..\.github\release-notes\*.md"
           Link="Fixtures\release-notes\%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
+    <!-- Since 3.0.0 the bodies are in the repository's own release-notes/, for
+         the Mac and the Windows app together: the one this version packs. -->
+    <None Include="..\..\..\release-notes\v$(TbSemanticVersion).md"
+          Link="Fixtures\release-notes\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
     <!-- The shipped translation table, not a fixture: the i18n tests exist to
          catch a call site wrapped in Localized() whose key was never added to
          this file, and against a fixture written next to the test that failure
