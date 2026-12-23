@@ -67,6 +67,7 @@ jobs:
   # The expected values come from the macOS app's own Swift at this commit, so
   # a change to Sources/TokenBarCore that windows/ has not ported fails here.
   crosscheck-swift:
+    name: windows-crosscheck-swift
     # The image ci.yml builds Sources/ with.
     runs-on: xcode-27
     steps:
@@ -408,6 +409,7 @@ jobs:
   # An explicit rust-cache key follows arm64-cross and the matrix legs: two
   # Windows jobs caching different target trees must not write to one entry.
   cargo-test:
+    name: windows-cargo-test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -443,6 +445,7 @@ jobs:
   # when neither directory has any. An empty side fails here rather than
   # passing trivially.
   crosscheck-compare:
+    name: windows-crosscheck-compare
     needs: [build, crosscheck-swift]
     runs-on: ubuntu-latest
     steps:
@@ -463,6 +466,7 @@ jobs:
         run: python3 crosscheck/diff.py crosscheck/swift-out crosscheck/csharp-out
 
   arm64-cross:
+    name: windows-arm64-cross
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -518,6 +522,7 @@ jobs:
   # by build-app-artifact.ps1 + package-velopack.ps1 (no bundled coreclr,
   # runtimeconfig-derived framework, channel, nuspec runtimeDependencies, PE).
   deployment-matrix:
+    name: windows-deployment-matrix (${{ matrix.rid }}, ${{ matrix.mode }})
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -629,6 +634,7 @@ jobs:
   # Self-contained Windows Authenticode signing & verification dry-run using
   # ephemeral self-signed certs (no real signing secrets; keeps deployment-matrix unsigned).
   signing-selftest:
+    name: windows-signing-selftest
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -646,6 +652,7 @@ jobs:
   # HEAD^1 is the base branch for a pull request's merge commit and the previous
   # main for a merge into main.
   release-workflow-changes:
+    name: windows-release-workflow-changes
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -672,6 +679,7 @@ jobs:
 
   # Builds jsign exactly as windows-release.yml does and compares the pinned SHA-256.
   build-jsign:
+    name: windows-build-jsign
     needs: release-workflow-changes
     if: needs.release-workflow-changes.outputs.jsign == 'true'
     permissions: {}

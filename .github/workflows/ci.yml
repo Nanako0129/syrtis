@@ -24,6 +24,7 @@ permissions:
 
 jobs:
   build:
+    name: mac-build
     # Xcode 27 (the macOS 27 SDK): the dashboard's glass panel is built on
     # NSStatusItem.expandedInterfaceDelegate, which older SDKs do not have.
     # macos-26 carries Xcode 26.6 and fails to compile it; compiling the panel
@@ -105,7 +106,7 @@ jobs:
 
       # A PR that only changes prose needs the knowledge and release-notes
       # checks above, not a 5-minute app build. Everything below is skipped for
-      # it, so the `build` check still ends green or red rather than disappearing
+      # it, so the `mac-build` check still ends green or red rather than disappearing
       # (a missing check reads as "nothing pending" to a merge loop).
       #
       # The Windows app (windows/, its Scoop bucket/ and its workflows) is the

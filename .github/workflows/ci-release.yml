@@ -25,6 +25,7 @@ permissions:
 
 jobs:
   release:
+    name: mac-release-build
     # Same image as ci.yml's build job; see the comment there for why xcode-27.
     runs-on: xcode-27
     steps:
