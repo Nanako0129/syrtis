@@ -370,7 +370,7 @@ public sealed class DeviceOverlaySync
         _overlay.PopoverClosed();
     }
 
-    /// <summary>The slow tick (60 s) while open.</summary>
+    /// <summary>The usage tick (30 s) while open.</summary>
     public void SlowTick()
     {
         if (_open) { _overlay.RefreshPeers(); }

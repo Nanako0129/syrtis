@@ -6,8 +6,8 @@ namespace TokenBar.App;
 
 /// <summary>
 /// Polling engine, mirroring the macOS DashboardModel cadence: while the
-/// flyout is open, graph + quota refresh every 60s and the live trace/rate every
-/// 10s; everything runs off-thread (the FFI blocks) and lands back on the UI
+/// flyout is open, the graph refreshes every 30s, quota every 60s and the live
+/// trace/rate every 10s; everything runs off-thread (the FFI blocks) and lands back on the UI
 /// thread via the DispatcherQueue. A process-lifetime snapshot survives
 /// flyout close/reopen so the UI never flashes a loading state.
 /// </summary>
@@ -19,6 +19,7 @@ public sealed class DashboardModel
     private readonly GraphRequestCoordinator _graphCoordinator;
     private readonly GraphConsumerState _graphState = new();
     private DispatcherQueueTimer? _slowTimer;
+    private DispatcherQueueTimer? _quotaTimer;
     private DispatcherQueueTimer? _fastTimer;
     // 0/1 via Interlocked throughout: every gate is entered on the UI thread
     // (timer tick) but reset in a background Task.Run's finally, so a plain
@@ -227,7 +228,7 @@ public sealed class DashboardModel
     public bool Refreshing => _refreshing;
 
     /// <summary>A graph request is running, whoever started it (initial
-    /// load, the 60 s poll, a year switch, a manual refresh). The header
+    /// load, the 30 s poll, a year switch, a manual refresh). The header
     /// control spins and is disabled for all of them (macOS
     /// <c>backgroundRefresh</c>).</summary>
     public bool GraphInFlight => Volatile.Read(ref _slowInFlight) == 1;
@@ -304,7 +305,7 @@ public sealed class DashboardModel
     /// <summary>The native setters already dropped every scan cache and the
     /// removed accounts' state; ask again so an added account's card and usage
     /// appear, and a removed one's disappear, without waiting for the next
-    /// 60 s tick. Forced: a graph request already in flight was scanned with
+    /// tick. Forced: a graph request already in flight was scanned with
     /// the old roots and must not absorb this one, and a new generation also
     /// stops that scan's snapshot write. With the flyout closed the force
     /// waits for <see cref="Start"/>. A launch push its readers waited for is
@@ -339,7 +340,7 @@ public sealed class DashboardModel
     /// model.</summary>
     public int RootsGeneration => Volatile.Read(ref _rootsGeneration);
 
-    /// <summary>The 60 s slow tick fired (UI thread). The dashboard re-reads
+    /// <summary>The 30 s usage tick fired (UI thread). The dashboard re-reads
     /// the linked-device list on it; nothing of the device overlay is held
     /// here.</summary>
     public event Action? SlowTicked;
@@ -836,26 +837,29 @@ public sealed class DashboardModel
     }
 
     /// <summary>Begin polling (flyout opened). Fires an immediate refresh of
-    /// both cadences, then 60s / 10s timers.</summary>
+    /// every cadence, then 30s (usage) / 60s (quota) / 10s (live) timers.</summary>
     public void Start()
     {
         _polling = true;
         if (_slowTimer is null)
         {
             _slowTimer = _dispatcher.CreateTimer();
-            _slowTimer.Interval = TimeSpan.FromSeconds(60);
+            _slowTimer.Interval = GraphResumePolicy.OpenPollInterval;
             _slowTimer.Tick += (_, _) =>
             {
                 RefreshSlow();
-                RefreshQuota();
                 SlowTicked?.Invoke();
             };
+            _quotaTimer = _dispatcher.CreateTimer();
+            _quotaTimer.Interval = TimeSpan.FromSeconds(60);
+            _quotaTimer.Tick += (_, _) => RefreshQuota();
             _fastTimer = _dispatcher.CreateTimer();
             _fastTimer.Interval = TimeSpan.FromSeconds(10);
             _fastTimer.Tick += (_, _) => RefreshFast();
         }
 
         _slowTimer.Start();
+        _quotaTimer!.Start();
         _fastTimer!.Start();
         AttachGraph(_year);
         // Extra Claude roots changed while the flyout was closed: the
@@ -874,6 +878,7 @@ public sealed class DashboardModel
     {
         _polling = false;
         _slowTimer?.Stop();
+        _quotaTimer?.Stop();
         _fastTimer?.Stop();
     }
 

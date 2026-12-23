@@ -19,6 +19,10 @@ public class RetainedGraphStartupTests
             [],
             []);
 
+    [Fact] // macOS pollGraph sleeps 30 s between usage refreshes
+    public void TheOpenFlyoutPollsUsageEveryThirtySeconds() =>
+        Assert.Equal(TimeSpan.FromSeconds(30), GraphResumePolicy.OpenPollInterval);
+
     [Fact]
     public async Task TrayFirstDashboardAttachReusesRichPublicationAndModelGate()
     {

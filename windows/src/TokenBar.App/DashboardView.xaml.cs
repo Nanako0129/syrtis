@@ -648,7 +648,7 @@ public sealed partial class DashboardView : UserControl
     public void Bind(DashboardModel model)
     {
         _model = model;
-        // The 60 s slow tick re-reads the peer list while the flyout is open.
+        // The 30 s usage tick re-reads the peer list while the flyout is open.
         model.SlowTicked += () => _sync?.SlowTick();
         model.SetActiveView(_view);
     }
