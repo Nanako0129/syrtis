@@ -18,7 +18,7 @@
 
 <br>
 
-**Syrtis** 是一款免費、MIT 授權且開源軟體，常駐在 macOS 選單列或 Windows 系統匣，直接讀取電腦上 AI 寫程式工具既有的工作階段紀錄，計算累積的 token、花費與訂閱額度。支援超過 25 款工具——包含 Claude Code、Codex、Cursor、OpenCode、Gemini CLI、Copilot、Kiro 與 Antigravity——全程於本機解析，不收集遙測資料、無需註冊帳號，亦不同步至雲端。
+**Syrtis** 是一款免費、MIT 授權的開源軟體，常駐在 macOS 選單列或 Windows 系統匣，直接讀取電腦上 AI 寫程式工具既有的工作階段紀錄，計算累積的 token、花費與訂閱額度。支援超過 25 款工具——包含 Claude Code、Codex、Cursor、OpenCode、Gemini CLI、Copilot、Kiro 與 Antigravity——全程於本機解析，不收集遙測資料、無需註冊帳號，亦不同步至雲端。
 
 在 2.0 版本之前，本軟體在 macOS 上名為 TokenBar；升級至 2.0 版會完整保留原有的偏好設定、歷史紀錄與開機啟動項目。Windows 版採用相同的 Rust 核心，程式碼位於 [`windows/`](windows/README.md)，與 Mac 版以同一個版號一起發布。以下的截圖與鍵盤快速鍵取自 Mac 版。
 
@@ -87,7 +87,7 @@ scoop install syrtis
 
 ## 運作原理
 
-資料處理完全由 Rust 負責：以 Git submodule 形式引入的公開共享引擎 [tokscale-core](https://github.com/Nanako0129/tokscale-core) 負責解析工作階段、去重與計算價格；本專案所屬的 `crates/tb_core_ffi` 則負責額度擷取並公開 C ABI。其餘部分皆由 Swift 負責：macOS 上包含 SwiftUI 介面、`NSStatusItem` 選單列外殼與 Sparkle 更新機制。Windows 上則由 C# 與 WinUI 3 負責，並有自己的 FFI crate 與[建置步驟](windows/README.md#build)。
+資料處理完全由 Rust 負責：以 Git submodule 形式引入的公開共享引擎 [tokscale-core](https://github.com/Nanako0129/tokscale-core) 負責解析工作階段、去重與計算價格；本專案所屬的 `crates/tb_core_ffi` 則負責額度擷取並公開 C ABI。其餘部分在 macOS 上由 Swift 負責，包含 SwiftUI 介面、`NSStatusItem` 選單列外殼與 Sparkle 更新機制；在 Windows 上由 C# 與 WinUI 3 負責，並有自己的 FFI crate 與[建置步驟](windows/README.md#build)。
 
 ```sh
 make                        # cargo build --release, then swift build
