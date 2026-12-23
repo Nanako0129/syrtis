@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <Compile Include="..\TokenBar.App\PendingUpdateAction.cs" Link="PendingUpdateAction.cs" />
+    <Compile Include="..\TokenBar.App\ResumeWatcher.cs" Link="ResumeWatcher.cs" />
     <Compile Include="..\TokenBar.App\ProductIdentity.cs" Link="ProductIdentity.cs" />
     <Compile Include="..\TokenBar.App\ExitFlush.cs" Link="ExitFlush.cs" />
     <Compile Include="..\TokenBar.App\TrayForceCreatePolicy.cs" Link="TrayForceCreatePolicy.cs" />

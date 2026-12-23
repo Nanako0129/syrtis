@@ -185,6 +185,15 @@ public partial class App : Application
                 tray.Disposing += CancelBackgroundUpdateChecks;
             }
 
+            // B29: macOS also checks when the popover opens or the Mac wakes.
+            if (_flyout is { } flyout)
+            {
+                flyout.Shown += () => _ = Task.Run(ProbeForUpdateIfStaleAsync);
+            }
+
+            _resumeWatcher = ResumeWatcher.TryStart(
+                () => _ = Task.Run(ProbeForUpdateAfterResumeAsync));
+
             _ = Task.Run(RunPeriodicUpdateChecksAsync);
         }
         catch (Exception ex)
@@ -218,6 +227,41 @@ public partial class App : Application
         {
             LogUpdateFailure("update-check", ex);
         }
+    }
+
+    private readonly UpdateProbeGate _updateProbe = new();
+    private ResumeWatcher? _resumeWatcher;
+
+    /// <summary>A background check, so it never opens a window and
+    /// <see cref="PublishUpdate"/> does not repeat an offer already made.</summary>
+    private async Task ProbeForUpdateIfStaleAsync()
+    {
+        try
+        {
+            if (_tray is { CanHandoff: true } && _updateProbe.IsStale(DateTimeOffset.Now))
+            {
+                await CheckForUpdatesAsync(userInitiated: false).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            LogUpdateFailure("update-check", ex);
+        }
+    }
+
+    private async Task ProbeForUpdateAfterResumeAsync()
+    {
+        try
+        {
+            await Task.Delay(UpdateProbeGate.ResumeProbeDelay, _updateCheckCts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        await ProbeForUpdateIfStaleAsync().ConfigureAwait(false);
     }
 
     private sealed class UpdateCheckAttempt
@@ -313,6 +357,15 @@ public partial class App : Application
     private (UpdateFlow Flow, UpdateCandidate Candidate)? _lastCandidate;
 
     private async Task<UpdateCheckResult> RunUpdateCheckAsync(
+        UpdateCheckAttempt attempt, bool userInitiated)
+    {
+        _updateProbe.Started(DateTimeOffset.Now);
+        var result = await FindUpdateAsync(attempt, userInitiated).ConfigureAwait(false);
+        _updateProbe.Finished(result.State, DateTimeOffset.Now);
+        return result;
+    }
+
+    private async Task<UpdateCheckResult> FindUpdateAsync(
         UpdateCheckAttempt attempt, bool userInitiated)
     {
         try

@@ -127,6 +127,9 @@ public sealed partial class FlyoutWindow : Window
 
     public bool IsFlyoutVisible => AppWindow.IsVisible;
 
+    /// <summary>The flyout was opened (UI thread).</summary>
+    public event Action? Shown;
+
     public void ToggleFlyout()
     {
         if (IsFlyoutVisible)
@@ -167,6 +170,7 @@ public sealed partial class FlyoutWindow : Window
         _model.Start();
         RenderSnapshot();
         Dashboard.OnFlyoutShown();
+        Shown?.Invoke();
     }
 
     /// <summary>Dev-only (Phase 8 Gate 0): mount the 3D panel so the next
