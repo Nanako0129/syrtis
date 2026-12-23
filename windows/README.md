@@ -220,7 +220,7 @@ repository CI gate.
 See [`docs/verification-history.md`](docs/verification-history.md) for the
 historical gate records (which specific runs proved which claim, and when).
 
-Branch naming and merge conventions are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Branch naming and merge conventions are in [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 
 ## Known limitations
 

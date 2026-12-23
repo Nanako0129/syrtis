@@ -15,6 +15,7 @@ Read [`docs/knowledge/README.md`](docs/knowledge/README.md) for every task befor
 | Shared tokscale engine or consumer pin | [`vendor/AGENTS.md`](vendor/AGENTS.md), [`vendor/README.md`](vendor/README.md), [`docs/knowledge/vendor-tokscale.md`](docs/knowledge/vendor-tokscale.md) |
 | Release, Sparkle, appcast, or Homebrew | [`docs/knowledge/release.md`](docs/knowledge/release.md) |
 | GitHub prose or contributor credit | [`docs/knowledge/communication.md`](docs/knowledge/communication.md) |
+| Windows app (anything under `windows/`) | [`windows/AGENTS.md`](windows/AGENTS.md) |
 | Current maintenance priorities | [`docs/knowledge/current-state.md`](docs/knowledge/current-state.md) |
 
 ## Invariants

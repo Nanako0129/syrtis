@@ -262,7 +262,7 @@ red the moment `--releaseNotes` stops reaching `vpk pack`.
 | `**bold**` | Bold run | Must be **inline**: `**Unsigned.** Windows SmartScreen…` is bold followed by plain text on one line |
 | `*italic*` | Italic run | 3 occurrences in the real body |
 | `` `code` `` | Monospace run | 10+ occurrences in the real body |
-| `[text](url)` | **Text only, URL discarded** | **Never** render `text (url)` — the common "helpful" variant, and strictly worse |
+| `[text](https://…)` | **Text only, URL discarded** | **Never** render `text (url)` — the common "helpful" variant, and strictly worse |
 | Table | Plain text | |
 | Consecutive plain lines | **One paragraph**, joined with a space | Markdown's soft wrap. Added after the first visual check: without it a hard-wrapped changelog renders every fragment of a sentence as its own spaced block. A blank line, a heading or a bullet ends the paragraph |
 

@@ -20,14 +20,14 @@
 ## 這份調查怎麼做的（以及上一份為什麼作廢）
 
 上一次調查得到的結論是「macOS 最近三個月沒有新功能」。那是錯的：本地
-`~/side-project/TokenBar-Native` 的 clone **落後 153 個 commit、四個小版本**，
+`TokenBar-Native` 的 clone **落後 153 個 commit、四個小版本**，
 而調查從未 `fetch`。看到的最新提交是 v1.13.3 的 release notes，所以「全是 chore」
 是發版前快照的假象。
 
 這次的做法：
 
 ```bash
-cd ~/side-project/TokenBar-Native && git fetch origin
+cd <macOS-checkout> && git fetch origin
 git archive origin/main Sources | tar -x -C <scratch>/macos-v1143
 ```
 
