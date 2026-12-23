@@ -47,17 +47,24 @@ public static class HeatmapMath
         return ratio >= 0.75 ? 4 : ratio >= 0.5 ? 3 : ratio >= 0.25 ? 2 : 1;
     }
 
-    /// <summary>Blue ramp of ContributionHeatmap.swift:87-93 as ARGB. Level 0 is
-    /// the theme's primary at 5% (white on dark, black on light).</summary>
+    /// <summary>The blue ramps of ContributionHeatmap.swift HeatmapLayout as
+    /// ARGB. Level 0 is the theme's primary at 5% (white on dark, black on
+    /// light). The dark ramp gets brighter as it gets busier, which on white
+    /// runs backwards, so light mode is one blue (#2563EB) that only gets
+    /// darker: macOS opacities 0.18, 0.38, 0.65 and 1.</summary>
     public static (byte A, byte R, byte G, byte B) Fill(int level, bool dark) =>
         Math.Clamp(level, 0, 4) switch
         {
             0 => dark ? ((byte)13, (byte)255, (byte)255, (byte)255)
                       : ((byte)13, (byte)0, (byte)0, (byte)0),
-            1 => (56, 90, 170, 255),
-            2 => (128, 120, 190, 255),
-            3 => (209, 150, 210, 255),
-            _ => (255, 180, 230, 255),
+            1 => dark ? ((byte)56, (byte)90, (byte)170, (byte)255)
+                      : ((byte)46, (byte)37, (byte)99, (byte)235),
+            2 => dark ? ((byte)128, (byte)120, (byte)190, (byte)255)
+                      : ((byte)97, (byte)37, (byte)99, (byte)235),
+            3 => dark ? ((byte)209, (byte)150, (byte)210, (byte)255)
+                      : ((byte)166, (byte)37, (byte)99, (byte)235),
+            _ => dark ? ((byte)255, (byte)180, (byte)230, (byte)255)
+                      : ((byte)255, (byte)37, (byte)99, (byte)235),
         };
 
     public static double Value(GridCell cell, ChartMetric metric) =>
