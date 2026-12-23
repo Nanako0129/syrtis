@@ -996,6 +996,8 @@ System.Console.WriteLine("syrtis-sign-selftest");
         '"RFC3161"',
         '"--tsaurl"',
         '"http://tsa1.example.com,https://tsa2.example.org/rfc3161"',
+        '"--tsretrywait"',
+        '"1"',
         '"--keystore"',
         ('"{0}"' -f $syntheticCard),
         '"--replace"',
@@ -1032,6 +1034,33 @@ System.Console.WriteLine("syrtis-sign-selftest");
     Remove-JsignArgFile -ArgFilePath $argFilePath
     if (Test-Path -LiteralPath $argFilePath) {
         throw "Test 7e: Remove-JsignArgFile did not remove unlocked argfile."
+    }
+
+    # Unsigned files: --lazy so that a retry resumes, and never --replace. (The exact list
+    # above proves the reverse for -Replace.)
+    $lazyArgFilePath = New-JsignArgFile `
+        -JsignJar $fakeJar `
+        -JsignCacheDir $aclCacheDir `
+        -SignStoreType "CLOUD_HSM_TEST" `
+        -ExpectedCertSha1 $certAThumb `
+        -TsaUrls @("http://tsa1.example.com") `
+        -FilePaths @($fakeTarget) `
+        -CardNumber $syntheticCard
+    $lazyArgLines = @(Get-Content -LiteralPath $lazyArgFilePath)
+    Remove-JsignArgFile -ArgFilePath $lazyArgFilePath
+    if ($lazyArgLines -cnotcontains '"--lazy"' -or $lazyArgLines -ccontains '"--replace"') {
+        throw "Test 7e: argfile for unsigned files must contain --lazy and must not contain --replace."
+    }
+
+    Assert-Throws -Label "Test 7e: New-JsignArgFile rejects a missing card" -MustContain "WIN_SIGN_CARD is required" -Script {
+        New-JsignArgFile `
+            -JsignJar $fakeJar `
+            -JsignCacheDir $aclCacheDir `
+            -SignStoreType "CLOUD_HSM_TEST" `
+            -ExpectedCertSha1 $certAThumb `
+            -TsaUrls @("http://tsa1.example.com") `
+            -FilePaths @($fakeTarget) `
+            -CardNumber ""
     }
 
     # 7f: Assert-VelopackReleaseSignatures rejects mandatory binary placed outside lib/app/
@@ -1121,11 +1150,12 @@ System.Console.WriteLine("syrtis-sign-selftest");
         }
 
         [System.Environment]::SetEnvironmentVariable("WIN_SIGN_STOREPASS", $syntheticJsignSecret)
-        [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $null)
+        [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $syntheticCard)
 
         $script:timeoutDoubleState = @{
             OrigInvokeNative = $origInvokeNative
             CallCount = 0
+            ObservedTimeouts = [System.Collections.Generic.List[int]]::new()
             FailUntilCall = 0
             TimeoutMessage = ""
             ObservedTsas = [System.Collections.Generic.List[string]]::new()
@@ -1145,6 +1175,7 @@ System.Console.WriteLine("syrtis-sign-selftest");
             }
 
             $script:timeoutDoubleState.CallCount++
+            [void]$script:timeoutDoubleState.ObservedTimeouts.Add($TimeoutSeconds)
             $trIdx = [Array]::IndexOf($Arguments, "/tr")
             if ($trIdx -ge 0 -and ($trIdx + 1) -lt $Arguments.Count) {
                 [void]$script:timeoutDoubleState.ObservedTsas.Add($Arguments[$trIdx + 1])
@@ -1178,6 +1209,43 @@ System.Console.WriteLine("syrtis-sign-selftest");
         $leftoverArgFiles = @(Get-ChildItem -LiteralPath $aclCacheDir -Filter "jsign-args-*.argfile" -File -Force -ErrorAction SilentlyContinue)
         if ($leftoverArgFiles.Count -ne 0) {
             throw ("Test 7g: Invoke-JsignCloudBatch left {0} @argfile(s) after timeout retry recovery." -f $leftoverArgFiles.Count)
+        }
+
+        # (i-b) JsignCloud: the java timeout grows with the batch (16 files is a real Layer 1a batch)
+        $script:timeoutDoubleState.CallCount = 0
+        $script:timeoutDoubleState.FailUntilCall = 0
+        $script:timeoutDoubleState.ObservedTimeouts.Clear()
+        foreach ($batchSize in @(1, 16)) {
+            Invoke-JsignCloudBatch `
+                -FilePaths @(@($fakeTarget) * $batchSize) `
+                -SignStoreType "CLOUD_HSM_TEST" `
+                -ExpectedCertSha1 $certAThumb `
+                -JsignJar $fakeJar `
+                -JsignCacheDir $aclCacheDir `
+                -TsaUrls $exampleTsas `
+                -MaxAttempts 1
+        }
+        if (($script:timeoutDoubleState.ObservedTimeouts -join ",") -cne "390,1740") {
+            throw ("Test 7g: expected java timeouts 390,1740 for 1 and 16 files, got {0}." -f `
+                ($script:timeoutDoubleState.ObservedTimeouts -join ","))
+        }
+
+        # (i-c) JsignCloud: a missing card fails before java starts
+        $script:timeoutDoubleState.CallCount = 0
+        [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $null)
+        Assert-Throws -Label "Test 7g: Invoke-JsignCloudBatch rejects a missing card" -MustContain "WIN_SIGN_CARD is required" -Script {
+            Invoke-JsignCloudBatch `
+                -FilePaths @($fakeTarget) `
+                -SignStoreType "CLOUD_HSM_TEST" `
+                -ExpectedCertSha1 $certAThumb `
+                -JsignJar $fakeJar `
+                -JsignCacheDir $aclCacheDir `
+                -TsaUrls $exampleTsas `
+                -MaxAttempts 1
+        }
+        [System.Environment]::SetEnvironmentVariable("WIN_SIGN_CARD", $syntheticCard)
+        if ($script:timeoutDoubleState.CallCount -ne 0) {
+            throw ("Test 7g: java was started {0} time(s) without a card." -f $script:timeoutDoubleState.CallCount)
         }
 
         # (ii) JsignCloud: all attempts timing out fails closed, sanitizes secret, and cleans up @argfile
