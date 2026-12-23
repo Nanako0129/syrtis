@@ -18369,10 +18369,10 @@ mod opencode_go_tests {
                 Utc::now().timestamp_nanos_opt().unwrap()
             ));
             fs::create_dir_all(&dir).unwrap();
-            let auth = dir.join("auth.json");
             if let Some(contents) = auth_json {
-                fs::write(&auth, contents).unwrap();
+                fs::write(dir.join("auth.json"), contents).unwrap();
             }
+            let data_dir = dir.clone();
             let scope = Arc::new(TestRefreshScope::new("opencode", tag));
             let enrich_calls = Arc::new(AtomicUsize::new(0));
             let recorded_observations = Arc::new(AtomicUsize::new(0));
@@ -18386,7 +18386,7 @@ mod opencode_go_tests {
                 enrich_calls,
                 recorded_observations,
                 load: Box::new(move || {
-                    crate::opencode_integrations::opencode_go_credential_at(&auth)
+                    crate::opencode_integrations::opencode_go_credential_in(&data_dir)
                 }),
                 resolve_credential: Box::new(move |provider, source, location, marker| {
                     assert_eq!(provider, "opencode");
@@ -18547,6 +18547,36 @@ mod opencode_go_tests {
         assert!(!metadata.contains(COPILOT_SENTINEL));
         assert_eq!(harness.enrich_calls(), 1);
         assert_eq!(harness.recorded_observations.load(Ordering::SeqCst), 3);
+    }
+
+    /// opencode v2: the key in the `credential` table makes the card, and the
+    /// older key still in `auth.json` is not sent.
+    #[tokio::test]
+    async fn fetch_opencode_go_sends_the_key_from_the_v2_database() {
+        const DATABASE_KEY: &str = "opencode-go-database-key-77c1";
+        let (url, server) = usage_mock(vec![(200, USAGE_OK)]).await;
+        let harness = Harness::new("v2-database", Some(fixture_auth_json()), url);
+        let conn = rusqlite::Connection::open(harness.dir.join("opencode.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE credential (id text PRIMARY KEY, integration_id text, \
+             value text NOT NULL, active integer, time_created integer NOT NULL);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO credential VALUES ('row', 'opencode-go', ?1, 1, 1)",
+            [serde_json::json!({ "type": "key", "key": DATABASE_KEY }).to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let snapshot = fetch_opencode_go_with(&harness.deps()).await.unwrap();
+        assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+        assert_eq!(snapshot.windows.len(), 3);
+        assert!(!serde_json::to_string(&snapshot).unwrap().contains(DATABASE_KEY));
+        let heads = server.await.unwrap();
+        assert_eq!(heads.len(), 1);
+        assert!(heads[0].contains(&format!("Bearer {DATABASE_KEY}")));
+        assert!(!heads[0].contains(SENTINEL_KEY));
     }
 
     /// B + F: no `auth.json` is Absent (no card, no request, no enrich).
