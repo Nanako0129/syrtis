@@ -1,0 +1,230 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- WinUI 3 shell, unpackaged (Velopack deployment; no MSIX). Deliberately
+       NOT in TokenBar.slnx: the WASDK toolchain only builds on Windows, and
+       the slnx is the macOS-side inner loop. CI builds this project directly. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <Platforms>x64;ARM64</Platforms>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <SelfContained Condition="'$(SelfContained)' == ''">true</SelfContained>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <TbNativePackagingEnabled>true</TbNativePackagingEnabled>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>$(TbProductName).App</AssemblyName>
+    <RootNamespace>TokenBar.App</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- The Syrtis brandmark: gold sediment disc, no star, deliberately
+         squashed to 0.98 vertical. Full-bleed square on purpose — the macOS
+         .icns bakes in a squircle and its inset, and Windows applies no mask
+         of its own, so copying that would render as a rounded tile floating in
+         the taskbar rather than as the app's own shape.
+
+         Since 2026-09-25 the shipped .ico carries the macOS v2.0 lighting
+         (sphere shading and sheen, no drop shadow or glow; the user's pick,
+         "variant b"). That lighting is raster work in the macOS icon
+         pipeline, not in this repository, and it fades out at small sizes, so
+         16px is effectively the flat disc. Regenerating from the SVG with the
+         commands below produces the previous FLAT icon and drops the shading;
+         they are kept as the fallback and as the record of the geometry the
+         lit icon reproduces (same inset, same ten frames).
+         Two steps, not one pipeline: routing through the intermediate PNG is
+         what makes the result reproducible, and a single chained command
+         produces a different file.
+
+           magick -background none -density 600 Assets\syrtis-disc.svg \
+             -resize 3066x3066 disc.png
+           magick disc.png -background none -resize 920x920 \
+             -gravity center -extent 1024x1024 \
+             -define icon:auto-resize=256,128,96,64,48,40,32,24,20,16 \
+             Assets\syrtis.ico
+
+         The 920-inside-1024 inset is load-bearing. The SVG carries only ~3%
+         horizontal and ~3.9% vertical margin (the canvas is square while the
+         disc is squashed), and at that scale its bounding box IS the canvas below
+         64px: antialiasing has nowhere to finish and any container that scales
+         or rounds the icon cuts into the shape. Omitting it reproduces the
+         flush-to-edge icon this was changed away from. -->
+    <ApplicationIcon>Assets\syrtis.ico</ApplicationIcon>
+    <!-- Phase 11: Program.cs replaces the generated entry point so Velopack's
+         install/update/uninstall hooks run before any WinUI initialisation.
+         The XAML compiler guards its generated Program with
+         "#if !DISABLE_XAML_GENERATED_MAIN"; nothing in the WindowsAppSDK
+         targets reads an MSBuild property for this, so the symbol itself must
+         be defined. -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260710003" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2526" />
+    <PackageReference Include="H.NotifyIcon.WinUI" Version="2.4.1" />
+    <PackageReference Include="Velopack" Version="1.2.0" />
+    <!-- Phase 8 Gate 0: 3D contribution graph on D3D11, mirroring the Phase 2
+         spike's Vortice stack. DXGI is explicit (composition swapchain +
+         IDXGIFactory2.CreateSwapChainForComposition live here). -->
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.D3DCompiler" Version="3.8.3" />
+    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TokenBar.Core\TokenBar.Core.csproj" />
+    <ProjectReference Include="..\TokenBar.Interop\TokenBar.Interop.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Tray animation frames, copied verbatim from the macOS repo's
+         Resources (anim-cat2 48x48 ×5, anim-parrot 48x36 ×10, plus -light
+         variants for a light taskbar). -->
+    <Content Include="Assets\**\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Per-client brand icons (Slice C), copied verbatim from the macOS
+         repo's agent-icons bundle resources: SVG (vector) preferred, PNG for
+         marks that ship only as raster art. -->
+    <Content Include="Assets\agent-icons\*.svg" CopyToOutputDirectory="PreserveNewest" />
+    <!-- UI string tables. A missing or unreadable file renders every key as its
+         English source, so shipping one is an improvement rather than a
+         dependency. -->
+    <Content Include="Assets\strings-*.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Window title-bar icons are set at runtime from this file, so it has to
+         reach the output directory as well as being compiled into the exe. -->
+    <Content Include="Assets\syrtis.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="CopyAppWinUiAssetsAfterPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <AppXbf Include="$(TargetDir)**\*.xbf"
+              Exclude="$(PublishDir)**\*.xbf" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(TargetDir)$(AssemblyName).pri')"
+           Text="Missing App PRI: $(TargetDir)$(AssemblyName).pri" />
+    <Error Condition="'@(AppXbf)' == ''"
+           Text="No WinUI XBF files found under $(TargetDir)" />
+    <MakeDir Directories="$(PublishDir)" />
+    <MakeDir Directories="@(AppXbf->'$(PublishDir)%(RecursiveDir)')" />
+    <Copy SourceFiles="$(TargetDir)$(AssemblyName).pri"
+          DestinationFiles="$(PublishDir)$(AssemblyName).pri"
+          SkipUnchangedFiles="false"
+          OverwriteReadOnlyFiles="true" />
+    <Copy SourceFiles="@(AppXbf)"
+          DestinationFiles="@(AppXbf->'$(PublishDir)%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="false"
+          OverwriteReadOnlyFiles="true" />
+  </Target>
+
+  <!-- Phase 11 S5: WindowsAppSDK 1.8's self-contained payload carries binaries
+       this app never calls.  The umbrella package cannot be dropped because
+       H.NotifyIcon.WinUI depends on it, and ExcludeAssets on sub-packages does
+       not help because the binaries arrive through the self-contained payload.
+       The SDK adds the payload as None items, so drop them by name after it does.
+
+       Stripped binaries and justification:
+         onnxruntime.dll + DirectML.dll      (38.5 MB) — no AI/ONNX/WinML usage
+         onnxruntime_providers_shared.dll     (0.05 MB) — companion of onnxruntime
+         Microsoft.Windows.Widgets.*         ( 2.5 MB) — no Widget API usage
+         Microsoft.DiaSymReader.Native.*.dll ( 2.1 MB) — debug symbol reader only
+
+       NOT stripped, and each entry here is a scar:
+
+       WinUIEdit.dll (3.3 MB) was stripped on the grounds that a repository-wide
+       search found no TextBox, RichEditBox, AutoSuggestBox, PasswordBox or
+       NumberBox. That search answered the wrong question. WinUI loads this
+       binary while building the visual tree regardless of which controls the
+       source names, so the app died at startup with
+       XamlParseException: Cannot create instance of type 'DashboardView',
+       from FlyoutWindow.InitializeComponent. Restoring this one file, with
+       every other removal left in place, is the difference between an app that
+       will not open at all and one that starts normally. Do not strip it again
+       on the strength of a source-text search; the only evidence that settles
+       a payload removal is launching the built app.
+
+       .mui locale files and SatelliteResourceLanguages are likewise NOT
+       stripped — that breaks XAML resource resolution on non-English Windows
+       (zh-TW, ja-JP) with the same exception class.
+
+       The general rule both scars point at: these binaries are loaded by the
+       XAML runtime, not called from our code, so "we never reference it" is not
+       evidence that it is unused. -->
+
+  <Target Name="TbTrimUnusedWindowsAppSdkPayload"
+          AfterTargets="AddMicrosoftWindowsAppSDKPayloadFilesFromMsix;AddMicrosoftWindowsAppSDKPayloadFilesFromComponents">
+    <ItemGroup>
+      <None Remove="@(None)"
+            Condition="'%(Filename)%(Extension)' == 'onnxruntime.dll' or
+                       '%(Filename)%(Extension)' == 'onnxruntime_providers_shared.dll' or
+                       '%(Filename)%(Extension)' == 'DirectML.dll' or
+                       '%(Filename)%(Extension)' == 'Microsoft.Windows.Widgets.dll' or
+                       '%(Filename)%(Extension)' == 'Microsoft.Windows.Widgets.Projection.dll' or
+                       '%(Filename)%(Extension)' == 'Microsoft.Windows.Widgets.winmd' or
+                       $([System.String]::Copy('%(Filename)').StartsWith('Microsoft.DiaSymReader.Native'))" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Capture stripped support files (PDBs, DAC/DBI, DiaSymReader) into a
+       RID-scoped intermediate directory BEFORE removing them from the publish
+       set, so release operators can still analyze matching crash dumps via a
+       separate symbols ZIP (never Setup.exe/nupkg). -->
+  <Target Name="TbTrimUnusedPublishPayload"
+          AfterTargets="ComputeFilesToPublish">
+    <PropertyGroup>
+      <TbSupportStagingDir>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\obj\$(Platform)\$(Configuration)\$(TargetFramework)\$(RuntimeIdentifier)\tb-support-staging'))</TbSupportStagingDir>
+    </PropertyGroup>
+
+    <!-- Identify support files that must leave the installer payload but stay
+         available for the version/RID-bound symbols archive. -->
+    <ItemGroup>
+      <_TbSupportToCapture Include="@(ResolvedFileToPublish)"
+                           Condition="'%(Extension)' == '.pdb' or
+                                      '%(Filename)%(Extension)' == 'mscordaccore.dll' or
+                                      '%(Filename)%(Extension)' == 'mscordbi.dll' or
+                                      $([System.String]::Copy('%(Filename)').StartsWith('mscordaccore_')) or
+                                      $([System.String]::Copy('%(Filename)').StartsWith('Microsoft.DiaSymReader.Native'))" />
+    </ItemGroup>
+
+    <!-- Always recreate the RID-scoped staging dir so stale ignored obj/ files
+         from prior publishes cannot satisfy fail-closed symbol checks. -->
+    <RemoveDir Directories="$(TbSupportStagingDir)"
+               Condition="Exists('$(TbSupportStagingDir)')" />
+    <MakeDir Directories="$(TbSupportStagingDir)" />
+    <!-- Copy using the resolved source path (Identity/FullPath) before strip. -->
+    <Copy SourceFiles="@(_TbSupportToCapture)"
+          DestinationFiles="@(_TbSupportToCapture->'$(TbSupportStagingDir)\%(Filename)%(Extension)')"
+          SkipUnchangedFiles="false"
+          OverwriteReadOnlyFiles="true"
+          Condition="'@(_TbSupportToCapture)' != ''" />
+    <WriteLinesToFile File="$(TbSupportStagingDir)\CAPTURED.txt"
+                      Lines="@(_TbSupportToCapture->'%(Filename)%(Extension)')"
+                      Overwrite="true"
+                      Encoding="UTF-8" />
+
+    <ItemGroup>
+      <!-- PDB files should never ship in the installer -->
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(Extension)' == '.pdb'" />
+
+      <!-- Unused SDK DLLs (mirror of payload target, for publish-only paths) -->
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(Filename)%(Extension)' == 'onnxruntime.dll' or
+                                        '%(Filename)%(Extension)' == 'onnxruntime_providers_shared.dll' or
+                                        '%(Filename)%(Extension)' == 'DirectML.dll' or
+                                        '%(Filename)%(Extension)' == 'Microsoft.Windows.Widgets.dll' or
+                                        '%(Filename)%(Extension)' == 'Microsoft.Windows.Widgets.Projection.dll' or
+                                        '%(Filename)%(Extension)' == 'Microsoft.Windows.Widgets.winmd' or
+                                                         $([System.String]::Copy('%(Filename)').StartsWith('Microsoft.DiaSymReader.Native'))" />
+
+      <!-- .NET diagnostics DLLs (crash-dump analysis tools, not needed at runtime;
+           clrjit is required and is NOT stripped) -->
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(Filename)%(Extension)' == 'mscordaccore.dll' or
+                                        '%(Filename)%(Extension)' == 'mscordbi.dll' or
+                                        '%(Filename)%(Extension)' == 'onnxruntime_providers_shared.dll' or
+                                        $([System.String]::Copy('%(Filename)').StartsWith('mscordaccore_'))" />
+    </ItemGroup>
+  </Target>
+
+</Project>
