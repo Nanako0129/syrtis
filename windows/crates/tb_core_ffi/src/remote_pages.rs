@@ -1448,7 +1448,7 @@ pub(crate) fn graph_with(
         return call.local_only(data);
     }
     let (mut graph, local_contract) = if call.selection.local {
-        let (graph, contract) = crate::usage_graph::compute(call.context()?, call.year, false)?;
+        let (graph, contract, _) = crate::usage_graph::compute(call.context()?, call.year, false)?;
         (graph, Some(contract))
     } else {
         crate::usage_graph::normalize_year(call.year)?;
@@ -4090,7 +4090,7 @@ mod tests {
             .unwrap();
             (states(&page), page["totalCost"].as_f64())
         };
-        let answered = [(fingerprint(&ka), "fresh".into())];
+        let answered = [(fingerprint(&ka), "fresh".to_string())];
         let (state, fresh) = report();
         assert_eq!(state, answered, "total {fresh:?}");
         let fresh = fresh.unwrap();
