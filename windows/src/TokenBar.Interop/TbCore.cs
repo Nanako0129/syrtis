@@ -73,6 +73,13 @@ public static class TbCore
     public static UsagePayload GraphLocalFirst(string? year = null) =>
         Unwrap<UsagePayload>(NativeMethods.tb_graph_local_first(year));
 
+    /// <summary>
+    /// Write to disk what the core still holds in memory. Call before a normal
+    /// exit, off the UI thread: it takes the cache lock and rewrites the
+    /// affected shards.
+    /// </summary>
+    public static void FlushCaches() => NativeMethods.tb_flush_caches();
+
     /// <summary>Contribution graph, always recomputed.</summary>
     public static UsagePayload RefreshGraph(string? year = null) =>
         Unwrap<UsagePayload>(NativeMethods.tb_refresh_graph(year));

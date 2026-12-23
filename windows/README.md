@@ -77,7 +77,7 @@ before you go looking for a missing card:
 
 | Provider | Mechanism |
 |---|---|
-| Claude | OAuth via `CLAUDE_CODE_OAUTH_TOKEN` or the Claude Code login in `~/.claude/.credentials.json`. Claude Desktop's login, and each extra config folder added under Settings → Accounts → Claude, get their own card |
+| Claude | OAuth via `CLAUDE_CODE_OAUTH_TOKEN` or the Claude Code login in `~/.claude/.credentials.json`. Claude Desktop's login, and each extra config folder added under Settings → Accounts → Claude, get their own card, unless Syrtis can tell that it is the same account as another card: then one card is shown |
 | Codex | OAuth via `~/.codex/auth.json` (`$CODEX_HOME` honored) |
 | GitHub Copilot | OAuth via **opencode's** `auth.json` — signing into the GitHub Copilot CLI alone is not enough, and the card is omitted rather than shown as an error |
 | OpenCode Go | The `opencode-go` API key in **opencode's** `auth.json` (read-only, never copied; sent only to `opencode.ai`). The quota appears on the OpenCode tab |

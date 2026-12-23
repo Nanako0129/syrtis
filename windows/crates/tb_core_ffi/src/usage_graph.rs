@@ -105,7 +105,7 @@ struct TokenContributionData {
 ///
 /// The existing path remains best-effort and retains its pricing fallback.
 pub(crate) fn run(context: &crate::LocalSourceContext, year: &str) -> Result<Value, String> {
-    let (graph, contract) = compute(context, year, false)?;
+    let (graph, contract, _) = compute(context, year, false)?;
     to_payload(graph, contract)
 }
 
@@ -116,7 +116,7 @@ pub(crate) fn run_local_first(
     context: &crate::LocalSourceContext,
     year: &str,
 ) -> Result<Value, String> {
-    let (graph, contract) = compute(context, year, true)?;
+    let (graph, contract, _) = compute(context, year, true)?;
     to_payload(graph, contract)
 }
 
@@ -124,41 +124,51 @@ pub(crate) fn run_envelope(
     context: &crate::LocalSourceContext,
     year: &str,
     local_only: bool,
-) -> Result<String, String> {
-    let (graph, contract) = compute(context, year, local_only)?;
+) -> Result<(String, tokscale_core::ScanHealth), String> {
+    let (graph, contract, health) = compute(context, year, local_only)?;
     let payload = map_graph(graph, contract);
-    crate::serialize_ok_envelope(&payload)
+    Ok((crate::serialize_ok_envelope(&payload)?, health))
 }
 
 /// The engine's graph and its pricing/coverage contract for `year`, before
 /// mapping (split out of [`run`] so a later caller can add remote records to
 /// the graph). The contract travels beside the graph because the engine's
 /// `GraphResultWithContract` has no public constructor to rebuild it from
-/// parts once the graph has been edited.
+/// parts once the graph has been edited. Last comes what the scan could not
+/// read.
 pub(crate) fn compute(
     context: &crate::LocalSourceContext,
     year: &str,
     local_only: bool,
-) -> Result<(tokscale_core::GraphResult, tokscale_core::GraphMetaContract), String> {
+) -> Result<
+    (
+        tokscale_core::GraphResult,
+        tokscale_core::GraphMetaContract,
+        tokscale_core::ScanHealth,
+    ),
+    String,
+> {
     let year = normalize_year(year)?;
     let options = context.report_options(year, None);
 
     let report = if local_only {
         crate::block_on_shared_runtime(
-            tokscale_core::generate_local_graph_report_local_only_with_source_context(
+            tokscale_core::generate_local_graph_report_local_only_with_source_context_and_health(
                 context.resolved(),
                 options,
             ),
         )??
     } else {
         crate::block_on_shared_runtime(
-            tokscale_core::generate_local_graph_report_with_source_context(
+            tokscale_core::generate_local_graph_report_with_source_context_and_health(
                 context.resolved(),
                 options,
             ),
         )??
     };
-    Ok(report.into_parts())
+    let (report, health) = report;
+    let (graph, contract) = report.into_parts();
+    Ok((graph, contract, health))
 }
 
 /// The payload of an engine graph: [`map_graph`], serialized.
