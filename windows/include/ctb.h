@@ -321,6 +321,24 @@ char *tb_antigravity_remove(const char *key);
 // absent without a Credential Manager call. Blocking.
 char *tb_antigravity_account_presence(const char *key);
 
+// The Factory API key behind the Droid quota card: one Syrtis-owned generic
+// credential, com.nyanako.tokenbar.factory-api-key (persist local machine).
+// Each call is blocking, at most 10 s; the key is never returned or echoed.
+//
+// Whether a key is stored. Success data:
+// {"status":"present"|"absent"|"unreadable"}.
+char *tb_factory_key_status(void);
+
+// Store a key, replacing any stored one. Surrounding whitespace is dropped;
+// the rest must be 20 to 256 of [A-Za-z0-9_-], else invalid_key without a
+// Credential Manager call. Success data: {"stored":true}; the other error is
+// credential_write_failed.
+char *tb_factory_key_store(const char *key);
+
+// Delete the stored key. Already gone counts as removed; nothing is revoked at
+// Factory. Success data: {"removed":true}; error credential_delete_failed.
+char *tb_factory_key_remove(void);
+
 // Configure Cursor desktop sync. `json` is {"enabled":bool,
 // "cliTakeoverConfirmed":bool,"profiles":[{"id":"<UPPERCASE UUID>",
 // "root":"X:\\..."}]} (profiles optional: added --user-data-dir folders);

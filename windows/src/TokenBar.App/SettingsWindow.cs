@@ -1116,7 +1116,7 @@ public sealed partial class SettingsWindow : Window
         ShowPage(_selectedTag);
     }
 
-    // ── Accounts page: Claude extra accounts, Antigravity captured accounts ──
+    // ── Accounts page: Claude, Antigravity, Cursor, Factory ──
     private StackPanel BuildAccountsPage(SettingsStore store)
     {
         var panel = new StackPanel { Spacing = 16, MaxWidth = 380 };
@@ -1149,6 +1149,9 @@ public sealed partial class SettingsWindow : Window
                 CursorSync.Copy.Header, SettingsCopy.CursorSummary, CursorSync.Copy.InfoRows,
                 BuildCursorSync(store, cursor)));
         }
+
+        panel.Children.Add(InfoSection(
+            FactoryKey.Copy.Header, FactoryKey.Copy.Summary, FactoryKey.Copy.InfoRows, BuildFactoryKey()));
         return panel;
     }
 

@@ -365,8 +365,10 @@ public static class UsageAttributionSettings
     /// <see cref="SuggestionTarget"/> asks the table directly) but are never a
     /// candidate for another client's row: Grok Bot's plan paid for Bot usage,
     /// and offering it for a Codex row served by xai would make that row
-    /// ambiguous against SuperGrok.</summary>
-    private static readonly HashSet<string> OwnClientOnlyPlans = new(StringComparer.Ordinal) { "grok-bot" };
+    /// ambiguous against SuperGrok. A Factory plan likewise can only be spent
+    /// through Droid (macOS <c>ownRowsOnlySubscriptions</c>).</summary>
+    private static readonly HashSet<string> OwnClientOnlyPlans = new(StringComparer.Ordinal)
+        { "grok-bot", "droid" };
 
     /// <summary>Which subscription a source row could plausibly belong to, or
     /// null when nothing can be said.
