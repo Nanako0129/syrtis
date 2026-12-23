@@ -5021,14 +5021,25 @@ async fn request_claude_refresh(
     refresh_token: String,
     attempt_binding: ProviderCacheBinding,
 ) -> Result<ClaudeRefreshResponse, ProviderFetchFailure> {
+    request_claude_refresh_at(CLAUDE_REFRESH_URL, refresh_token, attempt_binding).await
+}
+
+/// No redirects: the default policy would send the refresh token again to
+/// whatever `Location` a 307 or 308 names.
+async fn request_claude_refresh_at(
+    url: &str,
+    refresh_token: String,
+    attempt_binding: ProviderCacheBinding,
+) -> Result<ClaudeRefreshResponse, ProviderFetchFailure> {
     let client = provider_http_client_builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|_| {
             ProviderFetchFailure::terminal("Claude refresh client could not be created.")
         })?;
     let response = client
-        .post(CLAUDE_REFRESH_URL)
+        .post(url)
         .header(reqwest::header::ACCEPT, "application/json")
         .header(
             reqwest::header::CONTENT_TYPE,
@@ -12845,6 +12856,53 @@ mod tests {
         );
         assert_eq!(stored["sibling"]["writer"], "claude-cli");
         assert_eq!(stored["sibling"]["revision"], 2);
+        scope.cleanup();
+    }
+
+    /// The token request, one function for the primary and every folder, must
+    /// not send the refresh token on to a redirect's `Location`.
+    #[tokio::test]
+    async fn claude_refresh_post_is_never_redirected() {
+        use std::io::{Read as _, Write as _};
+        let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/token", origin.local_addr().unwrap());
+        let location = format!("http://{}/stolen", elsewhere.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = origin.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            // `client_id` is the last field of the body.
+            while !String::from_utf8_lossy(&request).contains(CLAUDE_CLIENT_ID) {
+                match stream.read(&mut buffer).unwrap() {
+                    0 => break,
+                    read => request.extend_from_slice(&buffer[..read]),
+                }
+            }
+            let answer = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(answer.as_bytes()).unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let scope = TestRefreshScope::new("claude", "refresh-redirect");
+        let binding = ProviderCacheBinding::primary(
+            scope.resolve_current("fixture", "fixture", b"m").unwrap(),
+        );
+        // A followed redirect waits on `elsewhere`, which never answers.
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            request_claude_refresh_at(&url, "SECRET-refresh".to_string(), binding),
+        )
+        .await;
+        // Control: the token did reach the origin.
+        assert!(server.join().unwrap().contains("SECRET-refresh"));
+        elsewhere.set_nonblocking(true).unwrap();
+        assert!(elsewhere.accept().is_err(), "the redirect was followed");
+        assert!(matches!(
+            outcome,
+            Ok(Err(ProviderFetchFailure::Terminal { .. }))
+        ));
         scope.cleanup();
     }
 
