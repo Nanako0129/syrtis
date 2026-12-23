@@ -1262,9 +1262,10 @@ pub(crate) fn apply_scan_roots_for_test(
 /// Success data is `{"registeredCount":N,"rejected":[{"index":i,"reason":code}]}`.
 /// Every error and reason is a fixed code (`nullPayload`, `invalidUtf8`,
 /// `invalidJson`; `empty`, `unsupportedPath`, `rootDirectory`,
-/// `invalidComponent`, `homeDirectory`, `defaultConfigDir`, `duplicate`,
-/// `limitExceeded`); the input is never echoed. On an error envelope the
-/// registry is unchanged.
+/// `invalidComponent`, `homeDirectory`, `defaultConfigDir`, `primaryScanRoot`,
+/// `duplicate`, `limitExceeded`); the input is never echoed. Reads
+/// `<home>\.cc-mirror` once (`claude_config_dirs::register`). On an error
+/// envelope the registry is unchanged.
 ///
 /// # Safety
 /// `json` must be NULL or a valid NUL-terminated string.
@@ -1338,9 +1339,9 @@ pub(crate) fn apply_config_dirs_for_test(dirs: Vec<String>) {
 /// or `overlappingRoot` (at, under or above a root of an account already in
 /// the list) (`claude_config_dirs::validate`).
 /// Lets Settings refuse a path before saving it without re-implementing the
-/// rule. Changes no registry and touches no filesystem; errors are fixed
-/// codes (`nullPayload`, `invalidUtf8`, `invalidJson`); the input is never
-/// echoed.
+/// rule. Changes no registry and reads only `<home>\.cc-mirror`, never the
+/// candidate; errors are fixed codes (`nullPayload`, `invalidUtf8`,
+/// `invalidJson`); the input is never echoed.
 ///
 /// # Safety
 /// `json` must be NULL or a valid NUL-terminated string.

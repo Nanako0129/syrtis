@@ -45,7 +45,8 @@ public static class ClaudeExtraRoots
     /// or null: the native registries' own answer for appending it to
     /// <paramref name="existing"/> (<c>tb_validate_claude_config_dir</c>), so
     /// a path they would refuse never reaches the list and the rule lives only
-    /// in Rust. Touches no filesystem.</summary>
+    /// in Rust. Never touches <paramref name="path"/> itself; reads only
+    /// <c>.cc-mirror</c> in the home folder.</summary>
     /// <remarks>Blocking FFI: call off the UI thread. Never throws: if the
     /// check itself fails (a stale DLL, a native error) it logs the exception
     /// type and returns <c>checkFailed</c>, so the caller refuses the save

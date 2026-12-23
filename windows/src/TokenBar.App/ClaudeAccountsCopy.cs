@@ -64,6 +64,7 @@ internal static class ClaudeAccountsCopy
         "homeDirectory" => "That's your user folder. Pick the Claude config folder inside it.",
         "overlappingRoot" => "That folder overlaps the projects or transcripts folder of a folder you already added.",
         "defaultConfigDir" => "That folder overlaps your main Claude account's folder, which is already shown.",
+        "primaryScanRoot" => "This folder can't be used: it is, contains or sits inside folders Syrtis already reads for your main Claude account.",
         "duplicate" => "Already added.",
         "unsupportedPath" => "Only a full folder path that starts with a drive letter, like D:\\folder, can be added. Network paths can't, and WSL paths can't yet.",
         "rootDirectory" => "A drive's root can't be added.",
@@ -75,7 +76,7 @@ internal static class ClaudeAccountsCopy
 
     internal static readonly string[] ReasonCodes =
     [
-        "checkFailed", "homeDirectory", "overlappingRoot", "defaultConfigDir", "duplicate", "unsupportedPath", "rootDirectory",
+        "checkFailed", "homeDirectory", "overlappingRoot", "defaultConfigDir", "primaryScanRoot", "duplicate", "unsupportedPath", "rootDirectory",
         "invalidComponent", "limitExceeded", "notDirectory", "empty",
     ];
 
