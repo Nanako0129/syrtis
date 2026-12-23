@@ -331,6 +331,21 @@ try {
     @'
 Velopack.VelopackApp.Build().Run();
 System.Console.WriteLine("syrtis-sign-selftest");
+
+// What verify-signed-release.ps1 reads. The OLD_REPOSITORY build has the right
+// address too, but not as the update source.
+namespace TokenBar.App
+{
+    internal class UpdateFlow
+    {
+#if OLD_REPOSITORY
+        internal const string RepositoryUrl = "https://github.com/Nanako0129/Syrtis-Windows";
+        internal const string Elsewhere = "https://github.com/Nanako0129/syrtis";
+#else
+        internal const string RepositoryUrl = "https://github.com/Nanako0129/syrtis";
+#endif
+    }
+}
 '@ | Set-Content -LiteralPath (Join-Path $appProjDir "Program.cs") -Encoding utf8
 
     @'
@@ -351,6 +366,13 @@ System.Console.WriteLine("syrtis-sign-selftest");
         "publish", (Join-Path $appProjDir "Syrtis.App.csproj"),
         "-c", "Release", "-r", "win-x64", "--no-self-contained",
         "-o", $synthAppOut
+    )
+    $synthOldRepoOut = Join-Path $scratch "synth-old-repo-out"
+    Invoke-DotnetChecked -Label "Publish synthetic win-x64 app with the old update source" -Arguments @(
+        "publish", (Join-Path $appProjDir "Syrtis.App.csproj"),
+        "-c", "Release", "-r", "win-x64", "--no-self-contained",
+        "-p:DefineConstants=OLD_REPOSITORY",
+        "-o", $synthOldRepoOut
     )
     Invoke-DotnetChecked -Label "Build synthetic win-x64 lib" -Arguments @(
         "build", (Join-Path $libProjDir "SynthLib.csproj"),
@@ -597,6 +619,32 @@ System.Console.WriteLine("syrtis-sign-selftest");
             -ExpectedInnerSetupSha256 $wrongSha
     }
 
+    # A correctly signed app that asks the old repository for updates fails closed
+    $oldRepoReleases = Join-Path $scratch "old-repo-releases"
+    Copy-Item -LiteralPath $releasesDir -Destination $oldRepoReleases -Recurse -Force
+    $oldRepoDll = Join-Path $synthOldRepoOut "Syrtis.App.dll"
+    Invoke-SignToolCertStoreBatch -FilePaths @($oldRepoDll) -ExpectedCertSha1 $certAThumb -TsaUrls $testTsas
+    $oldRepoNupkg = @(Get-ChildItem -LiteralPath $oldRepoReleases -File -Filter "*-full.nupkg")
+    if ($oldRepoNupkg.Count -ne 1) {
+        throw "Test 4: expected exactly one full nupkg, found $($oldRepoNupkg.Count)."
+    }
+    $oldRepoZip = [System.IO.Compression.ZipFile]::Open($oldRepoNupkg[0].FullName, [System.IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $oldRepoZip.GetEntry("lib/app/Syrtis.App.dll").Delete()
+        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($oldRepoZip, $oldRepoDll, "lib/app/Syrtis.App.dll")
+    }
+    finally {
+        $oldRepoZip.Dispose()
+    }
+    Assert-Throws -Label "Test 4: app with the old update source" -MustContain "Update source mismatch" -Script {
+        & $verifyScript `
+            -ReleasesRoot $oldRepoReleases `
+            -Rid "win-x64" `
+            -DeploymentMode "Full" `
+            -ExpectedCertSha1 $certAThumb `
+            -InnerSetupSha256Path $innerShaFile
+    }
+
     # Missing both inner hash inputs fails closed
     Assert-Throws -Label "Test 4: verify-signed-release requires inner hash" -MustContain "Specify exactly one" -Script {
         & $verifyScript `
@@ -617,7 +665,7 @@ System.Console.WriteLine("syrtis-sign-selftest");
     if ($tamperedPayloadSha -ieq $expectedInnerSha) {
         throw "Test 4: PEReader failed to detect 1-byte embedded payload tamper."
     }
-    Write-Output "PASS Test 4: PEReader payload hash, extraction, missing-resource, and tamper detection"
+    Write-Output "PASS Test 4: PEReader payload hash, extraction, missing-resource, update-source, and tamper detection"
 
     # -------------------------------------------------------------------------
     # Test 6: evidence.json rid/PE-arch swap, ExpectedGitSha, inventory, & 5-binary pre-check
