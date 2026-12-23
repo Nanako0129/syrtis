@@ -426,6 +426,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo test (workspace, locked)
         run: cargo test --workspace --profile ci-test --locked --tests --timings
+      # The command ci.yml runs for the macOS crate: error-level lints fail,
+      # warnings do not, and the engine submodule is not linted here.
+      - name: Clippy
+        run: cargo clippy -p tb_core_ffi --all-targets --locked --no-deps
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cargo-timings
