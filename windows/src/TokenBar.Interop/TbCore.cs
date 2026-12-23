@@ -203,8 +203,14 @@ public static class TbCore
     /// <c>projects</c> and <c>transcripts</c>). The next report scans them and
     /// <see cref="SourceContextId"/> changes with them.</summary>
     public static RootsResult SetExtraClaudeScanPaths(IReadOnlyList<string> roots) =>
+        SetExtraScanPaths(new Dictionary<string, IReadOnlyList<string>> { ["claude"] = roots });
+
+    /// <summary>Full-replace the extra scan roots of every client
+    /// (<c>claude</c>, <c>pi</c>, <c>dsh</c>): a client left out ends with
+    /// none.</summary>
+    public static RootsResult SetExtraScanPaths(IReadOnlyDictionary<string, IReadOnlyList<string>> roots) =>
         Unwrap<RootsResult>(NativeMethods.tb_set_extra_scan_paths(
-            JsonSerializer.Serialize(new Dictionary<string, IReadOnlyList<string>> { ["claude"] = roots }, JsonOpts)));
+            JsonSerializer.Serialize(roots, JsonOpts)));
 
     /// <summary>Replace the core's in-memory consent registry with
     /// <c>{"grok-bot":true}</c> or <c>{}</c> (see ctb.h). Local and cheap, no
