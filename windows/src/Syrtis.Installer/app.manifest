@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity version="1.0.0.0" name="Syrtis.Installer" />
+
+  <!-- Per-user installer: runs at the invoking user's own rights, never
+       elevates. -->
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
+    <security>
+      <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+
+  <!-- Deliberately DPI-unaware, as of slice 1b. PerMonitorV2 needed a second
+       piece to actually take effect in WinForms: App.config's
+       System.Windows.Forms.ApplicationConfigurationSection DpiAwareness
+       entry, read from "<exe-name>.exe.config" next to the exe. The shipping
+       wrapper built by package-velopack.ps1 is renamed to
+       "<packId>-<channel>-Setup.exe" and is one file by design, so that
+       config can never travel with it, and net48 has no programmatic
+       substitute (Application.SetHighDpiMode is .NET Core 3.0+).
+
+       Declaring awareness here without that companion is the worst of the
+       three outcomes: a DPI-aware *process* with DPI-unaware WinForms lays
+       out at 96 DPI and CLIPS at high scaling, which is worse than blurring.
+       Both awareness declarations are therefore removed — dpiAwareness
+       (2016 schema) AND dpiAware (2005 schema); the second alone is enough
+       to make the process per-monitor aware on Windows 8.1+, so dropping
+       only the first still clips.
+
+       gdiScaling stays, and only now does it do anything: it is honoured
+       only for a DPI-unaware process, so GDI text/primitives are redrawn at
+       the higher DPI (soft, not clipped) instead of being bitmap-stretched
+       with nothing at all. -->
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <gdiScaling xmlns="http://schemas.microsoft.com/SMI/2017/WindowsSettings">true</gdiScaling>
+    </windowsSettings>
+  </application>
+</assembly>

@@ -1,0 +1,214 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <TbNativePackagingEnabled>true</TbNativePackagingEnabled>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="Velopack" Version="1.2.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\TokenBar.App\PendingUpdateAction.cs" Link="PendingUpdateAction.cs" />
+    <Compile Include="..\TokenBar.App\ProductIdentity.cs" Link="ProductIdentity.cs" />
+    <Compile Include="..\TokenBar.App\ExitFlush.cs" Link="ExitFlush.cs" />
+    <Compile Include="..\TokenBar.App\TrayForceCreatePolicy.cs" Link="TrayForceCreatePolicy.cs" />
+    <Compile Include="..\TokenBar.App\UpdateFlow.cs" Link="UpdateFlow.cs" />
+    <!-- The update dialog's whole content layer: the Markdown-subset parser
+         runs on the UI thread on text that arrives with the update feed, and
+         the dialog's copy is a set of format strings. Neither is testable from
+         UpdateDialog.cs, which no test project can compile. -->
+    <Compile Include="..\TokenBar.App\UpdateDialogContent.cs" Link="UpdateDialogContent.cs" />
+    <Compile Include="..\TokenBar.App\GraphRequestCoordinator.cs" Link="GraphRequestCoordinator.cs" />
+    <Compile Include="..\TokenBar.App\GraphConsumerState.cs" Link="GraphConsumerState.cs" />
+    <Compile Include="..\TokenBar.App\CostSurfaceProjection.cs" Link="CostSurfaceProjection.cs" />
+    <Compile Include="..\TokenBar.App\ModelsLineage.cs" Link="ModelsLineage.cs" />
+    <Compile Include="..\TokenBar.App\AppViews.cs" Link="AppViews.cs" />
+    <!-- The device overlay's request decisions (which pages a lens asks for,
+         the clients argument): pure, but they take the lens enum above. -->
+    <Compile Include="..\TokenBar.App\DeviceOverlayRequests.cs" Link="DeviceOverlayRequests.cs" />
+    <!-- The stateful device overlay (selection, polling, retry, single flight):
+         UI-free, but it takes the lens enum above. Built only by tests until
+         SA-4f/4g wire it. -->
+    <Compile Include="..\TokenBar.App\DeviceOverlayState.cs" Link="DeviceOverlayState.cs" />
+    <!-- SA-4g: what each dashboard lens shows while other devices are chosen,
+         the device menu's rows, the refresh control's rule and the once-per-key
+         ensure. DashboardView compiles under no test project, so every decision
+         is in this UI-free file. -->
+    <Compile Include="..\TokenBar.App\DashboardDeviceLens.cs" Link="DashboardDeviceLens.cs" />
+    <!-- Settings → Devices (SA-4f): the page's model, its copy and the agent
+         lifecycle are UI-free; SettingsWindow.Devices.cs and the WinRT
+         clipboard adapter compile under no test project. -->
+    <Compile Include="..\TokenBar.App\DevicesModel.cs" Link="DevicesModel.cs" />
+    <Compile Include="..\TokenBar.App\DevicesCopy.cs" Link="DevicesCopy.cs" />
+    <Compile Include="..\TokenBar.App\RemoteAgentLifecycle.cs" Link="RemoteAgentLifecycle.cs" />
+    <!-- Settings copy shared word for word with macOS: SettingsWindow.cs
+         compiles under no test project. -->
+    <Compile Include="..\TokenBar.App\SettingsCopy.cs" Link="SettingsCopy.cs" />
+    <!-- The Hourly lens's and the Stats summary's decisions: DashboardView
+         compiles under no test project. -->
+    <Compile Include="..\TokenBar.App\HourlyLens.cs" Link="HourlyLens.cs" />
+    <Compile Include="..\TokenBar.App\StatsSummary.cs" Link="StatsSummary.cs" />
+    <Compile Include="..\TokenBar.App\OverviewCard.cs" Link="OverviewCard.cs" />
+    <!-- Tab-row keyboard rules (Ctrl+1..9, Ctrl+[ ], the Ctrl-held hints), the
+         three-state chart view and the flat heatmap's layout math: DashboardView
+         compiles under no test project, so each decision lives in its own pure file. -->
+    <Compile Include="..\TokenBar.App\TabShortcuts.cs" Link="TabShortcuts.cs" />
+    <Compile Include="..\TokenBar.App\ChartView.cs" Link="ChartView.cs" />
+    <Compile Include="..\TokenBar.App\HeatmapMath.cs" Link="HeatmapMath.cs" />
+    <Compile Include="..\TokenBar.App\AppLanguage.cs" Link="AppLanguage.cs" />
+    <Compile Include="..\TokenBar.App\DrillDownSummary.cs" Link="DrillDownSummary.cs" />
+    <Compile Include="..\TokenBar.App\QuotaSummaryText.cs" Link="QuotaSummaryText.cs" />
+    <Compile Include="..\TokenBar.App\QuotaLensText.cs" Link="QuotaLensText.cs" />
+    <Compile Include="..\TokenBar.App\QuotaLensData.cs" Link="QuotaLensData.cs" />
+    <Compile Include="..\TokenBar.App\QuotaLensProjection.cs" Link="QuotaLensProjection.cs" />
+    <!-- The strip card's ≈ line and the heatmap hover's equivalence lines
+         (5d-2), for the same reason: DashboardView.Quota.cs compiles under no
+         test project, and this is the file whose case-fold a merged neighbour
+         would misreport a dollar figure from. -->
+    <Compile Include="..\TokenBar.App\WindowEquivalenceText.cs" Link="WindowEquivalenceText.cs" />
+    <!-- Every decision the usage-attribution settings page makes, for the same
+         reason as the three above: SettingsWindow.cs is compiled by no test
+         project, so the suppression rule and the accept-all count would sit in
+         a file nothing can assert against. -->
+    <Compile Include="..\TokenBar.App\UsageAttributionPage.cs" Link="UsageAttributionPage.cs" />
+    <!-- The attribution page's model-report fetch guard (P2-2, round 2):
+         SettingsWindow.cs is a singleton reused across hide/show, so a bare
+         fetch-once-per-process guard meant a provider first observed after
+         that one fetch never appeared until the app restarted. Pulled out for
+         the same reason as the file above: SettingsWindow.cs compiles under no
+         test project. -->
+    <Compile Include="..\TokenBar.App\AttributionReportGate.cs" Link="AttributionReportGate.cs" />
+    <Compile Include="..\TokenBar.App\AttributionOnboardingCard.cs" Link="AttributionOnboardingCard.cs" />
+    <!-- First-run setup cards (M9): every show rule, the answer/skip/remaining
+         bookkeeping and the Overview-only placement. DashboardView.Setup.cs
+         compiles under no test project, so none of it lives there. -->
+    <Compile Include="..\TokenBar.App\TrayIconStyles.cs" Link="TrayIconStyles.cs" />
+    <Compile Include="..\TokenBar.App\OnboardingSetup.cs" Link="OnboardingSetup.cs" />
+    <!-- The 每日・依訂閱 card's four-state branch and its copy, for the same
+         reason: DashboardView.Quota.cs is compiled by no test project, and the
+         state choice is the defect this card can actually ship (a range with
+         real usage but no token counts announcing "no usage recorded"). -->
+    <Compile Include="..\TokenBar.App\SubscriptionTrendText.cs" Link="SubscriptionTrendText.cs" />
+    <!-- The per-client Quota lens (5e): the Session-window card's five-state
+         branch, its hatched no-sample series, and the window-history card's row
+         fold and disclaimer. Same reason again — DashboardView.Quota.cs is
+         compiled by no test project, and "no sample" being a drawn series
+         rather than a gap is exactly the kind of rule a layout file loses
+         silently. -->
+    <Compile Include="..\TokenBar.App\WindowCardText.cs" Link="WindowCardText.cs" />
+    <Compile Include="..\TokenBar.App\WindowHistoryText.cs" Link="WindowHistoryText.cs" />
+    <!-- Every decision the Discord presence wiring makes: the four
+         visibility classifiers, the value-gated re-publish, the launch/graph/
+         quit triggers, the one-time intro gate and the consent copy.
+         TrayService, App and SettingsWindow compile under no test project, so
+         left there these would be rules nothing can assert against. -->
+    <Compile Include="..\TokenBar.App\DiscordPresenceWiring.cs" Link="DiscordPresenceWiring.cs" />
+    <!-- Extra Claude accounts' Settings copy and reason mapping, for the same
+         reason: SettingsWindow.cs compiles under no test project. -->
+    <Compile Include="..\TokenBar.App\ClaudeAccountsCopy.cs" Link="ClaudeAccountsCopy.cs" />
+    <Compile Include="..\TokenBar.App\AntigravityAccountsCopy.cs" Link="AntigravityAccountsCopy.cs" />
+    <!-- Syrtis.Installer's boundary logic, pulled in for the same reason as
+         the App sources above: none of these five files references
+         System.Windows.Forms, so they compile as-is under net10. Deliberately
+         NOT included: InstallPath.cs. Its Path.IsPathRooted/GetPathRoot/
+         GetFullPath semantics are net48-specific (they throw on invalid
+         characters there; .NET Core does not) and this suite also runs on
+         macOS, where Path.IsPathRooted("C:\") is false. A test against it here
+         would be green for the wrong reason on Windows or red for the wrong
+         reason on macOS. That surface is covered instead by
+         Syrtis.Installer.exe's hidden self-check switch on the framework
+         that actually ships. See InstallerBoundaryTests.cs for the same
+         note next to the tests. -->
+    <Compile Include="..\Syrtis.Installer\EmbeddedPayload.cs" Link="Installer\EmbeddedPayload.cs" />
+    <Compile Include="..\Syrtis.Installer\ExitCodes.cs" Link="Installer\ExitCodes.cs" />
+    <Compile Include="..\Syrtis.Installer\InstallRequest.cs" Link="Installer\InstallRequest.cs" />
+    <Compile Include="..\Syrtis.Installer\PayloadIdentity.cs" Link="Installer\PayloadIdentity.cs" />
+    <Compile Include="..\Syrtis.Installer\SetupLocator.cs" Link="Installer\SetupLocator.cs" />
+    <Compile Include="..\Syrtis.Installer\SetupRunner.cs" Link="Installer\SetupRunner.cs" />
+    <Compile Include="..\Syrtis.Installer\Strings.cs" Link="Installer\Strings.cs" />
+  </ItemGroup>
+
+  <!-- CMP-W seam test (CursorSyncSeamTests): a second copy of the native
+       library built with the `test-support` feature, which exports
+       tb_test_set_cursor_sync (data parents as arguments). It is built with
+       the ci-test profile (release without LTO), so it never lands in the
+       release tree the App and every other test load, and is copied here
+       under its own name; only the seam test binds to that name. Locked
+       like BuildTbNative: only when TbNativeCargoLocked is true (CI). -->
+  <Target Name="BuildTbNativeTestSupport"
+          AfterTargets="CopyTbNativeToBuildOutput"
+          Condition="'$(OS)' == 'Windows_NT' and '$(TbNativeRustTarget)' != ''">
+    <Exec Command="cargo build -p tb_core_ffi$(TbNativeCargoLockedArg) --profile ci-test --features test-support --target &quot;$(TbNativeRustTarget)&quot;"
+          WorkingDirectory="$(TbNativeRepoDir)" />
+    <Copy SourceFiles="$(TbNativeRepoDir)\target\$(TbNativeRustTarget)\ci-test\tb_core_ffi.dll"
+          DestinationFiles="$(TargetDir)tb_core_ffi_test_support.dll"
+          SkipUnchangedFiles="false" />
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TokenBar.Core\TokenBar.Core.csproj" />
+    <ProjectReference Include="..\TokenBar.Interop\TokenBar.Interop.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The 80 Rust-produced remote fixtures (bytes the shipping Rust wrote);
+         RemoteFixtureTests decodes every one and counts them. -->
+    <None Update="Fixtures\remote\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\crosscheck\fixtures\provider-quota-pace-v3.json"
+          Link="Fixtures\provider-quota-pace-v3.json"
+          CopyToOutputDirectory="PreserveNewest" />
+    <!-- The model display-grouping case table, a verbatim copy of macOS
+         Tests/fixtures/model-grouping-cases.json. Also read by the
+         tb_core_ffi test that checks it against the engine. -->
+    <None Include="..\..\Fixtures\model-grouping-cases.json"
+          Link="Fixtures\model-grouping-cases.json"
+          CopyToOutputDirectory="PreserveNewest" />
+    <!-- The pinned engine's client ids, kept equal to ClientId::ALL by a
+         tb_core_ffi test. -->
+    <None Include="..\..\Fixtures\engine-client-ids.json"
+          Link="Fixtures\engine-client-ids.json"
+          CopyToOutputDirectory="PreserveNewest" />
+    <!-- Read by UpdateFlowTests.PackageIdMatchesPackagingScript: the Velopack
+         pack id is an independent literal in the packaging script and in
+         UpdateFlow, and a silent divergence would ship packages no installed
+         client accepts. -->
+    <None Include="..\..\scripts\package-velopack.ps1"
+          Link="Fixtures\package-velopack.ps1"
+          CopyToOutputDirectory="PreserveNewest" />
+    <!-- The real release bodies, not a fixture, for the same reason as the
+         translation table below: the changelog renderer's job is to survive
+         the markdown this repository actually publishes. Every file, not one
+         pinned name, so a new release body is covered the day it is written. -->
+    <None Include="..\..\.github\release-notes\*.md"
+          Link="Fixtures\release-notes\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+    <!-- The shipped translation table, not a fixture: the i18n tests exist to
+         catch a call site wrapped in Localized() whose key was never added to
+         this file, and against a fixture written next to the test that failure
+         is unreachable. Lands next to the test assembly so AppContext
+         .BaseDirectory is the asset directory Localization.Load wants. -->
+    <None Include="..\TokenBar.App\Assets\strings-zh-Hant.json"
+          Link="strings-zh-Hant.json"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\TokenBar.App\Assets\strings-zh-Hans.json"
+          Link="strings-zh-Hans.json"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
