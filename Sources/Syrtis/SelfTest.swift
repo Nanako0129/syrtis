@@ -12911,6 +12911,170 @@ enum SelfTest {
                 + "keeps running (mutation: making start()/publish() synchronous parks the main "
                 + "actor behind a socket that is not there)")
 
+        // MARK: - Usage history ledger (issue #493)
+
+        do {
+            typealias HLRow = (client: String, model: String, input: Int64, cost: Double)
+            func hlPayload(_ days: [(String, [HLRow])]) -> UsagePayload {
+                let contributions = days.map { date, rows in
+                    let clients = rows.map {
+                        #"{"client":"\#($0.client)","modelId":"\#($0.model)","providerId":"p","# +
+                            #""tokens":{"input":\#($0.input),"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0},"# +
+                            #""cost":\#($0.cost),"messages":1}"#
+                    }.joined(separator: ",")
+                    let turns = Set(rows.map(\.client)).sorted().map { "\"\($0)\":1" }.joined(separator: ",")
+                    let tokens = rows.reduce(Int64(0)) { $0.saturatingAdding($1.input) }
+                    return #"{"date":"\#(date)","totals":{"tokens":\#(tokens),"cost":\#(rows.reduce(0) { $0 + $1.cost }),"messages":\#(rows.count)},"# +
+                        #""intensity":4,"tokenBreakdown":{"input":\#(tokens),"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0},"# +
+                        #""clients":[\#(clients)],"turnsByClient":{\#(turns)}}"#
+                }.joined(separator: ",")
+                return try! JSONDecoder().decode(UsagePayload.self, from: Data("""
+                    {"meta":{"generatedAt":"g","version":"v","dateRange":{"start":"","end":""}},
+                     "summary":{"totalTokens":-1,"totalCost":0,"totalDays":0,"activeDays":0,"averagePerDay":0,
+                      "maxCostInSingleDay":0,"clients":[],"models":[]},
+                     "years":[],"contributions":[\(contributions)]}
+                    """.utf8))
+            }
+            func hlTokens(_ payload: UsagePayload, _ date: String) -> Int64? {
+                payload.contributions.first { $0.date == date }?.totals.tokens
+            }
+            let zone = "Asia/Taipei"
+            let older = "2032-12-20", recent = "2033-01-30", today = "2033-02-01"
+            func hlLedger(_ payload: UsagePayload, build: String = "1") -> UsageHistoryLedger {
+                var ledger = UsageHistoryLedger(timeZone: zone)
+                ledger.observe(payload, build: build, today: today, timeZone: zone)
+                return ledger
+            }
+            let full = hlPayload([
+                (older, [("claude", "opus", 100, 4), ("codex", "gpt", 50, 1)]),
+                (recent, [("claude", "opus", 10, 1)]),
+            ])
+
+            // The point of the feature: the older day's Claude file is gone.
+            let pruned = hlPayload([
+                (older, [("codex", "gpt", 50, 1)]), (recent, [("claude", "opus", 10, 1)]),
+            ])
+            var ledger = hlLedger(full)
+            ledger.observe(pruned, build: "1", today: today, timeZone: zone)
+            let restored = ledger.restoring(into: pruned, year: nil, timeZone: zone)
+            expect(hlTokens(restored, older) == 150 && restored.summary.totalTokens == 160,
+                "history ledger: usage whose session file was deleted stays in the day and the total")
+            expect(
+                restored.summary.totalCost == 6 && restored.summary.totalDays == 2
+                    && restored.summary.activeDays == 2 && restored.summary.averagePerDay == 3
+                    && restored.summary.maxCostInSingleDay == 5
+                    && restored.summary.clients == ["claude", "codex"]
+                    && restored.summary.models == ["gpt", "opus"]
+                    && restored.years.map(\.year) == ["2032", "2033"]
+                    && restored.years.map(\.totalTokens) == [150, 10]
+                    && restored.meta.dateRange.start == older && restored.meta.dateRange.end == recent
+                    && restored.contributions.map(\.intensity) == [4, 1]
+                    && restored.contributions[0].turnsByClient == ["claude": 1, "codex": 1],
+                "history ledger: summary, years, range, intensity and turns are recomputed with the restored day")
+
+            // Rediscovery and rescans.
+            ledger.observe(full, build: "1", today: today, timeZone: zone)
+            expect(
+                ledger == hlLedger(full)
+                    && ledger.restoring(into: full, year: nil, timeZone: zone).summary.totalTokens == -1,
+                "history ledger: a rediscovered file adds nothing, and a complete scan passes through untouched")
+
+            // The whole day is gone, and the year filter still applies.
+            let onlyRecent = hlPayload([(recent, [("claude", "opus", 10, 1)])])
+            expect(
+                hlTokens(ledger.restoring(into: onlyRecent, year: "2032", timeZone: zone), older) == 150
+                    && hlTokens(ledger.restoring(into: onlyRecent, year: "2033", timeZone: zone), older) == nil,
+                "history ledger: a day with no files left comes back, only in its own year")
+
+            // A renamed model must not be counted next to its old name.
+            let renamed = hlPayload([(older, [("claude", "opus-new", 100, 4)])])
+            var renamedLedger = hlLedger(full)
+            renamedLedger.observe(renamed, build: "2", today: today, timeZone: zone)
+            expect(
+                hlTokens(renamedLedger.restoring(into: renamed, year: nil, timeZone: zone), older) == 150,
+                "history ledger: a client-day is replaced whole, so a renamed model is not counted twice "
+                    + "(mutation: comparing model rows one by one gives 250)")
+
+            // A parser fix that lowers the numbers.
+            let corrected = hlPayload([
+                (older, [("claude", "opus", 60, 2)]), (recent, [("claude", "opus", 6, 1)]),
+            ])
+            var updated = hlLedger(full)
+            updated.observe(corrected, build: "2", today: today, timeZone: zone)
+            var sameBuild = hlLedger(full)
+            sameBuild.observe(corrected, build: "1", today: today, timeZone: zone)
+            expect(
+                updated.days[recent]?["claude"]?.rows.first?.tokens.input == 6
+                    && updated.days[older]?["claude"]?.rows.first?.tokens.input == 100
+                    && sameBuild.days[recent]?["claude"]?.rows.first?.tokens.input == 10,
+                "history ledger: a new build may lower recent days, never older ones, and the same build lowers neither")
+
+            // Dates shift between time zones, so partial days are not compared.
+            var travelled = hlLedger(full)
+            travelled.observe(
+                hlPayload([("2032-12-19", [("claude", "opus", 900, 9)])]), build: "1", today: today,
+                timeZone: "Europe/Paris")
+            let abroad = travelled.restoring(
+                into: hlPayload([(older, [("claude", "opus", 40, 1)])]), year: nil, timeZone: "Europe/Paris")
+            let shifted = travelled.restoring(
+                into: hlPayload([("2032-12-19", [("claude", "opus", 100, 4)])]), year: nil,
+                timeZone: "Europe/Paris")
+            expect(
+                travelled == hlLedger(full) && hlTokens(abroad, older) == 90 && hlTokens(abroad, recent) == 10,
+                "history ledger: another time zone saves nothing and only fills client-days the scan lacks")
+            expect(
+                hlTokens(shifted, "2032-12-19") == 100 && hlTokens(shifted, older) == 50,
+                "history ledger: usage that moved to a neighbouring date is not put back on its old one "
+                    + "(mutation: checking only the same date counts Claude's 100 twice)")
+
+            // A clamped lane would otherwise win for good.
+            let corrupt = hlPayload([(older, [("claude", "opus", .max, 1)])])
+            expect(hlLedger(corrupt).days.isEmpty, "history ledger: a clamped, corrupt day is never saved")
+
+            // --- On disk ---
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("syrtis-history-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let file = directory.appendingPathComponent(UsageHistoryStore.fileName)
+            let taipei = TimeZone(identifier: zone)!
+            func hlStore(enabled: Bool = true) -> UsageHistoryStore {
+                UsageHistoryStore(directory: directory, build: "1", isEnabled: { enabled })
+            }
+            _ = hlStore(enabled: false).apply(to: full, year: nil, timeZone: taipei)
+            expect(!FileManager.default.fileExists(atPath: directory.path),
+                "history store: while the preference is off nothing is written")
+            _ = hlStore().apply(to: full, year: nil, timeZone: taipei)
+            expect(
+                hlTokens(hlStore().apply(to: onlyRecent, year: nil, timeZone: taipei), older) == 150
+                    && hlTokens(hlStore(enabled: false).apply(to: onlyRecent, year: nil, timeZone: taipei), older) == nil,
+                "history store: saved days survive a relaunch, and turning it off shows only what is on disk")
+
+            // Readable but not writable: the load finds no file, the write fails.
+            let blocked = FileManager.default.temporaryDirectory
+                .appendingPathComponent("syrtis-history-blocked-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: blocked) }
+            try? FileManager.default.createDirectory(
+                at: blocked, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o500])
+            let retrying = UsageHistoryStore(directory: blocked, build: "1", isEnabled: { true })
+            _ = retrying.apply(to: full, year: nil, timeZone: taipei)
+            let wroteWhileBlocked = FileManager.default.fileExists(
+                atPath: blocked.appendingPathComponent(UsageHistoryStore.fileName).path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: blocked.path)
+            let recovered = retrying.apply(to: onlyRecent, year: nil, timeZone: taipei)
+            let reopened = UsageHistoryStore(directory: blocked, build: "1", isEnabled: { true })
+                .apply(to: onlyRecent, year: nil, timeZone: taipei)
+            expect(
+                !wroteWhileBlocked && hlTokens(recovered, older) == 150 && hlTokens(reopened, older) == 150,
+                "history store: a day whose write failed is kept and written by the next scan")
+
+            let garbage = Data("not json".utf8)
+            try? garbage.write(to: file)
+            let untouched = hlStore().apply(to: onlyRecent, year: nil, timeZone: taipei)
+            expect(
+                untouched.summary.totalTokens == -1 && (try? Data(contentsOf: file)) == garbage,
+                "history store: an unreadable ledger is left as it is and the scan passes through")
+        }
+
         // MARK: - LP3: restore the last-good dashboard on restart
 
         let lp3Identity = BuildIdentity(

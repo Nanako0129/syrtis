@@ -343,6 +343,8 @@
 "One row per agent and model instead of one per app." = "每个 agent 和模型各占一行，而不是每个应用一行。";
 "Auto is about 60% of the screen height. You can also drag the popover's bottom edge." = "“自动”约为屏幕高度的 60%，也可以直接拖动弹出窗口底部。";
 "How often all logs are reread in full. New activity still shows within 5 minutes." = "完整重读所有日志的间隔。新的用量仍会在 5 分钟内出现。";
+"Keep usage after session files are deleted" = "会话文件删除后仍保留用量";
+"Saves daily totals per client and model on this Mac. Covers usage counted while this is on. Takes effect at the next refresh." = "在这台 Mac 上保存每个客户端与模型的每日总计。只涵盖开启期间统计到的用量，下次刷新时生效。";
 "Forked from tokcat by handlecusion. Log parsing and pricing: tokscale by Junho Yeo. Menu bar design draws on CodexBar by Peter Steinberger. Running cat: RunCat by Takuto Nakamura. MIT licensed." = "最初分支自 handlecusion 的 tokcat。日志解析和计价来自 Junho Yeo 的 tokscale，菜单栏设计参考 Peter Steinberger 的 CodexBar，奔跑的猫来自 Takuto Nakamura 的 RunCat。MIT 授权。";
 "Folders of Pi session JSONL files. Usage-only exports from headless runs count too." = "Pi 会话 JSONL 文件的目录。无界面运行产生的纯用量导出也会计入。";
 "Only assistant usage counts. Folders aren't shown separately." = "只计入助手用量，各目录不会分别显示。";
