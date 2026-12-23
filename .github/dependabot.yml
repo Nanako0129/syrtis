@@ -31,6 +31,18 @@ updates:
       - dependency-name: "*"
         update-types: [version-update:semver-major]
 
+  - package-ecosystem: nuget
+    directory: /windows
+    schedule:
+      interval: weekly
+    groups:
+      nuget:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+
   - package-ecosystem: swift
     directory: /
     schedule:
