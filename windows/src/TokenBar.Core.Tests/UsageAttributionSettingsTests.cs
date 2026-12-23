@@ -162,6 +162,19 @@ public class UsageAttributionSettingsTests : IDisposable
             UsageAttributionSettings.SuggestionTarget("grok-bot", "xai", ["grok", "grok-bot"]));
     }
 
+    // macOS SelfTest "an anthropic row another client logged is not Factory
+    // plan spend": droid must not become the one eligible owner.
+    [Fact]
+    public void AFactoryPlanCoversOnlyDroidsOwnRows()
+    {
+        Assert.Equal(
+            UsageAttribution.State.Excluded,
+            UsageAttributionSettings.SuggestionTarget("cline", "anthropic", ["claude", "droid"]));
+        Assert.Equal(
+            UsageAttribution.State.Assigned("droid"),
+            UsageAttributionSettings.SuggestionTarget("droid", "anthropic", ["claude", "droid"]));
+    }
+
     [Fact]
     public void GrokBotUsageIsItsOwnPlansSpendNotSuperGrok()
     {

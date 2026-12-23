@@ -550,7 +550,7 @@ public static class TbCore
             ?? throw new TbCoreException("FFI envelope 'data' decoded to null");
     }
 
-    private static T Unwrap<T>(nint ptr) => DecodeEnvelope<T>(TakeString(ptr));
+    internal static T Unwrap<T>(nint ptr) => DecodeEnvelope<T>(TakeString(ptr));
 
     private static JsonDocument ParseOrThrow(string json)
     {
