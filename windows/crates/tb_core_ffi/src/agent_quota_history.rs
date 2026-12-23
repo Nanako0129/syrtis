@@ -4929,7 +4929,7 @@ fn save_store_atomic_with_mode(
     save_store_atomic_with_sync(
         path,
         store,
-        |temp, destination| tokscale_core::fs_atomic::replace_file(temp, destination),
+        crate::replace_file::replace_file,
         |directory| sync_directory_with_mode(mode, directory),
     )
 }

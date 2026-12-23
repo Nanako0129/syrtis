@@ -416,16 +416,17 @@ Windows (WinINET) proxy settings.
 
 ### Measured: a reader blocks the replace
 
-On Windows 10.0.26200 (NTFS, the 188 test machine) the secure replace
-(`tokscale_core::fs_atomic::replace_file`: `MoveFileExW` with
-`REPLACE_EXISTING | WRITE_THROUGH`, five attempts) fails with
-ERROR_ACCESS_DENIED while any reader holds the usage file open, even a Rust
-std reader that shares delete; `std::fs::rename` of the same files succeeds.
-A walk that meets a reader (the engine's own scan, an antivirus) therefore
-reports `write_failed`, keeps the previous file and leaves no temp behind; the
-next walk writes it. Accepted as transient (decision 2026-10-08). Deleting
-the file while a std reader holds it does succeed, and the name is gone at
-once.
+On Windows 10.0.26200 (NTFS, the 188 test machine) `MoveFileExW`
+(`tokscale_core::fs_atomic::replace_file`, `REPLACE_EXISTING | WRITE_THROUGH`,
+five attempts) fails with ERROR_ACCESS_DENIED while any reader holds the usage
+file open, even a Rust std reader that shares delete; `std::fs::rename` of the
+same files succeeds. The commit (`crates/tb_core_ffi/src/replace_file.rs`,
+#238) therefore falls back to `std::fs::rename` on that error and flushes the
+moved file: a reader that shares delete (the engine's own scan) keeps the old
+bytes and the walk commits. A reader that does not share delete (some
+scanners) still fails the walk: `write_failed`, the previous file kept, no
+temp left, and the next walk writes it. Deleting the file while a std reader
+holds it does succeed, and the name is gone at once.
 
 ## Things that differ from macOS
 
