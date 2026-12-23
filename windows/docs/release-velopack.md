@@ -40,105 +40,95 @@ Full 的 79 MB。它對已有 .NET 10 的機器才划算。分流政策見
 
 ## 如何發一版
 
+Windows 與 Mac 用同一個版號、同一個 tag、同一個 GitHub Release，一次 run 一起發
+（[`docs/knowledge/release.md`](../../docs/knowledge/release.md)）。Windows 沒有自己的 tag 或草稿。
+
 ```
-1. 版本契約推進（三處，見下）並合併到 main
-2. git tag -a vX.Y.Z <commit> && git push origin vX.Y.Z
-3. Release workflow 執行：
+1. 版本契約推進（三處，見下），並加入根目錄的 release-notes/vX.Y.Z.md 與 .txt，合併到 main
+2. 彩排：gh workflow run release.yml --ref main
+3. 依 docs/knowledge/release.md 建立並推送 tag vX.Y.Z
+4. Release workflow 執行，Windows 的部分是 windows-release.yml：
    resolve → build-app（×4，無密鑰）＋ build-jsign（permissions: {}）
-   → 於受保護的 release Environment 等待維護者手動 Approve
+   → 於 release-windows Environment 等待維護者核准
    → sign-and-package（單一簽章步驟、驗簽並產出 SHA256SUMS.txt）
-   → publish（驗證 SHA256SUMS.txt 與全部 16 個檔案 → 產出草稿）
-4. 確認草稿仍是這次 run 產出的那一份（見下），再下載安裝包，在乾淨 VM 上驗證
-5. gh release edit vX.Y.Z --draft=false --latest
-6. scripts/update-scoop-manifest.sh vX.Y.Z  → 提交 bucket/syrtis.json
+5. publish 等待核准時，下載同一次 run 的 signed-release-bundle，在乾淨 VM 上驗證（見下）
+6. 核准 publish：Mac 與 Windows 的檔案一起公開
+7. windows/scripts/update-scoop-manifest.sh vX.Y.Z  → 提交根目錄的 bucket/syrtis.json
 ```
 
-第 4 步的確認要做三件事，因為清單檔的雜湊相同，不代表檔案本身沒有被換掉，也不代表草稿沒有多出檔案：
+第 5 步先確認檔案就是這次 run 簽出來的：
 
 ```bash
-D="$(mktemp -d)" && gh release download vX.Y.Z -D "$D" && (
-  cd "$D" && ls -A | wc -l && shasum -a 256 SHA256SUMS.txt &&
-    tail -n +4 SHA256SUMS.txt | shasum -a 256 -c --strict -
+D="$(mktemp -d)" && gh run download <run-id> -n signed-release-bundle -D "$D" && (
+  cd "$D" && ls -A upload | wc -l && shasum -a 256 SHA256SUMS.txt &&
+    cd upload && tail -n +4 ../SHA256SUMS.txt | shasum -a 256 -c --strict -
 )
 ```
 
-檔案數必須是 17（16 個檔案加清單檔）；清單檔的雜湊必須等於該次 run 的 `publish` job 最後一行印出的值；
-16 個檔案必須全部顯示 `OK`。下載失敗時後面的檢查都不會執行。安裝測試也用這份下載的檔案（在 `$D`）。
+檔案數必須是 16；清單檔的雜湊必須等於 `sign-and-package` 的 log 印出的
+`Generated SHA256SUMS.txt (sha256=…)`；16 個檔案必須全部顯示 `OK`。安裝測試用這份檔案（在 `$D/upload`）。
+核准之後 `publish` 會自己再驗一次同樣的內容，並把 GitHub 回報的每個檔案雜湊和本機比對，全部相同才公開。
 
-確認之後到第 5 步之前，不要再觸發或重跑 Release workflow：重跑會換掉草稿的檔案。若已經重跑，等它結束，
-再從第 4 步重做。
-
-`v1.6.1` 與更早的 tag 帶著沒有簽章、也不需核准的舊 workflow。從舊 tag 觸發、或重跑舊的 Release run，
-仍然能覆寫同版本的草稿，所以不要這樣做。任何一項不符都不要發佈，用 `main` 重跑一次。
-
-第 6 步不能提前。Scoop bucket 記的是 `.nupkg` 的雜湊，而那些檔案要等封裝作業跑完
-才存在，所以它排在發佈之後，不在 release.yml 發佈前的版本契約閘門裡。
+第 7 步不能提前。Scoop bucket 記的是 `.nupkg` 的雜湊，讀自已公開的 Release。
 
 **漏掉它的後果是無聲的**：`bucket/syrtis.json` 裡的 `checkver`／`autoupdate` 是給維護者
 的 `scoop checkver <app> -u` 用的，client 端的 `scoop update syrtis` 只會重讀 bucket、
 看到 bucket 寫的版本。沒更新 bucket，Scoop 使用者就永遠停在上一次提交的版本，而且
 不會有任何錯誤訊息。
 
-驗證用 `scripts/update-scoop-manifest.sh --check vX.Y.Z`，檔案過時就以非零結束。
+驗證用 `windows/scripts/update-scoop-manifest.sh --check vX.Y.Z`，檔案過時就以非零結束。
 
-**Tag 是建置的授權，不是發佈的授權。** workflow 一律產出草稿；是否對外由人決定。
+**Tag 是建置的授權，不是發佈的授權。** 是否對外由 `publish` 的核准決定。
 
-重跑（例如上傳中斷）用 `workflow_dispatch`：
-
-```bash
-gh workflow run release.yml --ref main -f tag=vX.Y.Z
-```
-
-Tag 指向的 commit 若帶著舊版 workflow，重推 tag 只會重現同樣的失敗；dispatch 走
-`main` 的 workflow 檔，這正是那個輸入存在的理由。`resolve` job 會強制要求
-`workflow_dispatch` 必須來自 `refs/heads/main`，且目標 tag 解析出的 commit 必須是
-`refs/remotes/origin/main` 的祖先，避免從未合併分支觸發發佈。Tag 還必須含有簽章腳本
-（`scripts/lib/Authenticode.ps1`）；`v1.6.1` 與更早的 tag 沒有，不能用這條管線重跑。
+重跑（例如上傳中斷）用該次 run 的 **Re-run failed jobs**。不能用手動觸發指定 tag：手動觸發一律是彩排。
+什麼狀態會接著做、什麼狀態會停住，見 `docs/knowledge/release.md` 的 "A publish that stops partway"。
 
 ### 彩排：簽章但不發佈
 
-```bash
-gh workflow run release.yml --ref main -f rehearse=true
-```
+在 `main` 手動觸發就是彩排，沒有任何參數；模式由 `scripts/resolve_release.sh` 從事件推導。它以觸發當下的
+`main` commit 建置，版本取自該 commit 的 `TbSemanticVersion`，走同樣的核准，用真實憑證簽章四條通道並完成
+驗簽，Mac 也同時簽章與公證，然後停止。該版本的 `release-notes/` 檔案必須已在 `main`。簽好的檔案以
+`rehearsal-signed-release-bundle` 保留 7 天；`publish` 不讀這個名稱，彩排也不會執行到 `publish`。
+**彩排的檔案不可對外發佈**，它帶著正式的版號與簽章。
 
-彩排不需要 tag，直接以觸發當下的 `main` commit 建置，版本取自該 commit 的
-`TbSemanticVersion`，走同一個 `release` Environment 核准，用真實憑證簽章四條通道並完成驗簽，
-然後停止。簽好的檔案不會上傳成 workflow artifact，只存在於 runner，由最後的清除步驟刪除；
-`publish` 只在 `resolve` 輸出 `mode=release` 時執行，所以彩排不會產生草稿。彩排與 `tag`
-不能同時指定。第一個簽章版發佈前、以及簽章腳本或簽章設定變更後先跑一次：正式發佈執行的是
+第一個簽章版發佈前、以及簽章腳本或簽章設定變更後先跑一次：正式發佈執行的是
 **tag 所指 commit** 裡的簽章腳本，打了 tag 才發現腳本有錯，就只能換版本號。
 
-彩排不涵蓋 `signed-release-bundle` 的上傳與 `publish` job。
+彩排不涵蓋 `publish` job。它的邏輯在 `scripts/publish_release.py` 與 `scripts/publish_appcast.sh`，
+由 `scripts/release_scripts_test.py` 以假的 `gh` 測試。
 
 ## 程式碼簽章管線（Route B / Option A1）
 
-`.github/workflows/release.yml` 採用五段最小權限管線，將未簽章建置、簽章工具建置、
-雲端簽章／驗簽與草稿發佈徹底隔離；所有 Action 皆釘選至 40 字元 commit SHA，所有
+`.github/workflows/windows-release.yml` 採用四段最小權限管線，將未簽章建置、簽章工具建置與
+雲端簽章／驗簽徹底隔離，公開則由 `release.yml` 的 `publish` 負責；所有 Action 皆釘選至 40 字元 commit SHA，所有
 `actions/checkout` 皆設定 `persist-credentials: false`，且不於發佈流程使用建置快取。
 
 | Job | Runner | 權限 | 簽章密鑰 | 職責 |
 |---|---|---|---|---|
-| `resolve` | `ubuntu-latest` | `contents: read` | 無 | 驗證 tag 格式、`workflow_dispatch` 來源（`refs/heads/main`），解析 commit SHA 並檢查 `origin/main` 祖先關係 |
-| `build-app`（×4 平行） | `windows-latest` | `contents: read` | 無 | 以固定 commit 冷建置四條通道的未簽章 `publish/`、`evidence.json` 與 `Syrtis-Symbols-*.zip` |
-| `build-jsign` | `ubuntu-latest` | `{}`（零權限） | 無 | 呼叫 `.github/workflows/build-jsign.yml`：以固定 commit 與 Temurin JDK 21 建置 `jsign` JAR，fail-closed 比對釘選的 SHA-256。`ci.yml` 在該檔或 `release.yml` 變動時執行同一份 |
-| `sign-and-package`（單一循序） | `windows-latest` | `contents: read` | 僅 Step B 的 step `env`（見下方說明） | 綁定 `release` Environment（維護者單次手動核准）；依序執行無密鑰預先還原（驗證 `jsign` SHA-256 與隔離 `vpk` SHA-512）→ 單一步驟四通道三層簽章與封裝 → 無密鑰 `verify-signed-release.ps1` 驗簽並產出 `SHA256SUMS.txt`（UTF-8 無 BOM、LF）與 `sums_sha256` → `if: always()` 清除簽章快取與暫存目錄 |
-| `publish` | `ubuntu-latest` | `contents: write` | 無 | 彩排時略過。驗證 `SHA256SUMS.txt` 雜湊符合 `sums_sha256`、無 BOM／CR、標頭與 16 個預期檔名完全吻合並通過 `sha256sum -c --strict`，再建立或更新草稿發佈 |
+| `resolve` | `ubuntu-latest` | `contents: read` | 無 | 執行 `scripts/resolve_release.sh`：由事件推導發佈或彩排，固定 commit SHA，檢查 `origin/main` 祖先關係，以及 tag 等於 `TbSemanticVersion` |
+| `build-app`（×4 平行） | `windows-latest` | `contents: read` | 無 | 以固定 commit 冷建置四條通道的未簽章 `publish/`、`evidence.json` 與 `Syrtis-Symbols-*.zip`，每條通道各以一個 job output 交出產物的 SHA-256 |
+| `build-jsign` | `ubuntu-latest` | `{}`（零權限） | 無 | 呼叫 `.github/workflows/build-jsign.yml`：以固定 commit 與 Temurin JDK 21 建置 `jsign` JAR，fail-closed 比對釘選的 SHA-256。`windows-ci.yml` 在該檔或 `windows-release.yml` 變動時執行同一份 |
+| `sign-and-package`（單一循序） | `windows-latest` | `contents: read` | 僅 Step B 的 step `env`（見下方說明） | 綁定 `release-windows` Environment（維護者單次手動核准），以 `certum-signing` 排隊，同時只有一個；先確認密鑰與變數都有值、四個未簽章產物的 SHA-256 等於 `build-app` 的 job output，再依序執行無密鑰預先還原（驗證 `jsign` SHA-256 與隔離 `vpk` SHA-512）→ 單一步驟四通道三層簽章與封裝 → 無密鑰 `verify-signed-release.ps1` 驗簽、確認套件內的更新來源是 `https://github.com/Nanako0129/syrtis`，並產出 `SHA256SUMS.txt`（UTF-8 無 BOM、LF）與 `sums_sha256` → `if: always()` 清除簽章快取與暫存目錄 |
+| `publish`（在 `release.yml`） | `ubuntu-latest` | `contents: write`、`actions: write` | Mac 的 `release` Environment，沒有 `WIN_SIGN_*` | 彩排時略過。以 `scripts/verify_windows_bundle.sh` 驗證 `SHA256SUMS.txt` 雜湊符合 `sums_sha256`、無 BOM／CR、標頭與 16 個預期檔名完全吻合並通過 `sha256sum -c --strict`，再和 Mac 的檔案一起放進草稿、逐檔比對後公開 |
 
 「僅 Step B」指的是 step 的環境變數，不是隔離：同一個 job 的 runner 行程在整個 job 期間
 都握有這些密鑰，所以 `sign-and-package` 用到的每個 Action 都在信任範圍內。
 
 ### 啟用順序
 
-> **這條管線合併後，在 `release` Environment 設定完成之前，沒有任何方法能發 Windows 版。**
+> **這條管線合併後，在 `release-windows` Environment 設定完成之前，沒有任何方法能發版，Mac 也一樣。**
 > 未簽章的發佈路徑已移除，也不會自動退回：缺少任何一項必填設定，簽章步驟就會失敗，
 > `publish` 不執行，不會產生草稿。
+>
+> 環境密鑰要進入被呼叫的 workflow，需要兩個條件：job 寫明 `environment: release-windows`，而且
+> `release.yml` 逐一傳入名稱。少了任何一個，GitHub 給的是空字串而且不報錯，所以
+> `sign-and-package` 的第一步就檢查每個值是否存在。
 
 依下列順序設定，**先有核准規則，才放密鑰**：
 
-1. 建立 `release` Environment，設定 Required reviewers。只有一位維護者時不要啟用
+1. 建立 `release-windows` Environment，設定 Required reviewers。只有一位維護者時不要啟用
    Prevent self-review，否則沒有人能核准。
-2. 在同一個 Environment 限制部署來源：分支 `main` **與** tag `v*` 兩條都要。只設 tag 會擋掉
-   `workflow_dispatch` 的重跑與彩排。
+2. 在同一個 Environment 限制部署來源：分支 `main` **與** tag `v*` 兩條都要。只設 tag 會擋掉彩排。
 3. 放入下表的 secrets 與 variables。Secrets 只放在這個 Environment 底下，不放 repository
    層級，否則任何 workflow 都讀得到。
 4. 建立 `refs/tags/v*` 的 tag ruleset，限制建立、更新與刪除。
@@ -150,9 +140,9 @@ gh workflow run release.yml --ref main -f rehearse=true
 **核准期限：** 等待核准的 job 依賴前面 job 上傳的 artifact，而它們只保留 7 天。請在 7 天內
 核准；逾期會在下載 artifact 時失敗，必須整個 run 重跑。
 
-### `release` Environment 審核閘門與 `WIN_SIGN_*` 契約
+### `release-windows` Environment 審核閘門與 `WIN_SIGN_*` 契約
 
-簽章憑證與時間戳記參數統一設定於 GitHub 儲存庫的 `Settings -> Environments -> release`
+簽章憑證與時間戳記參數統一設定於 GitHub 儲存庫的 `Settings -> Environments -> release-windows`
 （啟用 Required Reviewers 手動核准與部署分支／tag 限制）。版本庫內任何檔案皆不寫死簽章
 服務商名稱、storetype 字面值或時間戳記伺服器 URL。
 
