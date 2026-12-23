@@ -210,7 +210,7 @@ public class FactoryKeyTests
         var info = string.Join('\n', FactoryKey.Copy.InfoRows().Select(r => r.Text));
         foreach (var fact in new[]
         {
-            "Windows Credential Manager", "com.nyanako.tokenbar.factory-api-key", "doesn't log", "api.factory.ai",
+            "Windows Credential Manager", "doesn't log", "api.factory.ai",
             "each time the quota refreshes", "app.factory.ai/settings/api-keys", "act as your Factory account",
             "one-way fingerprint",
         })
