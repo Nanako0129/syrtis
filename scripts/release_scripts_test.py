@@ -495,5 +495,21 @@ class OneRustVersion(unittest.TestCase):
         self.assertEqual(len(set(pins.values())), 1, pins)
 
 
+class OneWindowsVersion(unittest.TestCase):
+    """windows/Directory.Build.props states the version; the copies follow it."""
+
+    def test_copies_match_directory_build_props(self):
+        windows = SCRIPTS.parent / "windows"
+        props = (windows / "Directory.Build.props").read_text()
+        semantic = re.search(r"<TbSemanticVersion>([^<]+)<", props)[1]
+        assembly = re.search(r"<TbAssemblyVersion>([^<]+)<", props)[1]
+        self.assertEqual(assembly, semantic.split("-")[0] + ".0")
+        manifest = (windows / "src/TokenBar.App/app.manifest").read_text()
+        self.assertIn(f'<assemblyIdentity version="{assembly}"', manifest)
+        script = (windows / "scripts/build-app-artifact.ps1").read_text()
+        for name, value in (("Semantic", semantic), ("Assembly", assembly)):
+            self.assertIn(f'\n$Expected{name}Version = "{value}"\n', script.replace("\r\n", "\n"))
+
+
 if __name__ == "__main__":
     unittest.main()
