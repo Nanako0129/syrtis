@@ -9,6 +9,7 @@ and git works on repositories made in a temporary folder.
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -479,6 +480,19 @@ class PublishScoop(GitCase):
         self.sums.write_text("# Syrtis v3.0.0\n")
         self.check(self.scoop(), 1, "no checksum for")
         self.assertEqual(self.main_manifest(), self.old.strip())
+
+
+class OneRustVersion(unittest.TestCase):
+    def test_every_pin_is_the_same(self):
+        root = SCRIPTS.parent
+        files = ("rust-toolchain.toml", "windows/rust-toolchain.toml",
+                 "vendor/tokscale-core/rust-toolchain.toml")
+        # CI checks out the engine for the build jobs only.
+        pins = {name: re.search(r'^channel = "([^"]+)"', (root / name).read_text(), re.M)[1]
+                for name in files if (root / name).exists()}
+        script = (root / "windows/scripts/build-app-artifact.ps1").read_text()
+        pins["build-app-artifact.ps1"] = re.search(r'^\$ExpectedRustVersion = "([^"]+)"', script, re.M)[1]
+        self.assertEqual(len(set(pins.values())), 1, pins)
 
 
 if __name__ == "__main__":

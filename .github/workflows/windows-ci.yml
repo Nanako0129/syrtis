@@ -29,6 +29,8 @@ on:
       - "Sources/CTB/**"
       - "Package.swift"
       - "Package.resolved"
+      - "rust-toolchain.toml"
+      - ".github/actions/rust-toolchain/**"
 
 permissions:
   contents: read
@@ -72,9 +74,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.96.1
+      - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
@@ -110,9 +110,9 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: 1.96.1
+          workspace: windows
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows -> target
@@ -414,9 +414,9 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: 1.96.1
+          workspace: windows
       - uses: Swatinem/rust-cache@v2
         with:
           key: cargo-test-ci-test
@@ -469,9 +469,9 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: 1.96.1
+          workspace: windows
           targets: aarch64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
@@ -540,9 +540,9 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: 1.96.1
+          workspace: windows
           targets: ${{ matrix.rust_target }}
       - uses: Swatinem/rust-cache@v2
         with:

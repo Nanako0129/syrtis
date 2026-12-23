@@ -35,7 +35,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
 
       # Restores the dependency cache ci.yml's build job keeps (the same
       # shared-key) but never writes it: that job is the one writer, and two

@@ -134,7 +134,7 @@ jobs:
           printf '%s\n' "$files"
           echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         if: steps.scope.outputs.docs_only != 'true'
 
       # The embedded syrtis-agent and the app must share one engine commit
@@ -237,11 +237,10 @@ jobs:
       # turn CI red before any change. What fails here is an error-level lint,
       # which includes Clippy's deny-by-default correctness group.
       #
-      # tb_core_ffi only: vendor/tokscale-core declares `#![deny(clippy::all)]`
-      # and the toolchain is the floating stable, so a new Rust release adding
-      # a lint the engine trips would turn every PR and main red at once, and
-      # the tag gate would then hold releases on code nobody here changed. The
-      # engine's lints stay with the local gate (`cargo clippy --workspace
+      # tb_core_ffi only: vendor/tokscale-core declares `#![deny(clippy::all)]`,
+      # and its lints are that repository's to fix: a Rust update here would
+      # otherwise turn every PR and main red on code nobody here changed. They
+      # stay with the local gate (`cargo clippy --workspace
       # --all-targets`) and with the upstream sync.
       #
       # `-p` alone does not do that: the engine is a path dependency and a

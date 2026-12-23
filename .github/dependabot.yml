@@ -8,7 +8,7 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    directories: [/, /.github/actions/rust-toolchain]
     schedule:
       interval: weekly
     groups:
