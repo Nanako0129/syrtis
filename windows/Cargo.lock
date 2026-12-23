@@ -1775,7 +1775,7 @@ dependencies = [
 [[package]]
 name = "syrtis-agent"
 version = "0.1.1"
-source = "git+https://github.com/Nanako0129/Syrtis-Agent?rev=b0d56d886c3f3c245d6d8c8737537e047889a642#b0d56d886c3f3c245d6d8c8737537e047889a642"
+source = "git+https://github.com/Nanako0129/Syrtis-Agent?rev=16062b17f3c8dc85013d19d2b7eb26cc79cab86b#16062b17f3c8dc85013d19d2b7eb26cc79cab86b"
 dependencies = [
  "hmac",
  "libc",
