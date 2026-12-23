@@ -87,11 +87,32 @@ public sealed partial class FactoryKey(
         Changed?.Invoke();
     }
 
-    /// <summary>Store <paramref name="key"/>. True when it was stored, so the
-    /// caller can empty the field.</summary>
+    /// <summary>Store <paramref name="key"/>. True when it was
+    /// stored.</summary>
     public Task<bool> Save(string key) => IsWellFormed(key)
         ? Run(() => nativeStore(key.Trim()), Copy.SaveFailed)
         : Task.FromResult(false);
+
+    /// <summary>The Save button and Enter: save what was typed, then empty the
+    /// field with <paramref name="clear"/> whether or not it worked, so a key
+    /// does not stay in the window. Input that is refused before a save (not
+    /// the key's shape, or an action is running) is left for the user.</summary>
+    public async Task SaveTyped(string typed, Action clear)
+    {
+        if (Busy || !IsWellFormed(typed))
+        {
+            return;
+        }
+
+        try
+        {
+            await Save(typed);
+        }
+        finally
+        {
+            clear();
+        }
+    }
 
     public Task<bool> Remove() => Run(nativeRemove, Copy.RemoveFailed);
 
@@ -138,7 +159,7 @@ public sealed partial class FactoryKey(
         public const string Header = "Factory";
         public const string Summary = "A Factory API key shows Droid's plan limits.";
         public const string HowTo =
-            "Create an API key in Factory's settings (app.factory.ai/settings/api-keys) and paste it here. Syrtis stores it in Windows Credential Manager as com.nyanako.tokenbar.factory-api-key and doesn't log it.";
+            "Create an API key in Factory's settings (app.factory.ai/settings/api-keys) and paste it here. Syrtis stores it in Windows Credential Manager as com.nyanako.tokenbar.factory-api-key and doesn't log it. Outside Credential Manager, Syrtis keeps only a one-way fingerprint of the key to tell accounts apart.";
         public const string Transport =
             "To show the limits, Syrtis sends the key to api.factory.ai each time the quota refreshes. The key can act as your Factory account, so delete it in Factory's settings when you no longer need it.";
         public const string Placeholder = "Paste API key";
@@ -146,7 +167,7 @@ public sealed partial class FactoryKey(
         public const string Saved = "API key saved";
         public const string Remove = "Remove";
         public const string Malformed = "This doesn't look like a Factory API key.";
-        public const string SaveFailed = "Syrtis couldn't save the key to Windows Credential Manager.";
+        public const string SaveFailed = "The key may not have been saved to Windows Credential Manager.";
         public const string RemoveFailed = "Syrtis couldn't remove the key from Windows Credential Manager.";
         public const string Unreadable = "Syrtis couldn't check Windows Credential Manager for a saved key.";
 

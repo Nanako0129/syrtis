@@ -332,7 +332,8 @@ char *tb_factory_key_status(void);
 // Store a key, replacing any stored one. Surrounding whitespace is dropped;
 // the rest must be 20 to 256 of [A-Za-z0-9_-], else invalid_key without a
 // Credential Manager call. Success data: {"stored":true}; the other error is
-// credential_write_failed.
+// credential_write_failed, which after 10 s also covers a write that had
+// started and may still finish; one that had not started never runs.
 char *tb_factory_key_store(const char *key);
 
 // Delete the stored key. Already gone counts as removed; nothing is revoked at

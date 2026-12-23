@@ -105,6 +105,23 @@ public class FactoryKeyTests
         Assert.Empty(_calls);
     }
 
+    // A key does not stay in the window, saved or not; refused input does.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheFieldIsEmptiedAfterEverySave(bool refuse)
+    {
+        _refuse = refuse;
+        var key = Make();
+        var cleared = 0;
+        await key.SaveTyped("fk-short", () => cleared++);
+        Assert.Equal(0, cleared);
+        await key.SaveTyped(Key, () => cleared++);
+        Assert.Equal(1, cleared);
+        Assert.Contains($"store {Key}", _calls);
+        Assert.Equal(refuse ? FactoryKey.Copy.SaveFailed : null, key.Message);
+    }
+
     // The failure sentence is set after the check that follows it, which
     // would otherwise clear it.
     [Fact]
@@ -195,6 +212,7 @@ public class FactoryKeyTests
         {
             "Windows Credential Manager", "com.nyanako.tokenbar.factory-api-key", "doesn't log", "api.factory.ai",
             "each time the quota refreshes", "app.factory.ai/settings/api-keys", "act as your Factory account",
+            "one-way fingerprint",
         })
         {
             Assert.Contains(fact, info);

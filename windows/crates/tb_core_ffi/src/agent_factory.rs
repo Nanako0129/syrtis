@@ -46,6 +46,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer};
 use serde_json::{value::RawValue, Value};
 use std::ffi::{c_char, CStr};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) const LIMITS_URL: &str = "https://api.factory.ai/api/billing/limits";
@@ -225,17 +227,35 @@ fn remove_key(vault: &dyn Fn(CredCall) -> CredOutcome) -> Result<(), &'static st
 }
 
 /// Run a Settings action off the caller's thread and stop waiting after
-/// `limit`. The call cannot be cancelled: one that finishes late still takes
-/// effect, and the next status check shows it.
+/// `limit`. An action that has not started by then never runs. One that has
+/// cannot be cancelled: it may still take effect, and the next status check
+/// shows it.
 fn bounded<T: Send + 'static>(
     limit: Duration,
     action: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
-    crate::RUNTIME.block_on(async move {
-        tokio::time::timeout(limit, tokio::task::spawn_blocking(action))
-            .await
-            .ok()?
-            .ok()
+    bounded_on(&crate::RUNTIME, limit, action)
+}
+
+fn bounded_on<T: Send + 'static>(
+    runtime: &tokio::runtime::Runtime,
+    limit: Duration,
+    action: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    // Whichever side sets it first decides: the action runs, or never will.
+    let claimed = Arc::new(AtomicBool::new(false));
+    let claim = claimed.clone();
+    runtime.block_on(async move {
+        let task = tokio::task::spawn_blocking(move || {
+            (!claim.swap(true, Ordering::SeqCst)).then(action)
+        });
+        match tokio::time::timeout(limit, task).await {
+            Ok(done) => done.ok().flatten(),
+            Err(_) => {
+                claimed.swap(true, Ordering::SeqCst);
+                None
+            }
+        }
     })
 }
 
@@ -256,8 +276,9 @@ pub extern "C" fn tb_factory_key_status() -> *mut c_char {
 /// (persist local machine). Surrounding whitespace is dropped; the rest must be
 /// 20 to 256 of `[A-Za-z0-9_-]`, otherwise `invalid_key` and Credential Manager
 /// is not called. Success data is `{"stored":true}`; the other error is
-/// `credential_write_failed`. The key is never echoed. Blocking (at most 10 s):
-/// call off the UI thread.
+/// `credential_write_failed`, which after 10 s also covers a write that had
+/// started and may still finish; one that had not started never runs. The key
+/// is never echoed. Blocking (at most 10 s): call off the UI thread.
 ///
 /// # Safety
 /// `key` must be NULL or a valid NUL-terminated string.
@@ -820,6 +841,30 @@ mod tests {
         // Controls: both length bounds are accepted.
         assert_eq!(store_key(&call, &a(20)), Ok(()));
         assert_eq!(store_key(&call, &a(256)), Ok(()));
+    }
+
+    /// A save whose caller gave up while it was still waiting for a thread is
+    /// not written later. Control: with a free thread the action runs.
+    #[test]
+    fn an_action_not_started_in_time_never_runs() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        runtime.spawn_blocking(move || released.recv());
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        let late = bounded_on(&runtime, Duration::from_millis(50), move || {
+            flag.store(true, Ordering::SeqCst)
+        });
+        assert_eq!(late, None);
+        release.send(()).unwrap();
+        // Queued behind the abandoned action on the only thread, so that one
+        // has had its turn once this returns.
+        assert_eq!(bounded_on(&runtime, Duration::from_secs(10), || 7), Some(7));
+        assert!(!ran.load(Ordering::SeqCst), "the abandoned action ran");
     }
 
     #[test]

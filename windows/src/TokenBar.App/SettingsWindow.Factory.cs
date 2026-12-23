@@ -107,10 +107,7 @@ public sealed partial class SettingsWindow
     {
         try
         {
-            if (await FactoryKey.Shared.Save(section.Input.Password))
-            {
-                section.Input.Password = "";
-            }
+            await FactoryKey.Shared.SaveTyped(section.Input.Password, () => section.Input.Password = "");
         }
         catch (Exception ex)
         {
