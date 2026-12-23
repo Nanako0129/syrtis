@@ -266,13 +266,13 @@ struct LiveUsageDataSource: UsageDataSource {
 
     func graph(year: String?, priority: TaskPriority) async throws -> UsagePayload {
         try await Task.detached(priority: priority) {
-            try TBCore.graph(year: year)
+            UsageHistoryStore.shared.apply(to: try TBCore.graph(year: year), year: year)
         }.value
     }
 
     func refreshGraph(year: String?, priority: TaskPriority) async throws -> UsagePayload {
         try await Task.detached(priority: priority) {
-            try TBCore.refreshGraph(year: year)
+            UsageHistoryStore.shared.apply(to: try TBCore.refreshGraph(year: year), year: year)
         }.value
     }
 

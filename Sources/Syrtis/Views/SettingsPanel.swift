@@ -95,6 +95,7 @@ struct SettingsPanel: View {
     @AppStorage("tokenbar.limits.layout") private var layoutRaw = LimitsLayout.full.rawValue
     @AppStorage("tokenbar.trace.detailed") private var detailedTrace = false
     @AppStorage("tokenbar.refresh.intervalMin") private var refreshIntervalMin = 30
+    @AppStorage(UsageHistoryStore.enabledKey) private var keepsDeletedHistory = false
     @AppStorage(AppLanguage.storageKey) private var languageRaw = AppLanguage.system.rawValue
     /// The ONLY binding of this key in the app, and the only place other than
     /// `DiscordPresence.enabled()` where its default appears. A second
@@ -1002,6 +1003,8 @@ struct SettingsPanel: View {
                     (String($0), $0 == 60 ? "Every hour" : "Every %lld min".localized($0))
                 })
             hint("How often all logs are reread in full. New activity still shows within 5 minutes.")
+            toggleRow("Keep usage after session files are deleted", isOn: $keepsDeletedHistory)
+            hint("Saves daily totals per client and model on this Mac. Covers usage counted while this is on. Takes effect at the next refresh.")
         }
 
         section("Discord") {
