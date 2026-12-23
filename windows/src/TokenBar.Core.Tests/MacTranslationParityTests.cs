@@ -14,19 +14,12 @@ public class MacTranslationParityTests
     {
         ["zh-Hant"] =
         [
-            // Windows wording is the better one; macOS is to follow.
-            "Burning fastest",
-            "Show as used",
-            "Total tokens",
             // Credential texts, left as each platform shipped them.
             "Remove deletes only the copy on this PC. Google still accepts it until you revoke access in Google Account → third-party access, which also signs Antigravity out of that account.",
             "Cursor stores its sign-in encrypted. Syrtis needs your permission to read it.",
         ],
         ["zh-Hans"] =
         [
-            // macOS words the singular and the plural differently; Windows
-            // uses the singular's text for both. macOS is to follow.
-            "{0} active days",
             // Credential text, left as each platform shipped it.
             "Cursor stores its sign-in encrypted. Syrtis needs your permission to read it.",
         ],

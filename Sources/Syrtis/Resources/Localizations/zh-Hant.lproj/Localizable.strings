@@ -75,7 +75,7 @@
 "Total" = "總計";
 "Tokens" = "Token";
 "Best day" = "最高單日";
-"Total tokens" = "Token 總數";
+"Total tokens" = "累計 tokens";
 "Total spend" = "總花費";
 "Active days" = "活躍天數";
 "Avg / day" = "每日平均";
@@ -227,7 +227,7 @@
 "View tabs" = "分頁";
 "Client tabs (top bar)" = "用戶端分頁（頂端列）";
 "Live trace" = "即時追蹤";
-"Popover size" = "視窗尺寸";
+"Popover size" = "面板尺寸";
 "Data refresh" = "資料更新";
 "Language" = "語言";
 "Discord" = "Discord";
@@ -263,7 +263,7 @@
 /* ===== 設定：選項 ===== */
 "Animate based on token usage" = "依 token 用量調整動畫速度";
 "Show Agent limits card" = "顯示 Agent 額度卡片";
-"Show as used" = "改以已用量顯示";
+"Show as used" = "顯示已用量";
 "Split by agent / model" = "依 Agent／模型分列";
 "Height" = "高度";
 "Auto" = "自動";
@@ -436,7 +436,7 @@
 "%lld of %lld other windows are below %lld%%" = "另外 %2$lld 個時間窗裡有 %1$lld 個低於 %3$lld%%";
 "No subscription is reporting a usage window right now." = "目前沒有任何訂閱回報使用時間窗。";
 "Tightest" = "最吃緊";
-"Burning fastest" = "燒最快";
+"Burning fastest" = "消耗最快";
 "Today" = "今天";
 "%lld%% ahead of pace" = "超前步調 %lld%%";
 "Layout: Chart" = "版面：曲線";

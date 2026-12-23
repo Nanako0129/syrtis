@@ -626,8 +626,8 @@ public sealed partial class SettingsWindow : Window
             raw => store.SetString("tokenbar.quota.source", raw),
             disabledRaw: unavailable?.Selection));
         quotaGroup.Children.Add(Hint(
-            "For the gauge icon and the \"Quota left\" title. Auto follows the window with the "
-            + "least left, across all agents.".Localized()));
+            ("For the gauge icon and the \"Quota left\" title. Auto follows the window with the "
+            + "least left, across all agents.").Localized()));
         panel.Children.Add(Section("Quota source".Localized(), quotaGroup));
 
         return panel;
