@@ -41,7 +41,7 @@ Native 現在 pin reviewed engine commit `e35c98f012ff4ad1ed3b7d73633fb6c45d0a3d
 - **掃描**（#114、#118）：App 以 `hold_unchanged_sources` 把沒變的 Claude、Codex 來源留在記憶體，每次只讀有變動的。
 - **寫入**（#115）：即時尾端的快取寫入最多延後 5 分鐘。App 正常離開時由 `tb_flush_caches` 寫回；當掉時，5 分鐘內又被改寫掉的 turn 會遺失。
 - **讀不到的來源**（#119）：以快取項目代替，並經 `generate_local_graph_report_with_health` 回報。`raw_graph` 不以 source token 保存這種結果。
-- **重開**（#120–#122）：`save_held_sources` 把留在記憶體的內容寫進 App 自己快取資料夾的 `held-sources.bin`（mode 0600），下次啟動直接讀回。Antigravity 資料庫的 memo 上限由 4,096 改為 65,536；超過上限時，每次掃描都會重新解析全部資料庫。讀回時不持有鎖，使用者的掃描不必等背景掃描；存檔中途結束留下的暫存檔由之後的存檔清除。
+- **重開**（#120–#122）：`save_held_sources` 把留在記憶體的內容寫進 App 自己快取資料夾的 `held-sources.bin`（mode 0600），下次啟動直接讀回。Antigravity 資料庫的 memo 上限由 4,096 改為 65,536；超過上限時，每次掃描都會重新解析全部資料庫。讀回時不持有鎖，使用者的掃描不必等背景掃描；存檔中途結束留下的暫存檔，滿一小時後由下一次存檔清除。
 
 `CACHE_FORMAT_VERSION`（4）、`CLAUDE_CACHE_FORMAT_VERSION`（100）與 `RESOLVER_CONTRACT_VERSION`（7）不變。**本次 Syrtis 端隨行**：`syrtis-agent` rev 由 `b0d56d886c3f3c245d6d8c8737537e047889a642` 移至 `16062b17f3c8dc85013d19d2b7eb26cc79cab86b`（Syrtis-Agent PR [#49](https://github.com/Nanako0129/Syrtis-Agent/pull/49)、[#50](https://github.com/Nanako0129/Syrtis-Agent/pull/50)，SEC-R4 PASS，package version 維持 `0.1.1`）；`scripts/remote-agent.lock` 維持 `v0.1.1`。FFI 新增 `tb_flush_caches`，既有簽名不變。量測見 [`history/dashboard-load-performance.md`](history/dashboard-load-performance.md)。
 
