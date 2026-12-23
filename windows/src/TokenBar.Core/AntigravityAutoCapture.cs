@@ -597,7 +597,12 @@ public sealed class AntigravityAutoCapture
 
             if (captured is not null)
             {
+                var listed = AntigravityAccounts.PayloadJson(AntigravityAccounts.Load(_store));
                 AntigravityAccounts.Mutate(_store, _io.Install, accounts => AntigravityAccounts.Adding(captured, accounts));
+                // Capturing a listed account again replaces its login but not
+                // the list, so the install raised nothing: ask for the refetch
+                // here (macOS c0f37a90).
+                var refreshed = listed == AntigravityAccounts.PayloadJson(AntigravityAccounts.Load(_store));
                 AntigravityAccounts.SaveRemovedKeys(
                     _store, [.. AntigravityAccounts.RemovedKeys(_store).Where(k => k != captured.Key)]);
                 // The button is the consent, whether or not automatic capture
@@ -609,6 +614,7 @@ public sealed class AntigravityAutoCapture
                     changed = before is not null && before == after
                         ? SetCurrentLocked(captured.Key, after)
                         : ClearCurrentLocked();
+                    changed |= refreshed;
                     if (_paused)
                     {
                         _paused = false;

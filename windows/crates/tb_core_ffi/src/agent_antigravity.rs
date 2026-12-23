@@ -4556,15 +4556,57 @@ pub(crate) struct CachedToken {
     expires_at: DateTime<Utc>,
 }
 
-/// Access tokens per key, in memory only. Never persisted.
-pub(crate) type CapturedTokenCache = std::sync::Mutex<HashMap<String, CachedToken>>;
+/// An access token and the generation of the credential it came from.
+struct CapturedAccessToken {
+    access_token: String,
+    generation: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct CapturedTokenCacheState {
+    tokens: HashMap<String, CachedToken>,
+    /// Moves whenever a key's credential is replaced by a capture or removed,
+    /// so a refresh that read the previous credential can neither cache its
+    /// access token nor write its rotated refresh token back.
+    generations: HashMap<String, u64>,
+}
+
+impl CapturedTokenCacheState {
+    fn generation(&self, key: &str) -> u64 {
+        self.generations.get(key).copied().unwrap_or(0)
+    }
+
+    /// The cached token while it has more than the margin left.
+    fn fresh_token(&self, key: &str, now: DateTime<Utc>) -> Option<CapturedAccessToken> {
+        let cached = self.tokens.get(key).filter(|cached| {
+            cached.expires_at - chrono::Duration::seconds(CAPTURED_TOKEN_MARGIN_SECS) > now
+        })?;
+        Some(CapturedAccessToken {
+            access_token: cached.access_token.clone(),
+            generation: self.generation(key),
+        })
+    }
+
+    fn invalidate(&mut self, key: &str) {
+        self.tokens.remove(key);
+        *self.generations.entry(key.to_string()).or_insert(0) += 1;
+    }
+}
+
+/// Access tokens per key, in memory only. Never persisted. The lock is also
+/// held across the Credential Manager calls that go with a generation (the
+/// read before a refresh, the write-back, a capture's write, a removal's
+/// delete), so none of them can land between another's check and its call.
+/// Those calls are synchronous; the lock is never held across an await.
+/// (macOS, whose Keychain calls are async, uses one async lock per key.)
+pub(crate) type CapturedTokenCache = std::sync::Mutex<CapturedTokenCacheState>;
 
 static CAPTURED_TOKENS: std::sync::LazyLock<CapturedTokenCache> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(CapturedTokenCacheState::default()));
 
 fn lock_tokens(
     cache: &CapturedTokenCache,
-) -> std::sync::MutexGuard<'_, HashMap<String, CachedToken>> {
+) -> std::sync::MutexGuard<'_, CapturedTokenCacheState> {
     cache
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4584,20 +4626,24 @@ async fn captured_access_token<I: CapturedIo>(
     key: &str,
     binding: &ProviderCacheBinding,
     now: DateTime<Utc>,
-) -> Result<String, ProviderFetchFailure> {
-    if let Some(cached) = lock_tokens(cache).get(key).filter(|cached| {
-        cached.expires_at - chrono::Duration::seconds(CAPTURED_TOKEN_MARGIN_SECS) > now
-    }) {
-        return Ok(cached.access_token.clone());
-    }
-    let call = read_item_call(key)
+) -> Result<CapturedAccessToken, ProviderFetchFailure> {
+    let (generation, stored) = {
+        let state = lock_tokens(cache);
+        if let Some(cached) = state.fresh_token(key, now) {
+            return Ok(cached);
+        }
+        let call = read_item_call(key)
+            .ok_or_else(|| ProviderFetchFailure::terminal(CAPTURED_ITEM_UNREADABLE))?;
+        let stored = match io.credential(call) {
+            CredOutcome::Ok(blob) => decode_stored(&blob),
+            CredOutcome::NotFound => {
+                return Err(ProviderFetchFailure::terminal(CAPTURED_ITEM_MISSING))
+            }
+            CredOutcome::Failed => None,
+        }
         .ok_or_else(|| ProviderFetchFailure::terminal(CAPTURED_ITEM_UNREADABLE))?;
-    let stored = match io.credential(call) {
-        CredOutcome::Ok(blob) => decode_stored(&blob),
-        CredOutcome::NotFound => return Err(ProviderFetchFailure::terminal(CAPTURED_ITEM_MISSING)),
-        CredOutcome::Failed => None,
-    }
-    .ok_or_else(|| ProviderFetchFailure::terminal(CAPTURED_ITEM_UNREADABLE))?;
+        (state.generation(key), stored)
+    };
 
     let (status, body) = io
         .token_post(&stored.client, &stored.refresh_token, Some(binding.clone()))
@@ -4607,20 +4653,25 @@ async fn captured_access_token<I: CapturedIo>(
     let access_token = non_empty_str(&json, "access_token")
         .ok_or_else(|| ProviderFetchFailure::terminal(CAPTURED_REFRESH_REJECTED))?
         .to_string();
-    if let Some(expires_in) = json.get("expires_in").and_then(Value::as_i64) {
-        lock_tokens(cache).insert(
-            key.to_string(),
-            CachedToken {
-                access_token: access_token.clone(),
-                expires_at: now + chrono::Duration::seconds(expires_in),
-            },
-        );
-    }
-    if let Some(rotated) = non_empty_str(&json, "refresh_token") {
+    let mut state = lock_tokens(cache);
+    // Not when a capture or a Remove replaced the credential while the request
+    // was in flight: this answer belongs to the previous one.
+    if state.generation(key) == generation {
+        if let Some(expires_in) = json.get("expires_in").and_then(Value::as_i64) {
+            state.tokens.insert(
+                key.to_string(),
+                CachedToken {
+                    access_token: access_token.clone(),
+                    expires_at: now + chrono::Duration::seconds(expires_in),
+                },
+            );
+        }
+        let rotated = non_empty_str(&json, "refresh_token")
+            .filter(|rotated| *rotated != stored.refresh_token);
         // Only while the account is still registered (S10): Remove drops the
         // key from the registry before it deletes the credential, so a refresh
         // that was in flight during a Remove must not write the item back.
-        if rotated != stored.refresh_token && io.is_registered(key) {
+        if let Some(rotated) = rotated.filter(|_| io.is_registered(key)) {
             let updated = StoredCredential {
                 refresh_token: rotated.to_string(),
                 client: stored.client.clone(),
@@ -4630,9 +4681,9 @@ async fn captured_access_token<I: CapturedIo>(
             if let Some(call) = write_item_call(key, encode_stored(&updated)) {
                 let _ = io.credential(call);
             }
-            // Checked again after the write: a Remove that landed between the
-            // check above and the write deleted the old item before this write
-            // recreated it, so delete it again.
+            // Checked again after the write: a Remove whose registry drop
+            // landed between the check above and the write must not find the
+            // item recreated, so delete it again.
             if !io.is_registered(key) {
                 if let Some(call) = delete_item_call(key) {
                     let _ = io.credential(call);
@@ -4643,9 +4694,12 @@ async fn captured_access_token<I: CapturedIo>(
     // A removed account's access token is not kept: Remove cleared the cache
     // before this refresh put it back.
     if !io.is_registered(key) {
-        lock_tokens(cache).remove(key);
+        state.invalidate(key);
     }
-    Ok(access_token)
+    Ok(CapturedAccessToken {
+        access_token,
+        generation,
+    })
 }
 
 // ── capture, fetch, remove ──
@@ -4707,7 +4761,10 @@ impl CaptureError {
 /// account or client is `AccountMismatch`; one with no usable `id_token`
 /// (absent, not a JWT, no `sub`) says nothing about the account, so it is
 /// `InvalidCredentialFormat`, and nothing is written either way.
-async fn capture_with<I: CapturedIo>(io: &I) -> Result<CapturedAccount, CaptureError> {
+async fn capture_with<I: CapturedIo>(
+    io: &I,
+    cache: &CapturedTokenCache,
+) -> Result<CapturedAccount, CaptureError> {
     let CredOutcome::Ok(agy_blob) = read_agy_blob(io) else {
         return Err(CaptureError::AgyNotSignedIn);
     };
@@ -4718,7 +4775,7 @@ async fn capture_with<I: CapturedIo>(io: &I) -> Result<CapturedAccount, CaptureE
     let (claims, sub) = response_claims(&json)?;
     let google_email = verified_identity(&claims, &sub, &login, &client)?;
     let key = captured_key(&sub);
-    write_captured(io, &key, &login, client, &json)?;
+    write_captured(io, cache, &key, &login, client, &json)?;
     Ok(CapturedAccount {
         key,
         label: captured_label(google_email, &login),
@@ -4843,10 +4900,12 @@ fn response_claims(json: &Value) -> Result<(Value, String), CaptureError> {
     Ok((claims, sub))
 }
 
-/// Write `{refresh_token, client}` to `key`'s credential. The refresh token is
-/// the response's when Google rotated it, otherwise the login's.
+/// Write `{refresh_token, client}` to `key`'s credential and drop `key`'s
+/// cached access token, so the next poll uses the new login. The refresh token
+/// is the response's when Google rotated it, otherwise the login's.
 fn write_captured<I: CapturedIo>(
     io: &I,
+    cache: &CapturedTokenCache,
     key: &str,
     login: &AgyLogin,
     client: OAuthClient,
@@ -4860,8 +4919,12 @@ fn write_captured<I: CapturedIo>(
     };
     let call = write_item_call(key, encode_stored(&credential))
         .ok_or(CaptureError::InvalidCredentialFormat)?;
+    let mut state = lock_tokens(cache);
     match io.credential(call) {
-        CredOutcome::Ok(_) => Ok(()),
+        CredOutcome::Ok(_) => {
+            state.invalidate(key);
+            Ok(())
+        }
         CredOutcome::NotFound | CredOutcome::Failed => Err(CaptureError::KeychainWriteFailed),
     }
 }
@@ -4901,6 +4964,7 @@ pub(crate) enum AutoCaptured {
 /// 5. the refresh response must pass `verified_identity`, else no write.
 async fn auto_capture_with<I: CapturedIo>(
     io: &I,
+    cache: &CapturedTokenCache,
     removed_keys: &[String],
 ) -> Result<AutoCaptured, CaptureError> {
     let agy_blob = match read_agy_blob(io) {
@@ -4950,7 +5014,7 @@ async fn auto_capture_with<I: CapturedIo>(
         return Ok(AutoCaptured::SkippedRemoved);
     }
     let google_email = verified_identity(&claims, &sub, &login, &client)?;
-    write_captured(io, &key, &login, client, &json)?;
+    write_captured(io, cache, &key, &login, client, &json)?;
     Ok(AutoCaptured::Captured(CapturedAccount {
         key,
         label: captured_label(google_email, &login),
@@ -4996,7 +5060,8 @@ fn remove_with<I: CapturedIo>(
     key: &str,
 ) -> Result<(), CaptureError> {
     let call = delete_item_call(key).ok_or(CaptureError::InvalidKey)?;
-    lock_tokens(cache).remove(key);
+    let mut state = lock_tokens(cache);
+    state.invalidate(key);
     match io.credential(call) {
         CredOutcome::Ok(_) | CredOutcome::NotFound => Ok(()),
         CredOutcome::Failed => Err(CaptureError::KeychainDeleteFailed),
@@ -5019,16 +5084,28 @@ pub(crate) async fn fetch_captured_with<I: CapturedIo>(
     let account_scope =
         account_scope.map_err(|_| ProviderFetchFailure::terminal(CAPTURED_IDENTITY_UNVERIFIED))?;
     let binding = ProviderCacheBinding::primary(account_scope.clone());
-    let access_token = captured_access_token(io, cache, key, &binding, now).await?;
+    let CapturedAccessToken {
+        access_token,
+        generation,
+    } = captured_access_token(io, cache, key, &binding, now).await?;
     let mut fetched = match io
-        .quota(access_token, account_scope, history_scope, now)
+        .quota(access_token.clone(), account_scope, history_scope, now)
         .await
     {
         Ok(fetched) => fetched,
         Err(failure) => {
-            // A rejected token is not reused for the rest of its lifetime.
+            // A rejected token is not reused for the rest of its lifetime. A
+            // newer one, from a capture or a refresh since, stays.
             if matches!(failure, ProviderFetchFailure::Terminal { .. }) {
-                lock_tokens(cache).remove(key);
+                let mut state = lock_tokens(cache);
+                if state.generation(key) == generation
+                    && state
+                        .tokens
+                        .get(key)
+                        .is_some_and(|cached| cached.access_token == access_token)
+                {
+                    state.tokens.remove(key);
+                }
             }
             // The quota calls are shared with the primary, whose 401 text
             // tells the user to sign in to Antigravity again. That is wrong
@@ -5057,31 +5134,35 @@ pub(crate) const CAPTURED_ACCOUNTS_DISABLED_ERROR: &str =
     "Antigravity multi-account polling is off. Enable \"Multi-account capture & polling\" in Settings › Accounts › Antigravity.";
 
 pub(crate) async fn capture() -> Result<CapturedAccount, CaptureError> {
-    capture_gated(&SystemCapturedIo).await
+    capture_gated(&SystemCapturedIo, &CAPTURED_TOKENS).await
 }
 
 /// Tier 3 gate first: off, `Disabled` before `io` is touched (no Credential
 /// Manager read, no client scan, no request).
-async fn capture_gated<I: CapturedIo>(io: &I) -> Result<CapturedAccount, CaptureError> {
+async fn capture_gated<I: CapturedIo>(
+    io: &I,
+    cache: &CapturedTokenCache,
+) -> Result<CapturedAccount, CaptureError> {
     if !captured_accounts_allowed() {
         return Err(CaptureError::Disabled);
     }
-    capture_with(io).await
+    capture_with(io, cache).await
 }
 
 pub(crate) async fn auto_capture(removed_keys: &[String]) -> Result<AutoCaptured, CaptureError> {
-    auto_capture_gated(&SystemCapturedIo, removed_keys).await
+    auto_capture_gated(&SystemCapturedIo, &CAPTURED_TOKENS, removed_keys).await
 }
 
 /// Tier 3 gate first, as `capture_gated`.
 async fn auto_capture_gated<I: CapturedIo>(
     io: &I,
+    cache: &CapturedTokenCache,
     removed_keys: &[String],
 ) -> Result<AutoCaptured, CaptureError> {
     if !captured_accounts_allowed() {
         return Err(CaptureError::Disabled);
     }
-    auto_capture_with(io, removed_keys).await
+    auto_capture_with(io, cache, removed_keys).await
 }
 
 pub(crate) fn login_marker() -> Option<String> {
@@ -6641,8 +6722,8 @@ mod tests {
         assert!(!captured_accounts_allowed());
         let io = super::captured_test_support::FakeIo::new("tier3-gate");
         let cache = super::captured_test_support::new_token_cache();
-        assert_eq!(capture_gated(&io).await, Err(CaptureError::Disabled));
-        assert_eq!(auto_capture_gated(&io, &[]).await, Err(CaptureError::Disabled));
+        assert_eq!(capture_gated(&io, &cache).await, Err(CaptureError::Disabled));
+        assert_eq!(auto_capture_gated(&io, &cache, &[]).await, Err(CaptureError::Disabled));
         let shown = terminal_display(
             fetch_captured_gated(&io, &cache, &captured_key("sub-a"), "a@example.com", Utc::now()).await,
         );
@@ -6655,7 +6736,7 @@ mod tests {
 
         // Control: on, the fake's (absent) agy login is read.
         set_captured_accounts_enabled(Some(br#"{"allowed":true}"#)).unwrap();
-        assert_eq!(capture_gated(&io).await, Err(CaptureError::AgyNotSignedIn));
+        assert_eq!(capture_gated(&io, &cache).await, Err(CaptureError::AgyNotSignedIn));
         assert!(!io.cred_calls.borrow().is_empty());
         reset_gates();
     }
@@ -8161,6 +8242,19 @@ pub(crate) mod captured_test_support {
         /// A Remove that lands while the write-back for this key is in
         /// flight, before the written item is stored.
         pub remove_during_write: Option<String>,
+        /// Holds the first token request or quota call made with `credential`
+        /// until released, so a test can act while a poll is in flight.
+        pub pause: RefCell<Option<Pause>>,
+        /// When set, `quota` fails with a rejected login for this access token.
+        pub quota_rejects: RefCell<Option<&'static str>>,
+    }
+
+    #[derive(Clone)]
+    pub(crate) struct Pause {
+        /// The refresh token (token request) or access token (quota call).
+        pub credential: &'static str,
+        pub entered: std::rc::Rc<tokio::sync::Notify>,
+        pub release: std::rc::Rc<tokio::sync::Notify>,
     }
 
     impl FakeIo {
@@ -8185,6 +8279,19 @@ pub(crate) mod captured_test_support {
                 unregistered: RefCell::new(std::collections::BTreeSet::new()),
                 remove_during_token_post: None,
                 remove_during_write: None,
+                pause: RefCell::new(None),
+                quota_rejects: RefCell::new(None),
+            }
+        }
+
+        async fn pause_for(&self, credential: &str) {
+            let pause = self
+                .pause
+                .borrow_mut()
+                .take_if(|pause| pause.credential == credential);
+            if let Some(pause) = pause {
+                pause.entered.notify_one();
+                pause.release.notified().await;
             }
         }
 
@@ -8327,6 +8434,7 @@ pub(crate) mod captured_test_support {
                 client.secret.clone(),
                 refresh_token.to_string(),
             ));
+            self.pause_for(refresh_token).await;
             (self.token)(client, refresh_token)
         }
 
@@ -8354,13 +8462,17 @@ pub(crate) mod captured_test_support {
 
         async fn quota(
             &self,
-            _access_token: String,
+            access_token: String,
             account_scope: AccountScope,
             history_scope: Result<HistoryScope, AccountScopeError>,
             now: DateTime<Utc>,
         ) -> Result<Fetched, ProviderFetchFailure> {
             self.event("quota".to_string());
             self.quota_calls.set(self.quota_calls.get() + 1);
+            self.pause_for(&access_token).await;
+            if *self.quota_rejects.borrow() == Some(access_token.as_str()) {
+                return Err(ProviderFetchFailure::terminal(ANTIGRAVITY_AUTH_EXPIRED));
+            }
             if let Some(display) = self.quota_terminal {
                 return Err(ProviderFetchFailure::terminal(display));
             }
@@ -8387,11 +8499,11 @@ pub(crate) mod captured_test_support {
     }
 
     pub(crate) fn new_token_cache() -> CapturedTokenCache {
-        std::sync::Mutex::new(HashMap::new())
+        std::sync::Mutex::new(CapturedTokenCacheState::default())
     }
 
     pub(crate) fn cached_keys(cache: &CapturedTokenCache) -> Vec<String> {
-        lock_tokens(cache).keys().cloned().collect()
+        lock_tokens(cache).tokens.keys().cloned().collect()
     }
 }
 
@@ -8542,7 +8654,7 @@ mod captured_account_tests {
             io.agy_item = Some(agy_item("1//rt-a", claims));
             io.artifacts = artifacts_where_positional_pick_differs();
             assert_eq!(
-                capture_with(&io).await.err(),
+                capture_with(&io, &new_token_cache()).await.err(),
                 Some(CaptureError::AgyLoginMissingIdentity)
             );
             assert_eq!(*io.events.borrow(), ["read gemini:antigravity-unified"]);
@@ -8583,7 +8695,7 @@ mod captured_account_tests {
                 Ok((401, r#"{"error":"invalid_client"}"#.to_string()))
             }
         });
-        let account = capture_with(&io).await.unwrap();
+        let account = capture_with(&io, &new_token_cache()).await.unwrap();
         assert_eq!(account.key, captured_key("sub-a"));
         assert!(account.key.len() == 64 && account.key.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(account.label, "a@example.com");
@@ -8634,7 +8746,7 @@ mod captured_account_tests {
                 Ok((401, r#"{"error":"unauthorized_client"}"#.to_string()))
             }
         });
-        let account = capture_with(&io).await.unwrap();
+        let account = capture_with(&io, &new_token_cache()).await.unwrap();
         assert_eq!(io.token_calls.borrow().len(), 2);
         assert_eq!(
             decode_value(&io.items.borrow()[&account.key]).2,
@@ -8655,7 +8767,7 @@ mod captured_account_tests {
                 Ok((401, r#"{"error":"invalid_client"}"#.to_string()))
             }
         });
-        capture_with(&io).await.unwrap();
+        capture_with(&io, &new_token_cache()).await.unwrap();
         assert_eq!(
             io.token_calls.borrow().len(),
             2,
@@ -8670,7 +8782,7 @@ mod captured_account_tests {
         io.artifacts = vec![artifact];
         io.token = Box::new(|_, _| Ok((400, r#"{"error":"invalid_grant"}"#.to_string())));
         assert_eq!(
-            capture_with(&io).await.err(),
+            capture_with(&io, &new_token_cache()).await.err(),
             Some(CaptureError::RefreshRejected)
         );
         assert_eq!(io.token_calls.borrow().len(), 1, "any other error stops");
@@ -8720,7 +8832,7 @@ mod captured_account_tests {
         ));
         io.artifacts = artifacts.clone();
         io.token = Box::new(|client, _| Ok(google_answer("sub-a", &client.id, None)));
-        let account = capture_with(&io).await.unwrap();
+        let account = capture_with(&io, &new_token_cache()).await.unwrap();
         assert_eq!(
             *io.token_calls.borrow(),
             vec![(AUD.to_string(), secret('g'), "1//rt-a".to_string())]
@@ -8739,7 +8851,7 @@ mod captured_account_tests {
                 oauth_error(401, "unauthorized_client")
             })
         });
-        let account = capture_with(&io).await.unwrap();
+        let account = capture_with(&io, &new_token_cache()).await.unwrap();
         assert_eq!(
             io.token_calls.borrow().first(),
             Some(&(AUD.to_string(), secret('g'), "1//rt-n".to_string())),
@@ -8773,7 +8885,7 @@ mod captured_account_tests {
             io.token = Box::new(move |_, _| {
                 Ok(token_ok("ya29.a", json!({ "id_token": id_token.clone() })))
             });
-            assert_eq!(capture_with(&io).await.err(), Some(expected));
+            assert_eq!(capture_with(&io, &new_token_cache()).await.err(), Some(expected));
             assert!(io.writes().is_empty());
             assert!(io.items.borrow().is_empty());
         }
@@ -9283,7 +9395,7 @@ mod captured_account_tests {
 
         let mut codes = Vec::new();
         for io in &cases {
-            let error = capture_with(io).await.expect_err("every case fails");
+            let error = capture_with(io, &new_token_cache()).await.expect_err("every case fails");
             let ffi = json!({ "ok": false, "err": error.code() }).to_string();
             let debug = format!("{error:?}");
             for sentinel in SENTINELS {
@@ -9327,10 +9439,144 @@ mod captured_account_tests {
                 json!({ "id_token": jwt(json!({ "sub": "SENTINELOTHERSUB", "aud": AUD })) }),
             ))
         });
-        let error = auto_capture_with(&io, &[]).await.unwrap_err();
+        let error = auto_capture_with(&io, &new_token_cache(), &[]).await.unwrap_err();
         assert_eq!(error.code(), "account_mismatch");
         for sentinel in SENTINELS {
             assert!(!format!("{error:?}").contains(sentinel));
+        }
+    }
+
+    /// An account listed under refresh token `1//rt-old`, while agy is signed
+    /// in to the same account with `1//rt-new`. Google rotates the old one.
+    fn recaptured_io(tag: &str) -> (FakeIo, String) {
+        let mut io = FakeIo::new(tag);
+        let key = captured_key("sub-a");
+        io.items
+            .borrow_mut()
+            .insert(key.clone(), stored_value("1//rt-old", AUD, &secret('a')));
+        io.agy_item = Some(agy_item(
+            "1//rt-new",
+            Some(claims("sub-a", AUD, "a@example.com")),
+        ));
+        io.artifacts = artifacts_where_positional_pick_differs();
+        io.token = Box::new(|_, refresh_token| {
+            Ok(if refresh_token == "1//rt-new" {
+                let id_token = jwt(claims("sub-a", AUD, "a@example.com"));
+                token_ok("ya29.new", json!({ "id_token": id_token }))
+            } else {
+                token_ok("ya29.old", json!({ "refresh_token": "1//rt-rotated" }))
+            })
+        });
+        (io, key)
+    }
+
+    async fn recapture(io: &FakeIo, cache: &CapturedTokenCache, auto: bool) {
+        if auto {
+            assert!(matches!(
+                auto_capture_with(io, cache, &[]).await,
+                Ok(AutoCaptured::Captured(_))
+            ));
+        } else {
+            capture_with(io, cache).await.expect("the capture succeeds");
+        }
+    }
+
+    fn cached_token(cache: &CapturedTokenCache, key: &str) -> Option<String> {
+        let state = lock_tokens(cache);
+        state.tokens.get(key).map(|cached| cached.access_token.clone())
+    }
+
+    fn cache_token(cache: &CapturedTokenCache, key: &str, access_token: &str) {
+        lock_tokens(cache).tokens.insert(
+            key.to_string(),
+            CachedToken {
+                access_token: access_token.to_string(),
+                expires_at: now() + chrono::Duration::hours(1),
+            },
+        );
+    }
+
+    fn pause_at(io: &FakeIo, credential: &'static str) -> Pause {
+        let pause = Pause {
+            credential,
+            entered: Default::default(),
+            release: Default::default(),
+        };
+        *io.pause.borrow_mut() = Some(pause.clone());
+        pause
+    }
+
+    /// Port of macOS c0f37a90: capturing a listed account again drops its old
+    /// access token, and only its own.
+    #[tokio::test]
+    async fn recapture_clears_the_cached_access_token_of_that_key() {
+        for auto in [false, true] {
+            let (io, key) = recaptured_io("recapture-clears");
+            let other = captured_key("sub-b");
+            let cache = new_token_cache();
+            cache_token(&cache, &key, "ya29.old");
+            cache_token(&cache, &other, "ya29.other");
+            recapture(&io, &cache, auto).await;
+            assert_eq!(cached_token(&cache, &key), None, "auto={auto}");
+            assert_eq!(cached_token(&cache, &other).as_deref(), Some("ya29.other"));
+        }
+    }
+
+    /// Port of macOS 1884485e: a poll that was refreshing the old login while
+    /// the account was captured again neither caches its token nor writes its
+    /// rotated refresh token over the new one.
+    #[tokio::test]
+    async fn a_poll_overtaken_by_a_recapture_changes_nothing() {
+        for auto in [false, true] {
+            let (io, key) = recaptured_io("recapture-overtakes");
+            let cache = new_token_cache();
+            let pause = pause_at(&io, "1//rt-old");
+            let (fetched, ()) = tokio::join!(
+                fetch_captured_with(&io, &cache, &key, "a@example.com", now()),
+                async {
+                    pause.entered.notified().await;
+                    recapture(&io, &cache, auto).await;
+                    pause.release.notify_one();
+                }
+            );
+            assert_eq!(fetched.unwrap().windows.len(), 1, "auto={auto}");
+            assert_eq!(cached_token(&cache, &key), None, "auto={auto}");
+            assert_eq!(
+                decode_value(&io.items.borrow()[&key]).0,
+                "1//rt-new",
+                "auto={auto}: the old login was written back"
+            );
+            fetch_captured_with(&io, &cache, &key, "a@example.com", now())
+                .await
+                .unwrap();
+            assert_eq!(cached_token(&cache, &key).as_deref(), Some("ya29.new"));
+        }
+    }
+
+    /// Port of macOS 1884485e: a rejection of the old access token that arrives
+    /// after a newer one is cached does not drop the newer one. Control: a
+    /// rejection of the cached token does.
+    #[tokio::test]
+    async fn a_late_rejection_keeps_the_token_of_the_recaptured_login() {
+        for auto in [false, true] {
+            let (io, key) = recaptured_io("recapture-late-401");
+            let cache = new_token_cache();
+            cache_token(&cache, &key, "ya29.old");
+            *io.quota_rejects.borrow_mut() = Some("ya29.old");
+            let pause = pause_at(&io, "ya29.old");
+            let poll = || fetch_captured_with(&io, &cache, &key, "a@example.com", now());
+            let (stale, ()) = tokio::join!(poll(), async {
+                pause.entered.notified().await;
+                recapture(&io, &cache, auto).await;
+                poll().await.expect("the new login works");
+                pause.release.notify_one();
+            });
+            assert!(stale.is_err(), "auto={auto}");
+            assert_eq!(cached_token(&cache, &key).as_deref(), Some("ya29.new"));
+
+            *io.quota_rejects.borrow_mut() = Some("ya29.new");
+            assert!(poll().await.is_err());
+            assert_eq!(cached_token(&cache, &key), None, "auto={auto}");
         }
     }
 
@@ -9415,7 +9661,7 @@ mod captured_account_tests {
         let io = auto_io("auto-captured");
         let key = captured_key("sub-a");
         assert_eq!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Captured(CapturedAccount {
                 key: key.clone(),
                 label: "fresh@example.com".to_string(),
@@ -9442,7 +9688,7 @@ mod captured_account_tests {
         let other = captured_key("sub-b");
         let io = auto_io("auto-removed");
         assert_eq!(
-            auto_capture_with(&io, &[other.clone(), key.clone()]).await,
+            auto_capture_with(&io, &new_token_cache(), &[other.clone(), key.clone()]).await,
             Ok(AutoCaptured::SkippedRemoved)
         );
         assert_eq!(io.network_calls(), 0);
@@ -9453,7 +9699,7 @@ mod captured_account_tests {
         // Control: another account's removal does not skip this one.
         let io = auto_io("auto-removed-control");
         assert!(matches!(
-            auto_capture_with(&io, &[other]).await,
+            auto_capture_with(&io, &new_token_cache(), &[other]).await,
             Ok(AutoCaptured::Captured(_))
         ));
         assert_eq!(io.writes().len(), 1);
@@ -9469,7 +9715,7 @@ mod captured_account_tests {
             .borrow_mut()
             .insert(key.clone(), stored_value("1//rt-a", AUD, &secret('a')));
         assert_eq!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Unchanged(CapturedAccount {
                 key: key.clone(),
                 label: "stored@example.com".to_string(),
@@ -9485,7 +9731,7 @@ mod captured_account_tests {
             .borrow_mut()
             .insert(key.clone(), stored_value("1//rt-old", AUD, &secret('a')));
         assert!(matches!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Captured(_))
         ));
         assert_eq!(io.writes().len(), 1);
@@ -9518,14 +9764,14 @@ mod captured_account_tests {
             let mut io = auto_io(tag);
             let extra = extra.clone();
             io.token = Box::new(move |_, _| Ok(token_ok("ya29.a", extra.clone())));
-            assert_eq!(auto_capture_with(&io, &[]).await, Err(expected), "{tag}");
+            assert_eq!(auto_capture_with(&io, &new_token_cache(), &[]).await, Err(expected), "{tag}");
             assert!(io.writes().is_empty(), "{tag}");
             assert!(io.items.borrow().is_empty(), "{tag}");
         }
         let mut io = auto_io("manual-no-id-token");
         io.token = Box::new(|_, _| Ok(token_ok("ya29.a", json!({}))));
         assert_eq!(
-            capture_with(&io).await.err(),
+            capture_with(&io, &new_token_cache()).await.err(),
             Some(CaptureError::InvalidCredentialFormat)
         );
         assert!(io.writes().is_empty());
@@ -9538,14 +9784,14 @@ mod captured_account_tests {
     async fn auto_capture_pauses_on_any_agy_read_but_success_or_not_found() {
         let mut io = auto_io("auto-paused");
         io.agy_read = Some(AgyRead::Failed);
-        assert_eq!(auto_capture_with(&io, &[]).await, Err(CaptureError::Paused));
+        assert_eq!(auto_capture_with(&io, &new_token_cache(), &[]).await, Err(CaptureError::Paused));
         assert_eq!(io.network_calls(), 0);
         assert!(io.writes().is_empty());
 
         let mut io = auto_io("auto-not-signed-in");
         io.agy_read = Some(AgyRead::NotFound);
         assert_eq!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Err(CaptureError::NotSignedIn)
         );
         assert_eq!(io.cred_calls.borrow().len(), 2, "both agy targets, nothing else");
@@ -9563,7 +9809,7 @@ mod captured_account_tests {
             let mut io = auto_io("manual-agy-read");
             io.agy_read = Some(read);
             assert_eq!(
-                capture_with(&io).await.err(),
+                capture_with(&io, &new_token_cache()).await.err(),
                 Some(CaptureError::AgyNotSignedIn)
             );
         }
@@ -9639,7 +9885,7 @@ mod captured_account_tests {
     async fn agy14_capture_keys_by_googles_sub_and_labels_with_googles_email() {
         let io = agy14_io("agy14-capture");
         assert_eq!(
-            capture_with(&io).await,
+            capture_with(&io, &new_token_cache()).await,
             Ok(CapturedAccount {
                 key: captured_key("g-sub"),
                 label: GOOGLE_EMAIL.to_string(),
@@ -9679,7 +9925,7 @@ mod captured_account_tests {
             io.token =
                 Box::new(move |client, _| Ok(google_answer("g-sub", &client.id, google_email)));
             let writes_expected = usize::from(expected.is_ok());
-            assert_eq!(capture_with(&io).await, expected, "{google_email:?}");
+            assert_eq!(capture_with(&io, &new_token_cache()).await, expected, "{google_email:?}");
             assert_eq!(io.writes().len(), writes_expected, "{google_email:?}");
             assert_eq!(io.items.borrow().len(), writes_expected, "{google_email:?}");
         }
@@ -9722,7 +9968,7 @@ mod captured_account_tests {
                     oauth_error(401, "invalid_client")
                 })
             });
-            let outcome = capture_with(&io).await;
+            let outcome = capture_with(&io, &new_token_cache()).await;
             assert_eq!(outcome.as_ref().err().copied(), expected_err, "{tag}");
             let writes = usize::from(expected_err.is_none());
             assert_eq!(io.writes().len(), writes, "{tag}");
@@ -9797,12 +10043,12 @@ mod captured_account_tests {
                         })
                     });
                     let outcome = if auto {
-                        auto_capture_with(&io, &[]).await.map(|outcome| match outcome {
+                        auto_capture_with(&io, &new_token_cache(), &[]).await.map(|outcome| match outcome {
                             AutoCaptured::Captured(account) => account.key,
                             other => panic!("{tag}: {other:?}"),
                         })
                     } else {
-                        capture_with(&io).await.map(|account| account.key)
+                        capture_with(&io, &new_token_cache()).await.map(|account| account.key)
                     };
                     assert_eq!(outcome, expected, "{tag}");
                     let writes = usize::from(expected.is_ok());
@@ -9835,7 +10081,7 @@ mod captured_account_tests {
                     oauth_error(status, first)
                 })
             });
-            let account = capture_with(&io).await;
+            let account = capture_with(&io, &new_token_cache()).await;
             assert_eq!(
                 account.as_ref().map(|account| account.key.clone()),
                 Ok(captured_key("g-sub")),
@@ -9898,7 +10144,7 @@ mod captured_account_tests {
             io.token = Box::new(move |client, _| {
                 Ok(oauth_error(400, answers[usize::from(client.id == AUD)]))
             });
-            assert_eq!(capture_with(&io).await.err(), Some(expected), "{tag}");
+            assert_eq!(capture_with(&io, &new_token_cache()).await.err(), Some(expected), "{tag}");
             assert_eq!(io.token_calls.borrow().len(), calls, "{tag}");
             assert!(io.writes().is_empty(), "{tag}");
             assert!(io.items.borrow().is_empty(), "{tag}");
@@ -9958,7 +10204,7 @@ mod captured_account_tests {
             } else {
                 vec![captured_key("sub-other")]
             };
-            assert_eq!(auto_capture_with(&io, &removed_keys).await, expected, "{tag}");
+            assert_eq!(auto_capture_with(&io, &new_token_cache(), &removed_keys).await, expected, "{tag}");
             assert_eq!(
                 io.token_calls.borrow().len(),
                 2,
@@ -10023,12 +10269,12 @@ mod captured_account_tests {
                     })
                 });
                 let outcome = if auto {
-                    auto_capture_with(&io, &[]).await.map(|outcome| match outcome {
+                    auto_capture_with(&io, &new_token_cache(), &[]).await.map(|outcome| match outcome {
                         AutoCaptured::Captured(account) => account.key,
                         other => panic!("{tag}: {other:?}"),
                     })
                 } else {
-                    capture_with(&io).await.map(|account| account.key)
+                    capture_with(&io, &new_token_cache()).await.map(|account| account.key)
                 };
                 assert_eq!(outcome, expected, "{tag}");
                 let calls = if expected.is_ok() { 2 } else { 1 };
@@ -10064,9 +10310,9 @@ mod captured_account_tests {
                 }
             });
             let error = if auto {
-                auto_capture_with(&io, &[]).await.err()
+                auto_capture_with(&io, &new_token_cache(), &[]).await.err()
             } else {
-                capture_with(&io).await.err()
+                capture_with(&io, &new_token_cache()).await.err()
             };
             assert_eq!(error, Some(CaptureError::RefreshUnreachable), "auto={auto}");
             assert_eq!(io.token_calls.borrow().len(), 1, "auto={auto}");
@@ -10106,7 +10352,7 @@ mod captured_account_tests {
                 })
             });
             assert_eq!(
-                auto_capture_with(&io, std::slice::from_ref(&removed)).await,
+                auto_capture_with(&io, &new_token_cache(), std::slice::from_ref(&removed)).await,
                 expected,
                 "{format}"
             );
@@ -10148,7 +10394,7 @@ mod captured_account_tests {
         let mut io = agy14_io("agy14-auto-unchanged");
         register(&mut io, "1//rt-n");
         assert_eq!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Unchanged(CapturedAccount {
                 key: key.clone(),
                 label: LOCAL_EMAIL.to_string(),
@@ -10166,7 +10412,7 @@ mod captured_account_tests {
         let mut io = agy14_io("agy14-auto-unchanged-control");
         register(&mut io, "1//rt-old");
         assert!(matches!(
-            auto_capture_with(&io, &[]).await,
+            auto_capture_with(&io, &new_token_cache(), &[]).await,
             Ok(AutoCaptured::Captured(_))
         ));
         assert_eq!(
@@ -10180,7 +10426,7 @@ mod captured_account_tests {
         let mut io = agy14_io("agy14-auto-unchanged-removed");
         register(&mut io, "1//rt-n");
         assert_eq!(
-            auto_capture_with(&io, std::slice::from_ref(&key)).await,
+            auto_capture_with(&io, &new_token_cache(), std::slice::from_ref(&key)).await,
             Ok(AutoCaptured::SkippedRemoved)
         );
         assert_eq!(
@@ -10204,7 +10450,7 @@ mod captured_account_tests {
         io.agy_item = Some(both.to_string().into_bytes());
         io.token = Box::new(|client, _| Ok(google_answer("sub-a", &client.id, None)));
         assert_eq!(
-            capture_with(&io).await,
+            capture_with(&io, &new_token_cache()).await,
             Ok(CapturedAccount {
                 key: captured_key("sub-a"),
                 label: "a@example.com".to_string(),
@@ -10237,9 +10483,9 @@ mod captured_account_tests {
                 let mut io = agy14_io(&format!("agy14-malformed-{tag}"));
                 io.agy_item = Some(login.to_string().into_bytes());
                 let error = if auto {
-                    auto_capture_with(&io, &[]).await.err()
+                    auto_capture_with(&io, &new_token_cache(), &[]).await.err()
                 } else {
-                    capture_with(&io).await.err()
+                    capture_with(&io, &new_token_cache()).await.err()
                 };
                 assert_eq!(
                     error,
