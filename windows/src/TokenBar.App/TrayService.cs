@@ -129,8 +129,13 @@ public sealed class TrayService : IDisposable
             // Queue the clear and wait for it, at most 300 ms, before
             // teardown (macOS AppDelegate.swift :468-495).
             _discord.Quit(TimeSpan.FromMilliseconds(300));
-            // tb_remote_stop can take 15 s; exit waits at most StopBound.
-            RemoteAgentLifecycle.Shared?.Stop(RemoteAgentLifecycle.StopBound);
+            // tb_remote_stop can take 15 s; it and the core's cache flush run
+            // side by side, and exit waits at most StopBound for the two.
+            ExitFlush.Run(
+                TbCore.FlushCaches,
+                () => RemoteAgentLifecycle.Shared?.Stop(RemoteAgentLifecycle.StopBound),
+                RemoteAgentLifecycle.StopBound,
+                DevLog.Write);
             Dispose();
             Microsoft.UI.Xaml.Application.Current.Exit();
         };

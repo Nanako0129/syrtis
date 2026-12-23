@@ -375,15 +375,52 @@ static RAYON_INIT: LazyLock<()> = LazyLock::new(|| {
         .ok();
 });
 
+/// This process scans the same history all day, so the engine keeps what has
+/// not changed since the last scan. On Windows it holds no Claude or Codex
+/// source (only macOS can tell that a file is unchanged without reading it);
+/// there it lets `save_held_sources` keep the parsed Antigravity databases for
+/// the first scan of the next launch. See `hold_unchanged_sources`.
+static HOLD_SOURCES: LazyLock<()> = LazyLock::new(|| tokscale_core::hold_unchanged_sources(true));
+
 /// Maximum cached year entries kept in `GRAPH_CACHE`. Bounds resident memory
 /// when switching across historical years while keeping common views hot.
 const MAX_GRAPH_CACHE_ENTRIES: usize = 8;
 
-/// year → (computed-at, source token, pre-serialized `{"data":...,"ok":true}`
+/// year → (stamp, source token, pre-serialized `{"data":...,"ok":true}`
 /// envelope JSON). Storing a pre-serialized `Arc<String>` avoids keeping a
 /// `serde_json::Value` DOM tree resident and eliminates deep-cloning /
 /// re-serializing on every cache hit.
-type GraphCacheEntry = (Instant, u64, Arc<String>);
+type GraphCacheEntry = (GraphStamp, u64, Arc<String>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GraphStamp {
+    /// When its compute started: which of two graphs is the newer one.
+    started: Instant,
+    /// When its compute ended, or when its source token was last found
+    /// unchanged: what its age is counted from. A compute can take longer
+    /// than `ONESHOT_MAX_AGE_SECS`, so counting from the start would store a
+    /// graph that has already expired.
+    good_at: Instant,
+}
+
+impl GraphStamp {
+    #[cfg(test)]
+    fn at(instant: Instant) -> Self {
+        Self {
+            started: instant,
+            good_at: instant,
+        }
+    }
+
+    fn is_newer_than(&self, other: &Self) -> bool {
+        (self.started, self.good_at) > (other.started, other.good_at)
+    }
+}
+
+/// The source token of a graph that must not outlive its age: one computed
+/// while the sources could not be probed, or while one of them could not be
+/// read. Reading it again can work without anything the token covers changing.
+const NO_TOKEN: u64 = 0;
 static GRAPH_CACHE: LazyLock<Mutex<HashMap<String, GraphCacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -397,10 +434,18 @@ fn insert_graph_cache_entry(
         cache.clear();
         return;
     }
+    // A compute can finish after one that started later (a device page beside
+    // a refresh); the older graph must not replace the newer one.
+    if cache
+        .get(&year)
+        .is_some_and(|kept| kept.0.is_newer_than(&entry.0))
+    {
+        return;
+    }
     if !cache.contains_key(&year) && cache.len() >= cap {
         if let Some(oldest_key) = cache
             .iter()
-            .min_by_key(|(_, (at, _, _))| *at)
+            .min_by_key(|(_, (stamp, _, _))| stamp.good_at)
             .map(|(k, _)| k.clone())
         {
             cache.remove(&oldest_key);
@@ -489,6 +534,7 @@ fn envelope_preserialized(result: Result<Arc<String>, String>) -> *mut c_char {
 /// in-flight flag without stamping on a tick panic so the tail re-parses next.
 fn guarded(name: &str, body: impl FnOnce() -> *mut c_char) -> *mut c_char {
     LazyLock::force(&RAYON_INIT);
+    LazyLock::force(&HOLD_SOURCES);
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
         Ok(ptr) => ptr,
         Err(payload) => {
@@ -550,8 +596,8 @@ fn graph_cached_envelope(
     // queue behind one another's stat sweep.
     let (fresh_enough, token, data) = {
         let cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        let (at, token, data) = cache.get(year)?;
-        (at.elapsed() <= max_age, *token, Arc::clone(data))
+        let (stamp, token, data) = cache.get(year)?;
+        (stamp.good_at.elapsed() <= max_age, *token, Arc::clone(data))
     };
     if fresh_enough {
         return Some(data);
@@ -561,6 +607,9 @@ fn graph_cached_envelope(
     // briefly to re-stamp so the next calls inside the oneshot window skip the
     // probe entirely. A lost re-stamp (entry evicted/replaced meanwhile) just
     // degrades to the next call re-probing — benign.
+    // The age is counted from before the probe: a write during it may be
+    // missed.
+    let probed_at = Instant::now();
     let fresh = tokscale_core::local_source_change_token_with_source_context(
         context.resolved(),
         &context.parse_options(None, None),
@@ -568,8 +617,11 @@ fn graph_cached_envelope(
     .ok()?;
     if fresh == token {
         let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(entry) = cache.get_mut(year) {
-            entry.0 = Instant::now();
+        if let Some(entry) = cache
+            .get_mut(year)
+            .filter(|entry| Arc::ptr_eq(&entry.2, &data))
+        {
+            entry.0.good_at = probed_at;
         }
         return Some(data);
     }
@@ -584,12 +636,19 @@ fn graph_compute_envelope(
     // mid-compute changes the token, so the next aged-out read recomputes
     // rather than serving a graph that missed it. Keep the same context for
     // both paths so the probe and report scan observe identical source roots.
+    let started = Instant::now();
     let token = tokscale_core::local_source_change_token_with_source_context(
         context.resolved(),
         &context.parse_options(None, None),
     )
-    .unwrap_or(0);
-    let data = Arc::new(usage_graph::run_envelope(context, year, false)?);
+    .unwrap_or(NO_TOKEN);
+    let (data, health) = usage_graph::run_envelope(context, year, false)?;
+    let data = Arc::new(data);
+    let token = if health.is_complete() {
+        token
+    } else {
+        NO_TOKEN
+    };
     let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|p| p.into_inner());
     // A root change since this context was taken means `data` describes the
     // old roots: answer this caller, but never let it answer the next one.
@@ -599,7 +658,14 @@ fn graph_compute_envelope(
         insert_graph_cache_entry(
             &mut cache,
             year.to_string(),
-            (Instant::now(), token, Arc::clone(&data)),
+            (
+                GraphStamp {
+                    started,
+                    good_at: Instant::now(),
+                },
+                token,
+                Arc::clone(&data),
+            ),
             MAX_GRAPH_CACHE_ENTRIES,
         );
     }
@@ -769,7 +835,7 @@ pub unsafe extern "C" fn tb_graph_local_first(year: *const c_char) -> *mut c_cha
                 .and_then(|context| {
                     unsafe { year_from(year) }
                         .and_then(|year| usage_graph::run_envelope(&context, &year, true))
-                        .map(Arc::new)
+                        .map(|(json, _)| Arc::new(json))
                 }),
         )
     })
@@ -2277,6 +2343,17 @@ mod remote_ffi {
     }
 }
 
+/// Write to disk what live-tail ticks left in memory (they save at most every
+/// few minutes), then what `HOLD_SOURCES` keeps, for the first scan of the next
+/// launch. Call before the process exits.
+#[no_mangle]
+pub extern "C" fn tb_flush_caches() {
+    let _ = std::panic::catch_unwind(|| {
+        tokscale_core::flush_pending_cache_writes();
+        tokscale_core::save_held_sources();
+    });
+}
+
 /// Release a string returned by any tb_* entry point.
 ///
 /// # Safety
@@ -2958,25 +3035,149 @@ mod tests {
         insert_graph_cache_entry(
             &mut cache,
             "2024".to_string(),
-            (base, 1, Arc::new("a".to_string())),
+            (GraphStamp::at(base), 1, Arc::new("a".to_string())),
             2,
         );
         insert_graph_cache_entry(
             &mut cache,
             "2025".to_string(),
-            (base + Duration::from_secs(1), 2, Arc::new("b".to_string())),
+            (GraphStamp::at(base + Duration::from_secs(1)), 2, Arc::new("b".to_string())),
             2,
         );
         insert_graph_cache_entry(
             &mut cache,
             "2026".to_string(),
-            (base + Duration::from_secs(2), 3, Arc::new("c".to_string())),
+            (GraphStamp::at(base + Duration::from_secs(2)), 3, Arc::new("c".to_string())),
             2,
         );
         assert_eq!(cache.len(), 2);
         assert!(!cache.contains_key("2024"), "oldest entry must be evicted");
         assert!(cache.contains_key("2025"));
         assert!(cache.contains_key("2026"));
+    }
+
+    #[test]
+    fn graph_cache_keeps_the_graph_whose_compute_started_later() {
+        let mut cache: HashMap<String, GraphCacheEntry> = HashMap::new();
+        let first = Instant::now();
+        let at = |started: u64, good_at: u64| GraphStamp {
+            started: first + Duration::from_millis(started),
+            good_at: first + Duration::from_millis(good_at),
+        };
+        // The older one took longer, and was found unchanged after the newer
+        // one had started.
+        let (newer, older) = (at(1, 2), at(0, 3));
+        let mut insert = |stamp, token| {
+            insert_graph_cache_entry(
+                &mut cache,
+                "2026".to_string(),
+                (stamp, token, Arc::new(String::new())),
+                2,
+            );
+            cache["2026"].1
+        };
+        assert_eq!(insert(newer, 2), 2);
+        assert_eq!(insert(older, 1), 2);
+        // The other order: a compute that started later replaces it.
+        assert_eq!(insert(at(2, 2), 3), 3);
+    }
+
+    /// syrtis #636: the low total of a scan that could not read a file was kept
+    /// for as long as the file itself did not change.
+    #[test]
+    fn a_graph_of_an_unreadable_source_is_not_kept_past_its_age() {
+        const CHILD_HOME: &str = "TOKENBAR_UNREADABLE_CHILD_HOME";
+        if let Some(root) = std::env::var_os(CHILD_HOME) {
+            run_unreadable_source_fixture(std::path::Path::new(&root));
+            return;
+        }
+
+        // A process of its own: the second scan needs the cache entry of the
+        // first, and other tests point this one at another cache folder.
+        let root = std::env::temp_dir().join(format!(
+            "tokenbar-ffi-unreadable-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("tmp")).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("tests::a_graph_of_an_unreadable_source_is_not_kept_past_its_age")
+            .arg("--exact")
+            .env_clear()
+            .env(CHILD_HOME, &root)
+            .env("HOME", &root)
+            .env("TMPDIR", root.join("tmp"))
+            .env("TMP", root.join("tmp"))
+            .env("TEMP", root.join("tmp"))
+            .env("TOKSCALE_CONFIG_DIR", root.join("tokscale-config"))
+            .env("TOKSCALE_PRICING_CACHE_ONLY", "1")
+            .status()
+            .unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(status.success(), "isolated unreadable-source fixture failed");
+    }
+
+    /// Makes reading `path` fail until the returned value is dropped; its
+    /// metadata stays readable.
+    #[cfg(windows)]
+    fn make_unreadable(path: &std::path::Path) -> impl Sized {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn make_unreadable(path: &std::path::Path) -> impl Sized {
+        use std::os::unix::fs::PermissionsExt;
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+            }
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        Restore(path.to_path_buf())
+    }
+
+    fn run_unreadable_source_fixture(root: &std::path::Path) {
+        let home = root.join("home");
+        let project = home.join(".claude").join("projects").join("p");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.join("s.jsonl");
+        let turn = |n: u32| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"2026-10-01T10:00:0{n}.000Z","requestId":"r{n}","message":{{"id":"m{n}","model":"claude-sonnet-4-5","usage":{{"input_tokens":10,"output_tokens":1}}}}}}"#
+            ) + "\n"
+        };
+        let context =
+            LocalSourceContext::capture(Some(home), false, tokscale_core::ScannerSettings::default())
+                .unwrap();
+        let total = |graph: serde_json::Value| graph["summary"]["totalTokens"].as_i64().unwrap();
+        let token = || GRAPH_CACHE.lock().unwrap()[""].1;
+
+        std::fs::write(&path, turn(1)).unwrap();
+        let one = total(graph_compute(&context, "").unwrap());
+        assert!(one > 0 && token() != NO_TOKEN);
+        // A compute's age is counted from its end, its order from its start.
+        let stamp = GRAPH_CACHE.lock().unwrap()[""].0;
+        assert!(stamp.good_at > stamp.started, "{stamp:?}");
+
+        std::fs::write(&path, turn(1) + &turn(2)).unwrap();
+        let unreadable = {
+            let _held = make_unreadable(&path);
+            total(graph_compute(&context, "").unwrap())
+        };
+        assert_eq!(unreadable, one);
+        // What `tb_graph` does with an entry past its age.
+        let next = graph_cached(&context, "", Duration::ZERO)
+            .unwrap_or_else(|| graph_compute(&context, "").unwrap());
+        assert_eq!(total(next), 2 * one);
     }
 
     #[test]
@@ -3005,7 +3206,7 @@ mod tests {
         GRAPH_CACHE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert("2099".to_string(), (Instant::now(), 0, envelope));
+            .insert("2099".to_string(), (GraphStamp::at(Instant::now()), 0, envelope));
         let cached = graph_cached(&context, "2099", Duration::from_secs(60))
             .expect("graph_cached should hit freshly inserted entry");
         assert_eq!(cached, computed);

@@ -10,18 +10,62 @@ app consumer advances its reviewed pin.
 |---|---|
 | Path | `vendor/tokscale-core` |
 | Repository | `https://github.com/Nanako0129/tokscale-core.git` |
-| Reviewed pin | `a8b300229637d223c4f93a591fb9f560b1a5cfdf` |
-| TokenBar alignment | `a8b300229637d223c4f93a591fb9f560b1a5cfdf` (`tokscale-core#109` / `syrtis#627`) and `syrtis-agent` `b0d56d886c3f3c245d6d8c8737537e047889a642` (PR #48) |
-| Engine alignment | `1f1048f406fb0499f2d718140b66ac6b6811e35f` → `a8b300229637d223c4f93a591fb9f560b1a5cfdf` (engine `main` at PR #109; 1 first-parent merge, 4 commits: `3a0c6aa7`, `8d3bde50`, `ef945eab`, `a8b30022`); embedded `syrtis-agent` `5ca78d6655f878728e0d520d6bb72a7b98dc6f45` → `b0d56d886c3f3c245d6d8c8737537e047889a642` (PR #48) |
+| Reviewed pin | `e35c98f012ff4ad1ed3b7d73633fb6c45d0a3df6` |
+| TokenBar alignment | `e35c98f012ff4ad1ed3b7d73633fb6c45d0a3df6` (`tokscale-core#122`) and `syrtis-agent` `16062b17f3c8dc85013d19d2b7eb26cc79cab86b` (PR #50) |
+| Engine alignment | `a8b300229637d223c4f93a591fb9f560b1a5cfdf` → `e35c98f012ff4ad1ed3b7d73633fb6c45d0a3df6` (engine `main`; 11 first-parent merges: PRs #110 to #112, #114, #115 and #117 to #122); embedded `syrtis-agent` `b0d56d886c3f3c245d6d8c8737537e047889a642` → `16062b17f3c8dc85013d19d2b7eb26cc79cab86b` (PR #50) |
 | Native consumer baseline | `704426e8df9acfb8e82fe4bf3b7ed3e5adbc2fea` |
 | Windows pre-migration baseline | `68e2541c5e9adb14a47433f8b25e26b0be84d1fc` |
-| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/a8b300229637d223c4f93a591fb9f560b1a5cfdf/UPSTREAM.md) |
+| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/e35c98f012ff4ad1ed3b7d73633fb6c45d0a3df6/UPSTREAM.md) |
 
 > **Warning:** Do not edit shared source on a consumer branch. Engine changes
 > must pass review in `tokscale-core`; this repository then advances only the
 > reviewed gitlink and runs the Windows consumer gates.
 
-## Current pin: `a8b30022`, engine PR #109 (Orca isolated Antigravity CLI sessions, `syrtis#627`, contract v7)
+## Current pin: `e35c98f0`, engine PRs #110 to #122 (pricing, Grok cost, refresh cost, unreadable sources)
+
+`a8b30022` → `e35c98f0` is 11 first-parent merges. No engine `Cargo.toml` or
+`Cargo.lock` dependency changes. `CACHE_FORMAT_VERSION` stays `4`,
+`CLAUDE_CACHE_FORMAT_VERSION` stays `100` and `RESOLVER_CONTRACT_VERSION`
+stays `7`. Grok's `parser_version` goes `4` → `5`, so Grok sessions are parsed
+again once. The immutable `UPSTREAM.md` linked above has the details.
+
+- **Pricing (#110, #112, #117):** LiteLLM off-peak rates apply by message
+  time; long Claude Haiku 5.5 prompts bill at the higher rate; a vendor's own
+  LiteLLM row counts under a provider hint. Past costs can change.
+- **Grok (#111):** reported cost ticks are divided by `1e10`, not `1e9`, so
+  past Grok cost drops by a factor of ten, and reasoning is counted once.
+- **Refresh cost (#114, #115, #118, #120, #121):** less work per scan and per
+  tail tick. A tick's appends stay in memory for up to 5 minutes, so an app has
+  to call `flush_pending_cache_writes` before a normal exit.
+  `hold_unchanged_sources` keeps unchanged Claude and Codex sources in memory
+  on macOS only; `save_held_sources` also saves the parsed Antigravity
+  databases.
+- **Unreadable sources (#119):** a source that cannot be read is answered from
+  its cached entry, and the scan reports it through `ScanHealth`.
+- **Follow-ups (#122):** a scan no longer waits for another one to read the
+  saved sources, and the graph entry points that take a source context can
+  return `ScanHealth`. The `UPSTREAM.md` linked above has the rest.
+
+Consumer changes made with this pin:
+
+- `tb_flush_caches` (flush, then `save_held_sources`), called on the app's one
+  quit path beside the remote agent's stop, both under one 2 s bound. A Windows
+  sign-out or shutdown is not handled by the app and does not run it.
+- Holding is turned on in the FFI entry guard. On Windows it holds no Claude or
+  Codex source; it adds path hashing and set lookups to a scan (read from the
+  engine source, not measured) and keeps the parsed Antigravity databases
+  across restarts.
+- The graph cache is stamped with the time a compute started, and an older
+  compute no longer replaces a newer entry.
+- An incomplete graph (a source could not be read) is kept without its source
+  token, so it is served for 30 s at most. A compute's start decides which graph
+  is newer and its end how old it is.
+
+Embedded `syrtis-agent` advances in lockstep from `b0d56d88` to `16062b17`
+(agent PRs #49 and #50: engine pin, lock baseline, spec and source fixtures; no `src/`
+change); `Cargo.lock` changes by one line, `syrtis-agent`'s `source`.
+
+## Previous pin: `a8b30022`, engine PR #109 (Orca isolated Antigravity CLI sessions, `syrtis#627`, contract v7)
 
 `1f1048f4` → `a8b30022` is one first-parent merge (PR #109; 4 commits:
 `3a0c6aa7`, `8d3bde50`, `ef945eab`, `a8b30022`) touching `src/scanner.rs`,

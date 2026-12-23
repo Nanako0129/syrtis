@@ -1448,7 +1448,7 @@ pub(crate) fn graph_with(
         return call.local_only(data);
     }
     let (mut graph, local_contract) = if call.selection.local {
-        let (graph, contract) = crate::usage_graph::compute(call.context()?, call.year, false)?;
+        let (graph, contract, _) = crate::usage_graph::compute(call.context()?, call.year, false)?;
         (graph, Some(contract))
     } else {
         crate::usage_graph::normalize_year(call.year)?;
@@ -3563,15 +3563,15 @@ mod tests {
                 .set_modified(SystemTime::now() + Duration::from_secs(10))
                 .unwrap();
         }
-        let priced = poll_until(
+        poll_until(
             "the producer to report complete costs",
             || {
                 clock.advance(61);
                 row(ka, Mode::Refresh)
             },
-            |priced| priced["costIncomplete"] == false,
+            // A row that is not fresh has `costIncomplete` false as well.
+            |priced| priced["state"] == "fresh" && priced["costIncomplete"] == false,
         );
-        assert_eq!(priced["state"], "fresh", "{priced}");
 
         // A producer that never answered: address as label, no flag.
         let unreachable = row(dead, Mode::Refresh);
@@ -4077,7 +4077,7 @@ mod tests {
         let a = producer(&a_home.0, &clock);
         let receiver = agent_at(&r_home.0, &clock);
         let ka = pair(&a, &receiver);
-        let cost = || {
+        let report = || {
             clock.advance(61);
             let page = models(&call(
                 &receiver,
@@ -4088,20 +4088,24 @@ mod tests {
                 Mode::Refresh,
             ))
             .unwrap();
-            assert_eq!(
-                states(&page),
-                [(fingerprint(&ka), "fresh".into())],
-                "{page}"
-            );
-            page["totalCost"].as_f64().unwrap()
+            (states(&page), page["totalCost"].as_f64())
         };
-        let fresh = cost();
+        let answered = [(fingerprint(&ka), "fresh".to_string())];
+        let (state, fresh) = report();
+        assert_eq!(state, answered, "total {fresh:?}");
+        let fresh = fresh.unwrap();
         // A different price in the hour-old table: its cost shows that this
         // table, not the fresh one copied before it, priced the report.
         write(3_700, 10, 0.000_002);
-        let stale = poll_until("the hour-old price to reach the report", cost, |stale| {
-            (stale - 2.0).abs() < 1e-9
-        });
+        // A transient answer is retried; the timeout shows the last one.
+        let (_, stale) = poll_until(
+            "the hour-old price to reach the report",
+            report,
+            |(state, total)| {
+                *state == answered && total.is_some_and(|total| (total - 2.0).abs() < 1e-9)
+            },
+        );
+        let stale = stale.unwrap();
         println!("SA4C3-PRICING fresh={fresh} stale={stale}");
         assert!((fresh - 1.0).abs() < 1e-9, "fresh pricing: {fresh}");
     }
