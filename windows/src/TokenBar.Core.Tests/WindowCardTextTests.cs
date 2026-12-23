@@ -1271,6 +1271,9 @@ public class WindowCardTextTests
         Assert.Equal("Gemini · Weekly", WindowCardText.TabLabel(Labelled(gemini)));
         Assert.Equal("Claude/GPT · 5h", WindowCardText.TabLabel(Labelled(claudeGpt)));
         Assert.Equal("Gemini · Weekly window", WindowCardText.Title(Labelled(gemini)));
+        Assert.Equal("Gemini · Weekly", WindowCardText.TabLabel(Labelled("Gemini Models · Weekly Limit")));
+        Assert.Equal("Claude/GPT · 5h", WindowCardText.TabLabel(Labelled("Claude and GPT models · Five Hour Limit")));
+        Assert.Equal("Gemini Models · Other Limit", WindowCardText.TabLabel(Labelled("Gemini Models · Other Limit")));
         Assert.Equal("Session", WindowCardText.TabLabel(Labelled("Session")));
         Assert.Equal("Codex Spark · 5h", WindowCardText.TabLabel(Labelled("Codex Spark · 5h")));
 

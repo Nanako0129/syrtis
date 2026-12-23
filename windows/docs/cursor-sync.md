@@ -203,22 +203,25 @@ no added profile (WB11); the Accounts page adds them in a later slice (W2).
   changes or removes more than 3 days after its time stays as stored until
   Full Sync, or until a Background round that reads it: always for the old
   API, and for Billing V2 only if its month is among the last three. The sealed sign-in rule is the same in every mode.
-- **Rounds.** Profiles are walked one at a time under one time budget: 10 min
-  for Full Sync and Quick Sync and while some profile that could write a
-  file has none; 60 s otherwise. A profile whose last round, with the same id and root
+- **Rounds.** Profiles are walked one at a time under one time budget:
+  15 min per profile, at most 45 min, for Full Sync and Quick Sync and while
+  some profile that could write a file has none; 3 min per profile, at most
+  20 min, otherwise. The round shares it, so an earlier profile may use all of
+  it. A page has 90 s; one that times out or gets a 5xx is asked again up to
+  twice, 0.5 s and 1 s later. A profile whose last round, with the same id and root
   (folded like `duplicate_key`, so a respelling is the same root), was
   `duplicate`, `notSignedIn`, `expired` or a refusal of its login or database
-  does not hold the background budget at 10 min (it may get 10 min again once
+  does not hold the background budget at the full one (it may get that again once
   its config changes, or after a round it ran out of time); the same holds
   for a profile with no installation key (`key_unavailable`) or no storage
   (`storage_unavailable`). This is decided per profile, not per account: in
   a background round, a profile that signs in to an account with no file yet
-  walks it under the 60 s budget first, so a long history can end that round
+  walks it under the background budget first, so a long history can end that round
   `partial` and is completed under the full budget the round after. The same
   holds for a profile coming back from `storage_unavailable` with the same
   root: the budget remembers it by id and folded root, not by dir. Full or
   Quick Sync, or a round in which another profile still needs the full budget,
-  gives those walks 10 min instead. An
+  gives those walks the full budget instead. An
   account already covered this round by an earlier profile is not walked
   again; that profile reports `duplicate` with `duplicateOf` (a profile id,
   never the account), and any other account's file it still holds is removed

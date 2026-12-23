@@ -1845,13 +1845,14 @@ pub unsafe extern "C" fn tb_validate_cursor_profile(json: *const c_char) -> *mut
 }
 
 /// Run one Cursor desktop sync round now, every profile in turn. Blocking
-/// (SQLite reads + network, up to 10 min for the whole round): never call on
+/// (SQLite reads + network, up to 45 min for the whole round): never call on
 /// the UI thread. `user_initiated` is the round's mode (`SyncMode::from_i32`):
-/// `0` = background (the timer; 10 min while a profile that could write a
-/// file has none, then 60 s; a profile whose last round was a duplicate, not
-/// signed in or refused does not count); `1` = Full Sync (10 min budget, the
-/// whole history; what any non-zero value meant before); `2` = Quick Sync
-/// (10 min budget cap; per account, the last 3 days merged into its own
+/// `0` = background (the timer; the Full Sync budget while a profile that
+/// could write a file has none, then 3 min per profile, at most 20 min; a
+/// profile whose last round was a duplicate, not signed in or refused does not
+/// count); `1` = Full Sync (15 min per profile, at most 45 min, the whole
+/// history; what any non-zero value meant before); `2` = Quick Sync (the same
+/// budget cap; per account, the last 3 days merged into its own
 /// stored file; a profile with no file of its own, or whose 3-day first page
 /// reads as Billing V2, runs Full); any other value = Full. The sealed
 /// sign-in rule does not depend on the mode. Single-flight: a call made while one

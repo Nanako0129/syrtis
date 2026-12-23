@@ -769,6 +769,41 @@ public class AntigravityAccountsTests
         Assert.Equal(bound, store.GetString(AntigravityAutoCapture.CurrentKey) is not null);
     }
 
+    /// <summary>Capturing a listed account again replaces its login but not
+    /// the list or the binding; the cards still follow (macOS c0f37a90).</summary>
+    [Fact]
+    public async Task CapturingAListedAccountAgainRefreshesTheCards()
+    {
+        var store = TempStore();
+        var capture = new AntigravityAutoCapture(new FakeIo().Io, store);
+        await capture.ManualCapture();
+
+        // Changed is static: count only what this test's own calls raise.
+        var mine = new AsyncLocal<bool>();
+        var raised = 0;
+        void OnChanged()
+        {
+            if (mine.Value)
+            {
+                Interlocked.Increment(ref raised);
+            }
+        }
+
+        AntigravityAccounts.Changed += OnChanged;
+        try
+        {
+            mine.Value = true;
+            await capture.ManualCapture();
+        }
+        finally
+        {
+            AntigravityAccounts.Changed -= OnChanged;
+        }
+
+        Assert.Equal(1, raised);
+        Assert.Single(AntigravityAccounts.Load(store));
+    }
+
     [Fact]
     public async Task TheBindingSurvivesARelaunch()
     {

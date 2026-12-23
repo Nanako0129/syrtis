@@ -789,7 +789,8 @@ public static class WindowCardText
     /// &lt;bucket&gt; Limit" (agy /usage names the Argon bucket "Gemini 4
     /// Argon Weekly Limit"; macOS #553), to "Gemini 4 Argon · Weekly". A
     /// bucket naming another group, or with nothing between the group and
-    /// " Limit", is not that shape. Any other label is returned localized and
+    /// " Limit", is not that shape. "Weekly Limit" and "Five Hour Limit"
+    /// without "Remaining" are shortened too. Any other label is returned localized and
     /// unchanged. The Agent-limits card, history, heatmap, Overview, tray and
     /// tooltips keep the full name.</summary>
     public static string ShortLabel(string label)
@@ -810,6 +811,11 @@ public static class WindowCardText
                  && parts[1].Length > parts[0].Length + 1 + Limit.Length)
         {
             bucket = parts[1][(parts[0].Length + 1)..^Limit.Length];
+        }
+        else if (parts[1] is "Weekly Limit" or "Five Hour Limit")
+        {
+            // The local language server's summary can leave "Remaining" out.
+            bucket = parts[1][..^Limit.Length];
         }
         else
         {

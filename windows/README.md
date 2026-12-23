@@ -79,8 +79,8 @@ before you go looking for a missing card:
 |---|---|
 | Claude | OAuth via `CLAUDE_CODE_OAUTH_TOKEN` or the Claude Code login in `~/.claude/.credentials.json`. Claude Desktop's login, and each extra config folder added under Settings → Accounts → Claude, get their own card, unless Syrtis can tell that it is the same account as another card: then one card is shown |
 | Codex | OAuth via `~/.codex/auth.json` (`$CODEX_HOME` honored) |
-| GitHub Copilot | OAuth via **opencode's** `auth.json` — signing into the GitHub Copilot CLI alone is not enough, and the card is omitted rather than shown as an error |
-| OpenCode Go | The `opencode-go` API key in **opencode's** `auth.json` (read-only, never copied; sent only to `opencode.ai`). The quota appears on the OpenCode tab |
+| GitHub Copilot | OAuth via **opencode's** sign-in: the `credential` table of its database (opencode v2, `opencode.db` in `~/.local/share/opencode`, read-only), or `auth.json` in the same folder when no database has that table — signing into the GitHub Copilot CLI alone is not enough, and the card is omitted rather than shown as an error |
+| OpenCode Go | The `opencode-go` API key from the same two places (read-only, never copied; sent only to `opencode.ai`). The quota appears on the OpenCode tab |
 | Grok | OAuth via `~/.grok/auth.json` |
 | Grok Bot | The Grok Bot app's sign-in (`%APPDATA%\Grok Bot\sand-secrets.json`, Electron safeStorage via DPAPI). Syrtis checks that file each refresh to see whether Grok Bot is signed in, and unlocks and uses the sign-in **only after you allow it**, with Allow on the card or the "Use Grok Bot's sign-in" switch in Settings → Agent limits; Windows does not ask separately. Sent only to `api2.cursor.sh`. Turning the switch off takes effect from the next refresh; a refresh already under way may finish. When Grok Bot is signed out, the Cursor IDE sign-in (`%APPDATA%\Cursor\User\globalStorage\state.vscdb`, read-only) is used instead, if there is one, and sent only to `cursor.com`; while Grok Bot is signed in it is not used, switch off included. Syrtis keeps no copy of either, only a one-way fingerprint to tell accounts apart |
 | Kiro | Bearer token from the Kiro IDE sign-in, expected at `~/.aws/sso/cache/kiro-auth-token.json` (not yet observed on a Windows device; read-only, never refreshed or copied; sent only to `codewhisperer.us-east-1.amazonaws.com`). Kiro CLI's own store is not read on Windows |
@@ -231,9 +231,7 @@ The macOS app has these and the Windows app does not:
 - an opt-in beta update channel;
 - the Droid (Factory) quota card;
 - Settings entries for additional Pi and DeepSeek Harness session folders;
-- a way in Settings to add more Cursor profile folders;
-- reading the logins that opencode v2 keeps in its database. The GitHub Copilot and OpenCode Go
-  cards only read opencode's `auth.json`.
+- a way in Settings to add more Cursor profile folders.
 
 ## Credits
 
