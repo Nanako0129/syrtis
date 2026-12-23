@@ -192,7 +192,7 @@ public class QuotaSummaryTextTests
         Assert.Equal("Claude Code · 每週", QuotaSummaryText.TightestHeadline(summary));
         Assert.Equal("剩餘 42% · 2天2小時 後重置", QuotaSummaryText.TightestDetail(summary, Now));
         Assert.Equal(
-            "另外 14 個時間窗有 2 個低於 60%",
+            "另外 14 個時間窗裡有 2 個低於 60%",
             QuotaSummaryText.OthersText(Summary(otherWindows: 14, othersComfortable: 12)));
         Assert.Equal("量得到的時間窗都在預期步調之內", QuotaSummaryText.PaceReassurance());
         Assert.Equal("目前沒有任何訂閱回報使用時間窗。", QuotaSummaryText.NoWindowReporting());

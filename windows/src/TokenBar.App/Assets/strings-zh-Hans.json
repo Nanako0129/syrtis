@@ -467,7 +467,7 @@
   "\"Color on warning only\" stays one color, then amber at 25% left and red at 10%.": "“仅警示时上色”平时单色，剩 25% 变为琥珀色，剩 10% 变为红色。",
   "How often all logs are reread in full. New activity still shows within 5 minutes.": "完整重读所有日志的间隔。新的用量仍会在 5 分钟内出现。",
   "Forked from tokcat by handlecusion. Log parsing and pricing: tokscale by Junho Yeo. Menu bar design draws on CodexBar by Peter Steinberger. Running cat: RunCat by Takuto Nakamura. MIT licensed.": "最初分支自 handlecusion 的 tokcat。日志解析和计价来自 Junho Yeo 的 tokscale，菜单栏设计参考 Peter Steinberger 的 CodexBar，奔跑的猫来自 Takuto Nakamura 的 RunCat。MIT 授权。",
-  "{0} active day": "{0} 天有用量",
+  "{0} active day": "{0} 个活跃日",
   "{0} active days": "{0} 个活跃日",
   "{0} active month": "{0} 个月有用量",
   "{0} active months": "{0} 个月有用量",

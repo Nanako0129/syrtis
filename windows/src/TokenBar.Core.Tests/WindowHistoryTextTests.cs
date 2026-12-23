@@ -293,7 +293,7 @@ public class WindowHistoryTextTests
         var text = WindowHistoryText.Disclaimer("claude");
 
         Assert.Contains(ClientRegistry.Style("claude").DisplayName, text);
-        Assert.Contains("not what the subscription charged", text);
+        Assert.Contains("not what you were charged", text);
     }
 
     // Round 19's finding: the antigravity-cli tab spends the antigravity
