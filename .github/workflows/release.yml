@@ -215,7 +215,10 @@ jobs:
   # built app, and never a tool taken from the build artifact.
   sign:
     needs: [resolve, build]
-    runs-on: xcode-27
+    # Not xcode-27: that image is scarce (a build waited 18 minutes and was
+    # dropped, 3.0.0), and signing, notarizing and generate_appcast compile
+    # nothing.
+    runs-on: macos-26
     # Two notarizations (app, then DMG), each allowed 60 min by
     # notarize_app.sh; they usually take minutes. This bounds a stalled queue.
     timeout-minutes: 150
