@@ -67,6 +67,16 @@ pub(crate) const ANTIGRAVITY_UNCONFIGURED_ERROR: &str =
 /// Antigravity is signed in to.
 const ANTIGRAVITY_AUTH_EXPIRED: &str = "Antigravity Google auth expired. Re-login in Antigravity.";
 
+/// Cloud Code's answer to a sign-in it has no plan for: HTTP 200 and a full
+/// allowance for everything, not an error. Accounts signed in with the unified
+/// login (Antigravity 2.40, agy 1.4) get it on this API: `loadCodeAssist`
+/// names no tier, and `retrieveUserQuotaSummary` returns one "All Models"
+/// group with a bucket per model, each `remainingFraction: 1` with no window
+/// and no reset (#674; also CodexBar #4293 and Claude-Code-Usage-Monitor
+/// #264). `agy /usage` still reports the account's real quota.
+const ANTIGRAVITY_PLACEHOLDER_QUOTA: &str =
+    "Google returned no real quota for this sign-in. Sign in to this account with agy to see it.";
+
 const LANG_SERVICE: &str = "/exa.language_server_pb.LanguageServerService/GetUserStatus";
 /// The local language server's grouped quota summary. `GetUserStatus` carries
 /// one `quotaInfo` per model (the visible 5-hour allowance); the weekly,
@@ -201,8 +211,20 @@ pub(crate) async fn fetch(
     now: DateTime<Utc>,
     bound: Option<BoundOAuth>,
 ) -> Result<Fetched, ProviderFetchFailure> {
+    let identity = bound.as_ref().and_then(BoundOAuth::identity_without_quota);
     fetch_tiers(
-        || fetch_agy_cli(now),
+        || async move {
+            let mut fetched = fetch_agy_cli(now).await?;
+            if let Some(identity) = identity {
+                identity.adopt(
+                    &mut fetched,
+                    live_agy_marker().await.as_deref(),
+                    agent_account_scope::resolve_authoritative,
+                    agent_account_scope::resolve_history_scope,
+                );
+            }
+            Ok(fetched)
+        },
         antigravity_in_use,
         || async move {
             match fetch_local_ide(now).await {
@@ -599,12 +621,13 @@ where
     (marker_pre == binding.marker).then(|| (account.clone(), marker_pre))
 }
 
-/// The bound account's captured OAuth result, carried to the primary's agy
-/// leg. No `Debug`: it is never logged (S8).
+/// The bound account's captured OAuth result, carried to the primary: the
+/// quota when that fetch had one, else only whose account it is. No `Debug`:
+/// it is never logged (S8).
 pub(crate) struct BoundOAuth {
     key: String,
     marker_pre: String,
-    fetched: Fetched,
+    fetched: Option<Fetched>,
 }
 
 impl BoundOAuth {
@@ -614,12 +637,20 @@ impl BoundOAuth {
         key: String,
         marker_pre: String,
         raw: &Result<Fetched, ProviderFetchFailure>,
-    ) -> Option<Self> {
-        let fetched = raw.as_ref().ok().filter(|fetched| !fetched.windows.is_empty())?;
-        Some(Self {
+    ) -> Self {
+        let fetched = raw.as_ref().ok().filter(|fetched| !fetched.windows.is_empty());
+        Self {
             key,
             marker_pre,
-            fetched: fetched.clone(),
+            fetched: fetched.cloned(),
+        }
+    }
+
+    /// The account, when its captured fetch gave no quota to substitute.
+    pub(crate) fn identity_without_quota(&self) -> Option<BoundIdentity> {
+        self.fetched.is_none().then(|| BoundIdentity {
+            key: self.key.clone(),
+            marker_pre: self.marker_pre.clone(),
         })
     }
 
@@ -635,7 +666,7 @@ impl BoundOAuth {
         if post_marker.as_deref() != Some(self.marker_pre.as_str()) {
             return None;
         }
-        let mut fetched = self.fetched;
+        let mut fetched = self.fetched?;
         fetched.source = "oauth".to_string();
         fetched.agy_login_marker = Some(self.marker_pre);
         fetched.bound_account_key = Some(self.key);
@@ -644,6 +675,48 @@ impl BoundOAuth {
         fetched.account_scope = Err(AccountScopeError::NoTrustedEvidence);
         fetched.history_scope = Err(AccountScopeError::NoTrustedEvidence);
         Some(fetched)
+    }
+}
+
+/// agy's current account as the binding names it, for a poll whose captured
+/// OAuth result failed. `agy /usage` reads that account's real quota but says
+/// nothing about whose it is, so without this its readings are recorded for
+/// nobody and the card shows no pace. That is the normal case for a unified
+/// login (`ANTIGRAVITY_PLACEHOLDER_QUOTA`).
+pub(crate) struct BoundIdentity {
+    key: String,
+    marker_pre: String,
+}
+
+impl BoundIdentity {
+    /// Gives agy's result the account's own scopes, so it continues the series
+    /// the captured card recorded. Only while the login marker of the run and
+    /// `post_marker`, read after it, both equal the bound one, and only with
+    /// both scopes resolved: otherwise the result keeps no identity, as before.
+    /// The captured card failed, so nothing is recorded twice.
+    pub(crate) fn adopt<Auth, History>(
+        self,
+        fetched: &mut Fetched,
+        post_marker: Option<&str>,
+        resolve_authoritative: Auth,
+        resolve_history: History,
+    ) where
+        Auth: FnOnce(&str, AuthoritativeIdKind, &str) -> Result<AccountScope, AccountScopeError>,
+        History: FnOnce(
+            &str,
+            Option<(AuthoritativeIdKind, &str)>,
+        ) -> Result<HistoryScope, AccountScopeError>,
+    {
+        let bound = Some(self.marker_pre.as_str());
+        if fetched.agy_login_marker.as_deref() != bound || post_marker != bound {
+            return;
+        }
+        if let (Ok(account), Ok(history)) =
+            captured_scopes(&self.key, resolve_authoritative, resolve_history)
+        {
+            fetched.account_scope = Ok(account);
+            fetched.history_scope = Ok(history);
+        }
     }
 }
 
@@ -1643,6 +1716,16 @@ fn local_plan_name(info: LocalPlanInfo) -> Option<String> {
 
 // ── OAuth remote (Google Code Assist) ─────────────────────────────────────────
 
+/// Whether `windows` is the placeholder described at
+/// `ANTIGRAVITY_PLACEHOLDER_QUOTA`. Both halves are needed: an account with a
+/// plan can have limits that are untouched and carry no reset, and an answer
+/// that states any use or reset was measured.
+fn is_placeholder_quota(plan: Option<&str>, windows: &[UsageWindow]) -> bool {
+    plan.is_none()
+        && !windows.is_empty()
+        && windows.iter().all(UsageWindow::is_untouched_without_reset)
+}
+
 struct RemoteContext {
     client: reqwest::Client,
     access_token: String,
@@ -1659,13 +1742,17 @@ struct RemoteContext {
 impl RemoteContext {
     /// `history_scope` is the caller's: the primary route passes the
     /// per-installation constant (`primary_remote_history_scope`), a captured
-    /// account passes the scope of its own key.
+    /// account passes the scope of its own key. Every remote answer ends here,
+    /// so a placeholder never becomes a card.
     fn finish(
         self,
         windows: Vec<UsageWindow>,
         history_scope: Result<HistoryScope, AccountScopeError>,
-    ) -> Fetched {
-        Fetched {
+    ) -> Result<Fetched, ProviderFetchFailure> {
+        if is_placeholder_quota(self.plan.as_deref(), &windows) {
+            return Err(ProviderFetchFailure::terminal(ANTIGRAVITY_PLACEHOLDER_QUOTA));
+        }
+        Ok(Fetched {
             agy_login_marker: None,
             bound_account_key: None,
             summary_fallback: self.summary_fallback,
@@ -1677,7 +1764,7 @@ impl RemoteContext {
             history_scope,
             cache_binding: self.cache_binding,
             windows,
-        }
+        })
     }
 }
 
@@ -1727,9 +1814,7 @@ where
     let (mut context, summary_outcome) = summary_fetch(context).await;
     match summary_outcome {
         QuotaSummaryOutcome::Success(windows) => {
-            return PrimaryAttempt::Success(
-                context.finish(windows, primary_remote_history_scope()),
-            );
+            return finished(context.finish(windows, primary_remote_history_scope()));
         }
         QuotaSummaryOutcome::Failed(failure) => {
             return PrimaryAttempt::FinalFailure(failure);
@@ -1741,7 +1826,7 @@ where
     let (context, catalog_outcome) = catalog_fetch(context).await;
     match catalog_outcome {
         PrimaryQuotaAttempt::Success(windows) => {
-            PrimaryAttempt::Success(context.finish(windows, primary_remote_history_scope()))
+            finished(context.finish(windows, primary_remote_history_scope()))
         }
         PrimaryQuotaAttempt::Forbidden => PrimaryAttempt::Forbidden(context),
         PrimaryQuotaAttempt::SchemaContradiction(failure) => {
@@ -1757,7 +1842,14 @@ async fn fetch_oauth_secondary(
     now: DateTime<Utc>,
 ) -> Result<Fetched, ProviderFetchFailure> {
     let windows = fetch_user_quota(&context, now).await?;
-    Ok(context.finish(windows, primary_remote_history_scope()))
+    context.finish(windows, primary_remote_history_scope())
+}
+
+fn finished<Context>(result: Result<Fetched, ProviderFetchFailure>) -> PrimaryAttempt<Context> {
+    match result {
+        Ok(fetched) => PrimaryAttempt::Success(fetched),
+        Err(failure) => PrimaryAttempt::FinalFailure(failure),
+    }
 }
 
 /// The primary remote route's history scope, resolved at the same point as
@@ -3884,7 +3976,7 @@ impl CapturedIo for SystemCapturedIo {
         // diagnostic explaining why summary was skipped.
         match fetch_quota_summary(&context, now).await {
             QuotaSummaryOutcome::Success(windows) => {
-                return Ok(context.finish(windows, history_scope));
+                return context.finish(windows, history_scope);
             }
             QuotaSummaryOutcome::Failed(failure) => return Err(failure),
             QuotaSummaryOutcome::Fallback(fallback) => {
@@ -3897,7 +3989,7 @@ impl CapturedIo for SystemCapturedIo {
             || async move {
                 match fetch_available_models(&context, now).await {
                     PrimaryQuotaAttempt::Success(windows) => {
-                        PrimaryAttempt::Success(context.finish(windows, history_scope))
+                        finished(context.finish(windows, history_scope))
                     }
                     PrimaryQuotaAttempt::Forbidden => PrimaryAttempt::Forbidden(context),
                     PrimaryQuotaAttempt::SchemaContradiction(failure) => {
@@ -3911,7 +4003,7 @@ impl CapturedIo for SystemCapturedIo {
             },
             |context: RemoteContext| async move {
                 let windows = fetch_user_quota(&context, now).await?;
-                Ok(context.finish(windows, secondary_history))
+                context.finish(windows, secondary_history)
             },
         )
         .await
@@ -4544,7 +4636,11 @@ pub(crate) async fn fetch_captured_with<I: CapturedIo>(
         Err(failure) => {
             // A rejected token is not reused for the rest of its lifetime,
             // unless a newer generation or refresh has already replaced it.
-            if matches!(failure, ProviderFetchFailure::Terminal { .. }) {
+            // Google accepted the one behind a placeholder answer, and a new
+            // token gets the same answer, so that one is kept.
+            if matches!(&failure, ProviderFetchFailure::Terminal { display }
+                if display != ANTIGRAVITY_PLACEHOLDER_QUOTA)
+            {
                 lock_tokens(cache).remove_if_matching(key, generation, &access_token);
             }
             // The quota calls are shared with the primary, whose 401 text
@@ -5486,6 +5582,77 @@ mod tests {
         }
     }
 
+    /// `retrieveUserQuotaSummary` for an account Cloud Code has no plan for,
+    /// as three projects reported it (`ANTIGRAVITY_PLACEHOLDER_QUOTA`).
+    fn placeholder_summary() -> Value {
+        json!({ "groups": [{ "displayName": "All Models", "buckets": [
+            { "bucketId": "gemini-4-carbon-high", "displayName": "Gemini 4 Carbon (High)", "remainingFraction": 1 },
+            { "bucketId": "gemini-4-neon-high", "displayName": "Gemini 4 Neon (High)", "remainingFraction": 1 },
+            { "bucketId": "gemini-4-argon-low", "displayName": "Gemini 4 Argon (Low)", "remainingFraction": 1 }
+        ]}]})
+    }
+
+    /// `(answer, plan, is it the placeholder)`. Each measured answer differs
+    /// from the placeholder in one thing.
+    fn placeholder_cases() -> Vec<(Value, Option<String>, bool)> {
+        let mut used = placeholder_summary();
+        used["groups"][0]["buckets"][1]["remainingFraction"] = json!(0.9);
+        let mut resets = placeholder_summary();
+        resets["groups"][0]["buckets"][1]["resetTime"] = json!("2026-11-04T05:00:00Z");
+        vec![
+            (placeholder_summary(), None, true),
+            (placeholder_summary(), Some("Google AI Pro".to_string()), false),
+            (used, None, false),
+            (resets, None, false),
+        ]
+    }
+
+    /// A placeholder is an error and never a full card, whichever call gave it;
+    /// a measured answer still becomes the card.
+    #[tokio::test]
+    async fn a_placeholder_quota_is_refused_from_the_summary_and_the_catalog() {
+        let now = DateTime::parse_from_rfc3339("2026-11-04T00:00:00Z").unwrap().to_utc();
+        for (answer, plan, refused) in placeholder_cases() {
+            for from_catalog in [false, true] {
+                let summary = classify_quota_summary(&answer.to_string(), now, false);
+                let context = RemoteContext { plan: plan.clone(), ..summary_test_context() };
+                let catalog_called = std::cell::Cell::new(false);
+                let attempt = run_oauth_primary_with(
+                    context,
+                    |ctx| async move {
+                        if !from_catalog {
+                            return (ctx, summary);
+                        }
+                        (ctx, QuotaSummaryOutcome::Fallback(SafeQuotaSummaryFallback {
+                            reason: QuotaSummaryFallbackReason::Forbidden,
+                            status: Some(403),
+                            has_project: false,
+                        }))
+                    },
+                    |ctx| {
+                        catalog_called.set(true);
+                        let windows = windows_from_quota_summary(&answer.to_string(), now);
+                        async move { (ctx, PrimaryQuotaAttempt::Success(windows)) }
+                    },
+                )
+                .await;
+                let case = format!("{answer} plan={plan:?} catalog={from_catalog}");
+                assert_eq!(catalog_called.get(), from_catalog, "{case}");
+                match attempt {
+                    PrimaryAttempt::Success(fetched) => {
+                        assert!(!refused, "{case}");
+                        assert_eq!(fetched.windows.len(), 3, "{case}");
+                    }
+                    PrimaryAttempt::FinalFailure(ProviderFetchFailure::Terminal { display }) => {
+                        assert!(refused, "{case}");
+                        assert_eq!(display, ANTIGRAVITY_PLACEHOLDER_QUOTA, "{case}");
+                    }
+                    _ => panic!("unexpected attempt: {case}"),
+                }
+            }
+        }
+    }
+
     /// When `retrieveUserQuotaSummary` returns `Fallback` and
     /// `fetchAvailableModels` falls through to `fetch_oauth_secondary`
     /// (`retrieveUserQuota`), `Fetched.summary_fallback` must still be
@@ -5508,7 +5675,7 @@ mod tests {
                 )
             },
             |context: RemoteContext| async move {
-                Ok(context.finish(Vec::new(), primary_remote_history_scope()))
+                context.finish(Vec::new(), primary_remote_history_scope())
             },
         )
         .await
@@ -6437,7 +6604,6 @@ mod tests {
                 agy_now(),
             ));
             BoundOAuth::from_raw(key.clone(), marker.to_string(), &Ok(fetched))
-                .expect("valid bound offer")
         };
 
         // Case 1: remote ON, captured OFF -> no substitution, post-marker never read.
@@ -8429,6 +8595,29 @@ mod captured_account_tests {
         }
     }
 
+    /// Google accepted the token behind a placeholder answer, so the next poll
+    /// reuses it instead of asking for another. Any other terminal failure
+    /// still drops it.
+    #[tokio::test]
+    async fn a_placeholder_answer_keeps_the_access_token() {
+        let key = captured_key("sub-a");
+        for (text, kept) in [(ANTIGRAVITY_PLACEHOLDER_QUOTA, true), ("some other failure", false)] {
+            let mut io = FakeIo::new("captured-placeholder");
+            io.items
+                .borrow_mut()
+                .insert(key.clone(), stored_value("1//rt-a", AUD, &secret('a')));
+            io.quota_terminal = Some(text);
+            let cache = new_token_cache();
+            let failure = fetch_captured_with(&io, &cache, &key, "a", now())
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(failure, ProviderFetchFailure::Terminal { ref display } if display == text)
+            );
+            assert_eq!(cached_keys(&cache) == [key.clone()], kept, "{text}");
+        }
+    }
+
     /// Every capture failure is a fixed code: seeded with sentinel token, sub,
     /// email and error_description values, none of them reaches the FFI JSON.
     #[tokio::test]
@@ -10279,23 +10468,79 @@ mod plan_e_tests {
         assert_eq!(bound_account(Some(&binding_for(&a, MARKER)), &[], no_read).await, None);
     }
 
-    /// T5: the captured fetch failed, or answered without a window.
+    /// T5: the captured fetch failed, or answered without a window: nothing to
+    /// substitute, but the account is still known, so agy's own result can
+    /// continue its history. A result with a window is the other way round.
     #[tokio::test]
-    async fn t5_a_failed_or_empty_captured_result_is_not_offered() {
+    async fn t5_a_failed_or_empty_captured_result_offers_only_the_identity() {
         let io = FakeIo::new("plan-e-t5");
         let a = account("sub-a");
-        let key = || a.key.clone();
-        assert!(BoundOAuth::from_raw(
-            key(),
-            MARKER.to_string(),
-            &Err(ProviderFetchFailure::terminal("captured failed"))
-        )
-        .is_none());
         let mut empty = captured_ok(&io, &a.key).await;
         empty.windows.clear();
-        assert!(BoundOAuth::from_raw(key(), MARKER.to_string(), &Ok(empty)).is_none());
-        // Control: the same result with its window is offered.
-        assert!(BoundOAuth::from_raw(key(), MARKER.to_string(), &Ok(captured_ok(&io, &a.key).await)).is_some());
+        for (raw, has_quota) in [
+            (Err(ProviderFetchFailure::terminal(ANTIGRAVITY_PLACEHOLDER_QUOTA)), false),
+            (Ok(empty), false),
+            (Ok(captured_ok(&io, &a.key).await), true),
+        ] {
+            let offer = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &raw);
+            assert_eq!(offer.identity_without_quota().is_none(), has_quota);
+            assert_eq!(offer.substitute(Some(MARKER.to_string())).is_some(), has_quota);
+        }
+    }
+
+    /// agy's result gets the scopes the captured card records under, so its
+    /// readings continue that series; its values, source and marker stay. Any
+    /// doubt about whose login it was read under leaves it without identity.
+    #[tokio::test]
+    async fn an_agy_result_continues_the_bound_accounts_history() {
+        let io = FakeIo::new("plan-e-identity");
+        let a = account("sub-a");
+        let captured = captured_ok(&io, &a.key).await;
+        assert!(captured.account_scope.is_ok() && captured.history_scope.is_ok());
+        let unresolved = || Err(AccountScopeError::NoTrustedEvidence);
+        // (marker of the run, marker after it, account scope, history scope, adopted)
+        for (run, post, account_scope, history_scope, adopted) in [
+            (MARKER, Some(MARKER), captured.account_scope.clone(), captured.history_scope.clone(), true),
+            (OTHER_MARKER, Some(MARKER), captured.account_scope.clone(), captured.history_scope.clone(), false),
+            (MARKER, Some(OTHER_MARKER), captured.account_scope.clone(), captured.history_scope.clone(), false),
+            (MARKER, None, captured.account_scope.clone(), captured.history_scope.clone(), false),
+            (MARKER, Some(MARKER), unresolved(), captured.history_scope.clone(), false),
+            (MARKER, Some(MARKER), captured.account_scope.clone(), Err(AccountScopeError::NoTrustedEvidence), false),
+        ] {
+            let mut agy = captured.clone();
+            agy.source = "agy".to_string();
+            agy.agy_login_marker = Some(run.to_string());
+            agy.account_scope = unresolved();
+            agy.history_scope = Err(AccountScopeError::NoTrustedEvidence);
+            let failed = Err(ProviderFetchFailure::terminal(ANTIGRAVITY_PLACEHOLDER_QUOTA));
+            BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &failed)
+                .identity_without_quota()
+                .expect("the account is known")
+                .adopt(
+                    &mut agy,
+                    post,
+                    |provider, kind, key| {
+                        assert_eq!((provider, key), ("antigravity", a.key.as_str()));
+                        assert!(matches!(kind, AuthoritativeIdKind::OpaqueId));
+                        account_scope
+                    },
+                    |provider, id| {
+                        assert_eq!(provider, "antigravity");
+                        assert!(matches!(id, Some((AuthoritativeIdKind::OpaqueId, key)) if key == a.key));
+                        history_scope
+                    },
+                );
+            let case = format!("run={run} post={post:?} adopted={adopted}");
+            if adopted {
+                assert_eq!(agy.account_scope, captured.account_scope, "{case}");
+                assert_eq!(agy.history_scope, captured.history_scope, "{case}");
+            } else {
+                assert!(agy.account_scope.is_err() && agy.history_scope.is_err(), "{case}");
+            }
+            assert_eq!(agy.source, "agy");
+            assert_eq!(agy.agy_login_marker.as_deref(), Some(run));
+            assert_eq!(agy.windows.len(), captured.windows.len());
+        }
     }
 
     /// T1, T2, T10, T16, S7: `BoundOAuth::substitute` relabels a matching
@@ -10307,8 +10552,7 @@ mod plan_e_tests {
         let captured = captured_ok(&io, &a.key).await;
         assert!(captured.cache_binding.is_some() && captured.history_scope.is_ok());
 
-        let offer = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &Ok(captured.clone()))
-            .expect("condition 4 holds");
+        let offer = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &Ok(captured.clone()));
         let primary = offer.substitute(Some(MARKER.to_string())).expect("matching marker substitutes");
         assert_eq!(primary.source, "oauth");
         assert_eq!(primary.agy_login_marker.as_deref(), Some(MARKER));
@@ -10318,10 +10562,10 @@ mod plan_e_tests {
         assert!(matches!(primary.history_scope, Err(AccountScopeError::NoTrustedEvidence)));
         assert_eq!(primary.windows.len(), 1);
 
-        let offer_moved = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &Ok(captured.clone())).unwrap();
+        let offer_moved = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &Ok(captured.clone()));
         assert!(offer_moved.substitute(Some(OTHER_MARKER.to_string())).is_none());
 
-        let offer_unreadable = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &Ok(captured)).unwrap();
+        let offer_unreadable = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &Ok(captured));
         assert!(offer_unreadable.substitute(None).is_none());
     }
 
@@ -10487,7 +10731,7 @@ mod plan_e_tests {
         let offer = BoundOAuth::from_raw(bound.key.clone(), marker_pre, &Ok(captured_ok(&io, &a.key).await));
         let primary = fetch_oauth_with_bound(
             || async { Err(ProviderFetchFailure::terminal("primary terminal")) },
-            offer,
+            Some(offer),
             || async {
                 set_b();
                 Some(MARKER.to_string())
