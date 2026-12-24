@@ -2,13 +2,14 @@
 //! configured (`CLAUDE_CONFIG_DIR`-isolated accounts). Written by
 //! `tb_set_claude_config_dirs`, read once per run by the Claude quota fetch.
 //!
-//! Each directory is one Claude card: its credential is read from
-//! `<dir>\.credentials.json` only, its `accountKey` is the directory exactly as
+//! Each directory is one Claude card: its credential is read from, and once
+//! expired renewed in, `<dir>\.credentials.json` only, its `accountKey` is the directory exactly as
 //! registered, and its durable history is keyed on that exact string.
 //!
 //! A `RwLock` static rather than an env var: the process is resident and a
 //! Settings edit must take effect without a restart.
 
+use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
 
 /// More directories than any realistic setup; each one costs a Claude request
@@ -152,6 +153,72 @@ pub(crate) fn is_at_or_under_default_config_dir(dir: &str, home: Option<&std::pa
     is_default_config_dir(dir, Some(home)) || key.starts_with(&format!("{base}\\"))
 }
 
+/// `<config dir>\projects` of every `<home>\.cc-mirror` variant the engine
+/// scans for the primary account, folded like [`duplicate_key`]: their usage is
+/// the primary's, so an extra account there would take it out of the primary
+/// window and show it on no card. Port of macOS `cc_mirror_roots`, a copy of
+/// the engine's private `cc_mirror::discover_claude_project_roots`: a variant
+/// counts when its `variant.json` parses (a wrong type in any field fails, as
+/// in the engine) and that folder exists. Only roots under `<home>\.cc-mirror`
+/// are taken; a `configDir` elsewhere is an ordinary config directory and may
+/// be an account.
+///
+/// Reads the disk: `<home>\.cc-mirror` and each variant's `variant.json`, plus
+/// one stat per root already known to lie under it, so a `configDir` naming a
+/// network or WSL path is never touched. Once per list, not per entry.
+fn cc_mirror_roots(home: &Path) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    #[allow(dead_code)]
+    struct VariantFile {
+        name: Option<String>,
+        provider: Option<String>,
+        provider_id: Option<String>,
+        config_dir: Option<String>,
+    }
+    let mirror = home.join(".cc-mirror");
+    let under = format!("{}\\", home_key(&mirror));
+    let Ok(variants) = std::fs::read_dir(&mirror) else {
+        return Vec::new();
+    };
+    variants
+        .flatten()
+        .filter_map(|entry| {
+            let variant = entry.path();
+            let raw = std::fs::read_to_string(variant.join("variant.json")).ok()?;
+            let file: VariantFile = serde_json::from_str(&raw).ok()?;
+            let config = match file.config_dir.as_deref().map(str::trim) {
+                None | Some("") => variant.join("config"),
+                Some(raw) => match raw.strip_prefix("~/") {
+                    Some(rest) => home.join(rest),
+                    // An absolute path replaces the variant folder.
+                    None => variant.join(raw),
+                },
+            };
+            let projects = lexical(&config.join("projects"));
+            let key = duplicate_key(&projects.to_string_lossy());
+            (key.starts_with(&under) && projects.is_dir()).then_some(key)
+        })
+        .collect()
+}
+
+/// `path` with `.` and `..` resolved without the disk, so
+/// `<home>\.cc-mirror\v\..\..\work` does not count as under `.cc-mirror`.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            // `pop` keeps the root, so a `..` there stays there.
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Replace the whole registry from a JSON array of directory strings and
 /// return the directories now registered. Full-replace, not merge: `[]`
 /// clears every configured account. Malformed JSON leaves the registry
@@ -189,8 +256,10 @@ pub(crate) fn set_from_json(raw: &str) -> Result<(serde_json::Value, Vec<String>
 /// refuses. Shared by [`set_from_json`] and [`validate`], so the pre-save
 /// check gives the setter's answer for the config registry. Besides the path
 /// rule: the home folder itself (`homeDirectory`) and the primary's `.claude`
-/// or any folder above it (`defaultConfigDir`, security review R2); a folded
-/// duplicate; more than eight. A directory nested in another is allowed (the
+/// or any folder above it (`defaultConfigDir`, security review R2); a folder
+/// at, under or above a `.cc-mirror` root the primary scans
+/// (`primaryScanRoot`, [`cc_mirror_roots`]); a folded duplicate; more than
+/// eight. A directory nested in another is allowed (the
 /// window_usage direct-children rule and macOS support it). This function
 /// does not compare the `projects`/`transcripts` roots: [`validate`] refuses
 /// roots that overlap another account's (`overlappingRoot`) before a save,
@@ -204,12 +273,34 @@ fn register(
     input: &[String],
     home: Option<&std::path::Path>,
 ) -> (Vec<String>, Vec<(usize, &'static str)>) {
+    // Read the disk only when there is something to judge.
+    let mirror_roots = home
+        .filter(|_| !input.is_empty())
+        .map(cc_mirror_roots)
+        .unwrap_or_default();
+    register_with(input, home, &mirror_roots)
+}
+
+/// [`register`] with the primary's `.cc-mirror` roots given.
+fn register_with(
+    input: &[String],
+    home: Option<&std::path::Path>,
+    mirror_roots: &[String],
+) -> (Vec<String>, Vec<(usize, &'static str)>) {
     let mut registered: Vec<String> = Vec::new();
     let mut rejected: Vec<(usize, &'static str)> = Vec::new();
     for (index, raw_dir) in input.iter().enumerate() {
         let reason = match normalize(raw_dir) {
             Ok(dir) if is_home(&dir, home) => "homeDirectory",
             Ok(dir) if is_default_config_dir(&dir, home) => "defaultConfigDir",
+            Ok(dir)
+                if mirror_roots.iter().any(|root| {
+                    let key = duplicate_key(&dir);
+                    key == *root || crate::extra_scan_paths::overlaps(&key, root)
+                }) =>
+            {
+                "primaryScanRoot"
+            }
             Ok(dir)
                 if registered
                     .iter()
@@ -246,9 +337,9 @@ fn scan_roots(dir: &str) -> [String; 2] {
 /// [`crate::extra_scan_paths::path_rule`], and `overlappingRoot` when one of
 /// them is at, under or above a root of an account the saved list registers
 /// ([`crate::extra_scan_paths::overlaps`]). So a directory the pusher would
-/// drop from both registries is refused before it is saved. Touches no
-/// filesystem (no stat, so a `\\wsl.localhost` path cannot wake WSL) and
-/// changes no registry. Returns a fixed reason code, never the input.
+/// drop from both registries is refused before it is saved. Reads only
+/// `<home>\.cc-mirror` ([`cc_mirror_roots`]), never the candidate (no stat, so
+/// a `\\wsl.localhost` path cannot wake WSL), and changes no registry. Returns a fixed reason code, never the input.
 pub(crate) fn validate(
     candidate: &str,
     existing: &[String],
@@ -336,9 +427,90 @@ mod tests {
         );
     }
 
+    /// A folder at, under or above a `.cc-mirror` root the primary scans is
+    /// refused, in any case or separator; a sibling and a variant the primary
+    /// does not scan are not.
+    #[test]
+    fn register_refuses_the_cc_mirror_roots_the_primary_scans() {
+        let home = std::path::Path::new(r"C:\Users\Me");
+        let roots = [duplicate_key(r"C:\Users\Me\.cc-mirror\v1\config\projects")];
+        let input = [
+            r"C:\Users\Me\.cc-mirror",
+            r"c:/users/me/.CC-MIRROR/v1/config",
+            r"C:\Users\Me\.cc-mirror\v1\config\projects",
+            r"C:\Users\Me\.cc-mirror\v1\config\projects\p",
+            r"C:\Users\Me\.cc-mirror\v10\config",
+            r"C:\Users\Me\.cc-mirror-work",
+        ]
+        .map(String::from);
+        let (registered, rejected) = register_with(&input, Some(home), &roots);
+        assert_eq!(registered, input[4..]);
+        assert_eq!(rejected, [0, 1, 2, 3].map(|index| (index, "primaryScanRoot")));
+    }
+
+    /// `cc_mirror_roots` is a copy of the engine's private decision, so it is
+    /// pinned against the engine's public `built_in_extra_scan_paths_for` on
+    /// one fixture of every variant shape (port of the macOS test).
+    #[test]
+    fn cc_mirror_roots_match_the_engines_discovery() {
+        let home = std::env::temp_dir().join(format!("tb-cc-mirror-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let mirror = home.join(".cc-mirror");
+        let variant = |name: &str, json: Option<serde_json::Value>, projects: &str| {
+            let dir = mirror.join(name);
+            std::fs::create_dir_all(dir.join(projects)).unwrap();
+            if let Some(json) = json {
+                std::fs::write(dir.join("variant.json"), json.to_string()).unwrap();
+            }
+        };
+        let with = |config: &str| Some(serde_json::json!({ "configDir": config }));
+        for dir in [home.join("outside"), home.join("work"), mirror.join("shared")] {
+            std::fs::create_dir_all(dir.join("projects")).unwrap();
+        }
+        let default = "config/projects";
+        variant("default", Some(serde_json::json!({})), default);
+        variant("empty", with("  "), default);
+        variant("relative", with("rel"), "rel/projects");
+        variant("tilde", with("~/outside"), default);
+        variant("outside", with(&home.join("outside").to_string_lossy()), default);
+        variant("inside", with(&mirror.join("shared").to_string_lossy()), default);
+        variant("dotdot", with("../../work"), default);
+        variant("no-json", None, default);
+        variant("bad-json", Some(serde_json::json!("not an object")), default);
+        variant("wrong-type", Some(serde_json::json!({ "name": 5 })), default);
+        variant("no-projects", Some(serde_json::json!({})), "config");
+        variant("projects-file", Some(serde_json::json!({})), "config");
+        std::fs::write(mirror.join("projects-file/config/projects"), "x").unwrap();
+
+        let fold = |path: PathBuf| duplicate_key(&lexical(&path).to_string_lossy());
+        let under = format!("{}\\", fold(mirror.clone()));
+        let enabled = std::collections::HashSet::from([tokscale_core::ClientId::Claude]);
+        let mut engine: Vec<String> =
+            tokscale_core::scanner::built_in_extra_scan_paths_for(&home.to_string_lossy(), &enabled)
+                .into_iter()
+                .map(|(_, path)| fold(path))
+                .filter(|key| key.starts_with(&under))
+                .collect();
+        let mut ours = cc_mirror_roots(&home);
+        let _ = std::fs::remove_dir_all(&home);
+        let mut expected = [
+            "default/config/projects",
+            "empty/config/projects",
+            "relative/rel/projects",
+            "shared/projects",
+        ]
+        .map(|tail| fold(mirror.join(tail)))
+        .to_vec();
+        engine.sort();
+        ours.sort();
+        expected.sort();
+        assert_eq!(engine, expected, "the engine's own answer");
+        assert_eq!(ours, expected);
+    }
+
     /// The pre-save check gives the setter's answer for the appended entry,
     /// plus the scan registry's at-or-under rule, without touching the
-    /// registry or the filesystem.
+    /// registry.
     #[test]
     fn validate_answers_as_the_setter_would_for_the_appended_entry() {
         let home = std::path::Path::new(r"C:\Users\Me");

@@ -964,23 +964,29 @@ public partial class App : Application
     {
         var store = AppSettings.Store;
         Core.ClaudeExtraRoots.Log = DevLog.Write;
-        var pusher = new Core.ClaudeRootsPusher(
+        Core.ClaudeRootsPusher pusher = null!;
+        pusher = new Core.ClaudeRootsPusher(
             () => Core.ClaudeExtraRoots.Load(store),
             Interop.TbCore.SetClaudeConfigDirs,
-            Interop.TbCore.SetExtraClaudeScanPaths,
-            DevLog.Write);
+            // One full-replace registry: Claude's roots travel with the Pi and
+            // DSH folders (macOS ExtraScanRoots).
+            roots => Interop.TbCore.SetExtraScanPaths(Core.ExtraScanRoots.Payload(roots, pusher.Folders)),
+            DevLog.Write)
+        {
+            LoadFolders = () => Core.ExtraScanRoots.Load(store),
+        };
         Core.ClaudeExtraRoots.Shared = pusher;
         // A push that reached both setters changed what sharing scans
         // (macOS ClaudeExtraRoots.swift :588).
         pusher.Pushed += _ => RemoteAgentLifecycle.Shared?.InputsChanged();
-        if (Core.ClaudeExtraRoots.Load(store).Count > 0)
+        if (Core.ClaudeExtraRoots.Load(store).Count > 0 || Core.ExtraScanRoots.Load(store).Any)
         {
             Core.ClaudeExtraRoots.StartLaunch(pusher);
         }
 
         store.Changed += key =>
         {
-            if (key == Core.ClaudeExtraRoots.Key)
+            if (key is Core.ClaudeExtraRoots.Key or Core.ExtraScanRoots.PiKey or Core.ExtraScanRoots.DshKey)
             {
                 _ = pusher.Request();
             }

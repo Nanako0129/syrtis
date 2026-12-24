@@ -72,12 +72,13 @@ submission pull request to `microsoft/winget-pkgs`.
 ## Supported providers
 
 The app reads quota for the providers below, using credentials already written to disk by a login
-you have performed. That is usually the provider's own CLI — with one exception worth knowing
-before you go looking for a missing card:
+you have performed. That is usually the provider's own CLI — with two exceptions worth knowing
+before you go looking for a missing card: GitHub Copilot, read through opencode, and Droid, which
+needs an API key you paste:
 
 | Provider | Mechanism |
 |---|---|
-| Claude | OAuth via `CLAUDE_CODE_OAUTH_TOKEN` or the Claude Code login in `~/.claude/.credentials.json`. Claude Desktop's login, and each extra config folder added under Settings → Accounts → Claude, get their own card, unless Syrtis can tell that it is the same account as another card: then one card is shown |
+| Claude | OAuth via `CLAUDE_CODE_OAUTH_TOKEN` or the Claude Code login in `~/.claude/.credentials.json`. Claude Desktop's login, and each extra config folder added under Settings → Accounts → Claude, get their own card, unless Syrtis can tell that it is the same account as another card: then one card is shown. When the Claude Code login in one of these folders has expired, Syrtis sends its refresh token to `platform.claude.com` and writes the new login back to the same `.credentials.json`; Claude Desktop's login is never renewed |
 | Codex | OAuth via `~/.codex/auth.json` (`$CODEX_HOME` honored) |
 | GitHub Copilot | OAuth via **opencode's** sign-in: the `credential` table of its database (opencode v2, `opencode.db` in `~/.local/share/opencode`, read-only), or `auth.json` in the same folder when no database has that table — signing into the GitHub Copilot CLI alone is not enough, and the card is omitted rather than shown as an error |
 | OpenCode Go | The `opencode-go` API key from the same two places (read-only, never copied; sent only to `opencode.ai`). The quota appears on the OpenCode tab |
@@ -86,6 +87,7 @@ before you go looking for a missing card:
 | Kiro | Bearer token from the Kiro IDE sign-in, expected at `~/.aws/sso/cache/kiro-auth-token.json` (not yet observed on a Windows device; read-only, never refreshed or copied; sent only to `codewhisperer.us-east-1.amazonaws.com`). Kiro CLI's own store is not read on Windows |
 | Antigravity | By default the signed-in `agy` CLI (`agy -p /usage`). Reading the running Antigravity IDE, the direct OAuth API, and multi-account capture are separate switches under Settings → Accounts → Antigravity |
 | Cursor | Off until you turn on "Cursor quota" under Settings → Accounts → Cursor. Uses the Cursor desktop app's sign-in (`state.vscdb`, read-only); an encrypted sign-in is opened only while Cursor sync is on and you have allowed it. Sent only to `cursor.com` |
+| Droid (Factory) | A Factory API key you create at `app.factory.ai/settings/api-keys` and paste under Settings → Accounts → Factory. Syrtis keeps it in Windows Credential Manager as `com.nyanako.tokenbar.factory-api-key`, on this PC only, and sends it only to `api.factory.ai`; elsewhere it keeps only a one-way fingerprint of the key to tell accounts apart. No card without a key. Being signed in to the Droid CLI is not enough: Syrtis does not read that sign-in, or `FACTORY_API_KEY` |
 
 ## Claude Code usage in WSL
 
@@ -229,9 +231,6 @@ The macOS app has these and the Windows app does not:
 - per-client tray items;
 - SSH machines (reading usage from a remote host over SSH);
 - an opt-in beta update channel;
-- the Droid (Factory) quota card;
-- Settings entries for additional Pi and DeepSeek Harness session folders;
-- renewing the login of an extra Claude config folder: its card says "expired" until Claude Code runs with that folder;
 - a way in Settings to add more Cursor profile folders.
 
 ## Credits

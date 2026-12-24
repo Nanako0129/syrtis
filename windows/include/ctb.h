@@ -156,27 +156,33 @@ char *tb_quota_history(void);
 // empty window). The cache is per (account, from_ms).
 char *tb_window_usage(const char *account_key, int64_t from_ms, int64_t until_ms);
 
-// Replace the extra scan-root registry with {"<client>":["<path>",...]} (only
-// "claude"; absolute drive paths, e.g. an extra account's <dir>\projects and
-// <dir>\transcripts); {} clears it. The next report scans the new roots.
+// Replace the extra scan-root registry with {"<client>":["<path>",...]}
+// ("claude", "pi", "dsh"; absolute drive paths, e.g. an extra account's
+// <dir>\projects and <dir>\transcripts, or a Pi or DeepSeek Harness sessions
+// folder); {} clears it. The next report scans the new roots.
 // Success data: {"registeredCount":N,"rejected":[{"client","index","reason"}],
 // "unreadable":[{"client","index","reason":"unreadable"}]}. Errors and reasons
-// are fixed codes (a root at, under or above one already accepted is
-// overlappingRoot); the input is never echoed. On error nothing changed.
+// are fixed codes (a claude root at, under or above one already accepted is
+// overlappingRoot; pi and dsh roots may overlap and are not capped); the
+// input is never echoed. On error nothing changed.
 char *tb_set_extra_scan_paths(const char *json);
 
 // Replace the registry of extra Claude config directories (CLAUDE_CONFIG_DIR
 // accounts) with a JSON array of absolute drive paths; [] clears it. Each
 // directory becomes its own Claude card (accountKey = the directory) on the
-// next tb_agent_usage, read only from <dir>\.credentials.json, and only when
-// the directory is on a fixed drive (a mapped drive is still accepted here and
-// scanned; its card shows a fixed "not on a local fixed drive" error). Success data:
+// next tb_agent_usage, with the login in <dir>\.credentials.json and no other,
+// and only when the directory is on a fixed drive (a mapped drive is still
+// accepted here and scanned; its card shows a fixed "not on a local fixed
+// drive" error). Once expired, that login is renewed at platform.claude.com and
+// written back to the same file. Success data:
 // {"registeredCount":N,"rejected":[{"index":i,"reason":code}]}. Errors and
 // reasons are fixed codes: empty, unsupportedPath, rootDirectory,
 // invalidComponent, homeDirectory (the home folder itself), defaultConfigDir
-// (the primary's <home>\.claude or a folder above it), duplicate,
-// limitExceeded. A directory nested in another is allowed.
-// The input is never echoed. On error the registry is unchanged.
+// (the primary's <home>\.claude or a folder above it), primaryScanRoot (at,
+// under or above a <home>\.cc-mirror root the primary scans; read from disk,
+// so call off the UI thread), duplicate, limitExceeded. A directory nested in
+// another is allowed. The input is never echoed. On error the registry is
+// unchanged.
 char *tb_set_claude_config_dirs(const char *json);
 
 // Pre-save check for one extra Claude config directory:
@@ -185,7 +191,8 @@ char *tb_set_claude_config_dirs(const char *json);
 // else tb_set_extra_scan_paths's for the account's projects/transcripts:
 // defaultConfigDir (under <home>\.claude) or overlappingRoot (at, under or
 // above a root of an account already in the list). Changes no
-// registry and touches no filesystem; the input is never echoed.
+// registry and reads only <home>\.cc-mirror, never the candidate; call off the
+// UI thread. The input is never echoed.
 char *tb_validate_claude_config_dir(const char *json);
 
 // Replace the registry of credential reads the user has agreed to with
@@ -313,6 +320,25 @@ char *tb_antigravity_remove(const char *key);
 // data: {"presence":"present"|"absent"|"failed"}; an invalid or NULL key is
 // absent without a Credential Manager call. Blocking.
 char *tb_antigravity_account_presence(const char *key);
+
+// The Factory API key behind the Droid quota card: one Syrtis-owned generic
+// credential, com.nyanako.tokenbar.factory-api-key (persist local machine).
+// Each call is blocking, at most 10 s; the key is never returned or echoed.
+//
+// Whether a key is stored. Success data:
+// {"status":"present"|"absent"|"unreadable"}.
+char *tb_factory_key_status(void);
+
+// Store a key, replacing any stored one. Surrounding whitespace is dropped;
+// the rest must be 20 to 256 of [A-Za-z0-9_-], else invalid_key without a
+// Credential Manager call. Success data: {"stored":true}; the other error is
+// credential_write_failed, which after 10 s also covers a write that had
+// started and may still finish; one that had not started never runs.
+char *tb_factory_key_store(const char *key);
+
+// Delete the stored key. Already gone counts as removed; nothing is revoked at
+// Factory. Success data: {"removed":true}; error credential_delete_failed.
+char *tb_factory_key_remove(void);
 
 // Configure Cursor desktop sync. `json` is {"enabled":bool,
 // "cliTakeoverConfirmed":bool,"profiles":[{"id":"<UPPERCASE UUID>",

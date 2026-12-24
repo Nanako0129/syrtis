@@ -62,7 +62,7 @@ public class ClaudeRootsNativeTests
             var scan = TbCore.SetExtraClaudeScanPaths([UncSentinel + @"\projects"]);
 
             Assert.Equal(new RootRejection(0, "unsupportedPath"), Assert.Single(config.Rejected));
-            Assert.Equal(new RootRejection(0, "unsupportedPath"), Assert.Single(scan.Rejected));
+            Assert.Equal(new RootRejection(0, "unsupportedPath", "claude"), Assert.Single(scan.Rejected));
             Assert.Equal(0, config.RegisteredCount);
             Assert.DoesNotContain("SENTINEL", JsonSerializer.Serialize(config), StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("SENTINEL", JsonSerializer.Serialize(scan), StringComparison.OrdinalIgnoreCase);

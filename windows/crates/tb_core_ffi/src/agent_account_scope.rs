@@ -644,6 +644,33 @@ fn transfer_credential_with<B: Backend>(
     })
 }
 
+/// [`RefreshScopeTransaction::superseded_elsewhere`]. Reads only.
+fn superseded_elsewhere_with<B: Backend>(
+    backend: &B,
+    process_lock: &Mutex<()>,
+    key: &[u8; INSTALLATION_KEY_BYTES],
+    provider: &str,
+    semantic_source: &str,
+    canonical_location: &str,
+    marker: &[u8],
+) -> Result<bool, AccountScopeError> {
+    let fingerprint = credential_fingerprint(key, provider, marker)?;
+    let slot = slot_digest(key, provider, semantic_source, canonical_location)?;
+    let directory = ensure_storage_dir(backend)?;
+    with_metadata_lock(backend, process_lock, &directory, || {
+        let payload = load_metadata(backend, &directory, key)?;
+        Ok(payload.bindings.iter().any(|binding| {
+            binding.provider == provider
+                && binding.slot_digest != slot
+                && binding.credential_fingerprint == fingerprint
+                && payload
+                    .current_fingerprint_by_slot
+                    .get(&binding.slot_digest)
+                    .is_some_and(|current| *current != fingerprint)
+        }))
+    })
+}
+
 fn add_binding(
     payload: &mut MetadataPayload,
     provider: &str,
@@ -1570,6 +1597,16 @@ pub(crate) trait RefreshScopeTransaction {
         old_marker: &[u8],
         new_marker: &[u8],
     ) -> Result<AccountScope, AccountScopeError>;
+
+    /// Whether another credential slot held `marker` and holds a different one
+    /// now. For a refresh token that means it was replaced there, by a renewal
+    /// or by a new sign-in: this copy of it may be used up.
+    fn superseded_elsewhere(
+        &self,
+        semantic_source: &str,
+        canonical_location: &str,
+        marker: &[u8],
+    ) -> Result<bool, AccountScopeError>;
 }
 
 pub(crate) struct RefreshTransaction {
@@ -1664,6 +1701,23 @@ impl RefreshScopeTransaction for RefreshTransaction {
             canonical_location,
             old_marker,
             new_marker,
+        )
+    }
+
+    fn superseded_elsewhere(
+        &self,
+        semantic_source: &str,
+        canonical_location: &str,
+        marker: &[u8],
+    ) -> Result<bool, AccountScopeError> {
+        superseded_elsewhere_with(
+            &SystemBackend,
+            &ACCOUNT_SCOPE_PROCESS_LOCK,
+            self.key.as_ref().map_err(|error| *error)?,
+            self.provider,
+            semantic_source,
+            canonical_location,
+            marker,
         )
     }
 }
@@ -1959,6 +2013,23 @@ pub(crate) mod test_support {
                 canonical_location,
                 old_marker,
                 new_marker,
+            )
+        }
+
+        fn superseded_elsewhere(
+            &self,
+            semantic_source: &str,
+            canonical_location: &str,
+            marker: &[u8],
+        ) -> Result<bool, AccountScopeError> {
+            superseded_elsewhere_with(
+                &self.backend,
+                &self.process_lock,
+                &ensure_installation_key(&self.backend, &self.process_lock)?,
+                self.provider,
+                semantic_source,
+                canonical_location,
+                marker,
             )
         }
     }

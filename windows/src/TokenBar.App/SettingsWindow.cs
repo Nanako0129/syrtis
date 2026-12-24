@@ -1116,13 +1116,13 @@ public sealed partial class SettingsWindow : Window
         ShowPage(_selectedTag);
     }
 
-    // ── Accounts page: Claude extra accounts, Antigravity captured accounts ──
+    // ── Accounts page: Claude, Antigravity, Cursor, Factory ──
     private StackPanel BuildAccountsPage(SettingsStore store)
     {
         var panel = new StackPanel { Spacing = 16, MaxWidth = 380 };
         panel.Children.Add(InfoSection(
             ClaudeAccountsCopy.Header, ClaudeAccountsCopy.Summary, ClaudeAccountsCopy.InfoRows,
-            BuildClaudeAccounts(store)));
+            BuildScanFolders(store, _claudeFolders)));
         // App.OnLaunched sets both controllers (StartAntigravityAccounts,
         // StartCursorSync) before any SettingsWindow exists. This is the one
         // check: without its controller a section is not shown at all, no
@@ -1135,12 +1135,23 @@ public sealed partial class SettingsWindow : Window
                 BuildAntigravityAccounts(AppSettings.Antigravity)));
         }
 
+        // macOS order: Pi and DSH folders before Cursor.
+        panel.Children.Add(InfoSection(
+            ScanFoldersCopy.PiHeader, ScanFoldersCopy.PiSummary, ScanFoldersCopy.PiInfoRows,
+            BuildScanFolders(store, _piFolders)));
+        panel.Children.Add(InfoSection(
+            ScanFoldersCopy.DshHeader, ScanFoldersCopy.DshSummary, ScanFoldersCopy.DshInfoRows,
+            BuildScanFolders(store, _dshFolders)));
+
         if (CursorSyncController.Shared is { } cursor)
         {
             panel.Children.Add(InfoSection(
                 CursorSync.Copy.Header, SettingsCopy.CursorSummary, CursorSync.Copy.InfoRows,
                 BuildCursorSync(store, cursor)));
         }
+
+        panel.Children.Add(InfoSection(
+            FactoryKey.Copy.Header, FactoryKey.Copy.Summary, FactoryKey.Copy.InfoRows, BuildFactoryKey()));
         return panel;
     }
 

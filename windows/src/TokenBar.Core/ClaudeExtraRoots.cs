@@ -19,9 +19,15 @@ public static class ClaudeExtraRoots
     /// paths. Paths only, never a token.</summary>
     public const string Key = "tokenbar.claude.extraConfigDirs";
 
-    public static IReadOnlyList<string> Load(SettingsStore store)
+    public static IReadOnlyList<string> Load(SettingsStore store) => LoadList(store, Key);
+
+    public static void Save(SettingsStore store, IReadOnlyList<string> dirs) => SaveList(store, Key, dirs);
+
+    /// <summary>A saved folder list: a string holding a JSON array of paths.
+    /// Shared with the Pi and DSH lists (<see cref="ExtraScanRoots"/>).</summary>
+    internal static IReadOnlyList<string> LoadList(SettingsStore store, string key)
     {
-        var raw = store.GetString(Key);
+        var raw = store.GetString(key);
         if (string.IsNullOrEmpty(raw))
         {
             return [];
@@ -38,14 +44,15 @@ public static class ClaudeExtraRoots
         }
     }
 
-    public static void Save(SettingsStore store, IReadOnlyList<string> dirs) =>
-        store.SetString(Key, JsonSerializer.Serialize(dirs));
+    internal static void SaveList(SettingsStore store, string key, IReadOnlyList<string> dirs) =>
+        store.SetString(key, JsonSerializer.Serialize(dirs));
 
     /// <summary>Why the picker refuses <paramref name="path"/> before saving,
     /// or null: the native registries' own answer for appending it to
     /// <paramref name="existing"/> (<c>tb_validate_claude_config_dir</c>), so
     /// a path they would refuse never reaches the list and the rule lives only
-    /// in Rust. Touches no filesystem.</summary>
+    /// in Rust. Never touches <paramref name="path"/> itself; reads only
+    /// <c>.cc-mirror</c> in the home folder.</summary>
     /// <remarks>Blocking FFI: call off the UI thread. Never throws: if the
     /// check itself fails (a stale DLL, a native error) it logs the exception
     /// type and returns <c>checkFailed</c>, so the caller refuses the save
@@ -172,7 +179,14 @@ public static class ClaudeExtraRoots
 public sealed record ClaudeRootsPush(
     IReadOnlyList<string> Dirs,
     IReadOnlyDictionary<int, string> Rejected,
-    bool Launch);
+    bool Launch)
+{
+    /// <summary>The Pi and DSH folders sent with this push.</summary>
+    public ExtraFolders Folders { get; init; } = ExtraFolders.None;
+
+    /// <summary>The scan registry's report on them.</summary>
+    public RootsResult? Scan { get; init; }
+}
 
 /// <summary>
 /// One serialized worker for both full-replace setters (security review R7):
@@ -197,6 +211,14 @@ public sealed class ClaudeRootsPusher(
     // Touched only by the worker loop. A fresh process's registries are empty.
     private IReadOnlyList<string> _applied = [];
     private bool _nextIsLaunch;
+
+    /// <summary>Reads the saved Pi and DSH folders, once per push.</summary>
+    public Func<ExtraFolders> LoadFolders { get; init; } = () => ExtraFolders.None;
+
+    /// <summary>The folders of the push now running. The scan setter replaces
+    /// every client's roots, so it sends these with Claude's; read it only
+    /// from inside that setter.</summary>
+    public ExtraFolders Folders { get; private set; } = ExtraFolders.None;
 
     /// <summary>Raised after every push that reached both setters.</summary>
     public event Action<ClaudeRootsPush>? Pushed;
@@ -261,6 +283,7 @@ public sealed class ClaudeRootsPusher(
     private void PushOnce(bool launch)
     {
         var dirs = load();
+        var folders = Folders = LoadFolders();
         var rejected = new Dictionary<int, string>();
         var config = setConfigDirs(dirs);
         foreach (var rejection in config.Rejected)
@@ -290,7 +313,8 @@ public sealed class ClaudeRootsPusher(
             throw;
         }
 
-        foreach (var rejection in scan.Rejected)
+        // Pi and DSH entries of the same report index their own lists.
+        foreach (var rejection in scan.Rejected.Where(r => r.Client is null or ClaudeExtraRoots.ClientId))
         {
             // Two roots per accepted directory, in order.
             var dir = accepted[rejection.Index / 2];
@@ -303,12 +327,13 @@ public sealed class ClaudeRootsPusher(
             // A refused root can be one of a directory's two: drop the
             // directory from both registries, not only from the config one,
             // or its other root keeps counting toward the totals.
-            setScanRoots(ClaudeExtraRoots.ScanRoots(both));
+            // Its report is the one that describes what is installed now.
+            scan = setScanRoots(ClaudeExtraRoots.ScanRoots(both));
             setConfigDirs(both);
         }
 
         _applied = both;
-        var push = new ClaudeRootsPush(dirs, rejected, launch);
+        var push = new ClaudeRootsPush(dirs, rejected, launch) { Folders = folders, Scan = scan };
         Last = push;
         Pushed?.Invoke(push);
     }

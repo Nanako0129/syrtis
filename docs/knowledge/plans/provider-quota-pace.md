@@ -4,7 +4,7 @@ id: kb-plan-provider-quota-pace
 kind: plan
 scope: repository
 read_when: implementing or reviewing pace duration and historical pace for provider quota cards
-last_verified: 2026-12-05
+last_verified: 2026-12-23
 sources: ["crates/tb_core_ffi/src/agent_quota_history.rs", "crates/tb_core_ffi/src/agent_factory.rs", "Sources/Syrtis/FactoryAPIKey.swift", "crates/tb_core_ffi/src/agent_usage.rs", "crates/tb_core_ffi/src/agent_antigravity.rs", "crates/tb_core_ffi/src/agent_copilot.rs", "crates/tb_core_ffi/src/agent_grok.rs", "crates/tb_core_ffi/src/agent_opencode_go.rs", "crates/tb_core_ffi/src/agent_kiro.rs", "crates/tb_core_ffi/src/agent_grokbot.rs", "crates/tb_core_ffi/src/opencode_integrations.rs", "Sources/Syrtis/Views/AgentLimitsCard.swift", "Sources/TokenBarCore/UsageAttributionSettings.swift", "Sources/TokenBarCore/AgentUsage.swift", "Sources/TokenBarCore/UsagePace.swift", "Sources/Syrtis/TrayAnimator.swift", "Sources/Syrtis/DashboardModel.swift", "docs/knowledge/plans/codex-historical-pace-v2.md", "docs/knowledge/architecture.md", "docs/knowledge/verification.md", "public TokenBar-Windows PR #7", "public TokenBar PR #114", "public TokenBar-Windows PR #12", "official GitHub Copilot billing documentation", "official Claude usage credits documentation"]
 ---
 
@@ -196,7 +196,7 @@ Credential marker 固定依下表選擇；同 provider不得由 worker另選較�
 | Antigravity remote | Google refresh token；若未來 provider回傳 replacement，走 refresh transfer |
 | Antigravity local IDE | Authenticated provider ID／email；兩者皆無就 fail closed |
 | Copilot | OpenCode `github-copilot.refresh`，缺少時 `access` |
-| Factory | 鑰匙圈 service `com.nyanako.tokenbar.factory-api-key`、account `factory` 中的 API key |
+| Factory | 鑰匙圈 service `com.nyanako.tokenbar.factory-api-key`、account `factory` 中的 API key；Windows 為認證管理員 generic credential `com.nyanako.tokenbar.factory-api-key` |
 | Cursor | `[user_id, access_token]` 的 JSON（`agent_cursor::resolve_scope`，semantic source `cursor-dashboard`，location 為該 profile 的 `state.vscdb` 正規路徑）；密封 token 用 sync 持有的 key 解開後的明文 |
 
 Application Support 的 `quota-account-scope-v1.json` 使用 authenticated envelope：

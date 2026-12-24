@@ -18,6 +18,7 @@ mod agent_account_scope;
 mod agent_antigravity;
 mod agent_copilot;
 mod agent_cursor;
+mod agent_factory;
 mod agent_grok;
 mod agent_grokbot;
 mod agent_kiro;
@@ -1024,7 +1025,8 @@ pub extern "C" fn tb_agent_usage() -> *mut c_char {
             // unbounded), and they run concurrently via tokio::join!. A single outer
             // ceiling would instead collapse the whole payload to one error — losing
             // the providers that already succeeded — and could cut off the legitimate
-            // expired-token path (sequential refresh + fetch, up to ~60s).
+            // expired-token path (sequential refresh + fetch, up to ~60s; expired
+            // Claude accounts refresh one after another, up to 30s each).
             let payload = RUNTIME.block_on(agent_usage::run(generation));
             envelope(
                 serde_json::to_value(payload).map_err(|e| format!("serialize agent usage: {}", e)),
@@ -1255,16 +1257,18 @@ pub(crate) fn apply_scan_roots_for_test(
 /// (`CLAUDE_CONFIG_DIR`-isolated accounts) with a JSON array of absolute drive
 /// paths, e.g. `["C:\\Users\\me\\.claude-work"]`. Full-replace: `[]`
 /// clears every extra account. Each registered directory becomes its own
-/// Claude quota card on the next `tb_agent_usage`, read only from
-/// `<dir>\.credentials.json`; a removed directory's cached state is dropped
-/// here.
+/// Claude quota card on the next `tb_agent_usage`, with the login in
+/// `<dir>\.credentials.json` and no other; once expired, that login is renewed
+/// and written back to the same file. A removed directory's cached state is
+/// dropped here.
 ///
 /// Success data is `{"registeredCount":N,"rejected":[{"index":i,"reason":code}]}`.
 /// Every error and reason is a fixed code (`nullPayload`, `invalidUtf8`,
 /// `invalidJson`; `empty`, `unsupportedPath`, `rootDirectory`,
-/// `invalidComponent`, `homeDirectory`, `defaultConfigDir`, `duplicate`,
-/// `limitExceeded`); the input is never echoed. On an error envelope the
-/// registry is unchanged.
+/// `invalidComponent`, `homeDirectory`, `defaultConfigDir`, `primaryScanRoot`,
+/// `duplicate`, `limitExceeded`); the input is never echoed. Reads
+/// `<home>\.cc-mirror` once (`claude_config_dirs::register`). On an error
+/// envelope the registry is unchanged.
 ///
 /// # Safety
 /// `json` must be NULL or a valid NUL-terminated string.
@@ -1338,9 +1342,9 @@ pub(crate) fn apply_config_dirs_for_test(dirs: Vec<String>) {
 /// or `overlappingRoot` (at, under or above a root of an account already in
 /// the list) (`claude_config_dirs::validate`).
 /// Lets Settings refuse a path before saving it without re-implementing the
-/// rule. Changes no registry and touches no filesystem; errors are fixed
-/// codes (`nullPayload`, `invalidUtf8`, `invalidJson`); the input is never
-/// echoed.
+/// rule. Changes no registry and reads only `<home>\.cc-mirror`, never the
+/// candidate; errors are fixed codes (`nullPayload`, `invalidUtf8`,
+/// `invalidJson`); the input is never echoed.
 ///
 /// # Safety
 /// `json` must be NULL or a valid NUL-terminated string.

@@ -194,7 +194,8 @@ public static class TbCore
     /// <summary>Whether appending <paramref name="candidate"/> to the saved
     /// list <paramref name="existing"/> would add a working extra Claude
     /// account: null, or the fixed reason code the registries would give.
-    /// Changes no registry and touches no filesystem.</summary>
+    /// Changes no registry and reads only <c>&lt;home&gt;\.cc-mirror</c>,
+    /// never the candidate.</summary>
     public static string? ValidateClaudeConfigDir(string candidate, IReadOnlyList<string> existing) =>
         Unwrap<ClaudeConfigDirCheck>(NativeMethods.tb_validate_claude_config_dir(
             JsonSerializer.Serialize(new { candidate, existing }, JsonOpts))).Reason;
@@ -203,8 +204,14 @@ public static class TbCore
     /// <c>projects</c> and <c>transcripts</c>). The next report scans them and
     /// <see cref="SourceContextId"/> changes with them.</summary>
     public static RootsResult SetExtraClaudeScanPaths(IReadOnlyList<string> roots) =>
+        SetExtraScanPaths(new Dictionary<string, IReadOnlyList<string>> { ["claude"] = roots });
+
+    /// <summary>Full-replace the extra scan roots of every client
+    /// (<c>claude</c>, <c>pi</c>, <c>dsh</c>): a client left out ends with
+    /// none.</summary>
+    public static RootsResult SetExtraScanPaths(IReadOnlyDictionary<string, IReadOnlyList<string>> roots) =>
         Unwrap<RootsResult>(NativeMethods.tb_set_extra_scan_paths(
-            JsonSerializer.Serialize(new Dictionary<string, IReadOnlyList<string>> { ["claude"] = roots }, JsonOpts)));
+            JsonSerializer.Serialize(roots, JsonOpts)));
 
     /// <summary>Replace the core's in-memory consent registry with
     /// <c>{"grok-bot":true}</c> or <c>{}</c> (see ctb.h). Local and cheap, no
@@ -550,7 +557,7 @@ public static class TbCore
             ?? throw new TbCoreException("FFI envelope 'data' decoded to null");
     }
 
-    private static T Unwrap<T>(nint ptr) => DecodeEnvelope<T>(TakeString(ptr));
+    internal static T Unwrap<T>(nint ptr) => DecodeEnvelope<T>(TakeString(ptr));
 
     private static JsonDocument ParseOrThrow(string json)
     {
