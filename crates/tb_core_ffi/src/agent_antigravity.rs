@@ -218,7 +218,6 @@ pub(crate) async fn fetch(
             if let Some(identity) = identity {
                 identity.adopt(
                     &mut fetched,
-                    live_agy_marker().await.as_deref(),
                     agent_account_scope::resolve_authoritative,
                     agent_account_scope::resolve_history_scope,
                 );
@@ -690,14 +689,18 @@ pub(crate) struct BoundIdentity {
 
 impl BoundIdentity {
     /// Gives agy's result the account's own scopes, so it continues the series
-    /// the captured card recorded. Only while the login marker of the run and
-    /// `post_marker`, read after it, both equal the bound one, and only with
-    /// both scopes resolved: otherwise the result keeps no identity, as before.
-    /// The captured card failed, so nothing is recorded twice.
+    /// the captured card recorded. Only when the login marker read right before
+    /// the run equals the bound one, and only with both scopes resolved:
+    /// otherwise the result keeps no identity, as before. The captured card
+    /// failed, so nothing is recorded twice.
+    ///
+    /// The marker is not compared again after the run: agy renews its token in
+    /// the first second of a run that finds less than about ten minutes left
+    /// (3 of 86 renewals over eight days of its logs, on a Mac where other agy
+    /// sessions did the rest), which moves the marker of the same login.
     pub(crate) fn adopt<Auth, History>(
         self,
         fetched: &mut Fetched,
-        post_marker: Option<&str>,
         resolve_authoritative: Auth,
         resolve_history: History,
     ) where
@@ -707,8 +710,7 @@ impl BoundIdentity {
             Option<(AuthoritativeIdKind, &str)>,
         ) -> Result<HistoryScope, AccountScopeError>,
     {
-        let bound = Some(self.marker_pre.as_str());
-        if fetched.agy_login_marker.as_deref() != bound || post_marker != bound {
+        if fetched.agy_login_marker.as_deref() != Some(self.marker_pre.as_str()) {
             return;
         }
         if let (Ok(account), Ok(history)) =
@@ -10498,14 +10500,12 @@ mod plan_e_tests {
         let captured = captured_ok(&io, &a.key).await;
         assert!(captured.account_scope.is_ok() && captured.history_scope.is_ok());
         let unresolved = || Err(AccountScopeError::NoTrustedEvidence);
-        // (marker of the run, marker after it, account scope, history scope, adopted)
-        for (run, post, account_scope, history_scope, adopted) in [
-            (MARKER, Some(MARKER), captured.account_scope.clone(), captured.history_scope.clone(), true),
-            (OTHER_MARKER, Some(MARKER), captured.account_scope.clone(), captured.history_scope.clone(), false),
-            (MARKER, Some(OTHER_MARKER), captured.account_scope.clone(), captured.history_scope.clone(), false),
-            (MARKER, None, captured.account_scope.clone(), captured.history_scope.clone(), false),
-            (MARKER, Some(MARKER), unresolved(), captured.history_scope.clone(), false),
-            (MARKER, Some(MARKER), captured.account_scope.clone(), Err(AccountScopeError::NoTrustedEvidence), false),
+        // (marker of the run, account scope, history scope, adopted)
+        for (run, account_scope, history_scope, adopted) in [
+            (MARKER, captured.account_scope.clone(), captured.history_scope.clone(), true),
+            (OTHER_MARKER, captured.account_scope.clone(), captured.history_scope.clone(), false),
+            (MARKER, unresolved(), captured.history_scope.clone(), false),
+            (MARKER, captured.account_scope.clone(), Err(AccountScopeError::NoTrustedEvidence), false),
         ] {
             let mut agy = captured.clone();
             agy.source = "agy".to_string();
@@ -10518,7 +10518,6 @@ mod plan_e_tests {
                 .expect("the account is known")
                 .adopt(
                     &mut agy,
-                    post,
                     |provider, kind, key| {
                         assert_eq!((provider, key), ("antigravity", a.key.as_str()));
                         assert!(matches!(kind, AuthoritativeIdKind::OpaqueId));
@@ -10530,7 +10529,7 @@ mod plan_e_tests {
                         history_scope
                     },
                 );
-            let case = format!("run={run} post={post:?} adopted={adopted}");
+            let case = format!("run={run} adopted={adopted}");
             if adopted {
                 assert_eq!(agy.account_scope, captured.account_scope, "{case}");
                 assert_eq!(agy.history_scope, captured.history_scope, "{case}");
