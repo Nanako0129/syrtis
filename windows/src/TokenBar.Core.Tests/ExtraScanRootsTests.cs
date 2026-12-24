@@ -25,6 +25,7 @@ public class ExtraScanRootsTests
     [Theory]
     [InlineData(@"C:\Users\Me\.pi\agent\sessions")]
     [InlineData(@"C:\Users\Me2")]
+    [InlineData(@"C:\Users\M")]
     [InlineData(@"D:\Users\Me")]
     public void OtherFoldersAreAccepted(string path) => Assert.Null(Add(path));
 
