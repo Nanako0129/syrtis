@@ -132,8 +132,23 @@ public sealed partial class SettingsWindow
         MoveFocusBeforeHiding(section.Remove, stored, section.Input);
         Show(stored ? section.Entry : section.Stored, false);
 
-        Show(section.Malformed, !stored && typed.Length > 0 && !wellFormed);
+        ShowLine(section, section.Malformed, !stored && typed.Length > 0 && !wellFormed);
         section.Message.Text = key.Message?.Localized() ?? "";
-        Show(section.Message, key.Message is not null);
+        ShowLine(section, section.Message, key.Message is not null);
+    }
+
+    /// <summary>Factory is the page's last section, so a line that appears under
+    /// its field is below the edge of the window: scroll to it. Only while the
+    /// focus is in the section, so opening the page never scrolls it.</summary>
+    private static void ShowLine(FactorySection section, TextBlock line, bool visible)
+    {
+        var appears = visible && line.Visibility != Visibility.Visible;
+        Show(line, visible);
+        if (appears && new Control[] { section.Input, section.Save, section.Remove }
+                .Any(control => control.FocusState != FocusState.Unfocused))
+        {
+            line.UpdateLayout();
+            line.StartBringIntoView();
+        }
     }
 }
