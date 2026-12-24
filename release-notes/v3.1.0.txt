@@ -1,0 +1,6 @@
+Fixes:
+- A crafted session file could make Syrtis quit at every scan. Clients write the answers of tools into their session files, and an answer made for this purpose overflowed the JSON parser (#668, RUSTSEC-2026-0650). It could not read or send any of your data. No real case is known.
+- Renewing a Claude login stops when the server answers with a redirect, so the login cannot be passed on to another address (#657).
+- Libraries with published security advisories are updated, among them the one for encrypted connections (#668).
+
+What is new on Windows is on the release page.

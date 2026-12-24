@@ -107,6 +107,8 @@ jobs:
           scripts/check_ci_gate_test.sh
           # The scripts that resolve, compare and publish a release, likewise.
           python3 scripts/release_scripts_test.py
+          # The rules of the weekly advisory check, without its network part.
+          python3 scripts/check_advisories.py --self-test
 
       # A PR that only changes prose needs the knowledge and release-notes
       # checks above, not a 5-minute app build. Everything below is skipped for
