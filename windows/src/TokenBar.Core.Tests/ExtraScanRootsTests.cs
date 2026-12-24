@@ -118,6 +118,31 @@ public class ExtraScanRootsTests
         Assert.Null(ExtraScanRoots.Hint(pusher.Last, "pi", [@"D:\p"]));
     }
 
+    /// <summary>A refused Claude root makes a second push. The registry then
+    /// holds that one, so its report is the one the lists show.</summary>
+    [Fact]
+    public void AfterASecondPushItsReportIsShown()
+    {
+        ExtraFolders saved = new([@"D:\p"], []);
+        var pushes = 0;
+        var pusher = new ClaudeRootsPusher(
+            () => [@"D:\c"],
+            dirs => new RootsResult(dirs.Count, []),
+            _ => ++pushes == 1
+                ? new RootsResult(2, [new RootRejection(0, "notDirectory", "claude")])
+                : new RootsResult(1, [], [new RootRejection(0, "unreadable", "pi")]),
+            _ => { })
+        {
+            LoadFolders = () => saved,
+        };
+
+        Assert.True(pusher.Request().Wait(TimeSpan.FromSeconds(10)));
+
+        Assert.Equal(2, pushes);
+        Assert.Equal("notDirectory", pusher.Last!.Rejected[0]);
+        Assert.Equal(new ScanFolderHint(1, 0, 1), ExtraScanRoots.Hint(pusher.Last, "pi", saved.Pi));
+    }
+
     [Theory]
     [InlineData("zh-Hant")]
     [InlineData("zh-Hans")]

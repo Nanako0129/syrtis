@@ -237,6 +237,39 @@ fn bounded<T: Send + 'static>(
     bounded_on(&crate::RUNTIME, limit, action)
 }
 
+/// One change of the stored key at a time. A save or removal that was given up
+/// on may still be running, and would take effect on top of a later one, so
+/// the later one is refused until the first has ended.
+static CHANGING: AtomicBool = AtomicBool::new(false);
+
+struct Changing(&'static AtomicBool);
+
+impl Drop for Changing {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// [`bounded_on`] for an action that changes the stored key; `None` also when
+/// another change has not ended.
+fn change_on<T: Send + 'static>(
+    runtime: &tokio::runtime::Runtime,
+    changing: &'static AtomicBool,
+    limit: Duration,
+    action: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    if changing.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    // Moves into the action: released when it has run, or when it is dropped
+    // without running.
+    let held = Changing(changing);
+    bounded_on(runtime, limit, move || {
+        let _held = held;
+        action()
+    })
+}
+
 fn bounded_on<T: Send + 'static>(
     runtime: &tokio::runtime::Runtime,
     limit: Duration,
@@ -277,8 +310,9 @@ pub extern "C" fn tb_factory_key_status() -> *mut c_char {
 /// 20 to 256 of `[A-Za-z0-9_-]`, otherwise `invalid_key` and Credential Manager
 /// is not called. Success data is `{"stored":true}`; the other error is
 /// `credential_write_failed`, which after 10 s also covers a write that had
-/// started and may still finish; one that had not started never runs. The key
-/// is never echoed. Blocking (at most 10 s): call off the UI thread.
+/// started and may still finish; one that had not started never runs, and
+/// until the started one has ended the next save or removal gets the same
+/// kind of error. The key is never echoed. Blocking (at most 10 s): call off the UI thread.
 ///
 /// # Safety
 /// `key` must be NULL or a valid NUL-terminated string.
@@ -292,8 +326,13 @@ pub unsafe extern "C" fn tb_factory_key_store(key: *const c_char) -> *mut c_char
             // Refused here as well, so a bad key never leaves this thread.
             Some(key) if is_well_formed(key.trim()) => {
                 let key = key.to_string();
-                bounded(SETTINGS_CALL_TIMEOUT, move || store_key(&system_vault, &key))
-                    .unwrap_or(Err("credential_write_failed"))
+                change_on(
+                    &crate::RUNTIME,
+                    &CHANGING,
+                    SETTINGS_CALL_TIMEOUT,
+                    move || store_key(&system_vault, &key),
+                )
+                .unwrap_or(Err("credential_write_failed"))
             }
             _ => Err("invalid_key"),
         };
@@ -313,8 +352,10 @@ pub unsafe extern "C" fn tb_factory_key_store(key: *const c_char) -> *mut c_char
 pub extern "C" fn tb_factory_key_remove() -> *mut c_char {
     crate::guarded("tb_factory_key_remove", || {
         crate::envelope(
-            bounded(SETTINGS_CALL_TIMEOUT, || remove_key(&system_vault))
-                .unwrap_or(Err("credential_delete_failed"))
+            change_on(&crate::RUNTIME, &CHANGING, SETTINGS_CALL_TIMEOUT, || {
+                remove_key(&system_vault)
+            })
+            .unwrap_or(Err("credential_delete_failed"))
                 .map(|()| serde_json::json!({ "removed": true }))
                 .map_err(str::to_string),
         )
@@ -865,6 +906,49 @@ mod tests {
         // has had its turn once this returns.
         assert_eq!(bounded_on(&runtime, Duration::from_secs(10), || 7), Some(7));
         assert!(!ran.load(Ordering::SeqCst), "the abandoned action ran");
+    }
+
+    /// A save that was given up on but still runs would land on top of a later
+    /// one, so the later one is refused until it has ended.
+    #[test]
+    fn a_change_is_refused_while_an_abandoned_one_still_runs() {
+        static CHANGING: AtomicBool = AtomicBool::new(false);
+        let long = Duration::from_secs(10);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        // The flag falls just after the action has returned.
+        let free = || {
+            (0..500).any(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                !CHANGING.load(Ordering::SeqCst)
+            })
+        };
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (start, started) = std::sync::mpsc::channel::<()>();
+        let first = change_on(&runtime, &CHANGING, Duration::from_millis(500), move || {
+            start.send(()).unwrap();
+            released.recv().unwrap();
+        });
+        assert_eq!(first, None);
+        started.try_recv().expect("control: the first change had started");
+        assert_eq!(change_on(&runtime, &CHANGING, long, || 7), None);
+        release.send(()).unwrap();
+        assert!(free());
+        assert_eq!(change_on(&runtime, &CHANGING, long, || 7), Some(7));
+
+        // One that never ran does not block the next either.
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        runtime.spawn_blocking(move || released.recv());
+        assert_eq!(
+            change_on(&runtime, &CHANGING, Duration::from_millis(50), || 7),
+            None
+        );
+        release.send(()).unwrap();
+        assert!(free());
+        assert_eq!(change_on(&runtime, &CHANGING, long, || 7), Some(7));
     }
 
     #[test]

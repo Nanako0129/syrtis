@@ -6996,11 +6996,29 @@ fn save_claude_config_dir_credentials(
     credentials: &ClaudeCredentials,
     dir: &Path,
 ) -> Result<(), String> {
+    save_claude_config_dir_credentials_with(credentials, dir, || ())
+}
+
+/// `on_staged` runs once the new contents are on disk beside the file. The file
+/// is compared a second time after that, directly before the rename: writing
+/// and syncing take long enough for Claude Code to store a newer login. Windows
+/// has no "replace if unchanged", so the moment between that comparison and the
+/// rename stays open.
+fn save_claude_config_dir_credentials_with(
+    credentials: &ClaudeCredentials,
+    dir: &Path,
+    on_staged: impl FnOnce(),
+) -> Result<(), String> {
     let current_raw = read_claude_config_dir_credentials(dir)
         .map_err(|_| CLAUDE_CONFIG_DIR_READ_ERROR.to_string())?;
     let data = merge_claude_credentials_json(credentials, &current_raw)?;
     let path = dir.join(CLAUDE_CONFIG_DIR_CREDENTIALS_FILE);
     let staged = stage_beside(&path, &data, true)?;
+    on_staged();
+    if !read_claude_config_dir_credentials(dir).is_ok_and(|now| now == current_raw) {
+        let _ = fs::remove_file(&staged);
+        return Err("Claude credentials changed during refresh; refusing stale write-back.".to_string());
+    }
     commit_staged(&staged, &path)
 }
 
@@ -7057,18 +7075,12 @@ fn stage_beside(path: &Path, data: &str, require_dacl: bool) -> Result<PathBuf, 
     // Stage into the temp, fsync it, then atomically replace the target. Create with
     // O_EXCL + 0600 up front: the mode-at-creation closes the umask-default
     // window a write-then-chmod leaves the secret readable in, and O_EXCL
-    // refuses to follow a symlink pre-seeded at the temp path.
+    // refuses to follow a symlink pre-seeded at the temp path. On Windows the
+    // file starts with the folder's access list, so nobody else may open it for
+    // its data until it is closed: by then it has `path`'s list.
     let staged = (|| -> Result<(), String> {
         use std::io::Write as _;
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600);
-        }
-        let mut file = opts
-            .open(&tmp)
+        let mut file = create_staged(&tmp)
             .map_err(|e| format!("create {}: {}", tmp.display(), e))?;
         #[cfg(windows)]
         {
@@ -7094,6 +7106,23 @@ fn stage_beside(path: &Path, data: &str, require_dacl: bool) -> Result<PathBuf, 
         return Err(error);
     }
     Ok(tmp)
+}
+
+/// The new, empty file [`stage_beside`] writes to.
+fn create_staged(tmp: &Path) -> std::io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        opts.share_mode(0);
+    }
+    opts.open(tmp)
 }
 
 /// The second half of [`atomic_write`]: move the staged file over `path`.
@@ -10987,6 +11016,49 @@ mod tests {
         assert_eq!(fs::read_dir(&fixture.dir).unwrap().count(), 1);
         fixture.run(config_dir_renewed).await.unwrap();
         fixture.cleanup();
+    }
+
+    /// Claude Code may store a newer login while the renewed one is written
+    /// beside the file. Control: with nothing stored meanwhile it is replaced.
+    #[test]
+    fn a_login_stored_while_the_renewed_one_is_written_stays() {
+        let old = config_dir_login("old", 0);
+        let dir = config_dir_fixture("renew-late-race", Some(old.as_bytes()));
+        let file = dir.join(CLAUDE_CONFIG_DIR_CREDENTIALS_FILE);
+        let mut renewed = load_claude_config_dir_credentials(dir.to_str().unwrap()).unwrap();
+        renewed.access_token = "SECRET-access-new".to_string();
+        let theirs = config_dir_login("theirs", CONFIG_DIR_VALID_UNTIL);
+
+        let error = save_claude_config_dir_credentials_with(&renewed, &dir, || {
+            fs::write(&file, &theirs).unwrap()
+        })
+        .unwrap_err();
+        assert!(!error.contains("SECRET"), "{error}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), theirs);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "a staged file is left");
+
+        fs::write(&file, &old).unwrap();
+        save_claude_config_dir_credentials(&renewed, &dir).unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("SECRET-access-new"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Until the staged file has the right access list and is closed, nobody
+    /// can open it for its data; its access list can still be set.
+    #[cfg(windows)]
+    #[test]
+    fn a_staged_login_file_cannot_be_opened_while_it_is_written() {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let dir = config_dir_fixture("staged-share", Some(b"{}"));
+        let staged = dir.join("staged.tmp");
+        let held = create_staged(&staged).unwrap();
+        let error = fs::File::open(&staged).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION));
+        let from = dir.join(CLAUDE_CONFIG_DIR_CREDENTIALS_FILE);
+        crate::agent_storage_windows::copy_file_dacl(&from, &staged).unwrap();
+        drop(held);
+        fs::File::open(&staged).unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The replaced file keeps the old one's own access list, for a config

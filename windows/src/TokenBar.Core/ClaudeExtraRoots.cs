@@ -327,7 +327,8 @@ public sealed class ClaudeRootsPusher(
             // A refused root can be one of a directory's two: drop the
             // directory from both registries, not only from the config one,
             // or its other root keeps counting toward the totals.
-            setScanRoots(ClaudeExtraRoots.ScanRoots(both));
+            // Its report is the one that describes what is installed now.
+            scan = setScanRoots(ClaudeExtraRoots.ScanRoots(both));
             setConfigDirs(both);
         }
 
