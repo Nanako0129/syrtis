@@ -179,7 +179,7 @@ public partial class App : Application
 
         try
         {
-            TrayService.CheckForUpdates = () => CheckForUpdatesAsync(userInitiated: true);
+            TrayService.CheckForUpdates = CheckForUpdatesAndShowAsync;
             if (_tray is { } tray)
             {
                 tray.Disposing += CancelBackgroundUpdateChecks;
@@ -354,6 +354,32 @@ public partial class App : Application
         return result;
     }
 
+    /// <summary>Settings' "Check Now": an update that is found opens its
+    /// dialog, as on the Mac. A check in the background only notifies.</summary>
+    private async Task<UpdateCheckResult> CheckForUpdatesAndShowAsync()
+    {
+        var result = await CheckForUpdatesAsync(userInitiated: true).ConfigureAwait(true);
+        if (result.State == UpdateCheckState.Available)
+        {
+            // Queued behind the turn that publishes the offer, on the same
+            // FIFO dispatcher. Nothing opens while a download is running:
+            // there is no pending offer then.
+            _ = QueueUpdateUi(() =>
+            {
+                try
+                {
+                    _ = _tray?.TryOpenUpdateDialog();
+                }
+                catch (Exception ex)
+                {
+                    LogUpdateFailure("update-dialog", ex);
+                }
+            });
+        }
+
+        return result;
+    }
+
     private (UpdateFlow Flow, UpdateCandidate Candidate)? _lastCandidate;
 
     private async Task<UpdateCheckResult> RunUpdateCheckAsync(
@@ -446,7 +472,8 @@ public partial class App : Application
             if (tray.PublishUpdate(
                 new UpdateOffer(
                     candidate.Version, candidate.InstalledVersion, candidate.Notes),
-                () => StartUpdateDownload(flow, candidate)))
+                () => StartUpdateDownload(flow, candidate),
+                notify: !userInitiated))
             {
                 DevLog.Write($"update-available: v{candidate.Version}");
                 return true;
