@@ -42,6 +42,11 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: [version-update:semver-major]
+      # Packaging and signing: windows-release.yml verifies vpk by version and
+      # SHA-512, and the package and the tool must be the same version. Both are
+      # raised by hand, with a signed rehearsal.
+      - dependency-name: vpk
+      - dependency-name: Velopack
 
   - package-ecosystem: swift
     directory: /
