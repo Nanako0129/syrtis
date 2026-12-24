@@ -267,6 +267,9 @@ public partial class App : Application
     private sealed class UpdateCheckAttempt
     {
         internal bool Published;
+
+        /// <summary>A person asked for it, or joined it while it ran.</summary>
+        internal volatile bool ForUser;
     }
 
     private readonly object _updateCheckGate = new();
@@ -317,6 +320,10 @@ public partial class App : Application
                 _updateCheckInFlightForUser = userInitiated;
                 shared = _updateCheckInFlight = RunUpdateCheckAsync(attempt, userInitiated);
             }
+
+            // Also when a person joins a check in the background: the dialog
+            // opens for them, so its notification is left out.
+            attempt.ForUser |= userInitiated;
         }
 
         // Only when a manual caller joined an in-flight background check: give
@@ -348,7 +355,7 @@ public partial class App : Application
             if (!attempt.Published)
             {
                 attempt.Published = PublishUpdate(
-                    pending.Flow, pending.Candidate, userInitiated: true);
+                    pending.Flow, pending.Candidate, userInitiated: true, notify: false);
             }
         });
         return result;
@@ -409,7 +416,8 @@ public partial class App : Application
             // suppressed version without running a second UpdateFlow.
             _lastCandidate = (flow, candidate);
             _ = QueueUpdateUi(() =>
-                attempt.Published = PublishUpdate(flow, candidate, userInitiated));
+                attempt.Published = PublishUpdate(
+                    flow, candidate, userInitiated, notify: !attempt.ForUser));
             return UpdateCheckResult.Available(candidate.Version);
         }
         catch (UnmanagedInstallException)
@@ -442,7 +450,7 @@ public partial class App : Application
     /// honestly to a manual check; it is only not <em>offered</em>.</para>
     /// </summary>
     private bool PublishUpdate(
-        UpdateFlow flow, UpdateCandidate candidate, bool userInitiated = false)
+        UpdateFlow flow, UpdateCandidate candidate, bool userInitiated, bool notify)
     {
         try
         {
@@ -473,7 +481,7 @@ public partial class App : Application
                 new UpdateOffer(
                     candidate.Version, candidate.InstalledVersion, candidate.Notes),
                 () => StartUpdateDownload(flow, candidate),
-                notify: !userInitiated))
+                notify))
             {
                 DevLog.Write($"update-available: v{candidate.Version}");
                 return true;
