@@ -23,6 +23,15 @@ namespace TokenBar.App;
 public sealed partial class SettingsWindow : Window
 {
     private static SettingsWindow? _shared;
+
+    /// <summary>Quit closes the window. The close box only hides it.</summary>
+    internal static void CloseForExit()
+    {
+        var window = _shared;
+        _shared = null;
+        window?.Close();
+    }
+
     private readonly Func<AgentUsagePayload?> _quota;
     private readonly Func<UsagePayload?> _graph;
     private readonly Func<IReadOnlyList<TraceBucket>> _trace;
@@ -1447,9 +1456,8 @@ public sealed partial class SettingsWindow : Window
         panel.Children.Add(Section("About".Localized(), about));
 
         // ── Check for updates ──────────────────────────────────────────
-        // The check reports in place; the Sparkle-style dialog ALIGN-2 commits
-        // to (version, changelog, Update / Remind me later / Skip) is separate
-        // and still to build, so a found update still only reaches the tray.
+        // The check reports in place, and an update that is found opens the
+        // dialog (App.CheckForUpdatesAndShowAsync).
         // The button disables itself for the duration: the check takes a few
         // seconds and a second press would start a second flow against the
         // same release feed.

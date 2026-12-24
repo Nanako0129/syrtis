@@ -137,6 +137,11 @@ public sealed class TrayService : IDisposable
                 RemoteAgentLifecycle.StopBound,
                 DevLog.Write);
             Dispose();
+            // When both of these windows have been opened, hidden or not, the
+            // process does not end after Exit(), or it crashes in
+            // CoreMessagingXP (0xC000027B). Closing them first avoids both.
+            SettingsWindow.CloseForExit();
+            UpdateDialog.CloseForExit();
             Microsoft.UI.Xaml.Application.Current.Exit();
         };
 
@@ -235,7 +240,8 @@ public sealed class TrayService : IDisposable
     /// same shape and only escaped because it runs once at startup; the manual
     /// check made it reachable at any moment, so the guard belongs here rather
     /// than at either caller.</summary>
-    internal bool PublishUpdate(UpdateOffer offer, Action action)
+    /// <param name="notify">False when the dialog opens right after.</param>
+    internal bool PublishUpdate(UpdateOffer offer, Action action, bool notify = true)
     {
         ArgumentNullException.ThrowIfNull(offer);
         var version = offer.Version;
@@ -249,6 +255,11 @@ public sealed class TrayService : IDisposable
         try
         {
             RebuildMenu();
+            if (!notify)
+            {
+                return true;
+            }
+
             try
             {
                 _icon.ShowNotification(

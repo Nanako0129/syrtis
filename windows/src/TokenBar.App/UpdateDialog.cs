@@ -50,6 +50,14 @@ internal sealed class UpdateDialog : Window
 
     private static UpdateDialog? _shared;
 
+    /// <summary>Quit closes the window. Its buttons and the close box only hide it.</summary>
+    internal static void CloseForExit()
+    {
+        var window = _shared;
+        _shared = null;
+        window?.Close();
+    }
+
     private readonly Image _icon = new()
     {
         Width = IconSize,
