@@ -1,5 +1,5 @@
 {
-    "version": "3.0.0",
+    "version": "3.1.0",
     "description": "Tray monitor for AI coding-agent token usage, cost, and subscription quota. Syrtis for Windows.",
     "homepage": "https://github.com/Nanako0129/syrtis",
     "license": "MIT",
@@ -19,13 +19,13 @@
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Nanako0129/syrtis/releases/download/v3.0.0/Nyanako.Syrtis-3.0.0-win-x64-full.nupkg#/syrtis.zip",
-            "hash": "731b2972710acfd5b8dcebf9177c52b1bc4ab7398b6e2dabba1d2baabbeb6b59",
+            "url": "https://github.com/Nanako0129/syrtis/releases/download/v3.1.0/Nyanako.Syrtis-3.1.0-win-x64-full.nupkg#/syrtis.zip",
+            "hash": "ccc3c51a340f37889d4963ba34c22b981a6a5da5e204f87b2844292c64c0be53",
             "extract_dir": "lib\\app"
         },
         "arm64": {
-            "url": "https://github.com/Nanako0129/syrtis/releases/download/v3.0.0/Nyanako.Syrtis-3.0.0-win-arm64-full.nupkg#/syrtis.zip",
-            "hash": "3d0f6cc109850c049b77899cdd27a3597c451d518b07b012348376295d89da41",
+            "url": "https://github.com/Nanako0129/syrtis/releases/download/v3.1.0/Nyanako.Syrtis-3.1.0-win-arm64-full.nupkg#/syrtis.zip",
+            "hash": "c62553c9e56d4e3335e790a583302dd8e7d7bf1b6409a5f4963e276990444634",
             "extract_dir": "lib\\app"
         }
     },
