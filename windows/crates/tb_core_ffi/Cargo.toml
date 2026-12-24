@@ -21,7 +21,9 @@ test-support = []
 [dependencies]
 tokscale-core = { path = "../../vendor/tokscale-core" }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1.0", features = ["raw_value"] }
+# Not below 1.0.157: with raw_value, crafted JSON in a session file could
+# overflow the stack there (RUSTSEC-2026-0650).
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 # Version specs mirror the Tauri app (TokenBar-tokcat/src-tauri/Cargo.toml) so
 # the ported report/agent modules compile against the same dependency surface.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
@@ -46,7 +48,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 # The remote-usage agent (pairing, grants, Noise transport, caches), embedded
 # by `remote_agent.rs`. Exact rev; its tokscale-core is the vendored one
 # through the workspace `[patch]`.
-syrtis-agent = { git = "https://github.com/Nanako0129/Syrtis-Agent", rev = "51a470a685f817fdda584988047a4d73ed6330e3" }
+syrtis-agent = { git = "https://github.com/Nanako0129/Syrtis-Agent", rev = "08108633040e3dc75dc95952434851541b7bb03f" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
