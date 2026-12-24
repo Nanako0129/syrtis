@@ -137,6 +137,11 @@ public sealed class TrayService : IDisposable
                 RemoteAgentLifecycle.StopBound,
                 DevLog.Write);
             Dispose();
+            // When both of these windows have been opened, hidden or not, the
+            // process does not end after Exit(), or it crashes in
+            // CoreMessagingXP (0xC000027B). Closing them first avoids both.
+            SettingsWindow.CloseForExit();
+            UpdateDialog.CloseForExit();
             Microsoft.UI.Xaml.Application.Current.Exit();
         };
 

@@ -23,6 +23,15 @@ namespace TokenBar.App;
 public sealed partial class SettingsWindow : Window
 {
     private static SettingsWindow? _shared;
+
+    /// <summary>Quit closes the window. The close box only hides it.</summary>
+    internal static void CloseForExit()
+    {
+        var window = _shared;
+        _shared = null;
+        window?.Close();
+    }
+
     private readonly Func<AgentUsagePayload?> _quota;
     private readonly Func<UsagePayload?> _graph;
     private readonly Func<IReadOnlyList<TraceBucket>> _trace;
