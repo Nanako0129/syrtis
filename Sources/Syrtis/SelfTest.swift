@@ -12915,8 +12915,8 @@ enum SelfTest {
 
         let lp3Identity = BuildIdentity(
             bundleIdentifier: "com.nyanako.tokenbar", shortVersion: "9.9.9", buildNumber: "999")
-        let lp3OtherBuild = BuildIdentity(
-            bundleIdentifier: "com.nyanako.tokenbar", shortVersion: "9.9.9", buildNumber: "1000")
+        let lp3EarlierBuild = BuildIdentity(
+            bundleIdentifier: "com.nyanako.tokenbar", shortVersion: "9.9.8", buildNumber: "998")
         let lp3OtherBundle = BuildIdentity(
             bundleIdentifier: "com.example.other", shortVersion: "9.9.9", buildNumber: "999")
 
@@ -12986,8 +12986,12 @@ enum SelfTest {
         }
 
         lp3ExpectRejected("schema mismatch", lp3Envelope(year: "2033", schema: 999))
-        lp3ExpectRejected(
-            "build-number mismatch", lp3Envelope(year: "2033", identity: lp3OtherBuild))
+        expect(
+            SnapshotStore.validate(
+                lp3Envelope(year: "2033", identity: lp3EarlierBuild), expectedYear: "2033",
+                identity: lp3Identity),
+            "LP3 validate accepts a snapshot of an earlier version with the same schema, so the "
+                + "first opening after an update does not wait for a scan")
         lp3ExpectRejected(
             "bundle-identifier mismatch", lp3Envelope(year: "2033", identity: lp3OtherBundle))
         lp3ExpectRejected(

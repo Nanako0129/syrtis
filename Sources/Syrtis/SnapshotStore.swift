@@ -14,7 +14,8 @@ import TokenBarCore
 /// freeze prices when logs are idle (issue #191); re-requesting it every launch
 /// costs one deferred scan the model lenses already pay for on a cold open.
 struct SnapshotEnvelope: Codable, Sendable {
-    /// Bump on any shape change. A mismatch is a cold fallback, never a migration.
+    /// Bump on any shape change, and when a stored value changes its meaning. A
+    /// mismatch is a cold fallback, never a migration.
     static let schemaVersion = 2
 
     let snapshotSchemaVersion: Int
@@ -240,8 +241,6 @@ enum SnapshotStore {
     ) -> Bool {
         guard envelope.snapshotSchemaVersion == SnapshotEnvelope.schemaVersion,
               envelope.bundleIdentifier == identity.bundleIdentifier,
-              envelope.shortVersion == identity.shortVersion,
-              envelope.buildNumber == identity.buildNumber,
               envelope.scanRoots == scanRoots
         else { return false }
 
@@ -314,9 +313,12 @@ enum SnapshotStore {
     }
 }
 
-/// The exact build a snapshot must have been written by. Any difference is a
-/// cold fallback: the first launch after an update deliberately reloads rather
-/// than rendering a payload an older shape produced.
+/// The build that writes a snapshot. Only the bundle identifier has to match on
+/// restore. The version and the build number are recorded for diagnosis and not
+/// compared: `schemaVersion` tells shapes apart, and comparing them left the
+/// first opening after every update on "Loading usage..." until a whole scan
+/// was done, 8.9 s on a large history. Prices can change with an update; the
+/// scan that starts at the same moment replaces them.
 struct BuildIdentity: Equatable, Sendable {
     let bundleIdentifier: String
     let shortVersion: String
