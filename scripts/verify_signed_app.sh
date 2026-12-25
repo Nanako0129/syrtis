@@ -33,16 +33,25 @@ HELPER="$APP/Contents/Helpers/SyrtisSync.app"
 while IFS= read -r -d '' file; do
   case "$(file -b "$file")" in Mach-O*) ;; *) continue ;; esac
   [ "$file" != "$HELPER/Contents/MacOS/SyrtisSync" ] || continue
-  ENT=$(codesign -d --entitlements - --xml "$file" 2>/dev/null || true)
-  [ -z "$ENT" ] || fail "$file carries entitlements; adding any needs the maintainer's sign-off"
+  # Each architecture is signed on its own, and codesign shows one of them.
+  ARCHS=$(lipo -archs "$file") || fail "cannot read the architectures of $file"
+  read -ra ARCH_LIST <<<"$ARCHS"
+  for arch in "${ARCH_LIST[@]}"; do
+    ENT=$(codesign -d -a "$arch" --entitlements - --xml "$file" 2>/dev/null || true)
+    [ -z "$ENT" ] || fail "$file ($arch) carries entitlements; adding any needs the maintainer's sign-off"
+  done
 done < <(find "$APP" -type f -print0)
 PROFILES=$(find "$APP" -name embedded.provisionprofile)
 [ "$PROFILES" = "$HELPER/Contents/embedded.provisionprofile" ] || fail "expected one provisioning profile, in the sync helper; found: ${PROFILES:-none}"
 HELPER_INFO=$(codesign -dv --verbose=2 "$HELPER" 2>&1)
+grep -qx 'Identifier=com.nyanako.tokenbar.sync' <<<"$HELPER_INFO" || fail "the sync helper has another identifier"
 grep -qx "TeamIdentifier=$TEAM" <<<"$HELPER_INFO" || fail "the sync helper's team identifier is not $TEAM"
 grep -q 'flags=.*(runtime)' <<<"$HELPER_INFO" || fail "the sync helper has no hardened runtime"
+CERTIFICATES=$(mktemp -d)
+trap 'rm -rf "$CERTIFICATES"' EXIT
+codesign -d --extract-certificates="$CERTIFICATES/c" "$HELPER" 2>/dev/null || fail "cannot read who signed the sync helper"
 codesign -d --entitlements - --xml "$HELPER" 2>/dev/null \
-  | "$(dirname "$0")/check_sync_helper.py" verify "$HELPER/Contents/embedded.provisionprofile" "$TEAM" \
+  | "$(dirname "$0")/check_sync_helper.py" verify "$HELPER/Contents/embedded.provisionprofile" "$TEAM" "$CERTIFICATES/c0" \
   || fail "the sync helper may not ship like this"
 
 xcrun stapler validate "$APP" >/dev/null || fail "no stapled notarization ticket"

@@ -32,14 +32,15 @@ if [ -e "$SPARKLE/Versions/B/XPCServices" ]; then
   exit 1
 fi
 
+# The app was put together by a job that is not trusted with signing. A profile
+# it brought along is not the one meant to ship.
+find "$APP" -name embedded.provisionprofile -delete
+
 "${SIGN[@]}" "$SPARKLE/Versions/B/Autoupdate"
 "${SIGN[@]}" "$SPARKLE/Versions/B/Updater.app"
 "${SIGN[@]}" "$SPARKLE"
 
 HELPER="$APP/Contents/Helpers/SyrtisSync.app"
-# The app was put together by a job that is not trusted with signing. A profile
-# it brought along is not the one meant to ship.
-find "$APP" -name embedded.provisionprofile -delete
 if [ -n "${SYNC_PROFILE:-}" ]; then
   ENTITLEMENTS="$(mktemp)"
   trap 'rm -f "$ENTITLEMENTS"' EXIT

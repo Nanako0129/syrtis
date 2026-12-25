@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """What SyrtisSync.app may do, and whether a signed one may do exactly that.
 
-  check_sync_helper.py entitlements PROFILE        the entitlements to sign with
-  check_sync_helper.py verify PROFILE TEAM < ENT   exit 1 unless both are right
+  check_sync_helper.py entitlements PROFILE             the entitlements to sign with
+  check_sync_helper.py verify PROFILE TEAM CERT < ENT   exit 1 unless all are right
+
+CERT is the certificate the helper was signed with (DER). macOS accepts only
+those the profile lists, so a renewed one needs a new profile.
 
 The profile is the Developer ID one that goes into the helper. macOS refuses to
 start the helper once it has expired, in versions long since installed too.
@@ -54,8 +57,10 @@ def profile_problems(profile, team, now):
     return problems
 
 
-def problems(entitlements, profile, team, now):
+def problems(entitlements, profile, team, certificate, now):
     found = profile_problems(profile, team, now)
+    if certificate not in profile.get("DeveloperCertificates", []):
+        found.append("the profile does not list the certificate the helper was signed with")
     wanted = expected(team)
     for key in sorted(set(wanted) | set(entitlements)):
         if entitlements.get(key) != wanted.get(key):
@@ -76,9 +81,12 @@ def main(arguments):
         found = profile_problems(profile, team, now)
         if not found:
             sys.stdout.buffer.write(plistlib.dumps(expected(team)))
-    elif len(arguments) == 3 and arguments[0] == "verify":
+    elif len(arguments) == 4 and arguments[0] == "verify":
         raw = sys.stdin.buffer.read()
-        found = problems(plistlib.loads(raw) if raw.strip() else {}, read_profile(arguments[1]), arguments[2], now)
+        with open(arguments[3], "rb") as file:
+            certificate = file.read()
+        entitlements = plistlib.loads(raw) if raw.strip() else {}
+        found = problems(entitlements, read_profile(arguments[1]), arguments[2], certificate, now)
     else:
         print(__doc__, file=sys.stderr)
         return 2
