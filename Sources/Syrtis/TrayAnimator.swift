@@ -716,7 +716,8 @@ final class TrayAnimator {
     /// all marker queries.
     ///
     /// The binding is handed over once no check or attempt is running, this
-    /// loop's or the other's, and after `attemptWait` at the latest. The core
+    /// loop's or the other's. That wait ends after `attemptWait`; it starts
+    /// after this loop's own marker query, which the core limits. The core
     /// learns whose quota `agy /usage` read only from the binding, so a fetch
     /// without one shows "Pace unavailable" for a whole cycle: at every launch,
     /// and each time agy renewed its token (which moves the marker of the same

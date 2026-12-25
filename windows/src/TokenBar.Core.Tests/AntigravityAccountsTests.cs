@@ -509,13 +509,13 @@ public class AntigravityAccountsTests
     // ---- 6. pre-fetch ---------------------------------------------------------
 
     [Fact]
-    public async Task WhenOnEveryFetchRunsThePreFetchStepFirstAndWaitsForTheCaptureOnlyUpToTheLimit()
+    public async Task WhenOnEveryFetchRunsThePreFetchStepFirstAndNeverWaitsForTheCapture()
     {
         var store = TempStore();
         store.SetBool(AntigravityAutoCapture.EnabledKey, true);
         var gate = new ManualResetEventSlim(false);
         var io = new FakeIo { AutoGate = gate };
-        var capture = new AntigravityAutoCapture(io.Io, store, attemptWait: TimeSpan.FromMilliseconds(100));
+        var capture = new AntigravityAutoCapture(io.Io, store);
 
         var run = Task.Run(() => AntigravityFetch.Run(
             () => { io.Calls.Enqueue("fetch"); return Payload(Primary(), Captured()); }, null, capture, NoBinding));
@@ -568,8 +568,8 @@ public class AntigravityAccountsTests
     /// <summary>Plan E with automatic capture on: agy rewrote its credential
     /// (routine refresh) since the binding was stored, so the stored marker is
     /// stale. That poll's PrepareForFetch clears the binding and starts a
-    /// re-capture. When that does not end within the limit (here it is held),
-    /// THAT poll hands the engine no binding (agy route). Once
+    /// re-capture it does not wait for (W7b: the fetch is not held for a
+    /// capture), so THAT poll hands the engine no binding (agy route). Once
     /// the re-capture (unchanged account) rebinds under the new marker, the
     /// NEXT poll hands the engine (key, new marker), so E applies again. One
     /// agy run per credential rewrite; with E in effect Syrtis itself no
@@ -581,14 +581,14 @@ public class AntigravityAccountsTests
         var io = new FakeIo();
         io.Markers.Enqueue("M1");
         io.Markers.Enqueue("M1");
-        var capture = new AntigravityAutoCapture(io.Io, store, attemptWait: TimeSpan.FromMilliseconds(100));
+        var capture = new AntigravityAutoCapture(io.Io, store);
         await capture.ManualCapture();
         Assert.Equal((KeyA, "M1"), capture.Current);
 
         store.SetBool(AntigravityAutoCapture.EnabledKey, true);
         // Held until the first poll has handed over its binding: unheld, the
-        // re-capture ends within the limit and that poll is already bound
-        // (AFetchWaitsForAReCaptureOfTheSameLoginAndIsBound).
+        // re-capture could finish first (it is started, not awaited), and that
+        // poll would already be bound (seen on 188, 2026-10-09).
         using var captureGate = new ManualResetEventSlim();
         io.AutoResult = () =>
         {
@@ -618,37 +618,6 @@ public class AntigravityAccountsTests
             calls);
     }
 
-    /// <summary>The first fetch of a launch, and the one after agy renewed its
-    /// token, carry the binding. Without it the card says "Pace unavailable"
-    /// until the next poll (seen on the 3.1.1 rehearsal build for the Mac:
-    /// about 60 s after every launch).</summary>
-    [Fact]
-    public async Task AFetchWaitsForAReCaptureOfTheSameLoginAndIsBound()
-    {
-        var store = TempStore();
-        store.SetBool(AntigravityAutoCapture.EnabledKey, true);
-        var io = new FakeIo();
-        io.AutoResult = () => new AntigravityAutoCaptureResult("unchanged", KeyA, "a@example.com");
-        io.Markers.Enqueue("M1");
-        await new AntigravityAutoCapture(io.Io, store).Poll();
-        var relaunched = new AntigravityAutoCapture(io.Io, store);
-        Assert.Equal((KeyA, "M1"), relaunched.Current);
-        var calls = new List<string>();
-        void Fetch() => AntigravityFetch.Run(
-            () => { calls.Add("fetch"); return Payload(); }, null, relaunched, json => calls.Add("bind:" + json));
-
-        Fetch();
-        io.Markers.Enqueue("M2");
-        Fetch();
-
-        Assert.Equal(
-            [
-                "bind:{\"key\":\"" + KeyA + "\",\"marker\":\"M1\"}", "fetch",
-                "bind:{\"key\":\"" + KeyA + "\",\"marker\":\"M2\"}", "fetch",
-            ],
-            calls);
-    }
-
     /// <summary>The poll right after agy rewrote its credential runs agy
     /// (its binding was cleared), and here agy fails. The background re-capture
     /// may rebind the account, under the new marker, before the fetch returns
@@ -667,7 +636,7 @@ public class AntigravityAccountsTests
         var io = new FakeIo();
         io.Markers.Enqueue("M1");
         io.Markers.Enqueue("M1");
-        var capture = new AntigravityAutoCapture(io.Io, store, attemptWait: TimeSpan.FromMilliseconds(100));
+        var capture = new AntigravityAutoCapture(io.Io, store);
         await capture.ManualCapture();
 
         store.SetBool(AntigravityAutoCapture.EnabledKey, true);
@@ -1005,6 +974,65 @@ public class AntigravityAccountsTests
         {
             AntigravityAccounts.Changed -= coordinator.RequestFollowUp;
         }
+    }
+
+    /// <summary>The first payload shown after a launch was fetched with the
+    /// binding. The account of the last run is forgotten before the first fetch
+    /// (<see cref="AntigravityAutoCapture.PrepareForFetch"/>), so that fetch has
+    /// none; the re-capture that ends during it owes a follow-up, and only the
+    /// follow-up's payload is raised. macOS has no follow-up inside a fetch: it
+    /// waits for the re-capture first (<c>settle(atMost:)</c>).</summary>
+    [Fact]
+    public async Task TheFirstPayloadRaisedAfterARelaunchWasFetchedWithTheBinding()
+    {
+        var store = TempStore();
+        store.SetBool(AntigravityAutoCapture.EnabledKey, true);
+        var io = new FakeIo();
+        io.AutoResult = () => new AntigravityAutoCaptureResult("unchanged", KeyA, "a@example.com");
+        await new AntigravityAutoCapture(io.Io, store).Poll();
+        var relaunched = new AntigravityAutoCapture(io.Io, store);
+        Assert.Equal((KeyA, "M1"), relaunched.Current);
+
+        // Held until the first fetch runs, so that fetch is the unbound one.
+        using var captureGate = new ManualResetEventSlim();
+        io.AutoGate = captureGate;
+        var calls = new List<string>();
+        using var owed = new ManualResetEventSlim();
+        var coordinator = new AgentUsageFetchCoordinator(() => AntigravityFetch.Run(
+            () =>
+            {
+                calls.Add("fetch");
+                captureGate.Set();
+                Assert.True(owed.Wait(TimeSpan.FromSeconds(10)), "the re-capture did not end during the fetch");
+                return Payload();
+            },
+            null,
+            relaunched,
+            json => calls.Add("bind:" + json)));
+        coordinator.Fetched += (_, _) => calls.Add("raised");
+        void OnChanged()
+        {
+            coordinator.RequestFollowUp();
+            owed.Set();
+        }
+
+        AntigravityAccounts.Changed += OnChanged;
+        try
+        {
+            await coordinator.FetchAsync();
+        }
+        finally
+        {
+            AntigravityAccounts.Changed -= OnChanged;
+        }
+
+        Assert.Equal(
+            [
+                "bind:{\"key\":null}", "fetch",
+                "bind:{\"key\":\"" + KeyA + "\",\"marker\":\"M1\"}", "fetch",
+                "raised",
+            ],
+            calls);
     }
 
     /// <summary>Verifier A1 on dd1a6e0: a post-attempt marker re-read that

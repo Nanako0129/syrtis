@@ -120,7 +120,6 @@ public sealed class AntigravityAutoCapture
     private readonly SettingsStore _store;
     private readonly Action<string> _log;
     private readonly TimeSpan _markerTimeout;
-    private readonly TimeSpan _attemptWait;
     private string? _lastAttemptedMarker;
     private string? _currentKey;
     private string? _currentMarker;
@@ -141,20 +140,13 @@ public sealed class AntigravityAutoCapture
     /// A timed-out read keeps its thread-pool thread until it returns.</summary>
     public static readonly TimeSpan MarkerTimeout = TimeSpan.FromSeconds(3);
 
-    /// <summary>How long a quota fetch waits for the capture attempt before it
-    /// (macOS <c>antigravityAttemptWait</c>). Longer means the attempt is asking
-    /// Google, and the fetch goes on unbound.</summary>
-    public static readonly TimeSpan AttemptWait = TimeSpan.FromSeconds(3);
-
     public AntigravityAutoCapture(
-        Io io, SettingsStore store, Action<string>? log = null, TimeSpan? markerTimeout = null,
-        TimeSpan? attemptWait = null)
+        Io io, SettingsStore store, Action<string>? log = null, TimeSpan? markerTimeout = null)
     {
         _io = io;
         _store = store;
         _log = log ?? (_ => { });
         _markerTimeout = markerTimeout ?? MarkerTimeout;
-        _attemptWait = attemptWait ?? AttemptWait;
         if (ParseBinding(store.GetString(CurrentKey)) is { } binding)
         {
             _currentKey = binding.Key;
@@ -421,28 +413,11 @@ public sealed class AntigravityAutoCapture
         await PollIfOwed().ConfigureAwait(false);
     }
 
-    /// <summary>What the quota fetch runs before it reads <see cref="Current"/>:
-    /// <see cref="PrepareForFetch"/>, then the attempt that started, up to
-    /// <see cref="AttemptWait"/>. The engine learns whose quota
-    /// <c>agy /usage</c> read only from the binding, so a fetch without one shows
-    /// no pace for a whole cycle: at every launch, and each time agy renewed its
-    /// token (which moves the marker of the same login). For the same login the
-    /// attempt reads the local credential store and makes no request. Never
-    /// throws.</summary>
-    public async Task PrepareAndWait()
-    {
-        if (await PrepareForFetch().ConfigureAwait(false) is { } attempt)
-        {
-            await Task.WhenAny(attempt, Task.Delay(_attemptWait)).ConfigureAwait(false);
-        }
-    }
-
     /// <summary>Before a quota fetch: read agy's login marker and, when it
     /// differs from the last attempt, forget the current account NOW, so the
     /// fetch that follows a login change is never drawn as the previous
-    /// account. The capture attempt is returned, not awaited here:
-    /// <see cref="PrepareAndWait"/> waits for it, for a limited time. Never
-    /// throws.</summary>
+    /// account. The capture attempt is returned, not awaited, so the fetch
+    /// never waits on Google. Never throws.</summary>
     public async Task<Task?> PrepareForFetch()
     {
         // Review R1: nothing to prepare while automatic capture counts as off.

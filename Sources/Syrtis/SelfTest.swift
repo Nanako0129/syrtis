@@ -21539,13 +21539,14 @@ enum SelfTest {
                             defaults: defaults, autoCapture: both, setBinding: { sent.append(($0, $1)) })
                     }
                 }
-                await until { fake.read { $0.attempts } == before + 1 }
+                await until { both.settling == 2 && fake.read { $0.attempts } == before + 1 }
+                let bothWaited = both.settling == 2
                 let handedEarly = sent.count
                 fake.write { $0.hold = nil }
                 hold.signal()
                 for loop in loops { await loop.value }
                 check("AG-E3 the other loop's fetch waits for the same attempt and is bound",
-                      handedEarly == 0 && sent.count == 2 && sent.allSatisfy { $0.0 == agKey && $0.1 == "m-renewed" }
+                      bothWaited && handedEarly == 0 && sent.count == 2 && sent.allSatisfy { $0.0 == agKey && $0.1 == "m-renewed" }
                           && fake.read { $0.attempts } == before + 1)
             }
 

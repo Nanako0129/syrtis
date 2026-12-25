@@ -217,9 +217,8 @@ public sealed class AntigravityAccountsInstaller(
 /// What the shared agent-usage fetch does around <c>tb_agent_usage</c>, the
 /// one funnel both quota consumers (tray and dashboard) read through: install
 /// the stored list first, so the first fetch of a launch already carries the
-/// captured cards; when automatic capture is on, run its pre-fetch step (it
-/// waits for the capture attempt it starts at most
-/// <see cref="AntigravityAutoCapture.AttemptWait"/>, because that may be asking
+/// captured cards; when automatic capture is on, run its pre-fetch step (the
+/// capture attempt it starts is not awaited, so the fetch never waits on
 /// Google); hand the engine agy's current binding
 /// (<see cref="AntigravityAutoCapture.Current"/>, cleared when there is none);
 /// then apply <see cref="AntigravityDedup"/> to the result.
@@ -243,7 +242,7 @@ public static class AntigravityFetch
         var capturedOn = capture?.CapturedAccountsOn == true;
         if (capturedOn && capture!.IsEnabled)
         {
-            capture.PrepareAndWait().GetAwaiter().GetResult();
+            _ = capture.PrepareForFetch().GetAwaiter().GetResult();
         }
 
         var (boundKey, boundMarker) = capturedOn ? capture!.Current : default;

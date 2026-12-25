@@ -539,11 +539,16 @@ final class AntigravityAutoCapture: ObservableObject {
     /// from before its task first runs, when `busy` does not say so yet.
     private var startedPolls = 0
 
+    /// Callers inside `settle`, for the selftest: two loops really wait at once.
+    private(set) var settling = 0
+
     /// Returns when no marker check and no capture work is running, or after
     /// `limit`. Both poll loops wait here before they read `currentAgyKey`: the
     /// one that finds the other's attempt in flight starts none itself, and the
     /// key is cleared until that attempt ends.
     func settle(atMost limit: Duration) async {
+        settling += 1
+        defer { settling -= 1 }
         let end = ContinuousClock.now + limit
         while checking || busy || startedPolls > 0, !Task.isCancelled, ContinuousClock.now < end {
             try? await Task.sleep(for: .milliseconds(10))
