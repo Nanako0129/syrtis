@@ -25,7 +25,7 @@ struct QuotaChoiceTests {
         choice.toggle(weekly.id)
         choice.toggle("c3")
         let shown = snapshot.showing(choice)
-        #expect(shown.cards.map(\.id) == ["c1", "c2", "c4", "c5", "c6", "c7"])
+        #expect(shown.cards.map(\.id) == ["c1", "c2", "c4", "c5", "c6", "c61", "c62", "c7"])
         #expect(shown.cards[0].windows.count == 2 && !shown.readings(now: now).contains { $0.id == weekly.id })
         choice.toggle("c3")
         choice.toggle(weekly.id)
@@ -50,6 +50,21 @@ struct QuotaChoiceTests {
         var all = QuotaChoice(focus: weekly.id)
         all.toggle("c1")
         #expect(all.focus == nil)
+    }
+
+    @Test func aStarShowsWhatWasHiddenAndComesOffAgain() throws {
+        let grok = try reading("c3", .weekly)
+        var choice = QuotaChoice(hidden: ["c3", grok.id, "c2"])
+        choice.star(grok)
+        #expect(choice == QuotaChoice(hidden: ["c2"], focus: grok.id))
+        choice.star(grok)
+        #expect(choice.focus == nil && choice.shows(grok))
+    }
+
+    @Test func aLongNameKeepsItsEnd() {
+        let name = Copy.window(kind: .model, label: "Gemini Models · Weekly Limit Remaining")
+        #expect(name.hasPrefix("Gemini Models · ") && !name.contains("Limit"))
+        #expect(Copy.window(kind: .model, label: "Fable") == "Fable")
     }
 
     @Test func itIsKept() throws {

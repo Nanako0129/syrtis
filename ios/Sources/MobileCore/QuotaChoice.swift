@@ -26,6 +26,14 @@ public struct QuotaChoice: Codable, Hashable, Sendable {
         }
     }
 
+    /// Puts a reading first, and shows it if it was hidden. A second time takes
+    /// it back.
+    public mutating func star(_ reading: WindowReading) {
+        guard focus != reading.id else { return focus = nil }
+        hidden.subtract([reading.id, reading.cardID])
+        focus = reading.id
+    }
+
     // MARK: Kept where the widgets can read it
 
     private static let key = "settings.quotas"

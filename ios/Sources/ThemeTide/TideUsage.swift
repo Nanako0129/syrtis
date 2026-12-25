@@ -12,7 +12,7 @@ struct TideUsage: View {
             Text(model.figureText).font(context.font(52, .thin)).tracking(-1.8)
                 .foregroundStyle(context.isDark ? palette.ink : palette.accent)
                 .lineLimit(1).minimumScaleFactor(0.6).padding(.leading, -2).rolling(model.figure)
-            Text(model.figureNote).font(context.font(13))
+            Text(model.figureNote).contentTransition(.numericText()).font(context.font(13))
                 .foregroundStyle(palette.secondary).padding(.top, 2)
             MonthChart(model: model, context: context, palette: palette)
                 .padding(.top, 20).padding(.bottom, 24)

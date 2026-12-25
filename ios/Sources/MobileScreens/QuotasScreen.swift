@@ -33,31 +33,44 @@ public struct QuotasScreen: View {
     // MARK: The main one
 
     private func first(_ readings: [WindowReading]) -> some View {
-        let shown = readings.filter(choice.shows)
-        let chosen = shown.first { $0.id == choice.focus }
-        let label = HStack(spacing: 5) {
-            Text(chosen.map(name) ?? Copy.mostPressing).lineLimit(1).truncationMode(.middle)
-            Image(systemName: "chevron.up.chevron.down").font(context.font(11, .medium))
-        }
-        .font(context.font(15)).foregroundStyle(palette.accent)
-        .frame(minHeight: 32).contentShape(Rectangle())
-        return VStack(alignment: .leading, spacing: 0) {
-            Text(Copy.comesFirst).font(context.font(17))
-            if context.isStatic {
-                label
-            } else {
-                Menu {
-                    Picker(Copy.comesFirst, selection: Binding { chosen?.id } set: { choice.focus = $0 }) {
-                        Text(Copy.mostPressing).tag(String?.none)
-                        ForEach(shown) { Text(name($0)).tag(String?.some($0.id)) }
+        let chosen = readings.filter(choice.shows).first { $0.id == choice.focus }
+        let card = snapshot.cards.first { $0.id == chosen?.cardID }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(Copy.comesFirst).font(context.font(13)).foregroundStyle(palette.secondary)
+            HStack(spacing: 10) {
+                if let chosen { ProviderIcon(chosen.provider, size: 28, edge: palette.hairline) }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(chosen.map(Copy.title) ?? Copy.mostPressing).font(context.font(17, .medium)).lineLimit(2)
+                    if let card { account(card) } else {
+                        Text(Copy.starHint).font(context.font(13)).foregroundStyle(palette.secondary)
                     }
-                } label: { label }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if chosen != nil {
+                    Button { withAnimation(.change) { choice.focus = nil } } label: {
+                        Text(Copy.backToAutomatic).font(context.font(15)).foregroundStyle(palette.accent)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+            .frame(minHeight: 44)
         }
     }
 
-    private func name(_ reading: WindowReading) -> String {
-        [Copy.title(reading), reading.account].compactMap(\.self).joined(separator: " \u{B7} ")
+    /// Under the account's icon.
+    private func star(_ reading: WindowReading) -> some View {
+        let isFirst = choice.focus == reading.id
+        return Button { withAnimation(.change) { choice.star(reading) } } label: {
+            Image(systemName: isFirst ? "star.fill" : "star")
+                .font(context.font(15)).foregroundStyle(isFirst ? palette.accent : palette.dim)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 28, height: 44).padding(.trailing, 10)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Copy.comesFirst + ", " + Copy.title(reading))
+        .accessibilityAddTraits(isFirst ? .isSelected : [])
     }
 
     // MARK: What is shown
@@ -69,32 +82,37 @@ public struct QuotasScreen: View {
                 ProviderIcon(card.provider, size: 28, edge: palette.hairline).grayscale(isOn ? 0 : 1)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(Copy.provider(card.provider)).font(context.font(17, .medium))
-                    if let account = account(card) {
-                        Text(account).font(context.font(13)).foregroundStyle(palette.secondary)
-                            .lineLimit(1).truncationMode(.middle)
-                    }
+                    account(card)
                 }
             }
             if isOn {
                 ForEach(readings) { reading in
                     Rectangle().fill(palette.hairline).frame(height: 0.5).padding(.leading, 38)
-                    row(!choice.hidden.contains(reading.id), reading.id, Copy.title(reading)) {
-                        Text(Copy.window(reading)).font(context.font(15)).lineLimit(1)
-                        Spacer(minLength: 8)
-                        Text(Copy.percent(reading)).font(context.font(15)).monospacedDigit()
-                            .foregroundStyle(palette.secondary)
+                    HStack(spacing: 0) {
+                        star(reading)
+                        row(!choice.hidden.contains(reading.id), reading.id, Copy.title(reading)) {
+                            Text(Copy.window(reading)).font(context.font(15)).lineLimit(1).minimumScaleFactor(0.8)
+                            Spacer(minLength: 0)
+                            Text(Copy.percent(reading)).font(context.font(15)).monospacedDigit()
+                                .foregroundStyle(palette.secondary)
+                        }
                     }
-                    .padding(.leading, 38)
                 }
             }
         }
     }
 
     /// The address and the folder both: the folder is what tells two logins
-    /// with one address apart.
-    private func account(_ card: QuotaCard) -> String? {
-        let parts = [card.accountName, card.account == nil ? nil : card.folder, card.plan].compactMap(\.self)
-        return parts.isEmpty ? nil : parts.joined(separator: " \u{B7} ")
+    /// with one address apart. Without room the plan is cut off first.
+    @ViewBuilder private func account(_ card: QuotaCard) -> some View {
+        let more = [card.account == nil ? nil : card.folder, card.plan].compactMap(\.self)
+        if card.accountName != nil || !more.isEmpty { HStack(spacing: 0) {
+            if let name = card.accountName {
+                Text(name + (more.isEmpty ? "" : " \u{B7} ")).layoutPriority(1)
+            }
+            Text(more.joined(separator: " \u{B7} "))
+        }
+        .font(context.font(13)).foregroundStyle(palette.secondary).lineLimit(1) }
     }
 
     private func row(_ isOn: Bool, _ id: String, _ name: String, @ViewBuilder _ label: () -> some View) -> some View {

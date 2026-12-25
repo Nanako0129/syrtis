@@ -67,6 +67,10 @@ enum ScreenRenderer {
             draw("quotas", QuotasScreen(crowded, palette, context(top: 103, bottom: 34), choice: .constant(choice)))
             choice.focus = crowded.readings(now: now).first { $0.cardID == "c5" }?.id
             choice.hidden = ["c3", "c1\u{1F}fable"]
+            choice.focus = "c61\u{1F}d"
+            draw("quotas-long", QuotasScreen(crowded, palette, context(top: 103, bottom: 34), choice: .constant(choice))
+                .frame(height: 2100, alignment: .bottom).offset(y: -1256))
+            choice.focus = "c5\u{1F}session"
             draw("quotas-chosen", QuotasScreen(crowded, palette, context(top: 103, bottom: 34), choice: .constant(choice)))
             draw("appearance",
                 AppearanceScreen(
