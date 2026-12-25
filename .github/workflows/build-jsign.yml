@@ -26,9 +26,24 @@ jobs:
           ref: 524d7dcdb5e6ece2eb6318cb392683fb6a5828ba
           persist-credentials: false
 
+      # From the release URL, not through api.adoptium.net: that service went
+      # offline on 2026-12-24 (security incident) and setup-java cannot find a
+      # Temurin build without it. The hash is the one nixpkgs 77dda472 recorded on
+      # 2025-05-08. windows/scripts/download-signing-jdk.ps1 pins the Windows file.
+      - name: Download the pinned JDK
+        env:
+          JDK_URL: "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.7%2B6/OpenJDK21U-jdk_x64_linux_hotspot_21.0.7_6.tar.gz"
+          JDK_EXPECTED_SHA256: "974d3acef0b7193f541acb61b76e81670890551366625d4f6ca01b91ac152ce0"
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -sSfL --retry 3 --retry-delay 10 --max-time 300 -o jdk.tar.gz "$JDK_URL"
+          printf '%s  jdk.tar.gz\n' "$JDK_EXPECTED_SHA256" | sha256sum -c -
+
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: jdkfile
+          jdk-file: ${{ runner.temp }}/jdk.tar.gz
           java-version: "21.0.7"
 
       - name: Build and verify pinned jsign JAR
