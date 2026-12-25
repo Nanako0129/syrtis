@@ -26615,6 +26615,7 @@ enum SelfTest {
 
         SSHRemoteSelfTest.run { ok, label in expect(ok, label) }
         SnapshotExporterSelfTest.run { ok, label in expect(ok, label) }
+        PhoneSyncSelfTest.run { ok, label in expect(ok, label) }
 
         // MARK: - Performance regressions (updater probe cap, derived live rate)
         do {
