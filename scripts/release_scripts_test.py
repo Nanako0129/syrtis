@@ -519,29 +519,40 @@ class SyncHelper(unittest.TestCase):
 
     TEAM = "ABCDE12345"
     NOW = datetime.datetime(2026, 12, 25)
+    CERTIFICATE = b"the one that signs"
 
     def profile(self, **changes):
         # As Apple issues them: a Developer ID profile names what may be claimed.
         return {
             "TeamIdentifier": [self.TEAM],
             "ProvisionsAllDevices": True,
+            "DeveloperCertificates": [b"an older one", self.CERTIFICATE],
             "ExpirationDate": datetime.datetime(2044, 1, 1),
             "Entitlements": {
                 "com.apple.application-identifier": f"{self.TEAM}.com.nyanako.tokenbar.sync",
                 "com.apple.developer.team-identifier": self.TEAM,
                 "com.apple.developer.icloud-container-identifiers": ["iCloud.com.nyanako.syrtis"],
                 "com.apple.developer.icloud-services": "*",
-                "com.apple.developer.icloud-container-environment": ["Production", "Development"],
+                "com.apple.developer.icloud-container-environment": "Production",
             },
         } | changes
 
     def problems(self, changed=None, **profile):
         entitlements = check_sync_helper.expected(self.TEAM) | (changed or {})
         entitlements = {k: v for k, v in entitlements.items() if v is not None}
-        return check_sync_helper.problems(entitlements, self.profile(**profile), self.TEAM, self.NOW)
+        return check_sync_helper.problems(
+            entitlements, self.profile(**profile), self.TEAM, self.CERTIFICATE, self.NOW)
 
     def test_exactly_these_entitlements(self):
         self.assertEqual(self.problems(), [])
+        # Written out: compared with itself a wrong key would pass.
+        self.assertEqual(check_sync_helper.expected("T"), {
+            "com.apple.application-identifier": "T.com.nyanako.tokenbar.sync",
+            "com.apple.developer.team-identifier": "T",
+            "com.apple.developer.icloud-container-identifiers": ["iCloud.com.nyanako.syrtis"],
+            "com.apple.developer.icloud-services": ["CloudKit"],
+            "com.apple.developer.icloud-container-environment": "Production",
+        })
         environment = "com.apple.developer.icloud-container-environment"
         for changed in (
             {"com.apple.security.get-task-allow": True},
@@ -553,13 +564,15 @@ class SyncHelper(unittest.TestCase):
         ):
             with self.subTest(changed):
                 self.assertEqual(len(self.problems(changed)), 1)
-        self.assertTrue(check_sync_helper.problems({}, self.profile(), self.TEAM, self.NOW))
+        self.assertTrue(check_sync_helper.problems({}, self.profile(), self.TEAM, self.CERTIFICATE, self.NOW))
 
     def test_the_profile_is_a_lasting_developer_id_one(self):
         rights = self.profile()["Entitlements"]
         for changed in (
             {"TeamIdentifier": ["OTHER12345"]},
             {"ProvisionsAllDevices": False},
+            {"DeveloperCertificates": [b"an older one"]},
+            {"Entitlements": {k: v for k, v in rights.items() if not k.endswith("icloud-services")}},
             {"ExpirationDate": datetime.datetime(2027, 12, 1)},
             {"Entitlements": rights | {"com.apple.developer.icloud-container-identifiers": []}},
             {"Entitlements": rights | {"com.apple.developer.icloud-container-environment": "Development"}},
@@ -579,7 +592,8 @@ class SyncHelper(unittest.TestCase):
             (bundle / "Contents/MacOS").mkdir(parents=True)
             shutil.copy("/usr/bin/true", bundle / "Contents/MacOS" / name)
             (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(
-                {"CFBundleExecutable": name, "CFBundleIdentifier": f"test.{name}", "CFBundlePackageType": "APPL"}))
+                {"CFBundleExecutable": name, "CFBundlePackageType": "APPL",
+                 "CFBundleIdentifier": "com.nyanako.tokenbar.sync" if name == "SyrtisSync" else f"test.{name}"}))
         version = sparkle / "Versions/B"
         shutil.copy("/usr/bin/true", version / "Autoupdate")
         shutil.copy("/usr/bin/true", version / "Sparkle")
@@ -592,18 +606,30 @@ class SyncHelper(unittest.TestCase):
         # One from the build job, which must not survive.
         (app / "Contents/embedded.provisionprofile").write_text("planted")
         (helper / "Contents/embedded.provisionprofile").write_text("planted")
+        (version / "Updater.app/Contents/embedded.provisionprofile").write_text("planted")
 
         def rights(path):
             done = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", path], capture_output=True)
             return plistlib.loads(done.stdout) if done.stdout else {}
 
-        # A stand-in for codesign: ad hoc, since there is no identity here.
+        # Stand-ins where Apple is needed. codesign signs ad hoc and answers "who
+        # signed this" as for a Developer ID; everything else is the real one.
         fake = folder / "bin"
         fake.mkdir()
-        (fake / "codesign").write_text(
-            '#!/bin/bash\nargs=()\nfor a in "$@"; do case "$a" in --timestamp) ;; TEST) args+=(-) ;; *) args+=("$a") ;; esac; done\n'
-            'exec /usr/bin/codesign "${args[@]}"\n')
-        (fake / "codesign").chmod(0o755)
+        (folder / "certificate").write_bytes(self.CERTIFICATE)
+        for name, script in {
+            "codesign": f'''
+                args=(); for a in "$@"; do case "$a" in --timestamp) ;; TEST) args+=(-) ;; *) args+=("$a") ;; esac; done
+                case "$*" in
+                *--extract-certificates=*) for a in "$@"; do case "$a" in --extract*) cp {folder}/certificate "${{a#*=}}0" ;; esac; done ;;
+                "-dv --verbose=2 "*) /usr/bin/codesign "$@" 2>&1 | grep -v TeamIdentifier | sed 's/adhoc,//' >&2
+                  printf 'Authority=Developer ID Application: Test\nTeamIdentifier={self.TEAM}\n' >&2 ;;
+                *) exec /usr/bin/codesign "${{args[@]}}" ;; esac''',
+            "xcrun": "true",
+            "spctl": "echo source=Notarized Developer ID",
+        }.items():
+            (fake / name).write_text(f"#!/bin/bash\n{script}\n")
+            (fake / name).chmod(0o755)
         plain = folder / "profile.plist"
         plain.write_bytes(plistlib.dumps(self.profile()))
         signed = folder / "sync.provisionprofile"
@@ -625,6 +651,39 @@ class SyncHelper(unittest.TestCase):
         self.assertEqual(rights(helper), check_sync_helper.expected(self.TEAM))
         for path in (app, sparkle, version / "Autoupdate", version / "Updater.app"):
             self.assertEqual(rights(path), {}, path)
+
+        def verify():
+            env = os.environ | {"PATH": f"{fake}:{os.environ['PATH']}"}
+            return subprocess.run(["bash", SCRIPTS / "verify_signed_app.sh", app, self.TEAM],
+                                  capture_output=True, text=True, env=env)
+
+        def refused(why):
+            done = verify()
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertIn(why, done.stderr)
+
+        self.assertEqual(verify().returncode, 0, verify().stderr)
+        (folder / "certificate").write_bytes(b"a renewed one")
+        refused("does not list the certificate")
+        (folder / "certificate").write_bytes(self.CERTIFICATE)
+        self.assertEqual(verify().returncode, 0)
+
+        # Rights in the half of a universal program that this Mac does not run.
+        ent = folder / "ent.plist"
+        ent.write_bytes(plistlib.dumps({"com.apple.security.get-task-allow": True}))
+        for arch in ("x86_64", "arm64e"):
+            subprocess.run(["lipo", "/usr/bin/true", "-thin", arch, "-output", folder / arch], check=True)
+            for extra in (["--entitlements", ent],) if arch == "x86_64" else ([],):
+                subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", *extra, folder / arch], check=True, capture_output=True)
+        (app / "Contents/Resources").mkdir()
+        fat = app / "Contents/Resources/one more"
+        subprocess.run(["lipo", "-create", folder / "x86_64", folder / "arm64e", "-output", fat], check=True)
+        sign(SYNC_PROFILE=str(signed))
+        refused("(x86_64) carries entitlements")
+        fat.unlink()
+        shutil.copy(signed, app / "Contents/Resources/embedded.provisionprofile")
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime", app], check=True, capture_output=True)
+        refused("expected one provisioning profile")
 
 
 if __name__ == "__main__":
