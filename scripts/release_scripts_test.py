@@ -622,8 +622,13 @@ class SyncHelper(unittest.TestCase):
                 args=(); for a in "$@"; do case "$a" in --timestamp) ;; TEST) args+=(-) ;; *) args+=("$a") ;; esac; done
                 case "$*" in
                 *--extract-certificates=*) for a in "$@"; do case "$a" in --extract*) cp {folder}/certificate "${{a#*=}}0" ;; esac; done ;;
-                "-dv --verbose=2 "*) /usr/bin/codesign "$@" 2>&1 | grep -v TeamIdentifier | sed 's/adhoc,//' >&2
-                  printf 'Authority=Developer ID Application: Test\nTeamIdentifier={self.TEAM}\n' >&2 ;;
+                "-dv --verbose=2 "*) set -o pipefail
+                  /usr/bin/codesign "$@" 2>&1 | grep -v TeamIdentifier | sed 's/adhoc,//' >&2 || exit 1
+                  team={self.TEAM}; case "$*" in *Syrtis.app) f=app ;; *) f=slice ;; esac
+                  [ ! -e {folder}/team-$f ] || team=OTHER12345
+                  printf 'Authority=Developer ID Application: Test\nTeamIdentifier=%s\n' $team >&2 ;;
+                "-d --entitlements"*) out=$(/usr/bin/codesign "$@") || exit 1
+                  case "$out" in *get-task-allow*) [ ! -e {folder}/broken ] || exit 1 ;; esac; printf %s "$out" ;;
                 *) exec /usr/bin/codesign "${{args[@]}}" ;; esac''',
             "xcrun": "true",
             "spctl": "echo source=Notarized Developer ID",
@@ -668,6 +673,42 @@ class SyncHelper(unittest.TestCase):
         (folder / "certificate").write_bytes(self.CERTIFICATE)
         self.assertEqual(verify().returncode, 0)
 
+        for who, why in (("app", "error: team identifier is not"), ("slice", "the sync helper's team identifier is not")):
+            (folder / f"team-{who}").touch()
+            refused(why)
+            (folder / f"team-{who}").unlink()
+        def seal():
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime", app], check=True, capture_output=True)
+
+        def cut(source, arch, name):
+            subprocess.run(["lipo", source, "-thin", arch, "-output", folder / name], check=True)
+            return folder / name
+
+        # The helper itself: wrong in one architecture, right in the other.
+        program = helper / "Contents/MacOS/SyrtisSync"
+        right = program.read_bytes()
+        wanted = folder / "wanted.plist"
+        wanted.write_bytes(plistlib.dumps(check_sync_helper.expected(self.TEAM)))
+        named, hard, able = ("--identifier", "com.nyanako.tokenbar.sync"), ("--options", "runtime"), ("--entitlements", wanted)
+        for options, why in (
+            ((*named, *hard), "is None, not"),
+            ((*named, *able), "no hardened runtime"),
+            (("--identifier", "another", *hard, *able), "another identifier"),
+        ):
+            for last in ("x86_64", "arm64e"):
+                with self.subTest(why, last=last):
+                    other = "arm64e" if last == "x86_64" else "x86_64"
+                    halves = [cut(program, other, "good")]
+                    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", *options, helper], check=True, capture_output=True)
+                    halves.append(cut(program, last, "bad"))
+                    subprocess.run(["lipo", "-create", *halves, "-output", folder / "both"], check=True)
+                    program.write_bytes((folder / "both").read_bytes())
+                    seal()
+                    refused(why)
+                    program.write_bytes(right)
+        seal()
+        self.assertEqual(verify().returncode, 0, verify().stderr)
+
         # Rights in the half of a universal program that this Mac does not run.
         ent = folder / "ent.plist"
         ent.write_bytes(plistlib.dumps({"com.apple.security.get-task-allow": True}))
@@ -679,11 +720,41 @@ class SyncHelper(unittest.TestCase):
         fat = app / "Contents/Resources/one more"
         subprocess.run(["lipo", "-create", folder / "x86_64", folder / "arm64e", "-output", fat], check=True)
         sign(SYNC_PROFILE=str(signed))
-        refused("(x86_64) carries entitlements")
+        refused("carries entitlements")
+        # What cannot be read is not the same as having no rights.
+        (folder / "broken").touch()
+        refused("CalledProcessError")
+        (folder / "broken").unlink()
+        # The same with the other half in front, with 64-bit offsets, and as a
+        # processor type that codesign does not know by its name.
+        for options in (["-fat64"], []):
+            subprocess.run(["lipo", "-create", folder / "arm64e", folder / "x86_64", *options, "-output", fat], check=True)
+            data = bytearray(fat.read_bytes())
+            size = 32 if options else 20
+            entries = [bytes(data[8 + i * size:8 + (i + 1) * size]) for i in (1, 0)]
+            for order in (entries, entries[::-1]):
+                data[8:8 + 2 * size] = b"".join(order)
+                fat.write_bytes(data)
+                seal()
+                refused("carries entitlements")
+        odd = bytearray(cut("/usr/bin/true", "arm64e", "odd").read_bytes())
+        odd[8:12] = (1).to_bytes(4, "little")
+        (folder / "odd").write_bytes(odd)
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--entitlements", ent, folder / "odd"], check=True, capture_output=True)
+        fat.write_bytes((folder / "odd").read_bytes())
+        seal()
+        refused("carries entitlements")
         fat.unlink()
         shutil.copy(signed, app / "Contents/Resources/embedded.provisionprofile")
-        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime", app], check=True, capture_output=True)
+        seal()
         refused("expected one provisioning profile")
+        # One that find cannot delete must stop the signing.
+        (app / "Contents/Resources/embedded.provisionprofile").unlink()
+        (app / "Contents/Resources/Embedded.ProvisionProfile/x").mkdir(parents=True)
+        env = os.environ | {"PATH": f"{fake}:{os.environ['PATH']}"}
+        done = subprocess.run(["bash", SCRIPTS / "codesign_app.sh", app, "TEST"], capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("cannot remove", done.stderr)
 
 
 if __name__ == "__main__":
