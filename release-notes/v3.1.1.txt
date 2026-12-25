@@ -1,0 +1,7 @@
+Fixes:
+- Antigravity: accounts that use the new agy sign-in showed 100% for every model. Google gives Syrtis no real quota for these accounts, and their card now says so. To see the quota of such an account, sign in to it with agy (#675, thanks @amikai for reporting #674).
+- Antigravity: the account that agy is signed in to had lost its pace. It continues from the readings saved before. As before, it needs multi-account capture & polling, under Settings → Accounts (#675).
+- After the Antigravity CLI had been used, the next refresh read every conversation again. On a Mac with about 4,000 conversations, the first refresh after a restart now takes 2.9 to 4.0 seconds. It took 8.9 to 15.2 (#673).
+- After an update, the panel stayed empty until all usage had been read. It now opens with the last known usage (#671).
+
+What is new on Windows is on the release page.
