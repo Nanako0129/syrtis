@@ -583,6 +583,10 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
     /// account). Every identity, key and storage slot stays on `accountKey`;
     /// only the account handed to a curve read is `historyReadAccountKey`.
     public private(set) var historyAccountKey: String?
+    /// Swift-only, never decoded: the captured account this card was found to
+    /// be, also when that account's own check failed and `historyAccountKey`
+    /// stays nil. Says whose card it is and nothing about its curves.
+    public private(set) var loginAccountKey: String?
     /// The account to read this card's quota curves under.
     public var historyReadAccountKey: String? { historyAccountKey ?? accountKey }
 
@@ -1004,6 +1008,12 @@ extension AgentUsageSnapshot {
         AgentUsageSnapshot(copying: self, identity: identity)
     }
 
+    package func namingLogin(_ key: String) -> AgentUsageSnapshot {
+        var named = self
+        named.loginAccountKey = key
+        return named
+    }
+
     /// The agy-route primary merged with captured account `captured`: this
     /// card keeps its own windows and values (usage, reset, label), takes
     /// `captured`'s pace status, historical pace and duration per matching card
@@ -1050,6 +1060,7 @@ extension AgentUsageSnapshot {
         agyLoginMarker = other.agyLoginMarker
         boundAccountKey = other.boundAccountKey
         self.historyAccountKey = historyAccountKey ?? other.historyAccountKey
+        loginAccountKey = other.loginAccountKey
     }
 }
 

@@ -18,6 +18,8 @@ public enum QuotaState: String, CaseIterable, Sendable {
     case reset
     /// No windows at all.
     case empty
+    /// There are some, and the reader hid every one.
+    case hidden
 
     public var isUrgent: Bool { self == .critical || self == .likelyEmpty }
     public var warns: Bool { self == .runsOutEarly || isUrgent }

@@ -213,6 +213,8 @@ final class Store {
         withAnimation(.change) {
             now = date
             home = snapshot.map { HomeModel($0, now: date, focus: choice.focus) }
+            // Not the same as waiting for the computer.
+            if home?.state == .empty, everything?.cards.isEmpty == false { home?.state = .hidden }
         }
     }
 

@@ -14,7 +14,7 @@ struct DetailPage: View {
     var body: some View {
         let theme = ThemeRegistry.theme(store.pageTheme)
         if let snapshot = store.snapshot,
-            let model = DetailModel(snapshot, cardID: cardID, now: store.now)
+            let model = DetailModel(snapshot, cardID: cardID, now: store.now, focus: store.choice.focus)
         {
             let palette = theme.palette(scheme)
             Page(

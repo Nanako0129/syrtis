@@ -869,7 +869,7 @@ enum AntigravityDedup {
             merged = merged.replacingIdentity(.make(
                 email: label, plan: primary.identity?.plan ?? captured.identity?.plan))
         }
-        agents[primaryIndex] = merged.adoptingHistory(of: captured)
+        agents[primaryIndex] = merged.adoptingHistory(of: captured).namingLogin(key)
         agents.remove(at: capturedIndex)
         return payload.replacingAgents(agents)
     }

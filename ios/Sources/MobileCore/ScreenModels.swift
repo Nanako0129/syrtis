@@ -19,11 +19,13 @@ public struct DetailModel: Equatable, Sendable {
     public var sourceName: String
     public var others: [WindowReading]
 
-    /// Nil when the card is not in the snapshot or has no windows.
-    public init?(_ snapshot: QuotaSnapshot, cardID: String, now: Date) {
+    /// Nil when the card is not in the snapshot or has no windows. `focus` is the
+    /// window the reader wants first, when it is one of this card's.
+    public init?(_ snapshot: QuotaSnapshot, cardID: String, now: Date, focus: String? = nil) {
         guard let card = snapshot.cards.first(where: { $0.id == cardID }) else { return nil }
         let readings = snapshot.readings(now: now).filter { $0.cardID == cardID }
-        let (hero, state) = HomeModel.pickHero(readings)
+        let wanted = readings.filter { $0.id == focus }
+        let (hero, state) = HomeModel.pickHero(wanted.isEmpty ? readings : wanted)
         guard let hero else { return nil }
         self.now = now
         self.clock = now
