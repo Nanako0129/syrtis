@@ -11,7 +11,8 @@ private var sample: QuotaSnapshot {
         generatedAt: at(1_798_183_200.5), source: .init(id: "mac", name: "MacBook Pro"),
         cards: [
             QuotaCard(
-                id: "c1", provider: "claude", plan: "Max 5x", accountNumber: 2, readAt: at(1_798_183_140),
+                id: "c1", provider: "claude", plan: "Max 5x", account: "work@example.com", folder: ".claude-work",
+                accountNumber: 2, readAt: at(1_798_183_140),
                 windows: [
                     QuotaWindow(
                         id: "w1", kind: .session, remaining: 48.5, resetsAt: at(1_798_192_440),
@@ -80,7 +81,8 @@ private func fixture(_ name: String) throws -> Data {
         let edits: [(String, (inout QuotaSnapshot) -> Void)] = [
             ("model name", { $0.usage.models[0].name = long }), ("device name", { $0.usage.devices[0].name = long }),
             ("source name", { $0.source.name = long }), ("plan", { $0.cards[0].plan = long }),
-            ("account", { $0.cards[0].accountNumber = 1 }), ("window label", { $0.cards[0].windows[1].label = long }),
+            ("account", { $0.cards[0].accountNumber = 1 }), ("account name", { $0.cards[0].account = long }),
+            ("folder", { $0.cards[0].folder = "a\nb" }), ("window label", { $0.cards[0].windows[1].label = long }),
             ("control character", { $0.usage.models[0].name = "a\u{1b}[31m" }), ("line break", { $0.source.name = "a\nb" }),
             ("newer schema", { $0.schema = QuotaSnapshot.currentSchema + 1 }), ("no schema", { $0.schema = 0 }),
             ("provider with a line break", { $0.cards[1].provider = "a\nb" }),

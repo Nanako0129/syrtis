@@ -12,7 +12,8 @@ struct LiveQuota: Codable, Hashable, Sendable {
 
     /// Nil when the card is missing, has no windows or cannot be made to fit.
     init?(_ source: QuotaSnapshot, cardID: String, now: Date) {
-        guard let card = source.cards.first(where: { $0.id == cardID }), !card.windows.isEmpty else {
+        // On the Lock Screen anyone can read it.
+        guard let card = source.withoutAccountNames.cards.first(where: { $0.id == cardID }), !card.windows.isEmpty else {
             return nil
         }
         var usage = source.usage

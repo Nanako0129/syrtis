@@ -53,6 +53,8 @@ struct SnapshotExporter {
     var sourceID: String
     /// Chosen by the user; nil sends no name.
     var computerName: String?
+    /// Email addresses and folder names, which are sent only when asked for.
+    var includesAccounts = false
 
     private var id: PublishedID { PublishedID(salt: salt) }
 
@@ -106,9 +108,27 @@ struct SnapshotExporter {
             cards.append(
                 QuotaCard(
                     id: id, provider: provider, plan: PublishedText.name(agent.identity?.plan),
-                    accountNumber: number, readAt: readAt, windows: windows, problem: problem))
+                    account: includesAccounts ? Self.account(agent) : nil,
+                    folder: includesAccounts ? Self.folder(agent) : nil, accountNumber: number, readAt: readAt, windows: windows, problem: problem))
         }
         return cards
+    }
+
+    /// What the menu bar calls the account.
+    private static func account(_ agent: AgentUsageSnapshot) -> String? {
+        if let email = PublishedText.account(agent.identity?.email) { return email }
+        // For these the label is a name the app keeps. Until it has one, a
+        // Cursor login is labelled with its id.
+        guard ["cursor", "antigravity"].contains(agent.clientId), let key = agent.accountKey,
+            let label = agent.accountIdentity.accountLabel, label != key
+        else { return nil }
+        return PublishedText.account(label)
+    }
+
+    /// Only a further Claude login has a folder for its key.
+    private static func folder(_ agent: AgentUsageSnapshot) -> String? {
+        guard agent.clientId == "claude", let path = agent.accountKey else { return nil }
+        return PublishedText.folder(path)
     }
 
     /// Error text is never read, only what the core tells apart by itself. An

@@ -20,10 +20,12 @@ enum PhoneSyncCopy {
     ]
     static let kept = "What never leaves"
     static let keptItems = [
-        "Email addresses and login credentials", "Your projects, files and conversations", "Error messages",
+        "Passwords and login credentials", "Your projects, files and conversations", "Error messages",
     ]
     static let name = "This Mac's name"
     static let noName = "No name"
+    static let accounts = "Include account names"
+    static let accountsNote = "The email address, or the name of the login folder. Without it, accounts are only numbered."
     static let include = "Include linked devices"
     static let includeNote = "Their names and today's figures are then in your iCloud too. If one belongs to somebody else, ask them first."
     static let look = "See exactly what is sent"
@@ -54,7 +56,7 @@ enum PhoneSyncCopy {
 
     static let all =
         [
-            toggle, summary, unsupported, title, whereTo, sent, kept, name, noName, include, includeNote, look,
+            toggle, summary, unsupported, title, whereTo, sent, kept, name, noName, accounts, accountsNote, include, includeNote, look,
             looking, nothingYet, cancel, start, done, now, starting, synced, deleting, deleted, removed, notSent,
             notDeleted, noAccount, offline, full, denied, later, failed, noReading, tooLarge, earlierAccount,
         ] + sentItems + keptItems

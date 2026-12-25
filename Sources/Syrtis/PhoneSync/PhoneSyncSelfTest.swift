@@ -715,6 +715,7 @@ enum PhoneSyncSelfTest {
                 optionReads += 1
                 return .init(
                     includesComputers: PhoneSyncSettings.includesComputers(defaults),
+                    includesAccounts: PhoneSyncSettings.includesAccounts(defaults),
                     computerName: PhoneSyncSettings.computerName(defaults), mode: .linear, excluded: [], hidden: [])
             }
             world.zone = { [unowned self] in zone }
@@ -831,7 +832,7 @@ enum PhoneSyncSelfTest {
         defer { curious.clear() }
         try curious.launch()
         let looked = Box<Data?>(nil)
-        Task { looked.set(await curious.coordinator.preview(name: "Elsewhere", includesComputers: true)) }
+        Task { looked.set(await curious.coordinator.preview(name: "Elsewhere", includesAccounts: true, includesComputers: true)) }
         let isShown = pump { looked.value != nil }
         let shown = looked.value.flatMap { try? QuotaSnapshot.decode($0) }
         expect(

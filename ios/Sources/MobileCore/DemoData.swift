@@ -110,7 +110,7 @@ public enum DemoData {
 
         var cards = [
             QuotaCard(
-                id: "c1", provider: "claude", plan: "Max 5x", readAt: readAt,
+                id: "c1", provider: "claude", plan: "Max 5x", account: "me@example.com", readAt: readAt,
                 windows: [
                     hero,
                     long("weekly", .weekly, rest[0], days: 4.375, of: 7, now: now),
@@ -132,7 +132,8 @@ public enum DemoData {
         if scenario == .crowded {
             cards.append(
                 QuotaCard(
-                    id: "c5", provider: "claude", plan: "Pro", accountNumber: 2,
+                    id: "c5", provider: "claude", plan: "Pro", account: "work@example.com", folder: ".claude-work",
+                    accountNumber: 2,
                     readAt: readAt,
                     windows: [
                         session(77, resets: 260, now: now),

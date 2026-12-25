@@ -72,3 +72,25 @@ struct AppearancePage: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 }
+
+struct QuotasPage: View {
+    @Environment(Store.self) private var store
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        @Bindable var store = store
+        let palette = ThemeRegistry.theme(store.pageTheme).palette(scheme)
+        Group {
+            if let everything = store.everything {
+                Page(palette, now: store.now, moves: store.choice) {
+                    QuotasScreen(everything, palette, $0, choice: $store.choice)
+                }
+            } else {
+                palette.background.ignoresSafeArea()
+            }
+        }
+        .navigationTitle(Copy.quotasShown)
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(palette.accent)
+    }
+}

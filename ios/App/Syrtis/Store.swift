@@ -11,7 +11,18 @@ enum HomeFocus: String, CaseIterable { case quota, usage }
 final class Store {
     static let shared = Store()
 
+    /// What the reader has chosen to see of `everything`, for every page.
     private(set) var snapshot: QuotaSnapshot? { didSet { loads += 1 } }
+    /// What the computer sent, for the page where that is chosen.
+    private(set) var everything: QuotaSnapshot?
+    var choice = QuotaChoice(PhoneSync.defaults) {
+        didSet {
+            guard choice != oldValue else { return }
+            choice.save(PhoneSync.defaults)
+            show(everything, at: .now)
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
     /// Counts snapshots, so the redraw schedule restarts with each one.
     private(set) var loads = 0
     /// The moment every screen is drawn for. A view that reads this, or `home`,
@@ -69,7 +80,13 @@ final class Store {
     var isLoading: Bool { !isDemo && summary == nil && PhoneSync.shared != nil }
     var setupReason: SetupReason { summary.map(SetupReason.init) ?? .notStarted }
     /// The line above every page.
-    var label: String? { isDemo ? Copy.demoNotice : summary.flatMap(PageNotice.init)?.text }
+    var label: String? {
+        if snapshot?.cards.isEmpty == true, everything?.cards.isEmpty == false { return Copy.allHidden }
+        guard !isDemo, var summary else { return isDemo ? Copy.demoNotice : nil }
+        // A hidden account is not one to report on.
+        summary.shown = summary.shown?.showing(choice)
+        return PageNotice(summary)?.text
+    }
     var macs: [KnownMac] { isDemo ? [] : summary?.macs ?? [] }
     /// The last try to delete everything did not get that far.
     var couldNotErase = false
@@ -125,6 +142,9 @@ final class Store {
         await take(sync.refresh())
         guard !isSubscribed, summary?.state == .showing || summary?.state == .nothing else { return }
         isSubscribed = (try? await sync.subscribe()) != nil
+        #if DEBUG
+            CloudLog.add("subscribed \(isSubscribed)")
+        #endif
         if isSubscribed { UIApplication.shared.registerForRemoteNotifications() }
     }
 
@@ -142,7 +162,7 @@ final class Store {
         summary = new
         // Sample data stays on screen until the reader ends it.
         guard !isDemo else { return }
-        let old = snapshot
+        let old = everything
         show(new.shown, at: .now)
         let cleared = new.notices.filter { if case .cleared = $0 { true } else { false } }
         if !cleared.isEmpty { await activities.stopAll() }
@@ -163,14 +183,15 @@ final class Store {
     }
 
     private func show(_ new: QuotaSnapshot?, at date: Date) {
-        snapshot = new
+        everything = new
+        snapshot = new?.showing(choice)
         draw(at: date)
     }
 
     private func draw(at date: Date) {
         withAnimation(.change) {
             now = date
-            home = snapshot.map { HomeModel($0, now: date) }
+            home = snapshot.map { HomeModel($0, now: date, focus: choice.focus) }
         }
     }
 
@@ -184,6 +205,13 @@ final class Store {
     func settleTheme() {
         settling?.cancel()
         if pageTheme != theme { pageTheme = theme }
+    }
+
+    /// Whether a reading was chosen to come first, and the way to change it.
+    func comesFirst(_ reading: WindowReading) -> Binding<Bool>? {
+        Binding { self.choice.focus == reading.id } set: { isOn in
+            withAnimation(.change) { self.choice.focus = isOn ? reading.id : nil }
+        }
     }
 
     /// Whether a card is on the Lock Screen, and the way to change it. Nil when

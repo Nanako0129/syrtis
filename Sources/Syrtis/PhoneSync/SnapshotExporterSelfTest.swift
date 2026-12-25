@@ -403,6 +403,22 @@ enum SnapshotExporterSelfTest {
         ).replacingOccurrences(of: "\\/", with: "/").lowercased()
         let leaks = secrets.filter { bytes.contains($0.lowercased()) }
         expect(leaks.isEmpty && bytes.contains(#""provider":"claude""#), "PHONE nothing private is in the bytes: \(leaks)")
+        var named = exporter
+        named.includesAccounts = true
+        let clean = agent("claude", [window("session.v1", "Session", used: 1)])
+        let shown = named.snapshot(
+            .init(payload: try payload([clean] + dirty), mode: .linear, excluded: []), usage, memory: &memory, now: readAt)
+        let text = String(decoding: try SnapshotExporter.encode(shown), as: UTF8.self)
+            .replacingOccurrences(of: "\\/", with: "/").lowercased()
+        let others = secrets.filter { $0 != "someone@example.com" && text.contains($0.lowercased()) }
+        expect(
+            shown.cards.map(\.account) == ["someone@example.com", "someone@example.com"]
+                && shown.cards.map(\.folder) == [nil, ".claude-work"] && shown.cards[1].windows[0].label == nil && others.isEmpty,
+            "PHONE account names go when asked for: the address and the folder's own name, never its path: \(others)")
+        expect(
+            PublishedText.account("Work laptop") == "Work laptop" && PublishedText.account("/Users/x/a@b.co") == nil
+                && PublishedText.account("a@b.co /tmp") == nil && PublishedText.folder("/") == nil,
+            "PHONE an account's name is an address or a plain name")
         let kept = String(decoding: try JSONEncoder().encode(memory), as: UTF8.self)
         expect(!secrets.contains { kept.contains($0) }, "PHONE what is remembered between runs holds ids only")
     }

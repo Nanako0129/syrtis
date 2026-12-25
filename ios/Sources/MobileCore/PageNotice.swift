@@ -23,7 +23,7 @@ public enum PageNotice: Equatable, Sendable {
             let isOnly = shown.cards.filter { $0.provider == card.provider }.count == 1
             let name = Copy.provider(card.provider)
             self = .unread(
-                provider: isOnly ? name : name + " " + Copy.account(card.accountNumber ?? 1), problem, source: source)
+                provider: isOnly ? name : name + " " + (card.accountName ?? Copy.account(1)), problem, source: source)
         } else if summary.notices.contains(where: { if case .replaced = $0 { true } else { false } }) {
             self = .replaced(source: source)
         } else {

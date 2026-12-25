@@ -24,6 +24,7 @@ struct QuotaEntry: TimelineEntry {
     var date: Date
     var snapshot: QuotaSnapshot
     var theme: ThemeID
+    var focus: String?
     var isDemo = false
 }
 
@@ -43,7 +44,7 @@ struct QuotaProvider: AppIntentTimelineProvider {
         let first = entry(configuration.theme.id, await PhoneSync.shared?.refresh(timeout: 10))
         let dates = QuotaTimeline.dates(first.snapshot, now: first.date)
         return Timeline(
-            entries: dates.map { QuotaEntry(date: $0, snapshot: first.snapshot, theme: first.theme, isDemo: first.isDemo) },
+            entries: dates.map { QuotaEntry(date: $0, snapshot: first.snapshot, theme: first.theme, focus: first.focus, isDemo: first.isDemo) },
             policy: .after(QuotaTimeline.reload(dates, now: first.date)))
     }
 
@@ -59,7 +60,9 @@ struct QuotaProvider: AppIntentTimelineProvider {
             return sample(theme)
         }
         // No summary: the phone was not unlocked yet since it started.
-        return QuotaEntry(date: .now, snapshot: summary?.shown ?? .waiting(now: .now), theme: theme)
+        let choice = QuotaChoice(PhoneSync.defaults)
+        let shown = summary?.shown?.showing(choice).withoutAccountNames
+        return QuotaEntry(date: .now, snapshot: shown ?? .waiting(now: .now), theme: theme, focus: choice.focus)
     }
 }
 
@@ -72,7 +75,7 @@ struct QuotaWidgetView: View {
 
     var body: some View {
         let theme = ThemeRegistry.theme(entry.theme)
-        let model = HomeModel(entry.snapshot, now: entry.date)
+        let model = HomeModel(entry.snapshot, now: entry.date, focus: entry.focus)
         GeometryReader { proxy in
             content(theme, model, context(proxy.size))
                 .frame(width: proxy.size.width, height: proxy.size.height)
