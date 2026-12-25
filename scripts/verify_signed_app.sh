@@ -1,7 +1,7 @@
 #!/bin/bash
 # Assert that a Syrtis.app is what a release must ship: Developer ID signed by
-# the expected team, hardened runtime, no entitlements, notarized with the
-# ticket stapled, and accepted by Gatekeeper. Run it on the app as extracted
+# the expected team, hardened runtime, no entitlements but the sync helper's own,
+# notarized with the ticket stapled, and accepted by Gatekeeper. Run it on the app as extracted
 # from the final archive, not on the folder that was signed.
 #
 #   scripts/verify_signed_app.sh <Syrtis.app> <team-id>
@@ -27,6 +27,23 @@ for code in "$APP" "$SPARKLE" "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Version
   ENT=$(codesign -d --entitlements - --xml "$code" 2>/dev/null || true)
   [ -z "$ENT" ] || fail "$code carries entitlements; adding any needs the maintainer's sign-off"
 done
+
+# Whatever else is in there: one executable may reach iCloud and no other.
+HELPER="$APP/Contents/Helpers/SyrtisSync.app"
+while IFS= read -r -d '' file; do
+  case "$(file -b "$file")" in Mach-O*) ;; *) continue ;; esac
+  [ "$file" != "$HELPER/Contents/MacOS/SyrtisSync" ] || continue
+  ENT=$(codesign -d --entitlements - --xml "$file" 2>/dev/null || true)
+  [ -z "$ENT" ] || fail "$file carries entitlements; adding any needs the maintainer's sign-off"
+done < <(find "$APP" -type f -print0)
+PROFILES=$(find "$APP" -name embedded.provisionprofile)
+[ "$PROFILES" = "$HELPER/Contents/embedded.provisionprofile" ] || fail "expected one provisioning profile, in the sync helper; found: ${PROFILES:-none}"
+HELPER_INFO=$(codesign -dv --verbose=2 "$HELPER" 2>&1)
+grep -qx "TeamIdentifier=$TEAM" <<<"$HELPER_INFO" || fail "the sync helper's team identifier is not $TEAM"
+grep -q 'flags=.*(runtime)' <<<"$HELPER_INFO" || fail "the sync helper has no hardened runtime"
+codesign -d --entitlements - --xml "$HELPER" 2>/dev/null \
+  | "$(dirname "$0")/check_sync_helper.py" verify "$HELPER/Contents/embedded.provisionprofile" "$TEAM" \
+  || fail "the sync helper may not ship like this"
 
 xcrun stapler validate "$APP" >/dev/null || fail "no stapled notarization ticket"
 # Captured first: `spctl | grep -q` under pipefail can fail a passing check
