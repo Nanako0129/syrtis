@@ -1,0 +1,101 @@
+import MobileCore
+import MobileThemes
+import SwiftUI
+import WidgetKit
+
+struct QuotaWidget: Widget {
+    /// Every figure is made up until the app can read a computer's. Built here
+    /// as a String: WidgetKit traps on a literal with interpolation, which it
+    /// takes for a localized format.
+    private static var about: String { Copy.demoNotice + " · " + Copy.widgetThemeNote }
+
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(
+            kind: "quota", intent: QuotaWidgetIntent.self, provider: QuotaProvider()
+        ) { QuotaWidgetView(entry: $0) }
+            .configurationDisplayName(Copy.quotaTab)
+            .description(Self.about)
+            .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular])
+            // Themes lay out the whole widget, margins included.
+            .contentMarginsDisabled()
+    }
+}
+
+struct QuotaEntry: TimelineEntry {
+    var date: Date
+    var snapshot: QuotaSnapshot
+    var theme: ThemeID
+}
+
+struct QuotaProvider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> QuotaEntry { entry(.contour) }
+
+    func snapshot(for configuration: QuotaWidgetIntent, in context: Context) async -> QuotaEntry {
+        entry(configuration.theme.id)
+    }
+
+    func timeline(
+        for configuration: QuotaWidgetIntent, in context: Context
+    ) async -> Timeline<QuotaEntry> {
+        let first = entry(configuration.theme.id)
+        let dates = QuotaTimeline.dates(first.snapshot, now: first.date)
+        return Timeline(
+            entries: dates.map { QuotaEntry(date: $0, snapshot: first.snapshot, theme: first.theme) },
+            policy: .after(QuotaTimeline.reload(dates, now: first.date)))
+    }
+
+    private func entry(_ theme: ThemeID) -> QuotaEntry {
+        let now = Date.now
+        return QuotaEntry(date: now, snapshot: DemoData.snapshot(now: now), theme: theme)
+    }
+}
+
+struct QuotaWidgetView: View {
+    let entry: QuotaEntry
+    @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var mode
+    @Environment(\.showsWidgetContainerBackground) private var hasBackground
+    @Environment(\.colorScheme) private var systemScheme
+
+    var body: some View {
+        let theme = ThemeRegistry.theme(entry.theme)
+        let model = HomeModel(entry.snapshot, now: entry.date)
+        GeometryReader { proxy in
+            content(theme, model, context(proxy.size))
+                .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+        .environment(\.colorScheme, scheme)
+        .containerBackground(for: .widget) {
+            GeometryReader { proxy in theme.widgetBackground(model, context(proxy.size)) }
+        }
+    }
+
+    private var tinted: Bool { mode != .fullColor }
+    /// Without its own background (tinted, Lock Screen, StandBy) a widget sits
+    /// on something dark.
+    private var scheme: ColorScheme { tinted || !hasBackground ? .dark : systemScheme }
+
+    private func context(_ size: CGSize) -> ThemeContext {
+        ThemeContext(size: size, scheme: scheme, now: entry.date, rendering: tinted ? .tintedWidget : .widget,
+            // Until the app can read a computer's figures.
+            isDemo: true)
+    }
+
+    @ViewBuilder private func content(
+        _ theme: any MobileTheme, _ model: HomeModel, _ context: ThemeContext
+    ) -> some View {
+        switch family {
+        case .accessoryCircular:
+            if let hero = model.hero { theme.accessoryCircular(hero, context) } else { waiting(model) }
+        case .accessoryRectangular:
+            if let hero = model.hero { theme.accessoryRectangular(hero, context) } else { waiting(model) }
+        case .systemMedium: theme.widgetMedium(model, context)
+        default: theme.widgetSmall(model, context)
+        }
+    }
+
+    private func waiting(_ model: HomeModel) -> some View {
+        Text(Copy.headline(model.state, nil, source: model.sourceName, now: model.now))
+            .font(.caption2).multilineTextAlignment(.center)
+    }
+}

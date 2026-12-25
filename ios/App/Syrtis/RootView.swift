@@ -1,0 +1,108 @@
+import MobileCore
+import MobileScreens
+import MobileThemes
+import SwiftUI
+
+enum AppTab: String { case home, statistics, devices }
+
+enum Route: Hashable {
+    /// `source` is the reading the details zoom out of.
+    case detail(cardID: String, source: String)
+    case appearance
+}
+
+struct RootView: View {
+    private struct Clock: Equatable {
+        var isRunning: Bool
+        var loads: Int
+    }
+
+    @Environment(Store.self) private var store
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var scheme
+    @State private var tab = AppTab.home
+    @State private var homePath: [Route] = []
+    @State private var devicesPath: [Route] = []
+    @State private var openedLaunchScreen = false
+    @Namespace private var zoom
+
+    var body: some View {
+        let theme = ThemeRegistry.theme(store.theme)
+        TabView(selection: $tab) {
+            Tab(Copy.homeTab, systemImage: theme.tabSymbol, value: AppTab.home) {
+                stack($homePath) { HomeTab(openCard: openCard).equatable() }
+            }
+            Tab(Copy.statistics, systemImage: "chart.bar", value: AppTab.statistics) {
+                NavigationStack { StatisticsTab() }
+            }
+            Tab(Copy.devicesTab, systemImage: "laptopcomputer", value: AppTab.devices) {
+                stack($devicesPath) { DevicesTab { devicesPath.append(.appearance) }.equatable() }
+            }
+        }
+        .environment(\.zoomSpace, zoom)
+        .tint(theme.palette(scheme).accent)
+        .preferredColorScheme(store.appearance.colorScheme)
+        .task(id: phase) {
+            guard phase == .active else { return }
+            await store.refresh()
+        }
+        .task(id: Clock(isRunning: phase == .active, loads: store.loads)) {
+            guard phase == .active else { return }
+            await store.keepTime()
+        }
+        .onChange(of: tab) { store.settleTheme() }
+        .onChange(of: devicesPath) { store.settleTheme() }
+        .onChange(of: store.scenario) {
+            // A card that was open may not exist in the new data.
+            homePath = []
+        }
+        .onChange(of: store.snapshot == nil, initial: true) { openLaunchScreen() }
+    }
+
+    private func openCard(_ reading: WindowReading) {
+        homePath.append(.detail(cardID: reading.cardID, source: reading.id))
+    }
+
+    private func stack(_ path: Binding<[Route]>, @ViewBuilder root: () -> some View) -> some View {
+        NavigationStack(path: path) {
+            root().environment(\.isCoveredByPush, !path.wrappedValue.isEmpty)
+                .navigationDestination(for: Route.self) { route in
+                Group {
+                    switch route {
+                    case .detail(let cardID, let source):
+                        DetailPage(cardID: cardID).navigationTransition(.zoom(sourceID: source, in: zoom))
+                    case .appearance: AppearancePage()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Applies `-tab` and `-screen` once; the detail has to wait for a card.
+    private func openLaunchScreen() {
+        guard !openedLaunchScreen else { return }
+        if let start = LaunchArguments.value("tab").flatMap(AppTab.init) { tab = start }
+        switch LaunchArguments.value("screen") {
+        case "detail":
+            guard let hero = store.home?.hero else { return }
+            tab = .home
+            homePath = [.detail(cardID: hero.cardID, source: hero.id)]
+        case "appearance":
+            tab = .devices
+            devicesPath = [.appearance]
+        default: break
+        }
+        openedLaunchScreen = true
+    }
+}
+
+extension AppearanceChoice {
+    /// Nil follows the system.
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .automatic: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
