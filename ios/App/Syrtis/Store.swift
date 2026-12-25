@@ -80,7 +80,8 @@ final class Store {
         save(scenario.rawValue, .scenario)
         // What is on screen stays until this replaces it, so the one turns
         // into the other.
-        await refresh()
+        // Not `refresh`, which may still be waiting for iCloud.
+        await load()
     }
 
     func endDemo() async {
@@ -91,9 +92,21 @@ final class Store {
         await refresh()
     }
 
+    @ObservationIgnored private var refreshing: Task<Void, Never>?
+
+    /// On its own: a view that asks is often rebuilt by the first answer, which
+    /// cancels its task and would pass for a failed fetch.
+    func refresh() async {
+        if let refreshing { return await refreshing.value }
+        let work = Task { await load() }
+        refreshing = work
+        await work.value
+        refreshing = nil
+    }
+
     /// Shows what is held at once, then what iCloud has. A failed fetch keeps
     /// the last good snapshot.
-    func refresh() async {
+    private func load() async {
         if let scenario {
             let now = Date.now
             let sample = DemoData.snapshot(scenario, now: now)

@@ -118,8 +118,11 @@ public struct SetupScreen: View {
             let swell = strength * exp(-pow((far - 0.85 * phase) / 0.17, 2))
             let rest = inner + CGFloat(index) * 9 + CGFloat(index * index) * 0.12
             let radius = rest + 4 * swell
-            // The dots move straight out: they stay as many as they were.
-            let scale = radius / rest
+            // A whole number of dots, or the last would crowd the first where
+            // the circle closes. As many while the ring swells, so that they
+            // move straight out.
+            let dots = (2 * .pi * rest / (3.7 + 8 * far)).rounded()
+            let pitch = 2 * .pi * radius / dots
             let tone = index < 10 ? palette.line : palette.secondary
             let drift = (rest - inner) * 0.22
             canvas.stroke(
@@ -129,8 +132,8 @@ public struct SetupScreen: View {
                         height: radius * 2)),
                 with: .color(tone.opacity(min(0.95 * pow(1 - far, 1.1) * (1 + 0.25 * swell), 1))),
                 style: StrokeStyle(
-                    lineWidth: 1.3, lineCap: .round, dash: [0.1 * scale, (3.6 + 8 * far) * scale],
-                    dashPhase: CGFloat(index) * 2.7 * scale))
+                    lineWidth: 1.3, lineCap: .round, dash: [0.1, pitch - 0.1],
+                    dashPhase: CGFloat(index) * 2.7 * radius / rest))
         }
     }
 }

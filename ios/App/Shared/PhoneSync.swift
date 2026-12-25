@@ -18,6 +18,9 @@ struct PhoneSync: Sendable {
     func refresh(timeout: TimeInterval = 30) async -> CacheSummary? {
         let begun = Date.now
         let result = await CloudFetch(CloudKitDatabase(timeout: timeout)).run(within: .seconds(timeout))
+        #if DEBUG
+            CloudLog.add("fetch " + String(describing: result).prefix(24))
+        #endif
         return await use { $0.apply(result, begunAt: begun) }
     }
 
