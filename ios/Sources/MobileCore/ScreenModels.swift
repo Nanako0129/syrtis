@@ -44,9 +44,15 @@ public struct DetailModel: Equatable, Sendable {
         return model
     }
 
+    /// How much slower it has to be used to last, when a reader could do that.
+    public var slowdownNeeded: Double? {
+        actual.slowdownToLast(from: clock).flatMap { $0 < 0.9 ? $0 : nil }
+    }
+
     /// The same window used `share` more slowly from now on.
     public func slowed(by share: Double) -> DetailModel {
-        guard share > 0 else { return self }
+        // Without its control on the page nothing would say why.
+        guard share > 0, slowdownNeeded != nil else { return self }
         var model = self
         model.hero = hero.slowed(by: share, from: clock)
         model.present = model.hero
@@ -130,8 +136,9 @@ public struct UsageModel: Equatable, Sendable {
         self.isCurrentMonth = isCurrent
         self.hasEarlier = first < self.month
         self.total = byDay.values.reduce(0, +)
-        // A record that starts mid-month is averaged from where it starts.
-        self.average = byDay.values.reduce(0, +) / Double(last - (byDay.keys.min() ?? last) + 1)
+        // Averaged from where the record starts; a gap later on counts as nothing used.
+        let from = first.year == shown.year && first.month == shown.month ? first.day : 1
+        self.average = byDay.values.reduce(0, +) / Double(max(last - from + 1, 1))
         self.days = (1...shown.daysInMonth).map {
             DayPoint(day: $0, value: byDay[$0], isLatest: isCurrent && $0 == latest.day)
         }
@@ -154,6 +161,13 @@ public struct UsageModel: Equatable, Sendable {
 
     public func text(_ value: Double) -> String { unit.text(value) }
     public func short(_ value: Double) -> String { unit.short(value) }
+
+    /// The recorded day before or after the one being read.
+    public func neighbour(_ step: Int) -> Int? {
+        let known = days.filter { $0.value != nil }.map(\.day)
+        guard let now = selectedDay else { return step < 0 ? known.last : known.first }
+        return step < 0 ? known.last { $0 < now } : known.first { $0 > now }
+    }
 
     /// The page's big figure and the line under it: the month's, or those of
     /// the day under the finger.

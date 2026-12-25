@@ -206,13 +206,16 @@ public struct HomeModel: Equatable, Sendable {
 
 extension WindowReading {
     /// Percent used per second from here on: down to nothing at the predicted
-    /// moment, or else the window's average so far. Nil when neither is known.
+    /// moment, or else the window's average so far. Nil without a pace from the
+    /// computer, and when it says the window lasts though that average would
+    /// not: two answers on one page would leave the reader with none.
     func rate(from now: Date) -> Double? {
         if let assumedRate { return assumedRate }
-        guard let remaining, !isStale, !hasReset else { return nil }
+        guard let remaining, paceDelta != nil, !isStale, !hasReset else { return nil }
         if let runsOutAt { return runsOutAt > now ? remaining / runsOutAt.timeIntervalSince(now) : nil }
-        guard let startsAt, now > startsAt else { return nil }
-        return (100 - remaining) / now.timeIntervalSince(startsAt)
+        guard let startsAt, now > startsAt, let resetsAt else { return nil }
+        let average = (100 - remaining) / now.timeIntervalSince(startsAt)
+        return remaining - average * resetsAt.timeIntervalSince(now) >= 0 ? average : nil
     }
 
     /// Whether there is a pace and a reset to look ahead to.

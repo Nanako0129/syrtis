@@ -62,7 +62,7 @@ struct MonthDial: View {
             }
             .frame(width: context.size.width, height: side * 0.92)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(model.summary)
+            .speaksDays(model, context)
             .readsDays(context) { point in
                 // Round the ring; the middle belongs to no day.
                 let (x, y) = (point.x - context.size.width / 2, point.y - side * 0.46)

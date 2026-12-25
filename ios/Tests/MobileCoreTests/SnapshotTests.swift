@@ -383,6 +383,28 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         #expect(later.hero.map { abs($0.remaining! - 40) < 0.5 } == true)
     }
 
+    @Test func nothingIsForeseenWithoutAPaceOrAgainstTheComputer() {
+        // The computer gives no pace.
+        let bare = home([(now, [window(left: 92, resets: minutes(295), pace: false)])])
+        #expect(bare.hero?.canLookAhead(from: now) == false && bare.lookingAhead(0.5) == bare)
+        // It says the window lasts, though the average so far would not.
+        let lasts = model(20, runsOut: nil)
+        #expect(lasts.hero?.canLookAhead(from: now) == false && lasts.lookingAhead(0.9) == lasts)
+    }
+
+    @Test func aTriedPaceIsDroppedWithItsControl() throws {
+        func detail(_ left: Double, _ runsOut: Date?) throws -> DetailModel {
+            try #require(
+                DetailModel(
+                    snapshot([(now, [window(left: left, resets: minutes(150), runsOut: runsOut)])]), cardID: "c0",
+                    now: now))
+        }
+        let lasting = try detail(70, nil)
+        #expect(lasting.slowdownNeeded == nil && lasting.slowed(by: 0.3) == lasting)
+        let hopeless = try detail(3, minutes(6))
+        #expect(hopeless.slowdownNeeded == nil && hopeless.slowed(by: 0.3) == hopeless)
+    }
+
     @Test func theSentencesStayWithThePresent() {
         let later = model(48, runsOut: minutes(120)).lookingAhead(0.5)
         #expect(later.clock == now && later.actual?.shownPercent == 48 && later.state == .runsOutEarly)
@@ -457,6 +479,23 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         #expect(month.days.count == 30 && month.models.isEmpty && !month.isCurrentMonth)
         #expect(!month.days.contains { $0.isLatest })
         #expect(UsageModel(value, now: now, month: DayKey(year: 2020, month: 1, day: 1)).hasEarlier == false)
+    }
+
+    @Test func aGapInTheRecordCountsAsNothingUsed() {
+        var value = value
+        value.usage.days.removeAll { $0.day.hasPrefix("2026-11") && $0.day < "2026-11-16" }
+        let month = UsageModel(value, now: now, month: DayKey(year: 2026, month: 11, day: 1))
+        #expect(abs(month.average - month.total / 30) < 0.001)
+        // Where the record itself starts, it is averaged from there.
+        let first = UsageModel(value, now: now, month: DayKey(value.usage.days[0].day))
+        let start = DayKey(value.usage.days[0].day)!
+        #expect(abs(first.average - first.total / Double(start.daysInMonth - start.day + 1)) < 0.001)
+    }
+
+    @Test func daysCanBeReadOneByOne() {
+        let usage = UsageModel(value, now: now)
+        #expect(usage.neighbour(-1) == 25 && usage.neighbour(1) == 1)
+        #expect(usage.selecting(18).neighbour(-1) == 17 && usage.selecting(25).neighbour(1) == nil)
     }
 
     @Test func aDayUnderTheFingerTakesTheHeadline() {

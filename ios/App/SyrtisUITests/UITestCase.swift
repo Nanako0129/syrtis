@@ -3,8 +3,11 @@ import XCTest
 /// What the app says in English, as in
 /// Sources/MobileCore/Resources/en.lproj/Localizable.strings.
 enum Label {
+    static let home = "Home"
     static let quota = "Quota"
     static let usage = "Usage"
+    static let cost = "Cost"
+    static let tokens = "Tokens"
     static let devices = "Devices"
     static let statistics = "Statistics"
     static let appearance = "Appearance"
@@ -16,12 +19,26 @@ enum Label {
     static let tryDemo = "Try it with sample data"
     static let sampleData = "Sample data"
     static let endDemo = "Stop showing sample data"
-    static let remindBeforeEmpty = "Remind me before it runs out"
-    static let remindersNotReady = "Reminders are not available in this preview"
     static let costByMonth = "Cost by month"
+    static let tokensByMonth = "Tokens by month"
     static let today = "Today"
-    static let startActivity = "Show on the Lock Screen"
-    static let stopActivity = "Stop showing on the Lock Screen"
+    static let todaysModels = "Today's models"
+    static let listPrice = "at API list prices"
+    static let tokensADay = "tokens a day"
+    static let previousMonth = "Previous month"
+    static let nextMonth = "Next month"
+    static let since = "Since "
+    static let highestDay = "Highest day"
+    static let ofAllComputers = "of the use on all computers"
+    static let showOnLockScreen = "Show on the Lock Screen"
+    static let showDetails = "Show details"
+    static let slowDownBy = "Slow down by "
+    static let ifSlower = "If you slow down by "
+    static let lasts = "Lasts to the reset"
+    /// Before a moment, while the reader looks ahead.
+    static let leftBy = "Left by "
+    /// What the main quota of `runsOutEarly` has left.
+    static let heroLeft = "48%"
     static let hero = "Claude Code Session"
     static let codexSession = "Codex Session"
     /// The same in every language.
@@ -47,20 +64,25 @@ class UITestCase: XCTestCase {
         }
     }
 
-    /// Without `theme` and `appearance` the app uses what it has saved.
-    func launch(scenario: String, theme: String? = nil, appearance: String? = nil) {
+    /// What is not given here, the app takes from what it has saved.
+    func launch(
+        scenario: String, theme: String? = nil, appearance: String? = nil, focus: String? = nil,
+        unit: String? = nil, screen: String? = nil
+    ) {
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-scenario", scenario]
-        if let theme { app.launchArguments += ["-theme", theme] }
-        if let appearance { app.launchArguments += ["-appearance", appearance] }
+        let choices = [
+            ("theme", theme), ("appearance", appearance), ("focus", focus), ("unit", unit), ("screen", screen),
+        ]
+        for case let (name, value?) in choices { app.launchArguments += ["-\(name)", value] }
         app.launch()
     }
 
     // MARK: Evidence
 
     /// The whole display, so the island and the system's own screens are in it.
-    func shot(_ name: String) {
+    func shot(_ name: String, of screen: XCUIScreenshot? = nil) {
         shots += 1
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        let attachment = XCTAttachment(screenshot: screen ?? XCUIScreen.main.screenshot())
         attachment.name = String(format: "%02d-%@", shots, name)
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -97,7 +119,14 @@ class UITestCase: XCTestCase {
         _ element: XCUIElement, _ what: String, file: StaticString = #filePath, line: UInt = #line
     ) {
         expect(element, what, file: file, line: line)
-        for _ in 0..<6 where !element.isHittable { app.swipeUp(velocity: .slow) }
+        for _ in 0..<6 where !element.isHittable {
+            // It may have been left above, further up the page.
+            if element.frame.midY < app.frame.midY {
+                app.swipeDown(velocity: .slow)
+            } else {
+                app.swipeUp(velocity: .slow)
+            }
+        }
         XCTAssertTrue(element.isHittable, "Cannot be touched: \(what)", file: file, line: line)
     }
 
@@ -113,10 +142,59 @@ class UITestCase: XCTestCase {
     }
 
     func goBack(file: StaticString = #filePath, line: UInt = #line) {
-        let named = app.navigationBars.buttons["BackButton"]
-        let back = named.waitForExistence(timeout: 3) ? named : app.navigationBars.buttons.firstMatch
+        let back = app.navigationBars.buttons["BackButton"]
         tap(back, "back button", file: file, line: line)
-        expect(app.tabBars.firstMatch, "tab bar", file: file, line: line)
+        XCTAssertTrue(back.waitForNonExistence(timeout: 5), "Still on the pushed page", file: file, line: line)
+    }
+
+    /// The bar stays on pushed pages too.
+    func expectTabBar(file: StaticString = #filePath, line: UInt = #line) {
+        let tab = app.tabBars.buttons[Label.home]
+        expect(tab, "tab bar", file: file, line: line)
+        XCTAssertTrue(tab.isHittable, "The tab bar cannot be touched", file: file, line: line)
+    }
+
+    func dismissPopover(file: StaticString = #filePath, line: UInt = #line) {
+        let outside = app.otherElements["PopoverDismissRegion"].firstMatch
+        expect(outside, "popover", file: file, line: line)
+        outside.tap()
+        XCTAssertTrue(outside.waitForNonExistence(timeout: 5), "The popover did not close", file: file, line: line)
+    }
+
+    // MARK: Holding
+
+    /// What a timer finds while a finger is down.
+    @MainActor private final class Watch {
+        /// The screen as it was when `look` first held.
+        var seen: XCUIScreenshot?
+        var isLooking = false
+        let look: @MainActor () -> Bool
+        init(_ look: @escaping @MainActor () -> Bool) { self.look = look }
+    }
+
+    /// Presses, drags and keeps the finger down, and says whether `look` was
+    /// true at some moment before the call returned. The gesture blocks the
+    /// test, but the main run loop keeps turning while it waits, so a timer
+    /// gets in. `look` must be false beforehand, or this proves nothing.
+    func hold(
+        from start: XCUICoordinate, dragTo end: XCUICoordinate, shot name: String,
+        until look: @escaping @MainActor () -> Bool
+    ) -> Bool {
+        let watch = Watch(look)
+        let timer = Timer(timeInterval: 0.5, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                // A look turns the run loop too, which may fire the timer again.
+                guard watch.seen == nil, !watch.isLooking else { return }
+                watch.isLooking = true
+                defer { watch.isLooking = false }
+                if watch.look() { watch.seen = XCUIScreen.main.screenshot() }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        defer { timer.invalidate() }
+        start.press(forDuration: 0.6, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 5)
+        if let seen = watch.seen { shot(name, of: seen) }
+        return watch.seen != nil
     }
 
     // MARK: The appearance page
@@ -137,14 +215,17 @@ class UITestCase: XCTestCase {
         XCTAssertEqual(selected, [name], file: file, line: line)
     }
 
-    func pickAppearance(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
-        tap(app.segmentedControls.buttons[name], "appearance \(name)", file: file, line: line)
-        expectAppearance(name, file: file, line: line)
+    // MARK: Segmented controls
+
+    /// Quota or usage, cost or tokens, and the appearance.
+    func pickSegment(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
+        tap(app.segmentedControls.buttons[name], "segment \(name)", file: file, line: line)
+        expectSegment(name, file: file, line: line)
     }
 
-    func expectAppearance(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
+    func expectSegment(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
         let choice = app.segmentedControls.buttons[name]
-        expect(choice, "appearance \(name)", file: file, line: line)
+        expect(choice, "segment \(name)", file: file, line: line)
         XCTAssertTrue(
             choice.wait(for: \.isSelected, toEqual: true, timeout: 5), "\(name) is not selected", file: file,
             line: line)

@@ -48,7 +48,17 @@ struct HeatMap: View {
                 Text(Copy.since(first, to: model.lastDay)).font(context.font(13)).foregroundStyle(palette.secondary)
                     .padding(.bottom, 4)
             }
-            map(weeks).frame(width: width, height: above + pitch * 7 + below).accessibilityHidden(true)
+            map(weeks).frame(width: width, height: above + pitch * 7 + below)
+                .accessibilityElement(children: .ignore).accessibilityIdentifier("heatMap")
+                .accessibilityLabel(
+                    [Copy.since(model.firstDay, to: model.lastDay), model.top.map {
+                        "\(Copy.highestDay) \(Copy.date_($0.day)) \(model.text($0.value))"
+                    }].compactMap(\.self).joined(separator: ", "))
+                .accessibilityValue(day.map { "\(Copy.date_($0)) \(model.text(model.daily[$0] ?? 0))" } ?? "")
+                .accessibilityAdjustableAction { direction in
+                    let next = day?.adding(days: direction == .increment ? 1 : -1) ?? model.lastDay
+                    if next >= model.firstDay, next <= model.lastDay { read(next) }
+                }
                 .contentShape(Rectangle())
                 .onHold { point in
                     guard let point else { return read(nil) }

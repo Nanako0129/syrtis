@@ -100,7 +100,7 @@
 "Hold a chart and move" = "Hold a chart and move";
 "The figure follows your finger. On your quota, it looks ahead." = "The figure follows your finger. On your quota, it looks ahead: follow the way the picture moves.";
 "If you slow down by %lld%%" = "If you slow down by %lld%%";
-"At the present pace" = "At the present pace";
+"At the present pace it runs out about %@" = "At the present pace it runs out about %@";
 "Slow down by %lld%% to last to the reset" = "Slow down by %lld%% to last to the reset";
 "The time between running out and the reset, when there is nothing left to use." = "The time between running out and the reset, when there is nothing left to use.";
 "Compares what you have used with using it evenly until the reset. Ahead of pace: faster than even, so it may run out early. In reserve: slower than even." = "Compares what you have used with using it evenly until the reset. Ahead of pace: faster than even, so it may run out early. In reserve: slower than even.";

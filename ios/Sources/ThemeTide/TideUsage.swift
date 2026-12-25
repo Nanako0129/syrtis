@@ -42,7 +42,7 @@ struct MonthChart: View {
         }
         .frame(height: headroom + plotHeight + 10 + 17 * context.typeScale)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(model.summary)
+        .speaksDays(model, context)
         .readsDays(context) { point in
             Int(point.x / pitch(context.size.width - 2 * ThemeContext.margin)) + 1
         }

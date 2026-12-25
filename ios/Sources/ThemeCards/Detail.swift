@@ -31,7 +31,7 @@ struct CardsDetail: View {
     }
 
     private var burn: Burn? { Burn(model.present, now: model.clock) }
-    private var showsEstimate: Bool { burn?.ahead != nil || model.present.runsOutAt != nil }
+    private var showsEstimate: Bool { (burn?.ahead != nil || model.present.runsOutAt != nil) && model.present == model.actual }
 
     private var sentence: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -55,7 +55,7 @@ struct CardsDetail: View {
     @ViewBuilder private var chart: some View {
         if let burn {
             BurnChart(
-                burn: burn, reading: model.hero, now: model.now, height: plotHeight,
+                burn: burn, reading: model.hero, isUrgent: model.state.isUrgent, now: model.now, height: plotHeight,
                 context: context, palette: palette,
                 style: .app(DeckTone(model.state), context.scheme))
         } else {

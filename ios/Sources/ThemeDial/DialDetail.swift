@@ -47,12 +47,15 @@ struct DialDetail: View {
 
     @ViewBuilder private var pace: some View {
         let ahead = (model.actual.paceDelta ?? 0) <= -1
-        HStack(spacing: 14) {
+        let words = Group {
             if let gap = Copy.gap(model.actual) { TermText(gap, .gap, size: 15, color: palette.secondary, context) }
             if let pace = Copy.pace(model.actual) {
                 TermText(pace, .pace, size: 15, color: ahead ? palette.warn : palette.secondary, context)
             }
         }
-        .minimumScaleFactor(0.8)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) { words }
+            VStack(alignment: .leading, spacing: 4) { words }
+        }
     }
 }

@@ -20,7 +20,9 @@ struct FallingTide {
         self.start = start
         self.reset = reset
         now = model.clock
-        readAt = min(max(hero.readAt, start), reset)
+        // A reading that still counts stands for the present, as it does in the figure.
+        let isPresent = !hero.isStale && !hero.isPastRunOut && !hero.hasReset
+        readAt = min(max(isPresent ? model.clock : hero.readAt, start), reset)
         remaining = hero.remaining
         isStale = hero.isStale || hero.hasReset
         guard let left = hero.remaining else { return }

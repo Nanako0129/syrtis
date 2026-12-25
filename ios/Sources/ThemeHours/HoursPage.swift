@@ -81,7 +81,8 @@ struct HoursStatus: View {
             }
             if state == .stale, Copy.resetLine(hero, now: now) != nil { note(Copy.waitingLine(state)) }
         }
-        .accessibilityElement(children: .combine)
+        // With a pace there is an explanation, which is a button of its own.
+        .accessibilityElement(children: pace == nil ? .combine : .contain)
     }
 
     @ViewBuilder private func headline(_ size: CGFloat, isInline: Bool) -> some View {

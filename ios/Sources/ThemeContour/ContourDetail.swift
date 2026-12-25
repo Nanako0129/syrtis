@@ -14,7 +14,7 @@ struct ContourDetail: View {
                 .padding(.top, 54)
             DetailWindows(model, context, palette).padding(.top, 42)
             DetailControls(model, context, palette).padding(.top, 44)
-            if model.hero.runsOutAt != nil {
+            if model.actual.runsOutAt != nil, model.present == model.actual {
                 Text(Copy.estimateNote).font(context.font(13)).foregroundStyle(palette.secondary)
                     .padding(.top, 26)
             }
@@ -73,7 +73,8 @@ private struct DetailHeadline: View {
                 note(Copy.waitingLine(.stale)).padding(.top, 2)
             }
         }
-        .accessibilityElement(children: .combine)
+        // Not combined: the explanations are buttons of their own.
+        .accessibilityElement(children: .contain)
     }
 
     private func title(_ size: CGFloat) -> some View {

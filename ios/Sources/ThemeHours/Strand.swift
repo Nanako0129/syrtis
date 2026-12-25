@@ -23,11 +23,15 @@ struct Strand {
     var reveal: Double = 1
 
     /// A line across the whole width at the moment being looked ahead to.
-    func drawCursor(_ canvas: GraphicsContext, at date: Date, _ color: Color) {
+    func drawCursor(
+        _ canvas: GraphicsContext, at date: Date, _ color: Color, clearOf words: CGRect = .null
+    ) {
         let y = position(date)
         var line = Path()
         line.move(to: CGPoint(x: center - full / 2 - 6, y: y))
-        line.addLine(to: CGPoint(x: center + full / 2 + 6, y: y))
+        let end = center + full / 2 + 6
+        let isBeside = (words.minY - 4...words.maxY + 4).contains(y)
+        line.addLine(to: CGPoint(x: !words.isNull && isBeside ? min(end, words.minX - 8) : end, y: y))
         canvas.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round))
     }
 

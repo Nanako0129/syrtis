@@ -51,15 +51,15 @@ struct MonthStacks: View {
                                 stack(month, scale, isLast, Motion.stagger(reveal, index, of: months.count))
                             }
                             .frame(width: bar, height: max(month.value * scale, 1))
+                            .opacity(self.month == nil || self.month == month.key ? 1 : 0.4)
                         }
                         .frame(width: bar)
-                        .opacity(self.month == nil || self.month == month.key ? 1 : 0.4)
                         // The whole column up to its neighbours, however short its stack.
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .padding(.horizontal, step / 2).contentShape(Rectangle()).padding(.horizontal, -step / 2)
                         .onTapGesture { choose(month.key) }
-                        .accessibilityAddTraits(.isButton)
                         .accessibilityElement(children: .ignore).accessibilityLabel(spoken(month, model.unit))
+                        .accessibilityAddTraits(self.month == month.key ? [.isButton, .isSelected] : .isButton)
                     }
                 }
                 .frame(maxHeight: .infinity, alignment: .bottom)

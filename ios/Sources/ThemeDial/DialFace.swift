@@ -274,7 +274,9 @@ struct DialFace: View {
             if !isClock, date.timeIntervalSince(plan.now) < 6 * 86_400 {
                 label = Copy.weekdayShort(DayKey(date, in: Copy.zone).weekday) + "\n" + Copy.clock(date)
             }
-            items.append(.init(label, plan.angle(end), ink.warn, ending ? 0 : -1))
+            // Clockwise is later: just ahead of the hand it may not slide back past it.
+            let isNext = plan.hand.map { (0..<24).contains(plan.angle(end) - $0) } ?? false
+            items.append(.init(label, plan.angle(end), ink.warn, ending ? 0 : isNext ? 1 : -1))
         }
         if isClock, let end = plan.reset { items.append(.init(text(end), plan.angle(end), palette.ink, end < plan.now ? -1 : 1)) }
         if let from = plan.start {
