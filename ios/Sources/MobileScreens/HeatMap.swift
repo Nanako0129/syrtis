@@ -8,10 +8,9 @@ struct HeatMap: View {
     let context: ThemeContext
     let palette: ThemePalette
     let width: CGFloat
-    /// What stands out: one day, or a whole month.
-    var day: DayKey?
+    /// A month that stands out.
     var month: DayKey?
-    var read: (DayKey?) -> Void = { _ in }
+    let reading: DayReading
 
     /// Where the streak figure stands above the map, from the left margin.
     static func streakColumn(_ width: CGFloat) -> CGFloat { (width * 0.6877).rounded() }
@@ -54,17 +53,17 @@ struct HeatMap: View {
                     [Copy.since(model.firstDay, to: model.lastDay), model.top.map {
                         "\(Copy.highestDay) \(Copy.date_($0.day)) \(model.text($0.value))"
                     }].compactMap(\.self).joined(separator: ", "))
-                .accessibilityValue(day.map { "\(Copy.date_($0)) \(model.text(model.daily[$0] ?? 0))" } ?? "")
+                .modifier(SpokenDay(model: model, reading: reading))
                 .accessibilityAdjustableAction { direction in
-                    let next = day?.adding(days: direction == .increment ? 1 : -1) ?? model.lastDay
-                    if next >= model.firstDay, next <= model.lastDay { read(next) }
+                    let next = reading.day?.adding(days: direction == .increment ? 1 : -1) ?? model.lastDay
+                    if next >= model.firstDay, next <= model.lastDay { reading.read(next) }
                 }
                 .contentShape(Rectangle())
                 .onHold { point in
-                    guard let point else { return read(nil) }
+                    guard let point else { return reading.read(nil) }
                     let column = min(max(Int((point.x - gutter) / pitch), 0), weeks.count - 1)
                     let row = min(max(Int((point.y - above) / pitch), 0), 6)
-                    read(weeks[column][row])
+                    reading.read(weeks[column][row])
                 }
             legend
         }
@@ -78,8 +77,30 @@ struct HeatMap: View {
                 Canvas { canvas, _ in
                     canvas.translateBy(x: gutter, y: above)
                     drawDays(weeks, reveal.part(0, 0.65), &canvas)
+                }
+            }
+            .modifier(Dimmed(reading: reading))
+            Tween(context.motion.reveal) { reveal in
+                Canvas { canvas, _ in
+                    canvas.translateBy(x: gutter, y: above)
                     drawStreak(weeks, reveal.part(0.62, 0.92), leader: reveal.part(0.85, 1), &canvas)
                     drawHighest(weeks, reveal.part(0.85, 1), &canvas)
+                }
+            }
+            ChosenDay(reading: reading) { day in
+                if let (column, row) = position(day, weeks) {
+                    let box = cell(column, row)
+                    let amount = model.daily[day] ?? 0
+                    ZStack {
+                        if amount > 0 {
+                            Rectangle().fill(Ramp(palette).color(min(amount / model.brightest, 1)))
+                                .frame(width: box.width, height: box.height)
+                        } else {
+                            Circle().fill(palette.secondary.opacity(0.7)).frame(width: 1.8, height: 1.8)
+                        }
+                        Rectangle().stroke(palette.ink, lineWidth: 1.4).frame(width: pitch, height: pitch)
+                    }
+                    .position(x: gutter + box.midX, y: above + box.midY)
                 }
             }
             ForEach([0, 2, 4, 6], id: \.self) { row in
@@ -105,7 +126,7 @@ struct HeatMap: View {
 
     private func drawDays(_ weeks: [[DayKey?]], _ reveal: Double, _ canvas: inout GraphicsContext) {
         let ramp = Ramp(palette)
-        let most = model.top?.value ?? 1
+        let most = model.brightest
         for (column, week) in weeks.enumerated() {
             let shown = Motion.stagger(reveal, column, of: weeks.count, share: 0.4)
             for (row, day) in week.enumerated() {
@@ -122,13 +143,9 @@ struct HeatMap: View {
                 guard let day, shown > 0 else { continue }
                 canvas.opacity = stands(day) ? 1 : 0.28
                 defer { canvas.opacity = 1 }
-                if day == self.day {
-                    canvas.stroke(
-                        Path(box.insetBy(dx: -gap / 2, dy: -gap / 2)), with: .color(palette.ink), lineWidth: 1.4)
-                }
                 let amount = model.daily[day] ?? 0
                 if amount > 0 {
-                    canvas.fill(Path(box), with: .color(ramp.color(amount / most).opacity(shown)))
+                    canvas.fill(Path(box), with: .color(ramp.color(min(amount / most, 1)).opacity(shown)))
                 } else {
                     let dot = CGRect(x: box.midX - 0.9, y: box.midY - 0.9, width: 1.8, height: 1.8)
                     canvas.fill(Path(ellipseIn: dot), with: .color(palette.secondary.opacity(0.7 * shown)))
@@ -138,8 +155,7 @@ struct HeatMap: View {
     }
 
     private func stands(_ day: DayKey) -> Bool {
-        if let one = self.day { return day == one }
-        return month.map { $0.year == day.year && $0.month == day.month } ?? true
+        month.map { $0.year == day.year && $0.month == day.month } ?? true
     }
 
     private func position(_ day: DayKey, _ weeks: [[DayKey?]]) -> (column: Int, row: Int)? {
@@ -263,7 +279,7 @@ struct HeatMap: View {
                             .frame(width: pitch - gap, height: pitch - gap)
                     }
                 }
-                Text(model.short(model.top?.value ?? 0))
+                Text(model.short(model.top == nil ? 0 : model.brightest) + (model.isCapped ? "+" : ""))
             }
             .font(context.font(11)).foregroundStyle(palette.secondary)
             .padding(.leading, context.prefersList ? 0 : gutter)
@@ -279,5 +295,28 @@ struct HeatMap: View {
         }
         .lineLimit(context.prefersList ? 2 : 1).frame(maxWidth: .infinity, alignment: .leading)
         .opacity(model.top == nil ? 0 : 1)
+    }
+}
+
+private struct ChosenDay<Content: View>: View {
+    let reading: DayReading
+    @ViewBuilder let content: (DayKey) -> Content
+    var body: some View {
+        // It is there at once: a square that fades from place to place blurs.
+        if let day = reading.day { content(day).transaction { $0.animation = nil } }
+    }
+}
+
+private struct Dimmed: ViewModifier {
+    let reading: DayReading
+    func body(content: Content) -> some View { content.opacity(reading.day == nil ? 1 : 0.28) }
+}
+
+private struct SpokenDay: ViewModifier {
+    let model: StatsModel
+    let reading: DayReading
+    func body(content: Content) -> some View {
+        content.accessibilityValue(
+            reading.day.map { "\(Copy.date_($0)) \(model.text(model.daily[$0] ?? 0))" } ?? "")
     }
 }

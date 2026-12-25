@@ -22522,6 +22522,20 @@ enum SelfTest {
                "WCP-label the primary's pill names its email when the payload has one, else the client")
         expect(wcpPills(wcpAgyDeduped, "antigravity") == 0,
                "WCP-resolve after AntigravityDedup the same account is one, so there is no pill row")
+        // Refused as Google's placeholder: no windows, no identity.
+        let wcpAgyRefused = wcpAgyJSON("""
+            {"clientId":"antigravity","source":"agy","agyLoginMarker":"m1","updatedAt":"t",
+             "windows":[\(wcpWindowJSON("session.v1", scope: nil))]},
+            {"clientId":"antigravity","accountKey":"\(wcpAgyKey)","source":"oauth","updatedAt":"t",
+             "error":"placeholder","windows":[]}
+            """)
+        let wcpLabelBefore = AccountIdentity.antigravityLabel
+        AccountIdentity.antigravityLabel = { $0 == wcpAgyKey ? "kept@example.com" : nil }
+        let wcpKept = AntigravityDedup.apply(
+            wcpAgyRefused, currentAgyKey: wcpAgyKey, currentAgyMarker: "m1")
+        AccountIdentity.antigravityLabel = wcpLabelBefore
+        expect(wcpKept.agents.count == 1 && wcpKept.agents[0].identity?.email == "kept@example.com",
+               "WCP-label an account whose own check was refused keeps the name it was captured under")
 
         // WCP-golden. Recorded by running the loader on origin/main 62cfc667
         // (before this change) against this one-account payload; the literals are

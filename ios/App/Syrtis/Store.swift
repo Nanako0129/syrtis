@@ -164,6 +164,12 @@ final class Store {
         guard !isDemo else { return }
         let old = everything
         show(new.shown, at: .now)
+        #if DEBUG
+            if let hero = home?.hero {
+                CloudLog.add(
+                    "main \(hero.kind) pinned=\(choice.focus == hero.id) pace=\(hero.paceDelta != nil) reset=\(hero.resetsAt != nil) length=\(hero.durationSeconds != nil) stale=\(hero.isStale) movable=\(hero.canLookAhead(from: now))")
+            }
+        #endif
         let cleared = new.notices.filter { if case .cleared = $0 { true } else { false } }
         if !cleared.isEmpty { await activities.stopAll() }
         if let shown = new.shown { await activities.update(shown, now: now) }

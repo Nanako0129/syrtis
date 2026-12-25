@@ -33,6 +33,10 @@ enum ScreenRenderer {
                 ThemeRenderer.write(page, "\(name)-\(suffix)", options)
             }
             draw("statistics", StatisticsScreen(StatsModel(source), theme, context(top: 103, bottom: 34)))
+            var spiky = source
+            for index in spiky.usage.days.indices.suffix(60) { spiky.usage.days[index].usd *= 1.8 }
+            spiky.usage.days[spiky.usage.days.count - 1].usd = 4100
+            draw("statistics-spike", StatisticsScreen(StatsModel(spiky), theme, context(top: 103, bottom: 34)))
             draw("devices", tab: 2,
                 DevicesScreen(DevicesModel(source, now: now), theme, context(top: 59, bottom: 100)) {})
             var linked = source

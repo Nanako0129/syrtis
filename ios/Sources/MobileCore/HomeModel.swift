@@ -236,13 +236,24 @@ extension WindowReading {
         return remaining - average * resetsAt.timeIntervalSince(now) >= 0 ? average : nil
     }
 
-    /// Whether there is a pace and a reset to look ahead to.
+    /// What looking ahead goes by. The reader may put any quota first and expects
+    /// to be able to move it, so without a pace it is the average so far, though
+    /// never more than lasts: that it runs out is for the computer to say.
+    private func lookAheadRate(from now: Date) -> Double? {
+        if let rate = rate(from: now) { return rate }
+        guard let remaining, !isStale, !hasReset, runsOutAt == nil, let startsAt, now > startsAt, let resetsAt,
+            resetsAt > now
+        else { return nil }
+        return min((100 - remaining) / now.timeIntervalSince(startsAt), remaining / resetsAt.timeIntervalSince(now))
+    }
+
+    /// Whether there is a reset to look ahead to, and something to go by.
     public func canLookAhead(from now: Date) -> Bool {
-        rate(from: now) != nil && resetsAt.map { $0 > now } == true
+        lookAheadRate(from: now) != nil && resetsAt.map { $0 > now } == true
     }
 
     func projected(_ fraction: Double, from now: Date) -> (WindowReading, Date)? {
-        guard let remaining, let resetsAt, resetsAt > now, let rate = rate(from: now) else { return nil }
+        guard let remaining, let resetsAt, resetsAt > now, let rate = lookAheadRate(from: now) else { return nil }
         // Stops a minute short, so that the reset itself never reads as 0%.
         let span = max(0, resetsAt.timeIntervalSince(now) - 60) * min(max(fraction, 0), 1)
         var reading = self
