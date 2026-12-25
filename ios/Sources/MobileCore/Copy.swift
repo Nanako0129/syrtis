@@ -258,7 +258,8 @@ public enum Copy {
     }
 
     /// "1 min ago", for the header.
-    public static func updated(_ readAt: Date, now: Date) -> String {
+    public static func updated(_ readAt: Date?, now: Date) -> String {
+        guard let readAt else { return t("Update time unknown") }
         let age = now.timeIntervalSince(readAt)
         return age < 60 ? t("Updated just now") : t("Updated %@ ago", duration(age))
     }

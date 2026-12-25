@@ -15,8 +15,12 @@ let package = Package(
         .library(name: "MobileScreens", targets: ["MobileScreens"]),
         .library(name: "MobileThemes", targets: ["MobileThemes"]),
     ],
+    dependencies: [.package(path: "../shared/SyrtisSnapshot")],
     targets: [
-        .target(name: "MobileCore", resources: [.process("Resources")]),
+        .target(
+            name: "MobileCore",
+            dependencies: [.product(name: "SyrtisSnapshot", package: "SyrtisSnapshot")],
+            resources: [.process("Resources")]),
         .target(name: "MobileRender", dependencies: ["MobileCore"]),
         .target(name: "MobileScreens", dependencies: ["MobileCore"]),
         .executableTarget(

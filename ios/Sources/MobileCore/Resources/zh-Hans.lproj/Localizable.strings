@@ -25,6 +25,7 @@
 "Left at %@" = "%@ 剩余";
 "Left" = "剩余";
 "Updated just now" = "刚刚更新";
+"Update time unknown" = "更新时间不明";
 "Updated %@ ago" = "%@前更新";
 "Updated %@" = "%@ 更新";
 "On pace" = "符合进度";
