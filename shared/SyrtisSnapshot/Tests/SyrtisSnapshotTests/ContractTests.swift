@@ -18,7 +18,7 @@ private var sample: QuotaSnapshot {
                         durationSeconds: 18_000,
                         pace: .init(deltaPercent: -3.25, runsOutAt: at(1_798_191_300))),
                     QuotaWindow(id: "w2", kind: .model, label: "Fable", remaining: 100),
-                    QuotaWindow(id: "w3", kind: .weekly, remaining: 7),
+                    QuotaWindow(id: "w3", kind: .weekly, remaining: 7, pace: .init(deltaPercent: 5, runOutRisk: 49)),
                     QuotaWindow(id: "w4", kind: .monthly, remaining: 8),
                     QuotaWindow(id: "w5", kind: .other, label: "Core", remaining: 9),
                 ]),
@@ -85,6 +85,8 @@ private func fixture(_ name: String) throws -> Data {
             ("newer schema", { $0.schema = QuotaSnapshot.currentSchema + 1 }), ("no schema", { $0.schema = 0 }),
             ("provider with a line break", { $0.cards[1].provider = "a\nb" }),
             ("combining marks", { $0.source.name = "a" + String(repeating: "\u{301}", count: 240) }),
+            ("risk", { $0.cards[0].windows[0].pace!.runOutRisk = 0 }),
+            ("reset in the year 1", { $0.cards[0].windows[0].resetsAt = .distantPast }),
             ("device id", { $0.usage.devices[0].id = "" }),
             ("windows", { value in
                 value.cards[1].windows = (0...QuotaSnapshot.Limit.windows).map {

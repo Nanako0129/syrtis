@@ -8,12 +8,14 @@ public struct DevicesScreen: View {
     let theme: any MobileTheme
     let context: ThemeContext
     let openAppearance: () -> Void
+    let chooseSource: (String) -> Void
     @State private var opened: String?
 
     public init(
         _ model: DevicesModel, _ theme: any MobileTheme, _ context: ThemeContext,
-        openAppearance: @escaping () -> Void
+        openAppearance: @escaping () -> Void, chooseSource: @escaping (String) -> Void = { _ in }
     ) {
+        self.chooseSource = chooseSource
         self.model = model
         self.theme = theme
         self.context = context
@@ -37,6 +39,7 @@ public struct DevicesScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 if hasStatus { status.padding(.top, 14) }
+                if model.sources.count > 1 { sourcePicker.padding(.top, 6) }
                 VStack(alignment: .leading, spacing: 38) {
                     ForEach(devices) { device in
                         Button { opened = device.id } label: { row(device).contentShape(Rectangle()) }
@@ -71,7 +74,7 @@ public struct DevicesScreen: View {
             Text(device.name).font(.headline)
             Text(Copy.ofAllComputers(device.share))
             Text("\(Copy.today(model.today)) \(model.text(device.value)), \(device.otherText)")
-            Text(Copy.updated(device.updatedAt, now: model.now)).foregroundStyle(.secondary)
+            Text(Copy.updated(device.updatedAt, now: model.now, device.state)).foregroundStyle(.secondary)
         }
         .font(.subheadline).monospacedDigit().padding().presentationCompactAdaptation(.popover)
     }
@@ -89,6 +92,27 @@ public struct DevicesScreen: View {
                 .frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+        }
+    }
+
+    /// Which computer the whole app shows. Their figures are never added up.
+    private var sourcePicker: some View {
+        let label = HStack(spacing: 4) {
+            Text(Copy.showing(model.sourceName))
+            Image(systemName: "chevron.up.chevron.down").font(context.font(11, .medium))
+        }
+        .font(context.font(15)).foregroundStyle(palette.accent)
+        .frame(minHeight: 44).contentShape(Rectangle())
+        return Group {
+            if context.isStatic {
+                label
+            } else {
+                Menu {
+                    Picker(Copy.devicesTab, selection: Binding { model.sourceID } set: { chooseSource($0) }) {
+                        ForEach(model.sources) { Text(verbatim: Copy.computer($0.name)).tag($0.id) }
+                    }
+                } label: { label }
+            }
         }
     }
 
@@ -120,7 +144,7 @@ public struct DevicesScreen: View {
                 }
                 Group {
                     Text(device.isSource ? Copy.deviceSource : Copy.deviceVia(model.sourceName))
-                    Text(Copy.updated(device.updatedAt, now: model.now))
+                    Text(Copy.updated(device.updatedAt, now: model.now, device.state))
                 }
                 .font(context.font(13)).foregroundStyle(palette.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -134,7 +158,7 @@ public struct DevicesScreen: View {
     @ViewBuilder private func today(_ device: DevicesModel.Device) -> some View {
         Text(Copy.today(model.today)).font(context.font(13)).foregroundStyle(palette.secondary)
             .lineLimit(1)
-        Text(model.text(device.value)).font(context.font(24, .light)).lineLimit(1)
+        Text(device.state == .unread ? "\u{2013}" : model.text(device.value)).font(context.font(24, .light)).lineLimit(1)
     }
 
     /// Area is today's cost. Every ring encloses the same amount more than the

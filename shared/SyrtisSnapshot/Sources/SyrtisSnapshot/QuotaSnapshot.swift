@@ -19,6 +19,8 @@ public struct QuotaSnapshot: Codable, Equatable, Sendable {
         public static let devices = 64
         /// Entries, and the days from the first to the last.
         public static let days = 400
+        /// 1970 to 2200.
+        public static let moments = Date(timeIntervalSince1970: 0)...Date(timeIntervalSince1970: 7_258_118_400)
         /// Characters in a name somebody else chose.
         public static let text = 60
         /// Bytes in an opaque id.
@@ -95,11 +97,15 @@ public struct QuotaWindow: Codable, Equatable, Sendable, Identifiable {
         /// Remaining minus what an even burn would have left. Positive is
         /// reserve, negative is ahead of pace.
         public var deltaPercent: Double
-        /// Nil when the window lasts to its reset.
+        /// Nil when the window is expected to last to its reset.
         public var runsOutAt: Date?
-        public init(deltaPercent: Double, runsOutAt: Date? = nil) {
+        /// The chance in percent that it does not, when the computer knows one.
+        /// With it, nothing may promise that the window lasts.
+        public var runOutRisk: Int?
+        public init(deltaPercent: Double, runsOutAt: Date? = nil, runOutRisk: Int? = nil) {
             self.deltaPercent = deltaPercent
             self.runsOutAt = runsOutAt
+            self.runOutRisk = runOutRisk
         }
     }
 
@@ -278,9 +284,7 @@ extension QuotaSnapshot {
         // The ceilings are far above anything real. They keep a corrupt figure
         // from overflowing the arithmetic and calendars behind the screens.
         func amount(_ value: Double) -> Bool { (0...1e12).contains(value) }
-        func moment(_ date: Date?) -> Bool {
-            date.map { (0...7_258_118_400).contains($0.timeIntervalSince1970) } ?? true
-        }
+        func moment(_ date: Date?) -> Bool { date.map(Limit.moments.contains) ?? true }
         func isOneLine(_ value: String) -> Bool {
             !value.unicodeScalars.contains {
                 [.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
@@ -311,7 +315,8 @@ extension QuotaSnapshot {
                     guard duration > 0, duration <= 10 * 366 * 86_400 else { return false }
                 }
                 guard moment(window.resetsAt), moment(window.pace?.runsOutAt),
-                    (-1000...1000).contains(window.pace?.deltaPercent ?? 0)
+                    (-1000...1000).contains(window.pace?.deltaPercent ?? 0),
+                    (1...100).contains(window.pace?.runOutRisk ?? 1)
                 else { return false }
             }
         }

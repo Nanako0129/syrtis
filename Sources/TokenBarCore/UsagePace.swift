@@ -290,11 +290,15 @@ extension UsagePace {
 /// codexbar-style historical run-out risk, e.g. "≈ 30% run-out risk", or nil.
 /// A supplied pace lets presentation suppress backend risk for a Linear result.
 public func runOutRiskLabel(window: UsageWindow, pace: UsagePace? = nil) -> String? {
+    runOutRiskPercent(window: window, pace: pace).map { "≈ %lld%% run-out risk".localized($0) }
+}
+
+/// The figure in that label: 1 to 100, or nil when there is none to show.
+package func runOutRiskPercent(window: UsageWindow, pace: UsagePace? = nil) -> Int? {
     guard window.paceStatus.state == .available,
           pace?.basis != .linear,
           let probability = window.historicalPace?.runOutProbability
     else { return nil }
     let pct = Int((clamp(probability, 0, 1) * 100).rounded())
-    if pct <= 0 { return nil }
-    return "≈ %lld%% run-out risk".localized(pct)
+    return pct <= 0 ? nil : pct
 }
