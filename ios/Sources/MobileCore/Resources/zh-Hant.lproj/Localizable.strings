@@ -25,6 +25,9 @@
 "Left at %@" = "%@ 剩餘";
 "Left" = "剩餘";
 "Updated just now" = "剛剛更新";
+"Account %@" = "帳號 %@";
+"Computer %@" = "電腦 %@";
+"Other models" = "其他模型";
 "Update time unknown" = "更新時間不明";
 "Updated %@ ago" = "%@前更新";
 "Updated %@" = "%@ 更新";

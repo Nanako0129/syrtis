@@ -146,11 +146,11 @@ public struct HomeModel: Equatable, Sendable {
         self.hero = hero?.settled
         self.actual = hero?.settled
         self.plan = card?.plan
-        self.accountLabel = card?.accountLabel
+        self.accountLabel = card?.accountNumber.map(Copy.account)
         self.others = others.map(\.settled)
         self.othersSummary = Self.summarise(others)
         self.today = snapshot.usage.figure(now: now)
-        self.sourceName = snapshot.source.name
+        self.sourceName = Copy.computer(snapshot.source.name)
     }
 
     /// The page as it may be `fraction` of the way from now to the reset, at
@@ -282,7 +282,7 @@ extension QuotaSnapshot {
                 let known = !stale && !reset
                 var reading = WindowReading(
                     cardID: card.id, windowID: window.id, provider: card.provider,
-                    account: cardsPerProvider[card.provider]! > 1 ? card.accountLabel ?? card.plan : nil,
+                    account: cardsPerProvider[card.provider]! > 1 ? card.accountNumber.map(Copy.account) ?? card.plan : nil,
                     kind: window.kind, label: window.label,
                     remaining: reset ? nil : window.remaining, resetsAt: window.resetsAt,
                     durationSeconds: window.durationSeconds,

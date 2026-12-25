@@ -11,16 +11,21 @@ private var sample: QuotaSnapshot {
         generatedAt: at(1_798_183_200.5), source: .init(id: "mac", name: "MacBook Pro"),
         cards: [
             QuotaCard(
-                id: "c1", provider: "claude", plan: "Max 5x", accountLabel: "2", readAt: at(1_798_183_140),
+                id: "c1", provider: "claude", plan: "Max 5x", accountNumber: 2, readAt: at(1_798_183_140),
                 windows: [
                     QuotaWindow(
                         id: "w1", kind: .session, remaining: 48.5, resetsAt: at(1_798_192_440),
                         durationSeconds: 18_000,
                         pace: .init(deltaPercent: -3.25, runsOutAt: at(1_798_191_300))),
                     QuotaWindow(id: "w2", kind: .model, label: "Fable", remaining: 100),
+                    QuotaWindow(id: "w3", kind: .weekly, remaining: 7),
+                    QuotaWindow(id: "w4", kind: .monthly, remaining: 8),
+                    QuotaWindow(id: "w5", kind: .other, label: "Core", remaining: 9),
                 ]),
             QuotaCard(
                 id: "c2", provider: "codex", readAt: at(1_798_180_000), windows: [], problem: .signedOut),
+            QuotaCard(id: "c3", provider: "grok", readAt: at(1_798_180_000), windows: [], problem: .unreachable),
+            QuotaCard(id: "c4", provider: "cursor", readAt: at(1_798_180_000), windows: [], problem: .other),
         ],
         usage: UsageSummary(
             day: "2026-12-25", timeZone: "Asia/Taipei", readAt: at(1_798_183_100), usd: 480.41,
@@ -29,6 +34,8 @@ private var sample: QuotaSnapshot {
                 .init(id: "d1", name: "MacBook Pro", usd: 480.41, tokens: 1_200_000_000,
                     updatedAt: at(1_798_183_100), isSource: true),
                 .init(id: "d2", name: "Windows PC", usd: 0, tokens: 0, updatedAt: nil, state: .unread,
+                    isSource: false),
+                .init(id: "d3", name: "", usd: 0, tokens: 0, updatedAt: at(1_798_100_000), state: .stale,
                     isSource: false),
             ],
             isIncomplete: true, mayDoubleCount: false,
@@ -73,8 +80,24 @@ private func fixture(_ name: String) throws -> Data {
         let edits: [(String, (inout QuotaSnapshot) -> Void)] = [
             ("model name", { $0.usage.models[0].name = long }), ("device name", { $0.usage.devices[0].name = long }),
             ("source name", { $0.source.name = long }), ("plan", { $0.cards[0].plan = long }),
-            ("account", { $0.cards[0].accountLabel = long }), ("window label", { $0.cards[0].windows[1].label = long }),
+            ("account", { $0.cards[0].accountNumber = 1 }), ("window label", { $0.cards[0].windows[1].label = long }),
             ("control character", { $0.usage.models[0].name = "a\u{1b}[31m" }), ("line break", { $0.source.name = "a\nb" }),
+            ("newer schema", { $0.schema = QuotaSnapshot.currentSchema + 1 }), ("no schema", { $0.schema = 0 }),
+            ("provider with a line break", { $0.cards[1].provider = "a\nb" }),
+            ("combining marks", { $0.source.name = "a" + String(repeating: "\u{301}", count: 240) }),
+            ("device id", { $0.usage.devices[0].id = "" }),
+            ("windows", { value in
+                value.cards[1].windows = (0...QuotaSnapshot.Limit.windows).map {
+                    QuotaWindow(id: "\($0)", kind: .other, remaining: 1)
+                }
+            }),
+            ("devices", { value in
+                value.usage.devices = (0...QuotaSnapshot.Limit.devices).map {
+                    .init(id: "\($0)", name: "", usd: 0, tokens: 0, updatedAt: nil, isSource: false)
+                }
+            }),
+            ("days far apart", { $0.usage.days[0].day = "0001-01-01" }),
+            ("one day too far", { $0.usage.days[0].day = DayKey("2026-12-25")!.adding(days: -400).text }),
             ("empty id", { $0.cards[0].id = "" }),
             ("long id", { $0.cards[0].windows[0].id = String(repeating: "x", count: 129) }),
             ("cards", { value in
@@ -98,6 +121,16 @@ private func fixture(_ name: String) throws -> Data {
         #expect(throws: SnapshotError.malformed) {
             try QuotaSnapshot.decode(Data(repeating: 0x20, count: QuotaSnapshot.Limit.bytes) + fixture("snapshot-v1"))
         }
+    }
+
+    /// Lowering one would make phones already in use refuse a newer Mac.
+    @Test func theLimitsOnlyGrow() throws {
+        typealias Limit = QuotaSnapshot.Limit
+        #expect(Limit.bytes >= 131_072 && Limit.cards >= 64 && Limit.windows >= 32 && Limit.models >= 200)
+        #expect(Limit.devices >= 64 && Limit.days >= 400 && Limit.text >= 60 && Limit.id >= 128)
+        var value = sample
+        value.usage.days[0].day = DayKey("2026-12-25")!.adding(days: -399).text
+        _ = try value.encoded()
     }
 
     /// Within every count, and still more than may be sent.
