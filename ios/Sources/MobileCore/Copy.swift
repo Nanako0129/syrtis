@@ -267,6 +267,10 @@ public enum Copy {
         incomplete ? t("Some figures are missing, the real total may be higher")
             : twice ? t("Synced histories may be counted twice") : nil
     }
+    public static var deleteAll: String { t("Delete all Syrtis data in iCloud") }
+    public static var deleteAllConfirm: String { t("Delete") }
+    public static var deleteAllDetail: String { t("Only the copies in iCloud and on this iPhone are deleted. Nothing on your Macs is touched, except that syncing turns itself off there.") }
+    public static var deleteAllFailed: String { t("Could not confirm that it is deleted. Try again") }
     public static func showing(_ source: String) -> String { t("Showing %@", source) }
     public static var otherModels: String { t("Other models") }
 

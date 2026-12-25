@@ -49,14 +49,15 @@ struct HomeTab: View, Equatable {
                         .pickerStyle(.segmented).fixedSize()
                     }
                 }
-            } else if store.source == nil {
+            } else if !store.isLoading {
                 Page(theme.palette(scheme), now: store.now) { context in
-                    SetupScreen(theme, context) { Task { await store.showDemo(.runsOutEarly) } }
+                    SetupScreen(theme, context, reason: store.setupReason) { Task { await store.showDemo(.runsOutEarly) } }
                 }
+                .refreshable { await store.refresh() }
                 .toolbarVisibility(.hidden, for: .navigationBar)
                 .transition(.opacity)
             } else {
-                // A source is loading: setup would flash by.
+                // Setup would flash by.
                 theme.palette(scheme).background.ignoresSafeArea()
             }
         }
@@ -108,10 +109,10 @@ struct HomeTab: View, Equatable {
                     }
                 },
                 unit: Bindable(store).unit.animation(.change), lockScreen: store.lockScreen),
-            bannerHeight: store.isDemo ? DemoLabel.height : 0,
+            bannerHeight: PageLabel.height(store.label),
             moves: [ahead, day, month, store.unit, store.focus, now] as [AnyHashable?]
         ) {
-            DemoLabel(isShown: store.isDemo)
+            PageLabel(text: store.label)
         } content: {
             content($0)
         }
@@ -151,9 +152,9 @@ struct StatisticsTab: View {
                 Page(
                     palette, now: snapshot.generatedAt,
                     actions: ThemeActions(unit: Bindable(store).unit.animation(.change)),
-                    bannerHeight: store.isDemo ? DemoLabel.height : 0, moves: store.unit
+                    bannerHeight: PageLabel.height(store.label), moves: store.unit
                 ) {
-                    DemoLabel(isShown: store.isDemo)
+                    PageLabel(text: store.label)
                 } content: {
                     StatisticsScreen(StatsModel(snapshot, unit: store.unit), theme, $0)
                 }
@@ -175,19 +176,23 @@ struct DevicesTab: View, Equatable {
     @Environment(Store.self) private var store
     @Environment(\.colorScheme) private var scheme
     private static let bannerHeight: CGFloat = 44
+    @State private var asksToDelete = false
 
     var body: some View {
         let theme = ThemeRegistry.theme(store.pageTheme)
         let palette = theme.palette(scheme)
         Group {
             if let snapshot = store.snapshot {
-                Page(palette, now: store.now, bannerHeight: store.isDemo ? Self.bannerHeight : 0) {
-                    if store.isDemo { DemoBanner(palette: palette) }
+                Page(
+                    palette, now: store.now,
+                    bannerHeight: store.isDemo ? Self.bannerHeight : PageLabel.height(store.label)
+                ) {
+                    if store.isDemo { DemoBanner(palette: palette) } else { PageLabel(text: store.label) }
                 } content: {
                     DevicesScreen(
-                        DevicesModel(
-                            snapshot, now: store.now, isDemo: store.isDemo, unit: store.unit), theme, $0,
-                        openAppearance: openAppearance)
+                        model(snapshot), theme, $0, openAppearance: openAppearance,
+                        chooseSource: { id in Task { await store.show(source: id) } },
+                        deleteAll: store.isDemo ? nil : { asksToDelete = true })
                 }
                 .refreshable { await store.refresh() }
             } else {
@@ -196,6 +201,18 @@ struct DevicesTab: View, Equatable {
         }
         .navigationTitle(Copy.devicesTab)
         .toolbarVisibility(.hidden, for: .navigationBar)
+        .confirmationDialog(Copy.deleteAll, isPresented: $asksToDelete, titleVisibility: .visible) {
+            Button(Copy.deleteAllConfirm, role: .destructive) { Task { await store.erase() } }
+        } message: {
+            Text(Copy.deleteAllDetail)
+        }
+        .alert(Copy.deleteAllFailed, isPresented: Bindable(store).couldNotErase) {}
+    }
+
+    private func model(_ snapshot: QuotaSnapshot) -> DevicesModel {
+        var model = DevicesModel(snapshot, now: store.now, isDemo: store.isDemo, unit: store.unit)
+        model.sources = store.macs
+        return model
     }
 }
 

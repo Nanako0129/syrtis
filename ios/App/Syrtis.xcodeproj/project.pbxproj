@@ -395,6 +395,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
+				CODE_SIGN_ENTITLEMENTS = Syrtis.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = com.nyanako.syrtis.mobile;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
@@ -418,6 +419,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
+				CODE_SIGN_ENTITLEMENTS = Syrtis.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = com.nyanako.syrtis.mobile;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
@@ -437,6 +439,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
+				CODE_SIGN_ENTITLEMENTS = SyrtisWidgets.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = com.nyanako.syrtis.mobile.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -457,6 +460,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
+				CODE_SIGN_ENTITLEMENTS = SyrtisWidgets.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = com.nyanako.syrtis.mobile.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
