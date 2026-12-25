@@ -57,13 +57,15 @@ enum SnapshotExporterSelfTest {
 
     static func agent(
         _ client: String, _ windows: [[String: Any]], account: String? = nil, source: String = "oauth",
-        plan: String? = nil, error: String? = nil, transport: String? = nil
+        plan: String? = nil, error: String? = nil, transport: String? = nil,
+        email: String? = "someone@example.com", bound: String? = nil
     ) -> [String: Any] {
         var agent: [String: Any] = [
             "clientId": client, "source": source, "updatedAt": text(readAt), "windows": windows,
-            "identity": ["email": "someone@example.com", "plan": plan as Any? ?? NSNull()],
-            "agyLoginMarker": "agy-marker-1", "boundAccountKey": "bound-key-1",
+            "identity": ["email": email as Any? ?? NSNull(), "plan": plan as Any? ?? NSNull()],
+            "agyLoginMarker": "agy-marker-1",
         ]
+        agent["boundAccountKey"] = client == "antigravity" ? bound : "bound-key-1"
         agent["accountKey"] = account
         agent["error"] = error
         if let transport { agent["transportDiagnostic"] = ["category": transport] }
@@ -200,7 +202,9 @@ enum SnapshotExporterSelfTest {
 
         func numbers(_ agents: [[String: Any]]) throws -> [Int?] { try export(agents, memory: &memory).cards.map(\.accountNumber) }
         memory = .init()
-        let (one, a, b) = (agent("cursor", [deficit]), agent("cursor", [deficit], account: "a"), agent("cursor", [reserve], account: "b"))
+        let (one, a, b) = (
+            agent("cursor", [deficit], email: "a@example.com"), agent("cursor", [deficit], account: "a", email: "a@example.com"),
+            agent("cursor", [reserve], account: "b", email: "b@example.com"))
         expect(
             try numbers([one]) == [nil] && numbers([a, b]) == [nil, 2] && numbers([b, a]) == [2, nil] && numbers([one]) == [nil],
             "PHONE an account does not become the second because another signed in")
@@ -437,6 +441,68 @@ enum SnapshotExporterSelfTest {
         expect(
             a != nil && a?.id == alone?.id && a?.windows.first?.id == alone?.windows.first?.id && a?.id != b?.id,
             "PHONE an Antigravity card is named after its login, not after its place")
+
+        /// The ids of a payload's cards, after the Mac's own merge.
+        func ids(_ agents: [[String: Any]], agy: String? = nil, marker: String = "agy-marker-1", _ memory: inout SnapshotExporter.Memory) throws -> [String] {
+            let merged = AntigravityDedup.apply(try payload(agents), currentAgyKey: agy, currentAgyMarker: marker)
+            return exporter.snapshot(
+                .init(payload: merged, mode: .linear, excluded: []), usage, memory: &memory, now: readAt).cards.map(\.id)
+        }
+        let agyWindow = window("agy.weekly", "Weekly", used: 10)
+        let agy = agent("antigravity", [agyWindow], source: "agy", email: nil)
+        let captured = agent("antigravity", [agyWindow], account: "login-a")
+        let broken = agent("antigravity", [], account: "login-a", error: "HTTP 500")
+        let agyDown = agent("antigravity", [], error: "agy timed out", email: nil)
+        var run = SnapshotExporter.Memory()
+        let whole = try ids([agy, captured], agy: "login-a", &run)
+        let unchecked = try ids([agy, broken], agy: "login-a", &run)
+        let renewed = try ids([agy, captured], agy: "login-a", marker: "agy-marker-2", &run)
+        let failed = try ids([agyDown, captured], agy: "login-a", &run)
+        let bothFailed = try ids([agyDown, broken], agy: "login-a", &run)
+        var fresh = SnapshotExporter.Memory()
+        let substituted = try ids([agent("antigravity", [agyWindow], email: nil, bound: "login-a"), broken], &fresh)
+        fresh = .init()
+        let neverChecked = try ids([agy, broken], agy: "login-a", &fresh)
+        let otherLogin = try ids([agy, agent("antigravity", [], account: "login-b", error: "x")], agy: "login-b", &fresh)
+        expect(
+            whole.count == 1 && unchecked == whole && neverChecked == whole && substituted == whole && renewed.contains(whole[0]) && failed.contains(whole[0])
+                && bothFailed.contains(whole[0]) && otherLogin != whole,
+            "PHONE an Antigravity login keeps its id through a failed check, a renewed sign-in and agy not answering")
+        expect(
+            renewed.count == 2 && Set(renewed).count == 2,
+            "PHONE a card of agy that nobody can name is not taken for the account beside it")
+
+        let (soleA, soleB) = (agent("cursor", [agyWindow], email: "a@example.com"), agent("cursor", [agyWindow], email: "B@example.com "))
+        let (cursorA, cursorB) = (
+            agent("cursor", [agyWindow], account: "user-a", email: "a@example.com"),
+            agent("cursor", [agyWindow], account: "user-b", email: "b@example.com"))
+        run = .init()
+        let sole = try ids([soleA], &run)
+        let two = try ids([cursorA, cursorB], &run)
+        let left = try ids([soleB], &run)
+        let mute = try ids([agent("cursor", [], error: "x", email: nil)], &run)
+        let muteOfTwo = try ids([agent("cursor", [], account: "user-a", error: "x", email: nil), cursorB], &run)
+        let same = try ids([cursorA, agent("cursor", [agyWindow], account: "user-c", email: "a@example.com")], &run)
+        expect(
+            sole.count == 1 && two.count == 2 && two[0] == sole[0] && left == [two[1]] && mute == left && muteOfTwo == two,
+            "PHONE a Cursor account keeps its id when another comes, when one goes and when it cannot be read")
+        expect(same.count == 2 && same[0] == sole[0] && same[1] != same[0], "PHONE two logins under one address are two cards")
+
+        for client in ["claude", "codex", "grok"] {
+            run = .init()
+            let first = try ids([agent(client, [agyWindow], email: "a@example.com")], &run)
+            let next = try ids([agent(client, [agyWindow], email: "b@example.com")], &run)
+            let back = try ids([agent(client, [agyWindow], email: "a@example.com")], &run)
+            let silent = try ids([agent(client, [agyWindow], email: nil)], &run)
+            expect(first != next && back == first && silent == first, "PHONE another \(client) login in the same place is another account")
+        }
+        run = .init()
+        let folders = try ids(
+            [agent("claude", [agyWindow]), agent("claude", [agyWindow], account: "/Users/someone/.claude-work")], &run)
+        let second = try ids([agent("claude", [agyWindow], account: "/Users/someone/.claude-work")], &run)
+        expect(Set(folders).count == 2 && second == [folders[1]], "PHONE two Claude folders with one login are two cards, each with its own id")
+        let old = try JSONDecoder().decode(SnapshotExporter.Memory.self, from: Data(#"{"read":["x"],"others":{}}"#.utf8))
+        expect(old.read == ["x"] && old.last == nil, "PHONE what an earlier build remembered can still be read")
 
         let suite = UserDefaults(suiteName: "test.phonesync.names")!
         defer { suite.removePersistentDomain(forName: "test.phonesync.names") }

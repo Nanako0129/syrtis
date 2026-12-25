@@ -234,6 +234,7 @@ public enum Copy {
         case .stale: return t("%@ is offline", source)
         case .reset: return t("Quota has reset")
         case .empty: return t("Waiting for your Mac")
+        case .hidden: return allHiddenShort
         }
     }
     private static func percentText(_ hero: WindowReading?) -> String { hero.map(percent) ?? "—" }

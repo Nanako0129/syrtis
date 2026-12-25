@@ -46,6 +46,8 @@ struct SnapshotExporter {
         /// Per provider, the accounts besides the primary, in the order they
         /// were first read. None is ever taken out, so no number moves.
         var others: [String: [String]] = [:]
+        /// Per place in the menu bar, the account last seen there. Both as ids.
+        var last: [String: String]? = [:]
     }
 
     var salt: Data
@@ -85,13 +87,12 @@ struct SnapshotExporter {
         // are two. Where none is the unnamed first, the first one read is.
         // A first account that could not be read still is the first.
         let withPrimary = Set(quota.payload.agents.filter { $0.accountKey == nil }.map(\.clientId))
-        for agent in quota.payload.agents where !quota.excluded.contains(agent.clientId) {
+        let accounts = accounts(quota.payload.agents, &memory)
+        for (agent, id) in zip(quota.payload.agents, accounts) where !quota.excluded.contains(agent.clientId) {
             guard let readAt = Self.moment(parseRFC3339(agent.updatedAt)), let provider = PublishedText.name(agent.clientId)
             else { continue }
-            let key = Self.key(agent)
-            let id = id("account", agent.clientId, key)
             guard seen.insert(id).inserted else { continue }
-            let windows = windows(agent, readAt: readAt, mode: quota.mode)
+            let windows = windows(agent, of: id, readAt: readAt, mode: quota.mode)
             // A login that never gave a reading is a service the user does not
             // use, not one they were signed out of.
             guard !windows.isEmpty || memory.read.contains(id) else { continue }
@@ -115,11 +116,38 @@ struct SnapshotExporter {
         return cards
     }
 
-    /// Whose card it is. The first Antigravity card is a place, not an account:
-    /// the login agy has now. What the reader hides there must stay with the
-    /// login when agy changes to another.
-    private static func key(_ agent: AgentUsageSnapshot) -> String {
-        agent.accountKey ?? (agent.clientId == "antigravity" ? agent.historyAccountKey : nil) ?? ""
+    /// The id of each card. The menu bar knows most cards by their place, but
+    /// what the reader hides must stay with the account when another signs in
+    /// there, and when Cursor names its accounts only once there are two.
+    private func accounts(_ agents: [AgentUsageSnapshot], _ memory: inout Memory) -> [String] {
+        let known = agents.map { agent in Self.login(agent).map { self.id("account", agent.clientId, $0) } }
+        let taken = Set(known.compactMap { $0 })
+        var given = Set<String>()
+        var last = memory.last ?? [:]
+        defer { memory.last = last }
+        return zip(agents, known).map { agent, known in
+            let place = self.id("account", agent.clientId, agent.accountKey ?? "")
+            // Two logins under one address are two cards still.
+            if let known, given.insert(known).inserted {
+                last[place] = known
+                return known
+            }
+            // One failed answer does not make it another account, unless that
+            // account has a card of its own now.
+            return known != nil ? place : last[place].flatMap { taken.contains($0) ? nil : $0 } ?? place
+        }
+    }
+
+    /// Who is signed in, as far as this answer says.
+    private static func login(_ agent: AgentUsageSnapshot) -> String? {
+        let key = agent.accountKey ?? agent.loginAccountKey ?? agent.boundAccountKey
+        // Google's account, which has cards both with and without an address.
+        if agent.clientId == "antigravity", let key { return key }
+        let label = agent.clientId == "cursor" ? key.flatMap(AccountIdentity.cursorLabel) : nil
+        guard let email = agent.identity?.email ?? label else { return nil }
+        let address = "email:" + email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Two Claude folders may have the same login and are two cards.
+        return agent.clientId == "claude" ? (key ?? "") + "\u{1F}" + address : address
     }
 
     /// What the menu bar calls the account.
@@ -149,7 +177,7 @@ struct SnapshotExporter {
         return agent.isSetupPlaceholder || agent.error != nil ? .other : nil
     }
 
-    private func windows(_ agent: AgentUsageSnapshot, readAt: Date, mode: PaceMode) -> [QuotaWindow] {
+    private func windows(_ agent: AgentUsageSnapshot, of account: String, readAt: Date, mode: PaceMode) -> [QuotaWindow] {
         var kinds = Set<WindowKind>()
         return agent.uniqueCardWindows.prefix(QuotaSnapshot.Limit.windows).map { window in
             let label = PublishedText.name(window.label)
@@ -160,7 +188,7 @@ struct SnapshotExporter {
             }
             let isNamed = kind == .model || kind == .other
             return QuotaWindow(
-                id: id("window", agent.clientId, Self.key(agent), window.cardId), kind: kind,
+                id: id("window", account, window.cardId), kind: kind,
                 label: isNamed ? label : nil, remaining: min(max(window.remainingPercent, 0), 100),
                 resetsAt: Self.moment(window.resetsAt.flatMap(parseRFC3339)),
                 durationSeconds: window.durationSeconds.map(Double.init),

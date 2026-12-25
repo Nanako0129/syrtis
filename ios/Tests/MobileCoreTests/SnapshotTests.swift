@@ -443,6 +443,18 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         #expect(old.hero?.canLookAhead(from: now) == false)
     }
 
+    @Test func theDetailPageLeadsWithTheMainQuotaOfItsCard() throws {
+        let value = snapshot([
+            (now, [window("a", left: 48), window("b", left: 90)]), (now, [window("c", left: 5), window("d", left: 60)]),
+        ])
+        let plain = try #require(DetailModel(value, cardID: "c0", now: now)).hero.id
+        let other = try #require(value.readings(now: now).first { $0.cardID == "c0" && $0.id != plain }).id
+        #expect(DetailModel(value, cardID: "c0", now: now, focus: other)?.hero.id == other)
+        #expect(DetailModel(value, cardID: "c0", now: now, focus: other)?.others.map(\.id) == [plain])
+        // Of another card, or gone: as if none was chosen.
+        #expect(DetailModel(value, cardID: "c0", now: now, focus: "c1\u{1F}d")?.hero.id == plain)
+    }
+
     @Test func slowingDownEnoughLasts() throws {
         let value = snapshot([(now, [window(left: 48, resets: minutes(150), runsOut: minutes(120))])])
         let detail = try #require(DetailModel(value, cardID: "c0", now: now))
@@ -614,7 +626,7 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         #expect(Copy.compact(999_500_000) == "1B")
     }
 
-    @Test(arguments: [QuotaState.stale, .reset, .empty, .plenty, .normal])
+    @Test(arguments: [QuotaState.stale, .reset, .empty, .hidden, .plenty, .normal])
     func calmStatesNeverMentionRunningOut(_ state: QuotaState) {
         for language in ["zh-Hant", "zh-Hans", "en"] {
             Copy.language = language
