@@ -17,6 +17,7 @@ public struct QuotaSnapshot: Codable, Equatable, Sendable {
         public static let windows = 32
         public static let models = 200
         public static let devices = 64
+        /// Entries, and the days from the first to the last.
         public static let days = 400
         /// Characters in a name somebody else chose.
         public static let text = 60
@@ -32,6 +33,7 @@ public struct QuotaSnapshot: Codable, Equatable, Sendable {
 
     public struct Source: Codable, Equatable, Sendable {
         public var id: String
+        /// Empty when the user gave none: the phone then has its own word for it.
         public var name: String
         public init(id: String, name: String) {
             self.id = id
@@ -57,20 +59,21 @@ public struct QuotaCard: Codable, Equatable, Sendable, Identifiable {
     /// Client id such as "claude". An id this build does not know still shows.
     public var provider: String
     public var plan: String?
-    /// A name the user chose. Never an email address.
-    public var accountLabel: String?
+    /// 2 and up for further accounts of one provider, nil for the first. A
+    /// number and not a name, since the names at hand are email addresses.
+    public var accountNumber: Int?
     public var readAt: Date
     public var windows: [QuotaWindow]
     public var problem: ReadProblem?
 
     public init(
-        id: String, provider: String, plan: String? = nil, accountLabel: String? = nil,
+        id: String, provider: String, plan: String? = nil, accountNumber: Int? = nil,
         readAt: Date, windows: [QuotaWindow], problem: ReadProblem? = nil
     ) {
         self.id = id
         self.provider = provider
         self.plan = plan
-        self.accountLabel = accountLabel
+        self.accountNumber = accountNumber
         self.readAt = readAt
         self.windows = windows
         self.problem = problem
@@ -158,10 +161,12 @@ public struct UsageSummary: Codable, Equatable, Sendable {
     public var isIncomplete: Bool
     /// Two computers may have counted the same work.
     public var mayDoubleCount: Bool
-    /// Oldest first, one entry per day, ending with `day`.
+    /// Oldest first, at most one entry per day, ending with `day`. A missing
+    /// day is one without use. The first is within `Limit.days` of the last.
     public var days: [Day]
 
     public struct Model: Codable, Equatable, Sendable {
+        /// Empty for the models whose names stayed on the computer.
         public var name: String
         public var usd: Double
         public var tokens: Int64
@@ -174,6 +179,7 @@ public struct UsageSummary: Codable, Equatable, Sendable {
 
     public struct Device: Codable, Equatable, Sendable, Identifiable {
         public var id: String
+        /// Empty for a computer nobody named.
         public var name: String
         public var usd: Double
         public var tokens: Int64
@@ -275,12 +281,17 @@ extension QuotaSnapshot {
         func moment(_ date: Date?) -> Bool {
             date.map { (0...7_258_118_400).contains($0.timeIntervalSince1970) } ?? true
         }
+        func isOneLine(_ value: String) -> Bool {
+            !value.unicodeScalars.contains {
+                [.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+            }
+        }
         func text(_ value: String?) -> Bool {
             guard let value else { return true }
-            return value.count <= Limit.text && value.utf8.count <= 8 * Limit.text
-                && !value.unicodeScalars.contains { $0.properties.generalCategory == .control }
+            return value.count <= Limit.text && value.utf8.count <= 8 * Limit.text && isOneLine(value)
         }
-        func id(_ value: String) -> Bool { !value.isEmpty && value.utf8.count <= Limit.id }
+        func id(_ value: String) -> Bool { !value.isEmpty && value.utf8.count <= Limit.id && isOneLine(value) }
+        guard (1...Self.currentSchema).contains(schema) else { return false }
         guard cards.count <= Limit.cards, usage.models.count <= Limit.models,
             usage.devices.count <= Limit.devices, usage.days.count <= Limit.days,
             id(source.id), text(source.name), usage.models.allSatisfy({ text($0.name) }),
@@ -288,7 +299,8 @@ extension QuotaSnapshot {
         else { return false }
         guard Set(cards.map(\.id)).count == cards.count else { return false }
         for card in cards {
-            guard moment(card.readAt), id(card.id), id(card.provider), text(card.plan), text(card.accountLabel),
+            guard moment(card.readAt), id(card.id), id(card.provider), text(card.plan),
+                (2...10_000).contains(card.accountNumber ?? 2),
                 card.windows.count <= Limit.windows
             else { return false }
             guard Set(card.windows.map(\.id)).count == card.windows.count else { return false }
@@ -309,7 +321,9 @@ extension QuotaSnapshot {
             usage.devices.allSatisfy({ amount($0.usd) && $0.tokens >= 0 }),
             Set(usage.devices.map(\.id)).count == usage.devices.count,
             usage.days.allSatisfy({ amount($0.usd) && $0.tokens >= 0 && DayKey($0.day) != nil }),
-            DayKey(usage.day) != nil, usage.days.last?.day == usage.day
+            let last = DayKey(usage.day), usage.days.last?.day == usage.day,
+            // The screens walk every day in between, recorded or not.
+            usage.days[0].day >= last.adding(days: 1 - Limit.days).text
         else { return false }
         // "yyyy-MM-dd" sorts as text, so this is both order and uniqueness.
         return zip(usage.days, usage.days.dropFirst()).allSatisfy { $0.day < $1.day }

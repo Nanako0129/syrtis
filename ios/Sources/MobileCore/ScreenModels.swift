@@ -32,8 +32,8 @@ public struct DetailModel: Equatable, Sendable {
         self.present = hero.settled
         self.state = state
         self.plan = card.plan
-        self.accountLabel = card.accountLabel
-        self.sourceName = snapshot.source.name
+        self.accountLabel = card.accountNumber.map(Copy.account)
+        self.sourceName = Copy.computer(snapshot.source.name)
         self.others = readings.filter { $0.id != hero.id }.map(\.settled)
     }
 
@@ -146,10 +146,13 @@ public struct UsageModel: Equatable, Sendable {
         let whole = usage.models.reduce(0) { $0 + unit.value($1.usd, $1.tokens) }
         self.models = !isCurrent ? [] : usage.models.enumerated().map { index, model in
             let value = unit.value(model.usd, model.tokens)
-            return Model(id: index, name: model.name, value: value, share: whole > 0 ? value / whole : 0)
+            return Model(
+                id: index, name: model.name.isEmpty ? Copy.otherModels : model.name, value: value, share: whole > 0 ? value / whole : 0)
         }
-        self.devices = !isCurrent ? [] : usage.devices.map {
-            Device(id: $0.id, name: $0.name, value: unit.value($0.usd, $0.tokens), updatedAt: $0.updatedAt)
+        self.devices = !isCurrent ? [] : usage.devices.enumerated().map { index, device in
+            Device(
+                id: device.id, name: Copy.computer(device.name, index + 1),
+                value: unit.value(device.usd, device.tokens), updatedAt: device.updatedAt)
         }
     }
 
@@ -333,17 +336,17 @@ public struct DevicesModel: Equatable, Sendable {
         let all = snapshot.usage.devices
         let whole = all.reduce(0) { $0 + unit.value($1.usd, $1.tokens) }
         self.now = now
-        self.sourceName = snapshot.source.name
+        self.sourceName = Copy.computer(snapshot.source.name)
         self.syncedAt = snapshot.generatedAt
         self.isStale = Freshness.isStale(readAt: snapshot.generatedAt, now: now)
         self.isDemo = isDemo
         self.unit = unit
-        self.devices = all.map {
-            let value = unit.value($0.usd, $0.tokens)
+        self.devices = all.enumerated().map { index, device in
+            let value = unit.value(device.usd, device.tokens)
             return Device(
-                id: $0.id, name: $0.name, value: value,
-                otherText: unit == .cost ? Copy.tokens($0.tokens) : Copy.usd($0.usd),
-                share: whole > 0 ? value / whole : 0, updatedAt: $0.updatedAt, isSource: $0.isSource)
+                id: device.id, name: Copy.computer(device.name, index + 1), value: value,
+                otherText: unit == .cost ? Copy.tokens(device.tokens) : Copy.usd(device.usd),
+                share: whole > 0 ? value / whole : 0, updatedAt: device.updatedAt, isSource: device.isSource)
         }
         self.today = snapshot.usage.figure(now: now)
     }

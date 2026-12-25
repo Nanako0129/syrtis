@@ -25,6 +25,9 @@
 "Left at %@" = "Left at %@";
 "Left" = "Left";
 "Updated just now" = "Updated just now";
+"Account %@" = "Account %@";
+"Computer %@" = "Computer %@";
+"Other models" = "Other models";
 "Update time unknown" = "Update time unknown";
 "Updated %@ ago" = "Updated %@ ago";
 "Updated %@" = "Updated %@";

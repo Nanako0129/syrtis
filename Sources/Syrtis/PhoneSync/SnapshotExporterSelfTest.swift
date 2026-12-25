@@ -1,0 +1,374 @@
+import Foundation
+import SyrtisSnapshot
+import TokenBarCore
+
+/// Checks for what the iPhone app is sent. Runs inside `--selftest`, or alone
+/// with `--selftest-phone`. Fixed inputs only: reads no log, no setting and no
+/// account, and connects to nothing.
+enum SnapshotExporterSelfTest {
+    typealias Expect = (Bool, String) -> Void
+
+    // 2026-12-25 23:58 in Taipei.
+    private static let readAt = Date(timeIntervalSince1970: 1_798_214_280)
+    private static let zone = TimeZone(identifier: "Asia/Taipei")!
+    private static let salt = Data(repeating: 7, count: 32)
+    private static let secrets = [
+        "someone@example.com", "/Users/someone/.claude-work", "10.0.0.2:4000", "10.0.0.2", "0123456789abcdef",
+        "agy-marker-1", "bound-key-1", "HTTP 401 for token sk-abc", "/users/someone/models/private.gguf",
+        "arn:aws:bedrock:us-west-2:123456789012:model", "row-secret-path", "dnsFailure",
+    ]
+
+    static func run(_ expect: Expect) {
+        do {
+            try quota(expect)
+            try usage(expect)
+            try size(expect)
+            names(expect)
+        } catch {
+            expect(false, "PHONE fixtures decode and export: \(error)")
+        }
+    }
+
+    // MARK: Fixtures
+
+    private static func decode<T: Decodable>(_ type: T.Type, _ object: Any) throws -> T {
+        try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    private static func text(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
+
+    private static func window(
+        _ card: String, _ label: String, used: Double, resetsIn minutes: Double = 150, seconds: Int = 18_000,
+        historical: [String: Any]? = nil, scope: String? = nil
+    ) -> [String: Any] {
+        var window: [String: Any] = [
+            "cardId": card, "label": label, "usedPercent": used, "remainingPercent": 100 - used,
+            "resetsAt": text(readAt.addingTimeInterval(minutes * 60)),
+            "windowMinutes": seconds / 60,
+            "paceStatus": [
+                "state": historical == nil ? "learningHistory" : "available", "windowKey": card,
+                "durationSeconds": seconds, "durationSource": "contract", "completeCycles": 6,
+            ] as [String: Any],
+        ]
+        window["historicalPace"] = historical
+        window["modelScope"] = scope
+        return window
+    }
+
+    private static func agent(
+        _ client: String, _ windows: [[String: Any]], account: String? = nil, source: String = "oauth",
+        plan: String? = nil, error: String? = nil, transport: String? = nil
+    ) -> [String: Any] {
+        var agent: [String: Any] = [
+            "clientId": client, "source": source, "updatedAt": text(readAt), "windows": windows,
+            "identity": ["email": "someone@example.com", "plan": plan as Any? ?? NSNull()],
+            "agyLoginMarker": "agy-marker-1", "boundAccountKey": "bound-key-1",
+        ]
+        agent["accountKey"] = account
+        agent["error"] = error
+        if let transport { agent["transportDiagnostic"] = ["category": transport] }
+        return agent
+    }
+
+    private static func payload(_ agents: [[String: Any]]) throws -> AgentUsagePayload {
+        try decode(AgentUsagePayload.self, ["generatedAt": text(readAt), "agents": agents])
+    }
+
+    /// Each day as (client, model, cost, tokens).
+    private static func graph(_ days: [(String, [(String, String, Double, Int)])]) throws -> UsagePayload {
+        try decode(
+            UsagePayload.self,
+            [
+                "meta": ["generatedAt": "", "version": "", "dateRange": ["start": "", "end": ""]],
+                "summary": [
+                    "totalTokens": 0, "totalCost": 0, "totalDays": 0, "activeDays": 0, "averagePerDay": 0,
+                    "maxCostInSingleDay": 0, "clients": [], "models": [],
+                ] as [String: Any],
+                "years": [],
+                "contributions": days.map { day, rows in
+                    [
+                        "date": day, "intensity": 0,
+                        "totals": [
+                            "tokens": rows.reduce(0) { $0 + $1.3 }, "cost": rows.reduce(0) { $0 + $1.2 },
+                            "messages": 1,
+                        ] as [String: Any],
+                        "tokenBreakdown": tokens(0),
+                        "clients": rows.map {
+                            [
+                                "client": $0.0, "modelId": $0.1, "providerId": "", "cost": $0.2,
+                                "tokens": tokens($0.3), "messages": 1,
+                            ] as [String: Any]
+                        },
+                    ] as [String: Any]
+                },
+            ])
+    }
+    private static func tokens(_ count: Int) -> [String: Int] {
+        ["input": count, "output": 0, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0]
+    }
+
+    private static let exporter = SnapshotExporter(salt: salt, sourceID: "source-1", computerName: "MacBook Pro")
+
+    private static func export(
+        _ agents: [[String: Any]], mode: PaceMode = .historical, excluded: Set<String> = [],
+        usage: SnapshotExporter.Usage? = nil, memory: inout SnapshotExporter.Memory, now: Date = readAt
+    ) throws -> QuotaSnapshot {
+        let usage = try usage ?? .init(graph: graph([]), readAt: readAt, zone: zone, hidden: [])
+        return exporter.snapshot(
+            .init(payload: try payload(agents), mode: mode, excluded: excluded), usage, memory: &memory, now: now)
+    }
+
+    // MARK: Checks
+
+    private static func quota(_ expect: Expect) throws {
+        var memory = SnapshotExporter.Memory()
+        // Half of five hours has gone.
+        let deficit = window("session.v1", "Session", used: 60)
+        let reserve = window("weekly.v1", "Weekly", used: 10, resetsIn: 5040, seconds: 604_800)
+        for mode in [PaceMode.linear, .historical] {
+            let late = readAt.addingTimeInterval(600)
+            let card = try export([agent("claude", [deficit, reserve], plan: "Max 5x")], mode: mode, memory: &memory, now: late)
+                .cards[0]
+            let raw = try payload([agent("claude", [deficit, reserve])]).agents[0].uniqueCardWindows
+            let mac = raw.map { UsagePace.compute(window: $0, mode: mode, now: readAt)! }
+            expect(
+                card.windows[0].pace?.deltaPercent == -mac[0].deltaPercent && card.windows[0].pace?.deltaPercent == -10
+                    && card.windows[1].pace?.deltaPercent == -mac[1].deltaPercent && card.windows[1].pace?.deltaPercent == 40,
+                "PHONE \(mode): ahead of pace is negative on the phone, reserve is positive")
+            expect(
+                card.windows[0].pace?.runsOutAt == readAt.addingTimeInterval(6000)
+                    && card.windows[1].pace?.runsOutAt == nil && card.readAt == readAt,
+                "PHONE \(mode): the run-out counts from the reading, not from the export ten minutes later")
+        }
+        let off = try export([agent("claude", [deficit])], mode: .off, memory: &memory)
+        expect(off.cards[0].windows[0].pace == nil && off.cards[0].windows[0].remaining == 40, "PHONE pace off sends no pace")
+
+        func projected(_ eta: Any, _ lasts: Bool) throws -> QuotaWindow.Pace? {
+            let window = window(
+                "session.v1", "Session", used: 60,
+                historical: ["expectedUsedPercent": 35.0, "etaSeconds": eta, "willLastToReset": lasts])
+            return try export([agent("claude", [window])], memory: &memory).cards[0].windows[0].pace
+        }
+        expect(
+            try projected(1800.0, false) == .init(deltaPercent: -25, runsOutAt: readAt.addingTimeInterval(1800))
+                && projected(NSNull(), true) == .init(deltaPercent: -25),
+            "PHONE the learned pace is passed on as the core gave it")
+        let justReset = window("session.v1", "Session", used: 0, resetsIn: 300)
+        expect(
+            try export([agent("claude", [justReset])], memory: &memory).cards[0].windows[0].pace == nil,
+            "PHONE a window that reset this moment has no pace: not sent as lasting")
+
+        let kinds = try export(
+            [
+                agent(
+                    "codex",
+                    [
+                        window("main.session.v1", "5h", used: 1), window("main.weekly.v1", "Week", used: 1, seconds: 604_800),
+                        window("weekly_scoped.fable.v1", "Fable only", used: 1, seconds: 604_800, scope: "fable"),
+                        window("core.weekly.v1", "Core Weekly", used: 1, seconds: 604_800),
+                        window("premium_interactions.v1", "Premium", used: 1, seconds: 2_592_000),
+                        window("row.0.v1", "/Users/someone/x", used: 1, seconds: 604_800),
+                    ])
+            ], memory: &memory
+        ).cards[0].windows
+        expect(
+            kinds.map(\.kind) == [.session, .weekly, .model, .other, .other, .weekly]
+                && kinds.map(\.label) == [nil, nil, "Fable only", "Core Weekly", "Premium", nil],
+            "PHONE windows keep the provider's names unless plainly the session, week or month")
+
+        memory = .init()
+        let two = [agent("claude", [deficit]), agent("claude", [reserve], account: "/Users/someone/.claude-work")]
+        let first = try export(two, memory: &memory)
+        let known = memory
+        let gone = try export([agent("claude", [reserve], account: "/other"), two[1]], memory: &memory)
+        expect(
+            first.cards.map(\.accountNumber) == [nil, 2] && gone.cards.map(\.accountNumber) == [3, 2]
+                && gone.cards[1].id == first.cards[1].id && Set(first.cards.map(\.id)).count == 2,
+            "PHONE accounts keep their number and id when others come and go")
+        var again = known
+        let other = SnapshotExporter(salt: Data(repeating: 8, count: 32), sourceID: "x", computerName: nil).snapshot(
+            .init(payload: try payload(two), mode: .historical, excluded: []),
+            .init(graph: try graph([]), readAt: readAt, zone: zone, hidden: []), memory: &again, now: readAt)
+        expect(Set(other.cards.map(\.id)).isDisjoint(with: first.cards.map(\.id)), "PHONE another Mac gives other ids")
+
+        memory = .init()
+        func problems(_ agents: [[String: Any]]) throws -> [ReadProblem?] {
+            try export(agents, memory: &memory).cards.map(\.problem)
+        }
+        let out = agent("claude", [], source: "unconfigured", error: "Run claude")
+        expect(try problems([out]).isEmpty, "PHONE a service never read is not called signed out")
+        _ = try export([agent("claude", [deficit])], memory: &memory)
+        expect(
+            try problems([out]) == [.signedOut]
+                && problems([agent("claude", [], error: "HTTP 401 for token sk-abc")]) == [.other]
+                && problems([agent("claude", [deficit], error: "x", transport: "dnsFailure")]) == [.unreachable]
+                && problems([agent("claude", [], source: "keychain-denied", error: "x")]) == [.other],
+            "PHONE signed out, unreachable and other problems are told apart without reading text")
+        expect(
+            try export([agent("claude", [deficit]), agent("codex", [deficit])], excluded: ["codex"], memory: &memory)
+                .cards.map(\.provider) == ["claude"], "PHONE a quota hidden on the Mac is not sent")
+    }
+
+    private static func usage(_ expect: Expect) throws {
+        var memory = SnapshotExporter.Memory()
+        func export(_ usage: SnapshotExporter.Usage, now: Date = readAt) throws -> UsageSummary {
+            try Self.export([], usage: usage, memory: &memory, now: now).usage
+        }
+        let days = try graph([
+            ("2026-12-24", [("claude", "claude-opus-5-5", 5, 50)]),
+            ("2026-12-25", [("claude", "claude-opus-5-5", 3, 30), ("codex", "gpt-5.6-sol", 1.25, 20), ("codex", "claude-opus-5-5", 1, 5)]),
+            ("2026-12-26", [("claude", "later", 9, 90)]),
+        ])
+        let local = SnapshotExporter.Usage(graph: days, readAt: readAt, zone: zone, hidden: [])
+        let sent = try export(local, now: readAt.addingTimeInterval(240))
+        expect(
+            sent.day == "2026-12-25" && sent.usd == 5.25 && sent.tokens == 55 && sent.readAt == readAt
+                && sent.days.map(\.day) == ["2026-12-24", "2026-12-25"],
+            "PHONE read at 23:58 and sent at 00:02 is about the day it was read")
+        expect(
+            sent.models == [
+                .init(name: "claude-opus-5-5", usd: 4, tokens: 35), .init(name: "gpt-5.6-sol", usd: 1.25, tokens: 20),
+            ], "PHONE one row per model, for that day only")
+        expect(
+            sent.usd == days.trayTotals(hidden: [], today: "2026-12-25").todayCost
+                && sent.tokens == days.trayTotals(hidden: [], today: "2026-12-25").todayTokens,
+            "PHONE today is the menu bar's today")
+        var hidden = local
+        hidden.hidden = ["codex"]
+        let without = try export(hidden)
+        let tray = days.trayTotals(hidden: ["codex"], today: "2026-12-25")
+        expect(
+            without.usd == tray.todayCost && without.tokens == tray.todayTokens && without.models.count == 1,
+            "PHONE a hidden client is missing from the day and from its models")
+        var west = local
+        west.zone = TimeZone(identifier: "America/Los_Angeles")!
+        expect(
+            try export(west).day == "2026-12-25" && export(west).timeZone == "America/Los_Angeles",
+            "PHONE the zone is the one the days were cut in")
+        let quiet = try export(.init(graph: graph([("2026-12-24", [("claude", "m", 5, 50)])]), readAt: readAt, zone: zone, hidden: []))
+        expect(
+            quiet.day == "2026-12-25" && quiet.usd == 0 && quiet.days.last?.usd == 0 && quiet.models.isEmpty,
+            "PHONE a day without use is zero, not the day before")
+
+        // Two linked computers, one without a name, one never read.
+        let mine = try graph([("2026-12-24", [("claude", "m", 5, 50)]), ("2026-12-25", [("claude", "m", 3, 30)])])
+        let theirs = try graph([("2026-12-24", [("claude", "m", 700, 7000)]), ("2026-12-25", [("claude", "m", 2, 20)])])
+        let both = try graph([("2026-12-24", [("claude", "m", 705, 7050)]), ("2026-12-25", [("claude", "m", 5, 50)])])
+        func row(_ id: String, _ label: String?, _ state: String, ago: Double? = 60, incomplete: Bool = false) -> RemoteDevice {
+            RemoteDevice(
+                id: id, label: label, state: state,
+                lastSuccessAt: ago.map { Int64(readAt.timeIntervalSince1970 - $0) },
+                totals: [DeviceClientTotal(client: "claude", messages: 1, tokens: 7020, costUsd: 702)],
+                address: id == "local" ? nil : "10.0.0.2:4000", costIncomplete: incomplete)
+        }
+        var linked = SnapshotExporter.Usage(graph: both, readAt: readAt, zone: zone, hidden: [])
+        linked.computers = [
+            .init(row: row("local", nil, "local", ago: nil), graph: mine),
+            .init(row: row("0123456789abcdef", "10.0.0.2:4000", "lastGood"), graph: theirs),
+        ]
+        linked.mayDoubleCount = true
+        let merged = try export(linked)
+        expect(
+            merged.devices.map(\.usd) == [3, 2] && merged.devices.map(\.tokens) == [30, 20] && merged.usd == 5,
+            "PHONE each computer shows today, not everything it ever used")
+        expect(
+            merged.devices.map(\.name) == ["MacBook Pro", ""] && merged.devices.map(\.isSource) == [true, false]
+                && merged.devices.map(\.state) == [.current, .current] && merged.mayDoubleCount && !merged.isIncomplete,
+            "PHONE a computer without a name is sent without its address")
+        linked.computers[1].row = row("0123456789abcdef", "Office", "stale", ago: nil, incomplete: true)
+        linked.computers.append(.init(row: row("fedcba9876543210", "Lab", "unavailable", ago: nil), graph: nil))
+        let partial = try export(linked)
+        expect(
+            partial.devices.map(\.state) == [.current, .stale, .unread] && partial.devices[1].updatedAt == nil
+                && partial.devices[2].usd == 0 && partial.isIncomplete,
+            "PHONE old, unread and underpriced computers are marked")
+        linked.computers = [.init(row: row("local", nil, "local", ago: nil), graph: mine), .init(row: row("peers", nil, "unavailable"), graph: nil)]
+        let unlisted = try export(linked)
+        expect(unlisted.devices.count == 1 && unlisted.isIncomplete, "PHONE an unreadable list of computers is not a computer")
+    }
+
+    private static func size(_ expect: Expect) throws {
+        var memory = SnapshotExporter.Memory()
+        let start = DayKey("2026-12-25")!
+        let many = try graph(
+            (0..<500).reversed().map { (start.adding(days: -$0).text, [("claude", "m", 1234.5678, 123_456_789)]) })
+        let snapshot = try export(
+            [agent("claude", [window("session.v1", "Session", used: 1)])],
+            usage: .init(graph: many, readAt: readAt, zone: zone, hidden: []), memory: &memory)
+        let data = try SnapshotExporter.encode(snapshot)
+        expect(
+            snapshot.usage.days.count == QuotaSnapshot.Limit.days && data.count < QuotaSnapshot.Limit.bytes / 2,
+            "PHONE four hundred days fit (\(data.count) bytes)")
+        let sparse = try graph([
+            ("2025-01-01", [("claude", "m", 1, 1)]), ("2025-11-21", [("claude", "m", 1, 1)]), ("2025-11-22", [("claude", "m", 1, 1)]),
+        ])
+        expect(
+            try export([], usage: .init(graph: sparse, readAt: readAt, zone: zone, hidden: []), memory: &memory).usage.days.map(\.day)
+                == ["2025-11-21", "2025-11-22", "2026-12-25"], "PHONE days older than the format allows stay here")
+        let models = try graph([
+            ("2026-12-25", (0..<300).map { ("claude", "model-\($0)", Double($0 + 1), 1) } + [("claude", "/users/someone/x", 1000, 1)])
+        ])
+        let capped = try export([], usage: .init(graph: models, readAt: readAt, zone: zone, hidden: []), memory: &memory).usage
+        expect(
+            (190...QuotaSnapshot.Limit.models).contains(capped.models.count) && capped.models.filter { $0.name.isEmpty }.count == 1
+                && abs(capped.models.reduce(0) { $0 + $1.usd } - capped.usd) < 0.01,
+            "PHONE models past the limit are counted in the row without a name")
+        var large = snapshot
+        let long = String(repeating: "字", count: 60)
+        large.cards = (0..<20).map { card in
+            QuotaCard(
+                id: "\(card)", provider: "claude", readAt: readAt,
+                windows: (0..<24).map { QuotaWindow(id: "\($0)", kind: .other, label: long, remaining: 1) })
+        }
+        let trimmed = try QuotaSnapshot.decode(SnapshotExporter.encode(large))
+        expect(
+            trimmed.usage.days.count < 400 && trimmed.usage.days.last?.day == "2026-12-25" && trimmed.cards.count == 20,
+            "PHONE too large: the oldest days go, the quotas stay")
+
+        // Everything private at once, wherever the payloads can carry it.
+        let usage = SnapshotExporter.Usage(
+            graph: try graph([
+                ("2026-12-25", [
+                    ("claude", "/users/someone/models/private.gguf", 1, 1),
+                    ("codex", "arn:aws:bedrock:us-west-2:123456789012:model", 1, 1),
+                ])
+            ]), readAt: readAt, zone: zone, hidden: [],
+            computers: [
+                .init(
+                    row: RemoteDevice(
+                        id: "0123456789abcdef", label: "10.0.0.2:4000", state: "fresh", lastSuccessAt: 1,
+                        address: "10.0.0.2:4000"), graph: try graph([]))
+            ])
+        let dirty = [
+            agent("claude", [window("model.row-secret-path.v1", "someone@example.com", used: 1)],
+                account: "/Users/someone/.claude-work", plan: "/Users/someone/.claude-work",
+                error: "HTTP 401 for token sk-abc", transport: "dnsFailure")
+        ]
+        let bytes = String(
+            decoding: try SnapshotExporter.encode(export(dirty, usage: usage, memory: &memory)), as: UTF8.self
+        ).replacingOccurrences(of: "\\/", with: "/").lowercased()
+        let leaks = secrets.filter { bytes.contains($0.lowercased()) }
+        expect(leaks.isEmpty && bytes.contains(#""provider":"claude""#), "PHONE nothing private is in the bytes: \(leaks)")
+        let kept = String(decoding: try JSONEncoder().encode(memory), as: UTF8.self)
+        expect(!secrets.contains { kept.contains($0) }, "PHONE what is remembered between runs holds ids only")
+    }
+
+    private static func names(_ expect: Expect) {
+        let kept = ["claude-opus-5-5", "vendor/model", "model@20260101", "llama3:8b", "Max 5x", "模型 一", "Fable only"]
+        expect(kept.allSatisfy { PublishedText.name($0) == $0 }, "PHONE ordinary names are sent as they are")
+        let dropped = [
+            "/opt/x", "~/x", "c:/x", "C:\\x", "file:x", "https://x", "a arn:aws:x", "me@x.org", "ollama/users/me/x",
+            "local:/home/me", "\u{7}", " ", "",
+        ]
+        let passed = dropped.filter { PublishedText.name($0) != nil }
+        expect(passed.isEmpty, "PHONE paths, addresses and accounts are not: \(passed)")
+        expect(
+            PublishedText.name("a\u{1b}[31mb") == "a[31mb" && PublishedText.name(String(repeating: "字", count: 99))?.count == 60,
+            "PHONE names lose control characters and end at sixty")
+        let hosts = ["10.0.0.2", "10.0.0.2:4000", "[fe80::1]:4000", "fe80::1", "nas.local:4000"]
+        expect(
+            hosts.allSatisfy { PublishedText.computer($0) == nil } && PublishedText.computer("Office", address: "10.0.0.2:4000") == "Office"
+                && PublishedText.computer("nas (nas.lan)", address: "nas.lan:4000") == nil && PublishedText.computer("Mac 2") == "Mac 2",
+            "PHONE a computer is never named by its address")
+    }
+}

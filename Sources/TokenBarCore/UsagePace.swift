@@ -157,7 +157,7 @@ private func stageFor(_ delta: Double) -> PaceStage {
 /// RFC3339 parser tolerating fractional seconds (the backend emits both).
 /// ISO8601DateFormatter is not Sendable, so build per call — pace runs a
 /// handful of times per refresh, never hot.
-func parseRFC3339(_ s: String) -> Date? {
+package func parseRFC3339(_ s: String) -> Date? {
     let fractional = ISO8601DateFormatter()
     fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     return fractional.date(from: s) ?? ISO8601DateFormatter().date(from: s)

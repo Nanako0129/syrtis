@@ -257,6 +257,13 @@ public enum Copy {
         return read == clock(reading.readAt) ? t("Left at %@", read) : t("Left on %@", read)
     }
 
+    public static func account(_ number: Int) -> String { t("Account %@", String(number)) }
+    /// A computer's name, or a word for one that was given none.
+    public static func computer(_ name: String, _ number: Int? = nil) -> String {
+        name.isEmpty ? number.map { t("Computer %@", String($0)) } ?? "Mac" : name
+    }
+    public static var otherModels: String { t("Other models") }
+
     /// "1 min ago", for the header.
     public static func updated(_ readAt: Date?, now: Date) -> String {
         guard let readAt else { return t("Update time unknown") }
