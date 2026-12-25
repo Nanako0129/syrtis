@@ -32,7 +32,7 @@ public struct DetailModel: Equatable, Sendable {
         self.present = hero.settled
         self.state = state
         self.plan = card.plan
-        self.accountLabel = card.accountNumber.map(Copy.account)
+        self.accountLabel = card.accountName
         self.sourceName = Copy.computer(snapshot.source.name)
         self.others = readings.filter { $0.id != hero.id }.map(\.settled)
     }

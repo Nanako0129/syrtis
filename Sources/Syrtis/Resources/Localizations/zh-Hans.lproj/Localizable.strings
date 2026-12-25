@@ -981,7 +981,6 @@
 "This Mac's name as written below, and its time zone" = "下方填写的 Mac 名称，以及时区";
 "Codes that tell accounts and computers apart and can't be turned back into names" = "用来分辨账号与电脑、无法还原成名称的代号";
 "What never leaves" = "绝不发送的数据";
-"Email addresses and login credentials" = "email 与登录凭证";
 "Your projects, files and conversations" = "你的项目、文件与对话内容";
 "Error messages" = "错误信息";
 "This Mac's name" = "这台 Mac 的名称";
@@ -1010,3 +1009,6 @@
 "there is too much to send." = "数据太大。";
 "the data is in the iCloud account used before. Sign in to that one." = "数据在先前的 iCloud 账号里，请登录那个账号。";
 "iPhone" = "iPhone";
+"Passwords and login credentials" = "密码与登录凭证";
+"Include account names" = "包含账号名称";
+"The email address, or the name of the login folder. Without it, accounts are only numbered." = "email，或登录文件夹的名称。不勾就只有编号。";

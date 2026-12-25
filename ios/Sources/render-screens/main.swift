@@ -62,6 +62,12 @@ enum ScreenRenderer {
                         Text(notice?.text ?? "").font(.system(size: 12)).foregroundStyle(palette.secondary)
                             .padding(.top, 103)
                     })
+            let crowded = DemoData.snapshot(.crowded, now: now, zone: ThemeRenderer.zone)
+            var choice = QuotaChoice()
+            draw("quotas", QuotasScreen(crowded, palette, context(top: 103, bottom: 34), choice: .constant(choice)))
+            choice.focus = crowded.readings(now: now).first { $0.cardID == "c5" }?.id
+            choice.hidden = ["c3", "c1\u{1F}fable"]
+            draw("quotas-chosen", QuotasScreen(crowded, palette, context(top: 103, bottom: 34), choice: .constant(choice)))
             draw("appearance",
                 AppearanceScreen(
                     themes: ThemeID.allCases.map { PlainTheme($0) }, sample: HomeModel(source, now: now),

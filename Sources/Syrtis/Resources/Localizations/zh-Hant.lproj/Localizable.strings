@@ -982,7 +982,6 @@
 "This Mac's name as written below, and its time zone" = "下方填寫的 Mac 名稱，以及時區";
 "Codes that tell accounts and computers apart and can't be turned back into names" = "用來分辨帳號與電腦、無法還原成名稱的代號";
 "What never leaves" = "絕不送出的資料";
-"Email addresses and login credentials" = "email 與登入憑證";
 "Your projects, files and conversations" = "你的專案、檔案與對話內容";
 "Error messages" = "錯誤訊息";
 "This Mac's name" = "這台 Mac 的名稱";
@@ -1011,3 +1010,6 @@
 "there is too much to send." = "資料太大。";
 "the data is in the iCloud account used before. Sign in to that one." = "資料在先前的 iCloud 帳號裡，請登入那個帳號。";
 "iPhone" = "iPhone";
+"Passwords and login credentials" = "密碼與登入憑證";
+"Include account names" = "包含帳號名稱";
+"The email address, or the name of the login folder. Without it, accounts are only numbered." = "email，或登入資料夾的名稱。不勾就只有編號。";

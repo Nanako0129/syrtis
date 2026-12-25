@@ -224,7 +224,6 @@
 "This Mac's name as written below, and its time zone" = "This Mac's name as written below, and its time zone";
 "Codes that tell accounts and computers apart and can't be turned back into names" = "Codes that tell accounts and computers apart and can't be turned back into names";
 "What never leaves" = "What never leaves";
-"Email addresses and login credentials" = "Email addresses and login credentials";
 "Your projects, files and conversations" = "Your projects, files and conversations";
 "Error messages" = "Error messages";
 "This Mac's name" = "This Mac's name";
@@ -254,3 +253,6 @@
 "the data is in the iCloud account used before. Sign in to that one." = "the data is in the iCloud account used before. Sign in to that one.";
 "Cancel" = "Cancel";
 "iPhone" = "iPhone";
+"Passwords and login credentials" = "Passwords and login credentials";
+"Include account names" = "Include account names";
+"The email address, or the name of the login folder. Without it, accounts are only numbered." = "The email address, or the name of the login folder. Without it, accounts are only numbered.";

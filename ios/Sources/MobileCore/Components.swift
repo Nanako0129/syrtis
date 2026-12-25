@@ -650,6 +650,9 @@ extension View {
     public func windowMenu(_ reading: WindowReading, _ context: ThemeContext) -> some View {
         contextMenu {
             Button(Copy.openDetails, systemImage: "chart.xyaxis.line") { context.actions.openCard(reading) }
+            if let isFirst = context.actions.comesFirst(reading) {
+                Toggle(Copy.comesFirst, systemImage: "star", isOn: isFirst)
+            }
             if let isShown = context.actions.lockScreen(reading.cardID) {
                 Toggle(Copy.showOnLockScreen, systemImage: "platter.filled.bottom.iphone", isOn: isShown)
             }

@@ -61,20 +61,29 @@ public struct QuotaCard: Codable, Equatable, Sendable, Identifiable {
     /// Client id such as "claude". An id this build does not know still shows.
     public var provider: String
     public var plan: String?
-    /// 2 and up for further accounts of one provider, nil for the first. A
-    /// number and not a name, since the names at hand are email addresses.
+    /// The email address signed in with, or another name the user gave the
+    /// account. Nil when the computer knows none or was told not to send it.
+    public var account: String?
+    /// The last part of the folder the login lives in, such as ".claude-work".
+    /// Never the path. Nil for the usual folder.
+    public var folder: String?
+    /// 2 and up for further accounts of one provider, nil for the first: what
+    /// tells accounts apart that have no name.
     public var accountNumber: Int?
     public var readAt: Date
     public var windows: [QuotaWindow]
     public var problem: ReadProblem?
 
     public init(
-        id: String, provider: String, plan: String? = nil, accountNumber: Int? = nil,
+        id: String, provider: String, plan: String? = nil, account: String? = nil, folder: String? = nil,
+        accountNumber: Int? = nil,
         readAt: Date, windows: [QuotaWindow], problem: ReadProblem? = nil
     ) {
         self.id = id
         self.provider = provider
         self.plan = plan
+        self.account = account
+        self.folder = folder
         self.accountNumber = accountNumber
         self.readAt = readAt
         self.windows = windows
@@ -304,6 +313,7 @@ extension QuotaSnapshot {
         guard Set(cards.map(\.id)).count == cards.count else { return false }
         for card in cards {
             guard moment(card.readAt), id(card.id), id(card.provider), text(card.plan),
+                text(card.account), text(card.folder),
                 (2...10_000).contains(card.accountNumber ?? 2),
                 card.windows.count <= Limit.windows
             else { return false }

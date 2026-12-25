@@ -11,6 +11,7 @@ struct HomeTab: View, Equatable {
     nonisolated static func == (_: Self, _: Self) -> Bool { true }
 
     let openCard: @MainActor (WindowReading) -> Void
+    let openQuotas: @MainActor () -> Void
     @Environment(Store.self) private var store
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
@@ -47,6 +48,9 @@ struct HomeTab: View, Equatable {
                             Text(Copy.usageTab).tag(HomeFocus.usage)
                         }
                         .pickerStyle(.segmented).fixedSize()
+                    }
+                    if store.focus == .quota {
+                        ToolbarItem(placement: .topBarTrailing) { Button(Copy.edit, action: openQuotas) }
                     }
                 }
             } else if !store.isLoading {
@@ -108,7 +112,7 @@ struct HomeTab: View, Equatable {
                         month = next.year == latest.year && next.month == latest.month ? nil : next
                     }
                 },
-                unit: Bindable(store).unit.animation(.change), lockScreen: store.lockScreen),
+                unit: Bindable(store).unit.animation(.change), lockScreen: store.lockScreen, comesFirst: store.comesFirst),
             bannerHeight: PageLabel.height(store.label),
             moves: [ahead, day, month, store.unit, store.focus, now] as [AnyHashable?]
         ) {

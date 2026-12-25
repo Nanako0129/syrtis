@@ -24,6 +24,9 @@ struct SyrtisApp: App {
         .onChange(of: phase) { if phase == .background { BackgroundRefresh.ask() } }
         .backgroundTask(.appRefresh(BackgroundRefresh.name)) {
             await BackgroundRefresh.ask()
+            #if DEBUG
+                CloudLog.add("background refresh")
+            #endif
             await store.refresh()
         }
     }
@@ -45,6 +48,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(
         _ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]
     ) async -> UIBackgroundFetchResult {
+        #if DEBUG
+            CloudLog.add("push, state \(application.applicationState.rawValue)")
+        #endif
         let old = Store.shared.snapshot
         await Store.shared.refresh()
         return Store.shared.snapshot == old ? .noData : .newData

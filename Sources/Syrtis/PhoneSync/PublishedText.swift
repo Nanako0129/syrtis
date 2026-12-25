@@ -25,6 +25,18 @@ enum PublishedText {
         return short
     }
 
+    /// An address as it is, or a name the user gave the account.
+    static func account(_ raw: String?) -> String? {
+        let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if text.count <= QuotaSnapshot.Limit.text, text.wholeMatch(of: /[A-Za-z0-9._%+'\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/) != nil {
+            return text
+        }
+        return name(raw)
+    }
+
+    /// The last part of a path, which is all that may leave of it.
+    static func folder(_ path: String) -> String? { clean((path as NSString).lastPathComponent) }
+
     /// A computer's name. A linked one without a name of its own arrives
     /// labelled with its address, so that is refused in every form.
     static func computer(_ raw: String?, address: String? = nil) -> String? {

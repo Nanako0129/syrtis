@@ -373,6 +373,13 @@ public enum Copy {
     public static var endDemo: String { t("Stop showing sample data") }
     public static var showOnLockScreen: String { t("Show on the Lock Screen") }
     public static var lockScreenDetail: String { t("And in the Dynamic Island") }
+    public static var comesFirst: String { t("Main quota on Home") }
+    public static var mostPressing: String { t("Automatic, the first to run out") }
+    public static var quotasShown: String { t("Quotas shown") }
+    public static var edit: String { t("Edit") }
+    public static var quotasShownNote: String { t("Widgets follow this too. New accounts appear by themselves.") }
+    public static var allHidden: String { t("Every quota is hidden. Tap Edit to show one") }
+    public static var show: String { t("Show") }
     public static var openDetails: String { t("Show details") }
     public static var homeTab: String { t("Home") }
     public static func unitName(_ unit: UsageUnit) -> String { unit == .cost ? t("Cost") : t("Tokens") }

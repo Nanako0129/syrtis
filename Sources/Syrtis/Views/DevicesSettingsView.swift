@@ -42,8 +42,10 @@ struct DevicesSettingsView: View {
                 PhoneSyncSection(
                     panel: panel, status: phone.status,
                     hasLinkedDevices: model.peers.contains { $0.state == "active" }, syncNow: phone.syncNow
-                ) { name, includesComputers in
-                    await phone.preview(name: name, includesComputers: includesComputers).flatMap(Self.readable)
+                ) { name, includesAccounts, includesComputers in
+                    await phone.preview(
+                        name: name, includesAccounts: includesAccounts, includesComputers: includesComputers
+                    ).flatMap(Self.readable)
                 }
             }
             shareSection()
