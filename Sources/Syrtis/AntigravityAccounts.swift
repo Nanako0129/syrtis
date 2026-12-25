@@ -518,7 +518,8 @@ final class AntigravityAutoCapture: ObservableObject {
     /// until the next check, up to one tray cycle later: observed on the test
     /// bundle, where the primary card showed account A's quota under B's email
     /// and B's own card was hidden as its duplicate. The capture attempt is
-    /// returned, not awaited, so the fetch never waits on Google.
+    /// returned, not awaited here: the caller waits for it, for a limited time
+    /// (`TrayAnimator.prepareAntigravityAutoCapture`).
     func prepareForFetch() async -> Task<Void, Never>? {
         guard !paused, !checking else { return nil }
         checking = true
@@ -527,7 +528,31 @@ final class AntigravityAutoCapture: ObservableObject {
         checking = false
         guard let marker else { return nil }
         if marker != lastAttemptedMarker { currentAgyKey = nil }
-        return Task { await self.poll(marker: marker) }
+        startedPolls += 1
+        return Task {
+            await self.poll(marker: marker)
+            startedPolls -= 1
+        }
+    }
+
+    /// Polls that `prepareForFetch` started and that have not ended; counts one
+    /// from before its task first runs, when `busy` does not say so yet.
+    private var startedPolls = 0
+
+    /// Callers inside `settle`, for the selftest: two loops really wait at once.
+    private(set) var settling = 0
+
+    /// Returns when no marker check and no capture work is running, or after
+    /// `limit`. Both poll loops wait here before they read `currentAgyKey`: the
+    /// one that finds the other's attempt in flight starts none itself, and the
+    /// key is cleared until that attempt ends.
+    func settle(atMost limit: Duration) async {
+        settling += 1
+        defer { settling -= 1 }
+        let end = ContinuousClock.now + limit
+        while checking || busy || startedPolls > 0, !Task.isCancelled, ContinuousClock.now < end {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     private func pollIfOwed() async {

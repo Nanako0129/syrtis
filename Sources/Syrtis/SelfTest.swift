@@ -21487,13 +21487,67 @@ enum SelfTest {
                       ac.currentAgyKey == agKey && sent.count == 1
                           && sent[0].0 == agKey && sent[0].1 == "m1")
                 defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
-                fake.write { $0.marker = "m-switched" }
+                let hold = DispatchSemaphore(value: 0)
+                fake.write { $0.hold = hold; $0.marker = "m-switched" }
                 sent = []
+                let started = ContinuousClock.now
                 let attempt = await TrayAnimator.prepareAntigravityAutoCapture(
-                    defaults: defaults, autoCapture: ac, setBinding: { sent.append(($0, $1)) })
+                    defaults: defaults, autoCapture: ac, attemptWait: .milliseconds(100),
+                    setBinding: { sent.append(($0, $1)) })
+                let waited = ContinuousClock.now - started
                 check("AG-E2 toggle on: a login change clears the binding before it is handed over",
                       sent.count == 1 && sent[0].0 == nil)
+                check("AG-E2 an attempt that does not end holds the fetch only for the limit",
+                      waited >= .milliseconds(100) && waited < .seconds(5) && fake.read { $0.attempts } == 1)
+                fake.write { $0.hold = nil }
+                hold.signal()
                 await attempt?.value
+            }
+
+            // E3: the FIRST fetch of a launch, and the one after agy renewed its
+            // token, carry the binding. Without it the card says "Pace
+            // unavailable" until the next cycle (seen on the 3.1.1 rehearsal
+            // build: about 60 s after every launch).
+            do {
+                let fake = AGAutoFake(key: agKey, label: agEmail)
+                let (ac, defaults) = fresh(fake)
+                defaults.set(true, forKey: AntigravityAutoCapture.enabledKey)
+                await TrayAnimator.pollAntigravityAutoCapture(defaults: defaults, autoCapture: ac)?.value
+                let relaunched = AntigravityAutoCapture(io: ac.io, defaults: defaults)
+                var sent: [(String?, String?)] = []
+                await TrayAnimator.prepareAntigravityAutoCapture(
+                    defaults: defaults, autoCapture: relaunched, setBinding: { sent.append(($0, $1)) })
+                check("AG-E3 the first fetch after a relaunch is bound",
+                      sent.count == 1 && sent[0].0 == agKey && sent[0].1 == "m1")
+                fake.write { $0.marker = "m-renewed" }
+                sent = []
+                await TrayAnimator.prepareAntigravityAutoCapture(
+                    defaults: defaults, autoCapture: relaunched, setBinding: { sent.append(($0, $1)) })
+                check("AG-E3 the fetch after agy renewed its token is bound under the new marker",
+                      sent.count == 1 && sent[0].0 == agKey && sent[0].1 == "m-renewed")
+
+                // The panel opened right after the launch: the second loop finds
+                // the first one's attempt in flight and starts none itself.
+                let both = AntigravityAutoCapture(io: ac.io, defaults: defaults)
+                let hold = DispatchSemaphore(value: 0)
+                let before = fake.read { $0.attempts }
+                fake.write { $0.hold = hold }
+                sent = []
+                let loops = (0..<2).map { _ in
+                    Task { @MainActor in
+                        _ = await TrayAnimator.prepareAntigravityAutoCapture(
+                            defaults: defaults, autoCapture: both, setBinding: { sent.append(($0, $1)) })
+                    }
+                }
+                await until { both.settling == 2 && fake.read { $0.attempts } == before + 1 }
+                let bothWaited = both.settling == 2
+                let handedEarly = sent.count
+                fake.write { $0.hold = nil }
+                hold.signal()
+                for loop in loops { await loop.value }
+                check("AG-E3 the other loop's fetch waits for the same attempt and is bound",
+                      bothWaited && handedEarly == 0 && sent.count == 2 && sent.allSatisfy { $0.0 == agKey && $0.1 == "m-renewed" }
+                          && fake.read { $0.attempts } == before + 1)
             }
 
             // Single flight: a poll while an attempt is in flight neither
@@ -21688,7 +21742,7 @@ enum SelfTest {
                 let hold = DispatchSemaphore(value: 0)
                 fake.write { $0.hold = hold; $0.marker = "m-switched" }
                 let attempt = await TrayAnimator.prepareAntigravityAutoCapture(
-                    defaults: defaults, autoCapture: ac)
+                    defaults: defaults, autoCapture: ac, attemptWait: .milliseconds(100))
                 let clearedBeforeFetch = ac.currentAgyKey == nil
                 fake.write { $0.hold = nil }
                 hold.signal()

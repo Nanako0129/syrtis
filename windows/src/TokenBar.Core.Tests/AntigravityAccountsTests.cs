@@ -976,6 +976,65 @@ public class AntigravityAccountsTests
         }
     }
 
+    /// <summary>The first payload shown after a launch was fetched with the
+    /// binding. The account of the last run is forgotten before the first fetch
+    /// (<see cref="AntigravityAutoCapture.PrepareForFetch"/>), so that fetch has
+    /// none; the re-capture that ends during it owes a follow-up, and only the
+    /// follow-up's payload is raised. macOS has no follow-up inside a fetch: it
+    /// waits for the re-capture first (<c>settle(atMost:)</c>).</summary>
+    [Fact]
+    public async Task TheFirstPayloadRaisedAfterARelaunchWasFetchedWithTheBinding()
+    {
+        var store = TempStore();
+        store.SetBool(AntigravityAutoCapture.EnabledKey, true);
+        var io = new FakeIo();
+        io.AutoResult = () => new AntigravityAutoCaptureResult("unchanged", KeyA, "a@example.com");
+        await new AntigravityAutoCapture(io.Io, store).Poll();
+        var relaunched = new AntigravityAutoCapture(io.Io, store);
+        Assert.Equal((KeyA, "M1"), relaunched.Current);
+
+        // Held until the first fetch runs, so that fetch is the unbound one.
+        using var captureGate = new ManualResetEventSlim();
+        io.AutoGate = captureGate;
+        var calls = new List<string>();
+        using var owed = new ManualResetEventSlim();
+        var coordinator = new AgentUsageFetchCoordinator(() => AntigravityFetch.Run(
+            () =>
+            {
+                calls.Add("fetch");
+                captureGate.Set();
+                Assert.True(owed.Wait(TimeSpan.FromSeconds(10)), "the re-capture did not end during the fetch");
+                return Payload();
+            },
+            null,
+            relaunched,
+            json => calls.Add("bind:" + json)));
+        coordinator.Fetched += (_, _) => calls.Add("raised");
+        void OnChanged()
+        {
+            coordinator.RequestFollowUp();
+            owed.Set();
+        }
+
+        AntigravityAccounts.Changed += OnChanged;
+        try
+        {
+            await coordinator.FetchAsync();
+        }
+        finally
+        {
+            AntigravityAccounts.Changed -= OnChanged;
+        }
+
+        Assert.Equal(
+            [
+                "bind:{\"key\":null}", "fetch",
+                "bind:{\"key\":\"" + KeyA + "\",\"marker\":\"M1\"}", "fetch",
+                "raised",
+            ],
+            calls);
+    }
+
     /// <summary>Verifier A1 on dd1a6e0: a post-attempt marker re-read that
     /// fails (not a moved marker) forgets the attempted marker, so the next
     /// poll retries and binds.</summary>

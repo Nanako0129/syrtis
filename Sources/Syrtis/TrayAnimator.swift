@@ -650,9 +650,9 @@ final class TrayAnimator {
                 // network-bound and owns most of the cycle, so a registry change
                 // lands during it far more often than during the sleep.
                 let registryEpoch = ClaudeExtraRoots.RegistryChange.epoch
-                // Not awaited: an attempt may wait on Google, and the quota
-                // fetch must not wait on it. A capture that lands mid-fetch
-                // wakes this loop through `RegistryChange` like any edit.
+                // Waits for an attempt only up to `antigravityAttemptWait`: it
+                // may be waiting on Google. A capture that lands mid-fetch wakes
+                // this loop through `RegistryChange` like any edit.
                 await Self.prepareAntigravityAutoCapture()
                 let payload = try? await source.agentUsage()
                 guard let self, !Task.isCancelled else { break }
@@ -714,10 +714,20 @@ final class TrayAnimator {
     /// handed to the core, whose live marker check decides whether it is used.
     /// When the multi-account gate itself is off, clears the binding and skips
     /// all marker queries.
+    ///
+    /// The binding is handed over once no check or attempt is running, this
+    /// loop's or the other's. That wait ends after `attemptWait`; it starts
+    /// after this loop's own marker query, which the core limits. The core
+    /// learns whose quota `agy /usage` read only from the binding, so a fetch
+    /// without one shows "Pace unavailable" for a whole cycle: at every launch,
+    /// and each time agy renewed its token (which moves the marker of the same
+    /// login). For the same login the attempt reads the local keychain and
+    /// makes no request.
     @discardableResult
     static func prepareAntigravityAutoCapture(
         defaults: UserDefaults = .standard,
         autoCapture: AntigravityAutoCapture? = nil,
+        attemptWait: Duration = antigravityAttemptWait,
         setBinding: (String?, String?) -> Void = { _ = try? TBCore.setAntigravityBinding(key: $0, marker: $1) }
     ) async -> Task<Void, Never>? {
         guard AntigravityCapturedAccountsGate.isOn(defaults: defaults) else {
@@ -730,9 +740,14 @@ final class TrayAnimator {
             return nil
         }
         let task = await capture.prepareForFetch()
+        await capture.settle(atMost: attemptWait)
         setBinding(capture.currentAgyKey, capture.currentAgyMarker)
         return task
     }
+
+    /// How long a quota fetch waits for the capture attempt before it. Longer
+    /// means the attempt is asking Google, and the fetch goes on unbound.
+    static let antigravityAttemptWait: Duration = .seconds(3)
 
     /// The raw tokens/min value from the last load poll — exposed so the
     /// tray title can display it without its own FFI call.
