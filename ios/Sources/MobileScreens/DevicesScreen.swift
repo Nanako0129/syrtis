@@ -72,8 +72,10 @@ public struct DevicesScreen: View {
     private func more(_ device: DevicesModel.Device) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(device.name).font(.headline)
-            Text(Copy.ofAllComputers(device.share))
-            Text("\(Copy.today(model.today)) \(model.text(device.value)), \(device.otherText)")
+            if device.state != .unread {
+                Text(Copy.ofAllComputers(device.share))
+                Text("\(Copy.today(model.today)) \(model.text(device.value)), \(device.otherText)")
+            }
             Text(Copy.updated(device.updatedAt, now: model.now, device.state)).foregroundStyle(.secondary)
         }
         .font(.subheadline).monospacedDigit().padding().presentationCompactAdaptation(.popover)

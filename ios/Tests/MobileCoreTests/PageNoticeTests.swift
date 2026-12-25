@@ -28,9 +28,27 @@ private func summary(
         #expect(PageNotice(summary(.needsUpdate, hasData: false)) == nil)
     }
 
+    @Test func oneAccountIsNotTheWholeService() {
+        var value = summary()
+        var second = value.shown!.cards[0]
+        second.id = "second"
+        second.accountNumber = 2
+        second.problem = .signedOut
+        value.shown!.cards.append(second)
+        let source = Copy.computer(value.shown!.source.name)
+        let name = Copy.provider("claude")
+        #expect(PageNotice(value) == .unread(provider: name + " " + Copy.account(2), .signedOut, source: source))
+        value.shown!.cards[value.shown!.cards.count - 1].problem = nil
+        value.shown!.cards[0].problem = .other
+        #expect(PageNotice(value) == .unread(provider: name + " " + Copy.account(1), .other, source: source))
+    }
+
     @Test func anEmptyPageAsksForTheRightThing() {
         #expect(SetupReason(summary(.nothing, hasData: false)) == .notStarted)
-        #expect(SetupReason(summary(.failed, hasData: false)) == .notStarted)
+        #expect(SetupReason(summary(.failed, hasData: false)) == .offline)
+        var known = summary(.failed, hasData: false)
+        known.macs = [KnownMac(id: "a", name: "Mac", writtenAt: now)]
+        #expect(SetupReason(known) == .unreadable)
         #expect(SetupReason(summary(.noAccount, hasData: false)) == .noAccount)
         #expect(SetupReason(summary(.needsUpdate, hasData: false)) == .needsUpdate)
         let damaged = [RecordProblem(macID: nil, reason: .unreadable)]

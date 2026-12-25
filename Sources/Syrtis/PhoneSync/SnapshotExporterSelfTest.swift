@@ -205,6 +205,11 @@ enum SnapshotExporterSelfTest {
             try numbers([one]) == [nil] && numbers([a, b]) == [nil, 2] && numbers([b, a]) == [2, nil] && numbers([one]) == [nil],
             "PHONE an account does not become the second because another signed in")
         memory = .init()
+        let failing = agent("claude", [], error: "x")
+        expect(
+            try numbers([failing, two[1]]) == [2] && numbers(two) == [nil, 2],
+            "PHONE the second account is the second from the start, whatever happens to the first")
+        memory = .init()
         _ = try numbers(two)
         expect(
             try numbers([agent("claude", [], source: "unconfigured"), two[1]]) == [nil, 2],
@@ -315,6 +320,13 @@ enum SnapshotExporterSelfTest {
             linked.computers[0],
             .init(row: RemoteDevice(id: "0123456789abcdef", label: "Old", state: "stale", lastSuccessAt: nil), graph: try graph([])),
         ]
+        for seconds in [Int64.min, -1, 1_798_214_280_000, .max] {
+            var odd = linked
+            odd.computers.append(.init(
+                row: RemoteDevice(id: "fedcba9876543210", label: "Lab", state: "fresh", lastSuccessAt: seconds), graph: theirs))
+            let sent = try QuotaSnapshot.decode(SnapshotExporter.encode(Self.export([], usage: odd, memory: &memory)))
+            expect(sent.usage.devices.last?.updatedAt == nil, "PHONE a computer's impossible time (\(seconds)) is left out")
+        }
         expect(try export(linked).devices.count == 1, "PHONE a link that was replaced is not a computer that used nothing")
         linked.computers = [.init(row: row("local", nil, "local", ago: nil), graph: mine), .init(row: row("peers", nil, "unavailable"), graph: nil)]
         let unlisted = try export(linked)
@@ -393,7 +405,8 @@ enum SnapshotExporterSelfTest {
         let dropped = [
             "/opt/x", "~/x", "c:/x", "C:\\x", "file:x", "https://x", "a arn:aws:x", "me@x.org", "ollama/users/me/x",
             "local:/home/me", "../models/Llama-Q4.gguf", "./x", "users/me/x", "vllm//data/acme/llama", "Llama-3.1-8B-Q4_K_M.gguf",
-            "accounts/acme/models/x", "projects/acme/locations/us/x", "ft:gpt-4o-mini:acme-corp::id", "192.168.1.20:8080/qwen", "\u{7}", " ", "",
+            "accounts/acme/models/x", "llama-Q4.gguf:latest", "weights/llama.pt", "llama.ckpt", "x.safetensors.index.json",
+            "$HOME/models/x", "a/..", "opt/models/x", "projects/acme/locations/us/x", "ft:gpt-4o-mini:acme-corp::id", "192.168.1.20:8080/qwen", "\u{7}", " ", "",
         ]
         let passed = dropped.filter { PublishedText.name($0) != nil }
         expect(passed.isEmpty, "PHONE paths, addresses and accounts are not: \(passed)")
@@ -403,7 +416,9 @@ enum SnapshotExporterSelfTest {
         let hosts = ["10.0.0.2", "10.0.0.2:4000", "[fe80::1]:4000", "fe80::1", "nas.local:4000"]
         expect(
             hosts.allSatisfy { PublishedText.computer($0) == nil } && PublishedText.computer("Office", address: "10.0.0.2:4000") == "Office"
-                && PublishedText.computer("nas (nas.lan)", address: "nas.lan:4000") == nil && PublishedText.computer("Mac 2") == "Mac 2",
+                && PublishedText.computer("nas (nas.lan)", address: "nas.lan:4000") == nil && PublishedText.computer("Mac 2") == "Mac 2"
+                && ["SK-MacBook", "Home/Office", "Localhost", "Studio.bin"].allSatisfy { PublishedText.computer($0) == $0 }
+                && PublishedText.computer("/Users/me/x") == nil,
             "PHONE a computer is never named by its address")
     }
 }

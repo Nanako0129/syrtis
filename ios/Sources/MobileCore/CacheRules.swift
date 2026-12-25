@@ -134,6 +134,7 @@ struct CacheState: Codable, Equatable {
     }
 
     enum Outcome { case late, kept, cleared }
+    static let most = 16
 
     var account: String?
     var isSignedOut = false
@@ -225,6 +226,12 @@ struct CacheState: Codable, Equatable {
             return kept
         }
         macs += found.values
+        // Far more than anybody has. It bounds what a widget has to read.
+        if macs.count > Self.most {
+            let newest = macs.sorted { $1.isOlder(than: $0, now: now) }
+            let shown = newest.filter { $0.id == shownID }
+            macs = shown + newest.filter { $0.id != shownID }.prefix(Self.most - shown.count)
+        }
         if macs.isEmpty, !held.isEmpty {
             startOver(account: account)
             outcome = .cleared

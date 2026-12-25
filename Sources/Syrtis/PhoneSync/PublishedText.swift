@@ -10,7 +10,9 @@ import SyrtisSnapshot
 /// that carry a path, an address or an account.
 enum PublishedText {
     /// The name to send, or nil when it must not leave.
-    static func name(_ raw: String?) -> String? {
+    static func name(_ raw: String?) -> String? { clean(raw).flatMap { isModelFileOrAccount($0) ? nil : $0 } }
+
+    private static func clean(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let kept = raw.unicodeScalars.filter {
             ![.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
@@ -26,7 +28,7 @@ enum PublishedText {
     /// A computer's name. A linked one without a name of its own arrives
     /// labelled with its address, so that is refused in every form.
     static func computer(_ raw: String?, address: String? = nil) -> String? {
-        guard let raw, raw != address, let text = name(raw) else { return nil }
+        guard let raw, raw != address, let text = clean(raw) else { return nil }
         if let address {
             let host = address.replacing(/:\d+$/, with: "").trimmingCharacters(in: ["[", "]"])
             if !host.isEmpty, text.localizedCaseInsensitiveContains(host) { return nil }
@@ -37,15 +39,21 @@ enum PublishedText {
 
     private static func isRevealing(_ text: String) -> Bool {
         let lower = text.lowercased()
-        // A model server without an alias calls a model by the path it was given,
-        // and a private or tuned model carries the account it belongs to.
-        return ["/", "~", ".", "users/", "home/", "projects/", "ft:", "sk-", "localhost"].contains(where: lower.hasPrefix)
-            || ["\\", ":/", "//", "../", "arn:", "file:", "/users/", "/home/", "/volumes/"].contains(where: lower.contains)
-            || [".gguf", ".ggml", ".safetensors", ".bin", ".onnx"].contains(where: lower.hasSuffix)
-            || lower.hasPrefix("accounts/") && !lower.hasPrefix("accounts/fireworks/")
-            || lower.contains(/(^|[^\d.])\d{1,3}(\.\d{1,3}){3}($|[^\d.])/)
-            || lower.contains(/^[a-z]:/) && lower.count > 1 && lower.dropFirst(2).first == "/"
+        return ["/", "~", "./", "..", "$"].contains(where: lower.hasPrefix)
+            || ["\\", ":/", "//", "/..", "arn:", "file:", "/users/", "/home/", "/volumes/"].contains(where: lower.contains)
             || lower.contains(/[^\s@]+@[^\s@]+\.[a-z]{2,}/)
+            || lower.contains(/(^|[^\d.])\d{1,3}(\.\d{1,3}){3}($|[^\d.])/)
+    }
+
+    /// A model server without an alias calls a model by the path it was given,
+    /// and a private or tuned model carries the account it belongs to. A plain
+    /// "a/b/c" cannot be told from a vendor's own id and passes.
+    private static func isModelFileOrAccount(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return ["users/", "home/", "opt/", "projects/", "ft:", "sk-", "localhost:", "localhost/"].contains(where: lower.hasPrefix)
+            || lower.contains(/^[a-z]:\//)
+            || lower.hasPrefix("accounts/") && !lower.hasPrefix("accounts/fireworks/")
+            || lower.contains(/\.(gguf|ggml|safetensors|bin|onnx|pth?|ckpt|mlpackage|mlmodelc?)(\.index\.json)?(:[\w.\-]+)?$/)
     }
 }
 
