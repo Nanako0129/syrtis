@@ -352,7 +352,7 @@ public struct DetailControls: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let needed = model.actual.slowdownToLast(from: model.clock), needed < 0.9 { pace(needed) }
+            if let needed = model.slowdownNeeded { pace(needed) }
             if let isShown = context.actions.lockScreen(model.actual.cardID) {
                 Toggle(isOn: isShown) {
                     VStack(alignment: .leading, spacing: 1) {
@@ -375,7 +375,7 @@ public struct DetailControls: View {
                 .font(context.font(17)).foregroundStyle(palette.ink).monospacedDigit()
             Text(
                 share == 0
-                    ? Copy.atThisPace + Copy.comma + Copy.runsOut(model.actual.runsOutAt, now: model.clock)
+                    ? Copy.atThisPaceRunsOut(model.actual.runsOutAt!, now: model.clock)
                     : lasts ? Copy.lasts : Copy.runsOut(model.hero.runsOutAt, now: model.clock)
             )
             .font(context.font(13)).monospacedDigit()
@@ -445,7 +445,7 @@ public struct UsageHeader: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                turn("chevron.left", Copy.previousMonth, by: -1, isOn: model.hasEarlier).padding(.leading, -14)
+                turn("chevron.left", Copy.previousMonth, by: -1, isOn: model.hasEarlier).padding(.leading, -16)
                 Text(Copy.month(model.month)).font(context.font(17, .medium)).foregroundStyle(palette.ink)
                     .contentTransition(.numericText())
                 turn("chevron.right", Copy.nextMonth, by: 1, isOn: !model.isCurrentMonth)
@@ -465,7 +465,7 @@ public struct UsageHeader: View {
         Button { context.actions.turnMonth(months) } label: {
             Image(systemName: symbol).font(context.font(13, .medium))
                 .foregroundStyle(isOn ? palette.accent : palette.dim.opacity(0.5))
-                .frame(width: 40, height: 44).contentShape(Rectangle())
+                .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain).disabled(!isOn).accessibilityLabel(name)
     }
@@ -519,7 +519,9 @@ public struct QuotaLine: View {
                     ProviderIcon(hero.provider, size: 22, edge: palette.hairline)
                         .grayscale(quota.state == .stale ? 1 : 0)
                     Text(Copy.headline(quota.state, hero, source: quota.sourceName, now: quota.clock))
-                        .foregroundStyle(palette.headline(quota.state)).lineLimit(1).minimumScaleFactor(0.8)
+                        .foregroundStyle(palette.headline(quota.state))
+                        .lineLimit(context.prefersList ? 3 : 1).minimumScaleFactor(0.8)
+                        .multilineTextAlignment(.leading)
                     Spacer(minLength: 8)
                     Text(Copy.percent(hero)).foregroundStyle(palette.ink).rolling(hero.remaining)
                     Image(systemName: "chevron.right").font(context.font(11, .medium))

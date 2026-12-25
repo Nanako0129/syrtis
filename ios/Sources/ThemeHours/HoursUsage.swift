@@ -101,7 +101,7 @@ struct HoursCalendar: View {
         Tween(context.motion.reveal) { reveal in canvas(weeks, reveal: reveal) }
             .frame(height: height)
             .accessibilityElement()
-            .accessibilityLabel(model.summary)
+            .speaksDays(model, context)
             .readsDays(context) { point in
                 let step = (context.size.width - 2 * ThemeContext.margin - Self.line) / 6
                 let column = min(6, max(0, Int((point.x + (step - Self.line) / 2) / step)))
@@ -133,8 +133,9 @@ struct HoursCalendar: View {
         _ day: UsageModel.DayPoint, _ drawn: Double, _ canvas: GraphicsContext, x: CGFloat, step: CGFloat, base: CGFloat
     ) {
         let isLit = day.day == model.lit?.day
-        var canvas = canvas
-        canvas.opacity = isLit || model.selectedDay == nil ? 1 : 0.4
+        // Only the lines step back: the words still have to be read.
+        var stack = canvas
+        stack.opacity = isLit || model.selectedDay == nil ? 1 : 0.4
         let lines = (day.value ?? 0) / unit * drawn
         let color = isLit ? palette.accent : palette.line
         for index in 0..<Int(ceil(lines)) {
@@ -145,7 +146,7 @@ struct HoursCalendar: View {
             var path = Path()
             path.move(to: CGPoint(x: x, y: y))
             path.addLine(to: CGPoint(x: x + max(2, length), y: y))
-            canvas.stroke(path, with: .color(color), lineWidth: isLit ? 1.6 : 1)
+            stack.stroke(path, with: .color(color), lineWidth: isLit ? 1.6 : 1)
         }
         // At large text sizes the word can reach the next day's number.
         let today = Copy.today(model.today)

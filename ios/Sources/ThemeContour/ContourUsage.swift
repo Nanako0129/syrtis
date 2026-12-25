@@ -69,7 +69,7 @@ struct CoreChart: View {
         }
         .frame(height: head + scale.height + foot)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(model.summary)
+        .speaksDays(model, context)
         .readsDays(context) { point in
             Int(point.x / pitch(context.size.width - 2 * ThemeContext.margin)) + 1
         }

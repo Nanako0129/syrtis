@@ -157,7 +157,7 @@ struct DayCards: View {
         }
         .frame(height: headroom + Self.plot + footer)
         .accessibilityElement()
-        .accessibilityLabel(model.summary)
+        .speaksDays(model, context)
         .readsDays(context) { point in
             let width = context.size.width - 2 * ThemeContext.margin - gutter
             return Int(point.x / (width / (CGFloat(model.days.count) + 0.36))) + 1

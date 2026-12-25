@@ -191,7 +191,7 @@ struct HomeIsland: View {
         if isLow { return 0.02 }
         // After a day the label names a date, which is wider than a clock.
         let isDated = hero.map { context.now.timeIntervalSince($0.readAt) >= 86_400 } ?? false
-        let base = isDated ? 0.27 : hero?.shownPercent == 100 ? 0.2 : hero?.isStale == true ? 0.16 : 0.13
+        let base = isDated ? 0.27 : hero?.shownPercent == 100 || hero?.projectedAt != nil ? 0.2 : hero?.isStale == true ? 0.16 : 0.13
         return base * fit.crowding
     }
 

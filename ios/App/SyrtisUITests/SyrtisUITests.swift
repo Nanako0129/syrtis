@@ -5,7 +5,7 @@ import XCTest
 final class SyrtisUITests: UITestCase {
     func testWalkthrough() {
         XCUIDevice.shared.appearance = .light
-        launch(scenario: "none", theme: "contour", appearance: "automatic")
+        launch(scenario: "none", theme: "contour", appearance: "automatic", focus: "quota", unit: "cost")
 
         let tryDemo = app.buttons[Label.tryDemo]
         expect(tryDemo, "first-time setup")
@@ -14,113 +14,126 @@ final class SyrtisUITests: UITestCase {
 
         let sampleData = app.staticTexts[Label.sampleData]
         expect(sampleData, "sample data label")
-        expect(any(app, containing: Label.hero), "main quota")
+        expect(mainQuota, "main quota")
+        expectSegment(Label.quota)
+        for name in [Label.home, Label.statistics, Label.devices] {
+            XCTAssertTrue(app.tabBars.buttons[name].exists, "No \(name) tab")
+        }
+        XCTAssertFalse(app.tabBars.buttons[Label.usage].exists, "Usage still has a tab of its own")
         shot("home")
 
-        tap(button(startingWith: Label.codexSession), "Codex session on the home page")
-        expect(app.buttons[Label.startActivity], "detail page")
-        expect(any(app, containing: Label.codexSession), "title of the tapped quota")
-        XCTAssertFalse(app.tabBars.firstMatch.exists, "The detail page still shows the tab bar")
-        shot("detail")
-
-        switchReminder()
-
-        goBack()
-        expect(sampleData, "home page after going back")
-        shot("home-again")
-
+        visitDetails()
+        openDetailsFromMenu()
         pullToRefresh()
-
-        tap(button(startingWith: "\(Label.today) $"), "today's cost")
-        XCTAssertTrue(
-            app.tabBars.buttons[Label.usage].wait(for: \.isSelected, toEqual: true, timeout: 5),
-            "Today's cost did not open the usage tab")
-        shot("usage")
-
-        tap(button(startingWith: Label.statistics), "statistics button")
-        expect(app.navigationBars[Label.statistics], "statistics title")
-        shot("statistics")
-        app.swipeUp()
-        expect(app.staticTexts[Label.costByMonth], "cost by month")
-        shot("statistics-scrolled")
-        goBack()
-
-        openTab(Label.devices)
-        expect(app.buttons[Label.endDemo], "end of the sample data")
-        shot("devices")
-        tap(button(startingWith: Label.appearance), "appearance button")
-        expect(app.navigationBars[Label.themeAndAppearance], "appearance title")
-        shot("appearance")
-
-        // Contour is on already, so it comes last, where picking it changes something.
-        for theme in Self.themes.dropFirst() + Self.themes.prefix(1) {
-            pickTheme(theme)
-            shot("theme-\(theme.lowercased())")
-        }
-
-        pickAppearance(Label.dark)
-        expectScreen(isDark: true)
-        shot("appearance-dark")
-        pickAppearance(Label.light)
-        expectScreen(isDark: false)
-        shot("appearance-light")
-        // Only following the system tells "automatic" from the choice before it.
-        pickAppearance(Label.automatic)
-        XCUIDevice.shared.appearance = .dark
-        expectScreen(isDark: true)
-        shot("appearance-automatic-system-dark")
-        XCUIDevice.shared.appearance = .light
-        expectScreen(isDark: false)
-        shot("appearance-automatic-system-light")
+        visitUsage()
+        visitStatistics()
+        visitDevices()
+        visitAppearance()
 
         goBack()
         tap(app.buttons[Label.endDemo], "end of the sample data")
         expect(any(app, containing: Label.waiting), "waiting page")
         XCTAssertFalse(app.buttons[Label.endDemo].exists)
         shot("devices-waiting")
-        openTab(Label.usage)
+        tap(app.buttons[Label.themeAndAppearance], "appearance button without data")
+        expect(app.navigationBars[Label.themeAndAppearance], "appearance title")
+        shot("appearance-waiting")
+        goBack()
+        openTab(Label.statistics)
         expect(any(app, containing: Label.waiting), "waiting page")
-        shot("usage-waiting")
-        openTab(Label.quota)
+        shot("statistics-waiting")
+        openTab(Label.home)
         expect(tryDemo, "first-time setup")
         XCTAssertFalse(sampleData.exists, "Still labelled as sample data")
+        XCTAssertFalse(app.segmentedControls.firstMatch.exists, "Setup offers quota or usage")
         shot("setup-again")
     }
 
+    func testHoldLooksAhead() {
+        launch(scenario: "runsOutEarly", theme: "contour", appearance: "automatic", focus: "quota")
+        expect(mainQuota, "main quota")
+        let ahead = any(app, containing: Label.leftBy)
+        let left = any(app, containing: Label.heroLeft)
+        expect(left, "what the main quota has left")
+        XCTAssertFalse(ahead.exists, "Looking ahead before being touched")
+        shot("before-hold")
+
+        // On the graphic, and to the right, which is forward in time.
+        let changed = hold(
+            from: mainQuota.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.45)),
+            dragTo: mainQuota.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.45)),
+            shot: "held"
+        ) { ahead.exists && !left.exists }
+        XCTAssertTrue(changed, "The figure did not change while the quota was held and dragged")
+
+        XCTAssertTrue(ahead.waitForNonExistence(timeout: 5), "Still looking ahead after letting go")
+        expect(left, "the present figure after letting go")
+        XCTAssertFalse(
+            lockScreenSwitch.waitForExistence(timeout: 3), "Letting go of the held quota opened its details")
+        shot("released")
+
+        // The control: a plain tap does open them.
+        tap(mainQuota, "main quota")
+        expect(lockScreenSwitch, "details after a plain tap")
+        shot("tapped")
+    }
+
+    /// On Tide, whose two terms are buttons of their own. Contour reads its
+    /// headline, terms included, as one element.
+    func testExplanations() {
+        launch(scenario: "runsOutEarly", theme: "tide", appearance: "automatic", screen: "detail")
+        expect(lockScreenSwitch, "details opened at launch")
+        expectTabBar()
+        explain(endingWith: " gap", saying: "nothing left to use", shot: "gap")
+        explain(endingWith: " of pace", saying: "using it evenly", shot: "pace")
+    }
+
     func testPersistence() {
-        launch(scenario: "none")
-        openAppearanceWithoutData()
+        launch(scenario: "runsOutEarly")
         // An earlier run may have saved the choices this test is about.
+        openTab(Label.home)
+        pickSegment(Label.usage)
+        pickSegment(Label.cost)
+        pickSegment(Label.quota)
+        openAppearance()
         pickTheme("Tide")
-        pickAppearance(Label.light)
+        pickSegment(Label.light)
         shot("other-choices")
         pickTheme("Sky")
-        pickAppearance(Label.dark)
+        pickSegment(Label.dark)
         shot("chosen")
+        openTab(Label.home)
+        pickSegment(Label.usage)
+        pickSegment(Label.tokens)
+        shot("chosen-usage")
 
         app.terminate()
-        launch(scenario: "none")
-        expect(app.buttons[Label.tryDemo], "first-time setup")
+        launch(scenario: "runsOutEarly")
+        expectSegment(Label.usage)
+        expectSegment(Label.tokens)
         expectScreen(isDark: true)
         shot("relaunched")
-        openAppearanceWithoutData()
+        openAppearance()
         expectTheme("Sky")
-        expectAppearance(Label.dark)
+        expectSegment(Label.dark)
         shot("still-chosen")
 
         pickTheme("Contour")
-        pickAppearance(Label.automatic)
+        pickSegment(Label.automatic)
+        openTab(Label.home)
+        pickSegment(Label.cost)
+        pickSegment(Label.quota)
     }
 
     func testLiveActivity() {
-        launch(scenario: "runsOutEarly", theme: "contour", appearance: "automatic")
-        tap(any(app, containing: Label.hero), "main quota")
-        let start = app.buttons[Label.startActivity]
-        let stop = app.buttons[Label.stopActivity]
+        launch(scenario: "runsOutEarly", theme: "contour", appearance: "automatic", focus: "quota")
+        tap(mainQuota, "main quota")
+        expect(lockScreenSwitch, "Lock Screen switch")
         // An activity outlives the app, so a run that broke off leaves one.
-        if stop.waitForExistence(timeout: 3) { stop.tap() }
-        tap(start, "start the Live Activity")
-        expect(stop, "stop button once it has started")
+        if lockScreenSwitch(isOn: true).exists { flip(lockScreenSwitch) }
+        expect(lockScreenSwitch(isOn: false), "switch off before the start")
+        flip(lockScreenSwitch)
+        expect(lockScreenSwitch(isOn: true), "switch on once it has started")
         shot("started")
 
         XCUIDevice.shared.press(.home)
@@ -153,8 +166,9 @@ final class SyrtisUITests: UITestCase {
             shot("dynamic-island-allowed")
         }
         app.activate()
-        tap(stop, "stop the Live Activity")
-        expect(start, "start button once it has stopped")
+        expect(lockScreenSwitch(isOn: true), "switch still on after coming back")
+        flip(lockScreenSwitch)
+        expect(lockScreenSwitch(isOn: false), "switch off once it has stopped")
         shot("stopped")
 
         // Checked last, so that a failure leaves no activity running.
@@ -188,21 +202,218 @@ final class SyrtisUITests: UITestCase {
 
     // MARK: Steps
 
-    private func switchReminder() {
-        let reminder = app.switches
-            .matching(NSPredicate(format: "label BEGINSWITH %@", Label.remindBeforeEmpty)).firstMatch
-        reveal(reminder, "reminder switch")
-        let before = reminder.value as? String
-        // The element is the whole row, and only the switch at its end reacts.
-        reminder.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+    /// The main quota on the home page, which opens its details.
+    private var mainQuota: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", Label.hero)).firstMatch
+    }
+
+    private var lockScreenSwitch: XCUIElement {
+        app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", Label.showOnLockScreen)).firstMatch
+    }
+
+    private func lockScreenSwitch(isOn: Bool) -> XCUIElement {
+        app.switches.matching(
+            NSPredicate(format: "label BEGINSWITH %@ AND value == %@", Label.showOnLockScreen, isOn ? "1" : "0")
+        ).firstMatch
+    }
+
+    /// The element is the whole row, and only the switch at its end reacts.
+    private func flip(_ toggle: XCUIElement) {
+        reveal(toggle, "switch")
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
             .withOffset(CGVector(dx: -30, dy: 0)).tap()
-        let alert = app.alerts[Label.remindersNotReady]
-        expect(alert, "alert that reminders are not available")
-        shot("reminder-alert")
-        alert.buttons.firstMatch.tap()
-        XCTAssertTrue(alert.waitForNonExistence(timeout: 5), "The alert did not close")
-        XCTAssertNotEqual(reminder.value as? String, before, "The switch did not move")
-        shot("reminder-switched")
+    }
+
+    /// The name in a pushed page's navigation bar.
+    private func title(_ text: String) -> XCUIElement {
+        app.navigationBars.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    private func visitDetails() {
+        tap(mainQuota, "main quota")
+        expect(lockScreenSwitch, "details page")
+        expect(title(Label.hero), "title of the tapped quota")
+        expectTabBar()
+        shot("detail")
+
+        let advice = any(app, containing: Label.slowDownBy)
+        expect(advice, "how much slower would last")
+        let slider = app.sliders.firstMatch
+        reveal(slider, "slower pace")
+        slider.adjust(toNormalizedSliderPosition: 1)
+        expect(any(app, containing: Label.ifSlower), "the pace being tried")
+        expect(any(app, containing: Label.lasts), "that the slower pace lasts")
+        XCTAssertFalse(advice.exists, "Still advising after the slider moved")
+        shot("detail-slower")
+
+        goBack()
+        expect(mainQuota, "home page after going back")
+        shot("home-again")
+    }
+
+    private func openDetailsFromMenu() {
+        let other = button(startingWith: Label.codexSession)
+        reveal(other, "Codex session on the home page")
+        other.press(forDuration: 1.2)
+        let details = app.buttons[Label.showDetails]
+        expect(details, "menu of the quota")
+        XCTAssertTrue(app.buttons[Label.showOnLockScreen].exists, "The menu has no Lock Screen item")
+        shot("menu")
+        details.tap()
+        expect(title(Label.codexSession), "title of the chosen quota")
+        expectTabBar()
+        shot("detail-from-menu")
+        goBack()
+    }
+
+    private func visitUsage() {
+        tap(button(startingWith: "\(Label.today) $"), "today's cost")
+        expectSegment(Label.usage)
+        expectSegment(Label.cost)
+        let models = app.staticTexts[Label.todaysModels]
+        expect(models, "today's models")
+        expect(any(app, containing: Label.listPrice), "note under a cost")
+        shot("usage")
+
+        pickSegment(Label.tokens)
+        expect(any(app, containing: Label.tokensADay), "average in tokens")
+        XCTAssertFalse(any(app, containing: Label.listPrice).exists, "Tokens are still priced")
+        shot("usage-tokens")
+        pickSegment(Label.cost)
+        expect(any(app, containing: Label.listPrice), "note under a cost")
+
+        let next = app.buttons[Label.nextMonth]
+        expect(app.staticTexts[monthName(back: 0)], "this month")
+        XCTAssertFalse(next.isEnabled, "There is a month after this one")
+        tap(app.buttons[Label.previousMonth], "previous month")
+        expect(app.staticTexts[monthName(back: 1)], "last month")
+        XCTAssertTrue(models.waitForNonExistence(timeout: 5), "Last month shows today's models")
+        XCTAssertTrue(next.isEnabled, "No way back to this month")
+        shot("usage-last-month")
+        tap(next, "next month")
+        expect(app.staticTexts[monthName(back: 0)], "this month again")
+        expect(models, "today's models again")
+
+        pickSegment(Label.quota)
+        expect(mainQuota, "quota after the switch")
+        XCTAssertFalse(app.buttons[Label.previousMonth].exists, "Usage is still on screen")
+        pickSegment(Label.usage)
+        expect(models, "usage after the switch")
+        pickSegment(Label.quota)
+        shot("quota-again")
+    }
+
+    private func monthName(back: Int) -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US")
+        format.dateFormat = "MMMM"
+        // Sample data is read a minute before it is loaded.
+        let read = Date.now.addingTimeInterval(-60)
+        return format.string(from: Calendar(identifier: .gregorian).date(byAdding: .month, value: -back, to: read)!)
+    }
+
+    private func visitStatistics() {
+        openTab(Label.statistics)
+        expect(app.navigationBars[Label.statistics], "statistics title")
+        // The first such text is over the total; the heat map may have one too.
+        let since = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", Label.since)).firstMatch
+        expect(since, "span of the total")
+        let span = app.staticTexts[since.label]
+        shot("statistics")
+
+        // The map is only a drawing to the system, so it is found from the
+        // legend under it: the middle of the grid is about 58 points higher.
+        let legend = any(app, containing: Label.highestDay)
+        reveal(legend, "legend of the heat map")
+        let grid = legend.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: legend.frame.width / 2, dy: -58))
+        let isRead = hold(from: grid, dragTo: grid.withOffset(CGVector(dx: 30, dy: 0)), shot: "statistics-held") {
+            !span.exists
+        }
+        XCTAssertTrue(isRead, "Holding the heat map did not name a day")
+        expect(span, "the whole span after letting go")
+
+        expect(app.staticTexts[Label.costByMonth], "cost by month")
+        let name = monthName(back: 1)
+        let month = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "\(name), ")).firstMatch
+        reveal(month, "last month's stack")
+        // "November, $1,234.56", or with the days it covers between the two.
+        let amount = month.label.components(separatedBy: ", ").last ?? ""
+        month.tap()
+        expect(app.staticTexts[name], "the chosen month over the total")
+        expect(app.staticTexts[amount], "the chosen month's amount")
+        XCTAssertFalse(span.exists, "The total still covers everything")
+        shot("statistics-month")
+        month.tap()
+        expect(span, "the whole span after choosing the month again")
+
+        pickSegment(Label.tokens)
+        expect(app.staticTexts[Label.tokensByMonth], "tokens by month")
+        shot("statistics-tokens")
+        openTab(Label.home)
+        pickSegment(Label.usage)
+        // The unit is one choice for every page.
+        expectSegment(Label.tokens)
+        pickSegment(Label.cost)
+        pickSegment(Label.quota)
+    }
+
+    private func visitDevices() {
+        openTab(Label.devices)
+        expect(app.buttons[Label.endDemo], "end of the sample data")
+        let share = any(app, containing: Label.ofAllComputers)
+        XCTAssertFalse(share.exists, "A computer's details show before a tap")
+        shot("devices")
+        tap(
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Windows PC")).firstMatch,
+            "a computer")
+        expect(share, "its share of the use")
+        shot("device-popover")
+        dismissPopover()
+        XCTAssertTrue(share.waitForNonExistence(timeout: 5), "A computer's details did not close")
+    }
+
+    private func visitAppearance() {
+        openAppearance()
+        shot("appearance")
+
+        // Contour is on already, so it comes last, where picking it changes something.
+        for theme in Self.themes.dropFirst() + Self.themes.prefix(1) {
+            pickTheme(theme)
+            shot("theme-\(theme.lowercased())")
+            openTab(Label.home)
+            expect(button(startingWith: "\(Label.today) $"), "home page in \(theme)")
+            shot("home-\(theme.lowercased())")
+            openTab(Label.devices)
+            expectTheme(theme)
+        }
+
+        pickSegment(Label.dark)
+        expectScreen(isDark: true)
+        shot("appearance-dark")
+        pickSegment(Label.light)
+        expectScreen(isDark: false)
+        shot("appearance-light")
+        // Only following the system tells "automatic" from the choice before it.
+        pickSegment(Label.automatic)
+        XCUIDevice.shared.appearance = .dark
+        expectScreen(isDark: true)
+        shot("appearance-automatic-system-dark")
+        XCUIDevice.shared.appearance = .light
+        expectScreen(isDark: false)
+        shot("appearance-automatic-system-light")
+    }
+
+    private func explain(endingWith end: String, saying words: String, shot name: String) {
+        let explanation = any(app, containing: words)
+        XCTAssertFalse(explanation.exists, "Explained before being asked")
+        tap(app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", end)).firstMatch, "term\(end)")
+        expect(explanation, "explanation of\(end)")
+        shot("explanation-\(name)")
+        dismissPopover()
+        XCTAssertTrue(explanation.waitForNonExistence(timeout: 5), "The explanation did not close")
     }
 
     /// Sample data is always a minute old when it is loaded, so a refresh only
@@ -218,9 +429,9 @@ final class SyrtisUITests: UITestCase {
         shot("home-refreshed")
     }
 
-    private func openAppearanceWithoutData() {
+    private func openAppearance() {
         openTab(Label.devices)
-        tap(app.buttons[Label.themeAndAppearance], "appearance button")
+        tap(button(startingWith: Label.appearance), "appearance button")
         expect(app.navigationBars[Label.themeAndAppearance], "appearance title")
     }
 

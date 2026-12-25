@@ -363,13 +363,13 @@ public enum Copy {
     public static var holdTipDetail: String { t("The figure follows your finger. On your quota, it looks ahead.") }
     /// "If you slow down by 12%", over the slider.
     public static func ifSlower(_ share: Double) -> String { t("If you slow down by %lld%%", percent(of: share)) }
-    /// What joins two short facts on one line.
-    static var comma: String { t(", ") }
     static var lasts: String { t("Lasts to the reset") }
     static func runsOut(_ date: Date?, now: Date) -> String {
         date.map { t("Runs out about %@", moment($0, now: now)) } ?? lasts
     }
-    public static var atThisPace: String { t("At the present pace") }
+    public static func atThisPaceRunsOut(_ date: Date, now: Date) -> String {
+        t("At the present pace it runs out about %@", moment(date, now: now))
+    }
     /// "Slow down by 13% to last to the reset".
     public static func slowDownToLast(_ share: Double) -> String {
         // Rounded up: a point too little would not last.

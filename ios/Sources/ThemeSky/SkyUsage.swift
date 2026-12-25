@@ -25,7 +25,7 @@ struct SkyUsage: View {
                 Text(model.figureNote).font(context.font(13))
                     .foregroundStyle(mood.secondary.color()).padding(.top, 5).skySlot(.statement)
                 Spacer(minLength: 230)
-                    .accessibilityElement(children: .ignore).accessibilityLabel(model.summary)
+                    .accessibilityElement(children: .ignore).speaksDays(model, context)
             }
             .padding(.horizontal, ThemeContext.margin).padding(.top, context.insets.top)
             .frame(width: context.size.width, alignment: .topLeading)

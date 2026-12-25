@@ -65,9 +65,27 @@ private struct ReadDays: ViewModifier {
     func body(content: Content) -> some View {
         if context.rendering == .app, !context.isStatic {
             content.contentShape(Rectangle()).onHold { context.actions.readDay($0.flatMap(day)) }
+                // A view that goes away in mid-hold may never hear the end of it.
+                .onDisappear { context.actions.readDay(nil) }
         } else {
             content
         }
+    }
+}
+
+extension View {
+    /// The month in a sentence, and each day in turn for a reader who swipes up
+    /// or down on it: the way to a day's figure without holding the chart.
+    public func speaksDays(_ model: UsageModel, _ context: ThemeContext) -> some View {
+        accessibilityLabel(model.summary)
+            .accessibilityValue(
+                model.selected.flatMap { day in
+                    day.value.map { "\(Copy.date_(model.date(day.day))) \(model.text($0))" }
+                } ?? "")
+            .accessibilityAdjustableAction { direction in
+                let step = direction == .increment ? 1 : -1
+                if let day = model.neighbour(step) { context.actions.readDay(day) }
+            }
     }
 }
 
@@ -128,6 +146,7 @@ private struct LookAhead: ViewModifier {
     let context: ThemeContext
     let way: LookAheadWay
     @State private var track: LookAheadTrack?
+    @State private var began: (point: CGPoint, at: Date)?
     @State private var size = CGSize.zero
 
     func body(content: Content) -> some View {
@@ -135,17 +154,32 @@ private struct LookAhead: ViewModifier {
             content
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
                 .onHold { point in
-                    guard let point else {
-                        track = nil
-                        return context.actions.lookAhead(nil)
-                    }
+                    guard let point else { return stop() }
+                    let first = began ?? (point, .now)
+                    began = first
+                    if hypot(point.x - first.point.x, point.y - first.point.y) > 8 { context.actions.holdCounts() }
                     var track = track ?? LookAheadTrack(way, in: size, from: point)
                     context.actions.lookAhead(track.move(to: point))
                     self.track = track
                 }
+                // Resting on it is reading, a slow tap is not: a finger that
+                // keeps still sends nothing more, so the time is kept here.
+                .task(id: began?.at) {
+                    guard began != nil else { return }
+                    try? await Task.sleep(for: .milliseconds(450))
+                    if !Task.isCancelled { context.actions.holdCounts() }
+                }
+                // A view that goes away in mid-hold may never hear the end of it.
+                .onDisappear { if began != nil { stop() } }
         } else {
             content
         }
+    }
+
+    private func stop() {
+        track = nil
+        began = nil
+        context.actions.lookAhead(nil)
     }
 }
 
@@ -176,7 +210,7 @@ public struct TermText: View {
             }
             .font(context.font(size)).foregroundStyle(color).lineLimit(1)
             // A larger target without moving the line it sits in.
-            .padding(12).contentShape(Rectangle()).padding(-12)
+            .padding(15).contentShape(Rectangle()).padding(-15)
         }
         .buttonStyle(.plain)
         .popover(isPresented: $isShown) {

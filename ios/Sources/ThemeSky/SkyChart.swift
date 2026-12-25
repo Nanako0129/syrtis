@@ -213,6 +213,10 @@ struct SkyChart {
         } else if style == .home {
             origin = CGPoint(x: sun.x - radius - 14, y: sun.y - radius - block.height + 8)
             trailing = true
+            if origin.x - block.width < margin {
+                // Too wide for the room on this side: above the light instead.
+                origin = CGPoint(x: min(margin + block.width, edge), y: sun.y - radius - block.height - 10)
+            }
         } else {
             origin = CGPoint(x: edge, y: sun.y - radius - block.height - 8)
             trailing = true

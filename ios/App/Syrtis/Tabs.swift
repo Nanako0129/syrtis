@@ -13,12 +13,14 @@ struct HomeTab: View, Equatable {
     let openCard: @MainActor (WindowReading) -> Void
     @Environment(Store.self) private var store
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var phase
     @State private var ahead: Double?
     @State private var day: Int?
-    /// Months back from the latest.
-    @State private var monthsBack = 0
+    /// The month being read, by its first day; nil follows the latest.
+    @State private var month: DayKey?
     /// Lifting a finger that held the graphic is not a tap on it. The button
-    /// may hear of it before the hold does, or after.
+    /// may hear of it before the hold does, or after. A press that neither
+    /// moved nor lasted is still a tap.
     @State private var isHeld = false
     @State private var heldAt = Date.distantPast
 
@@ -63,7 +65,13 @@ struct HomeTab: View, Equatable {
         .followsFinger(ahead != nil || day != nil)
         .sensoryFeedback(.selection, trigger: ahead) { $1 != nil }
         .sensoryFeedback(.selection, trigger: day) { $1 != nil }
-        .onChange(of: store.scenario) { monthsBack = 0 }
+        .onChange(of: store.scenario) { month = nil }
+        .onChange(of: phase) { if phase != .active { letGo() } }
+    }
+
+    /// Whatever a finger was holding when the app went away.
+    private func letGo() {
+        (ahead, day, isHeld) = (nil, nil, false)
     }
 
     private func page(
@@ -76,10 +84,13 @@ struct HomeTab: View, Equatable {
                 openCard: { if !isHeld, Date.now.timeIntervalSince(heldAt) > 0.35 { openCard($0) } },
                 openUsage: { withAnimation(.change) { store.focus = .usage } },
                 lookAhead: {
-                    if isHeld != ($0 != nil) { isHeld = $0 != nil }
-                    if $0 == nil { heldAt = .now }
+                    if $0 == nil {
+                        if isHeld { heldAt = .now }
+                        isHeld = false
+                    }
                     follow($0)
                 },
+                holdCounts: { isHeld = true },
                 readDay: { new in
                     guard new != day else { return }
                     withAnimation(.snappy(duration: 0.18)) { day = new }
@@ -87,12 +98,18 @@ struct HomeTab: View, Equatable {
                 turnMonth: { months in
                     withAnimation(.change) {
                         day = nil
-                        monthsBack = max(0, monthsBack - months)
+                        guard let snapshot = store.snapshot else { return }
+                        // From the month on screen, which the record may have limited.
+                        let shown = usage(snapshot, nil).month
+                        let index = shown.year * 12 + shown.month - 1 + months
+                        let next = DayKey(year: index / 12, month: index % 12 + 1, day: 1)
+                        let latest = DayKey(snapshot.usage.day)!
+                        month = next.year == latest.year && next.month == latest.month ? nil : next
                     }
                 },
                 unit: Bindable(store).unit.animation(.change), lockScreen: store.lockScreen),
             bannerHeight: store.isDemo ? DemoLabel.height : 0,
-            moves: [ahead, day, monthsBack, store.unit, store.focus, now] as [AnyHashable?]
+            moves: [ahead, day, month, store.unit, store.focus, now] as [AnyHashable?]
         ) {
             DemoLabel(isShown: store.isDemo)
         } content: {
@@ -106,12 +123,8 @@ struct HomeTab: View, Equatable {
         }
     }
 
-    private func usage(_ snapshot: QuotaSnapshot, _ home: HomeModel) -> UsageModel {
-        let latest = DayKey(snapshot.usage.day)!
-        // The first of the month, however many months back.
-        let index = latest.year * 12 + latest.month - 1 - monthsBack
-        let month = monthsBack == 0 ? nil : DayKey(year: index / 12, month: index % 12 + 1, day: 1)
-        var model = UsageModel(snapshot, now: home.now, unit: store.unit, month: month)
+    private func usage(_ snapshot: QuotaSnapshot, _ home: HomeModel?) -> UsageModel {
+        var model = UsageModel(snapshot, now: store.now, unit: store.unit, month: month)
         model.quota = home
         return model.selecting(day)
     }

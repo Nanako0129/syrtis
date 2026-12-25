@@ -21,7 +21,7 @@ struct HoursDetail: View {
             DetailWindows(model, context, palette).pageRow(top: 14)
             DetailControls(model, context, palette).pageRow(top: 14)
             VStack {
-                if model.actual.runsOutAt != nil {
+                if model.actual.runsOutAt != nil, model.present == model.actual {
                     Text(Copy.estimateNote).font(context.font(12)).foregroundStyle(palette.secondary)
                 }
             }
@@ -85,7 +85,13 @@ struct HoursGlass: View {
         strand.full = min(236, right - left, 2 * room / (1 + (below ? 1 : widest)))
         strand.center = left + strand.full / 2
         strand.draw(canvas)
-        if model.hero.projectedAt != nil { strand.drawCursor(canvas, at: model.now, palette.ink) }
+        if model.hero.projectedAt != nil {
+            let words = max(big.width, small.width)
+            strand.drawCursor(
+                canvas, at: model.now, palette.ink,
+                clearOf: CGRect(
+                    x: right - words, y: place - big.height / 2, width: words, height: big.height + small.height))
+        }
 
         canvas.draw(figure, at: CGPoint(x: right, y: place), anchor: .trailing)
         canvas.draw(caption, at: CGPoint(x: right, y: place + big.height / 2 - 2), anchor: .topTrailing)

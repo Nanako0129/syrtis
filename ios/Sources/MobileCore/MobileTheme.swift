@@ -67,6 +67,8 @@ public struct ThemeActions {
     public var openUsage: @MainActor () -> Void
     /// 0...1 of the way from now to the reset, or nil to return to now.
     public var lookAhead: @MainActor (Double?) -> Void
+    /// A held finger has moved, or has been down for long: letting go is not a tap.
+    public var holdCounts: @MainActor () -> Void
     /// The day of the month under the finger, or nil.
     public var readDay: @MainActor (Int?) -> Void
     /// Moves the usage page by a number of months.
@@ -81,6 +83,7 @@ public struct ThemeActions {
         openCard: @escaping @MainActor (WindowReading) -> Void = { _ in },
         openUsage: @escaping @MainActor () -> Void = {},
         lookAhead: @escaping @MainActor (Double?) -> Void = { _ in },
+        holdCounts: @escaping @MainActor () -> Void = {},
         readDay: @escaping @MainActor (Int?) -> Void = { _ in },
         turnMonth: @escaping @MainActor (Int) -> Void = { _ in },
         unit: Binding<UsageUnit> = .constant(.cost),
@@ -90,6 +93,7 @@ public struct ThemeActions {
         self.openCard = openCard
         self.openUsage = openUsage
         self.lookAhead = lookAhead
+        self.holdCounts = holdCounts
         self.readDay = readDay
         self.turnMonth = turnMonth
         self.unit = unit

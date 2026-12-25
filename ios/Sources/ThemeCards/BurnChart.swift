@@ -51,6 +51,8 @@ struct Burn: Equatable {
 struct BurnChart: View {
     let burn: Burn
     let reading: WindowReading
+    /// Of the present reading, whatever is being looked ahead to.
+    let isUrgent: Bool
     let now: Date
     let height: CGFloat
     let context: ThemeContext
@@ -266,6 +268,6 @@ struct BurnChart: View {
     }
 
     private var warning: QuotaState {
-        DeckTone(reading) == .critical ? .critical : .runsOutEarly
+        isUrgent ? .critical : .runsOutEarly
     }
 }

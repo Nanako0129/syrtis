@@ -24,7 +24,7 @@ struct SkyDetail: View {
         SkyPage(context: context, mood: mood, state: model.state, scene: scene) {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
-                    statement.accessibilityElement(children: .combine)
+                    statement.accessibilityElement(children: .contain)
                     if model.state != .likelyEmpty, let pace = Copy.pace(model.actual) {
                         let isAhead = model.state.warns && (model.actual.paceDelta ?? 0) <= -1
                         TermText(pace, .pace, color: (isAhead ? mood.status : mood.secondary).color(), context)
