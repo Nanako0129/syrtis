@@ -770,6 +770,20 @@ enum PhoneSyncSelfTest {
         try moved.launch()
         expect(moved.has(.synced(moved.now)), "PHONESYNC a yes given here does, also after a relaunch")
 
+        // Looking comes before the yes.
+        let curious = try Stage(isOn: false)
+        defer { curious.clear() }
+        try curious.launch()
+        let looked = Box<Data?>(nil)
+        Task { looked.set(await curious.coordinator.preview(name: "Elsewhere", includesComputers: true)) }
+        let isShown = pump { looked.value != nil }
+        let shown = looked.value.flatMap { try? QuotaSnapshot.decode($0) }
+        expect(
+            isShown && shown?.source.name == "Elsewhere" && shown?.cards.count == 1 && curious.launches.value.isEmpty
+                && curious.store.load() == nil && !curious.asked.contains { $0.contains("refresh") }
+                && curious.coordinator.status == .phase(.off),
+            "PHONESYNC looking at what would be sent sends, stores and asks nothing: \(curious.asked)")
+
         let stage = try Stage(isOn: true)
         defer { stage.clear() }
         try stage.launch()
