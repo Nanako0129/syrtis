@@ -34,7 +34,10 @@ fi
 
 # The app was put together by a job that is not trusted with signing. A profile
 # it brought along is not the one meant to ship.
-find "$APP" -name embedded.provisionprofile -delete
+find "$APP" -iname '*.provisionprofile' -delete
+# find reports success when it could not delete one.
+LEFT=$(find "$APP" -iname '*.provisionprofile')
+[ -z "$LEFT" ] || { echo "error: cannot remove $LEFT" >&2; exit 1; }
 
 "${SIGN[@]}" "$SPARKLE/Versions/B/Autoupdate"
 "${SIGN[@]}" "$SPARKLE/Versions/B/Updater.app"
