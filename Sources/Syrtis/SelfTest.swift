@@ -23811,7 +23811,7 @@ enum SelfTest {
 
             // (1) Every Devices string is translated (English is the key).
             var devicesMissing: [String] = []
-            for key in DevicesCopy.all {
+            for key in DevicesCopy.all + PhoneSyncCopy.all {
                 for locale in ["zh-Hant", "zh-Hans"] {
                     let value = AppLanguage.localizedString(key, locale: locale, bundle: .tokenBarResources)
                     if value == nil || value == key { devicesMissing.append("\(locale): \(key.prefix(24))") }

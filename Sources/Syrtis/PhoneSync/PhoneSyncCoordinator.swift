@@ -50,6 +50,8 @@ final class PhoneSyncCoordinator {
     }
 
     private(set) var status: Status
+    /// For the settings, which are built without the app's own objects.
+    private(set) static var current: PhoneSyncCoordinator?
 
     @ObservationIgnored private let world: Surroundings
     @ObservationIgnored private var saved: PhoneSyncSaved
@@ -71,7 +73,9 @@ final class PhoneSyncCoordinator {
         guard !arguments.contains(where: DiscordPresence.testArguments.contains) else { return nil }
         var world = Surroundings(source: source, isPanelOpen: isPanelOpen)
         if let helper = PhoneSyncHelper() { world.helper = { helper.run($0, input: $1) } }
-        return PhoneSyncCoordinator(world)
+        let made = PhoneSyncCoordinator(world)
+        current = made
+        return made
     }
 
     init(_ world: Surroundings) {
@@ -166,6 +170,22 @@ final class PhoneSyncCoordinator {
 
     // MARK: Reading
 
+    /// What would be sent now with these choices, for the user to read before
+    /// they decide. It starts no helper, asks no linked computer and stores
+    /// nothing. Nil without a reading.
+    func preview(name: String, includesComputers: Bool) async -> Data? {
+        var options = world.options(world.defaults)
+        options.computerName = name
+        options.includesComputers = includesComputers
+        guard let payload = world.quota(), let usage = try? await usage(options, world.zone(), asksComputers: false)
+        else { return nil }
+        var memory = saved.exporter
+        return try? SnapshotExporter.encode(
+            SnapshotExporter(salt: saved.salt, sourceID: saved.record.uuidString, computerName: name).snapshot(
+                .init(payload: payload, mode: options.mode, excluded: options.excluded), usage, memory: &memory,
+                now: world.now()))
+    }
+
     private func gather() async {
         let asked = world.options(world.defaults)
         let peers = peers
@@ -190,7 +210,9 @@ final class PhoneSyncCoordinator {
         launch(.write(record: saved.record, writtenIn: machine.memory.writtenIn), data)
     }
 
-    private func usage(_ options: Options, _ zone: TimeZone) async throws -> SnapshotExporter.Usage {
+    private func usage(
+        _ options: Options, _ zone: TimeZone, asksComputers: Bool = true
+    ) async throws -> SnapshotExporter.Usage {
         let source = world.source
         let readAt = world.now()
         var graph: UsagePayload?
@@ -202,7 +224,7 @@ final class PhoneSyncCoordinator {
             // As for Discord: the computers are asked every five minutes at
             // most, and not at all while the dashboard does it.
             let isDue = lastRefresh.map { abs(readAt.timeIntervalSince($0)) >= PhoneSyncMachine.interval } ?? true
-            let refreshes = isDue && !world.isPanelOpen()
+            let refreshes = asksComputers && isDue && !world.isPanelOpen()
             if refreshes { lastRefresh = readAt }
             let linked = await AppDelegate.onOwnThread { try Self.linked(source, refreshes ? .refresh : .cached) }
             if let linked = try linked.get() {
