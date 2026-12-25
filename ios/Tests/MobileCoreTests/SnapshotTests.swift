@@ -346,6 +346,15 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         #expect(crowded.filter { !["claude", "antigravity"].contains($0.provider) }.allSatisfy { $0.account == nil })
     }
 
+    @Test func oneHugeDayDoesNotDarkenTheRest() throws {
+        let plain = try #require(StatsModel(value, unit: .cost))
+        #expect(!plain.isCapped && plain.brightest == plain.top?.value)
+        var spiky = value
+        spiky.usage.days[spiky.usage.days.count - 1].usd = 4100
+        let stats = try #require(StatsModel(spiky, unit: .cost))
+        #expect(stats.isCapped && stats.brightest < 500 && stats.brightest > 200)
+    }
+
     @Test func aDayWithNoRecordBreaksAStreak() throws {
         var gap = value
         gap.usage.days.remove(at: gap.usage.days.count - 3)
@@ -386,10 +395,11 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
     @Test func nothingIsForeseenWithoutAPaceOrAgainstTheComputer() {
         // The computer gives no pace.
         let bare = home([(now, [window(left: 92, resets: minutes(295), pace: false)])])
-        #expect(bare.hero?.canLookAhead(from: now) == false && bare.lookingAhead(0.5) == bare)
+        // The average so far will do for moving it.
+        #expect(bare.hero?.canLookAhead(from: now) == true && bare.lookingAhead(0.5) != bare)
         // It says the window lasts, though the average so far would not.
         let lasts = model(20, runsOut: nil)
-        #expect(lasts.hero?.canLookAhead(from: now) == false && lasts.lookingAhead(0.9) == lasts)
+        #expect(lasts.hero?.canLookAhead(from: now) == true && lasts.lookingAhead(0.9).hero!.remaining! > 0)
     }
 
     @Test func aKnownRiskTakesThePlaceOfThePromise() {

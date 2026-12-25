@@ -361,3 +361,16 @@ public struct DevicesModel: Equatable, Sendable {
         self.today = snapshot.usage.figure(now: now)
     }
 }
+
+extension StatsModel {
+    /// What the lightest square stands for: the highest day, unless it towers
+    /// over the rest. One such day left all others in the same dark shade.
+    public var brightest: Double {
+        let amounts = daily.values.filter { $0 > 0 }.sorted()
+        guard let most = amounts.last else { return 1 }
+        let usual = amounts[(amounts.count - 1) * 98 / 100]
+        return most > usual * 2 ? usual : most
+    }
+    /// Whether some day is above what the lightest square stands for.
+    public var isCapped: Bool { (daily.values.max() ?? 0) > brightest }
+}
