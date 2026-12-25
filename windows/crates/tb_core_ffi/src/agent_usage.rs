@@ -763,6 +763,12 @@ impl Serialize for UsageWindow {
 }
 
 impl UsageWindow {
+    /// A full allowance with no reset time: nothing was used, or nothing was
+    /// measured.
+    pub(crate) fn is_untouched_without_reset(&self) -> bool {
+        self.remaining_percent == 100.0 && self.resets_at.is_none()
+    }
+
     /// Build a window from a "remaining fraction" (0..1) — the shape Antigravity
     /// reports per model. Used-percent is derived; identity and duration are
     /// attached by the provider adapter before the snapshot is emitted.
@@ -2679,8 +2685,8 @@ fn primary_antigravity_success(
 /// With none registered this is the single `fetch_antigravity` call it was
 /// before. Bounded and ordered like `fetch_claude_accounts`.
 ///
-/// Plan E: the host's binding is read once here, and only while Tiers 2 and 3
-/// are both on. When it names a registered captured account and agy's live
+/// Plan E: the host's binding is read once here, and only while Tier 3 is on.
+/// When it names a registered captured account and agy's live
 /// marker equals it (conditions 1-3; the marker is read only then), that
 /// account is fetched first and its raw result is offered to the primary's
 /// OAuth leg (`BoundOAuth`).
@@ -2701,8 +2707,10 @@ async fn fetch_antigravity_accounts_pending() -> Vec<PendingOutcome> {
 /// read here, never passed in (macOS `fetch_antigravity_accounts_with`, #605).
 /// Tier 3 off: the primary, then one paused card per registered account
 /// (`paused`), with no binding read, no marker read and no per-account fetch.
-/// Tier 3 on: the binding is read only while Tier 2 is on too; otherwise the
-/// accounts are polled with no binding and no marker read.
+/// Tier 3 on: the binding is read, also with Tier 2 off. The primary then
+/// never takes the bound account's quota (`fetch_oauth_with_bound` checks both
+/// gates), but agy's own result still needs to know whose it is
+/// (`BoundIdentity`).
 async fn fetch_antigravity_accounts_with<'a, Card, Binding, Marker, Primary, Each, Bound, Paused>(
     accounts: Vec<agent_antigravity::CapturedAccount>,
     read_binding: Binding,
@@ -2728,11 +2736,7 @@ where
         snapshots.extend(accounts.into_iter().map(paused));
         return snapshots;
     }
-    let binding = (agent_antigravity::remote_fallback_allowed()
-        && agent_antigravity::captured_accounts_allowed())
-    .then(read_binding)
-    .flatten();
-    let bound = agent_antigravity::bound_account(binding.as_ref(), &accounts, live_marker);
+    let bound = agent_antigravity::bound_account(read_binding().as_ref(), &accounts, live_marker);
     antigravity_accounts_with(accounts, bound, primary, each, bound_each).await
 }
 
@@ -2835,7 +2839,7 @@ async fn fetch_antigravity_captured_pending(
     )
 }
 
-/// The bound account: its raw result decides `BoundOAuth::from_raw(marker_pre, &result)`
+/// The bound account: its raw result decides `BoundOAuth::from_raw`
 /// strictly before Phase 3 last-good substitution (`W3-SEC-3`).
 async fn fetch_antigravity_bound_pending(
     account: agent_antigravity::CapturedAccount,
@@ -2843,7 +2847,7 @@ async fn fetch_antigravity_bound_pending(
 ) -> (PendingOutcome, Option<agent_antigravity::BoundOAuth>) {
     let result = agent_antigravity::fetch_captured(&account.key, &account.label, Utc::now()).await;
     let now = Utc::now();
-    let oauth = agent_antigravity::BoundOAuth::from_raw(marker_pre, &result);
+    let oauth = Some(agent_antigravity::BoundOAuth::from_raw(account.key.clone(), marker_pre, &result));
     let pending = PendingOutcome::with_captured_now(
         "antigravity",
         Some(account.key),
@@ -2868,7 +2872,7 @@ fn captured_card_and_substitute<F>(
 where
     F: FnMut(&mut AgentUsageSnapshot),
 {
-    let oauth = agent_antigravity::BoundOAuth::from_raw(marker_pre, &result);
+    let oauth = Some(agent_antigravity::BoundOAuth::from_raw(account.key.clone(), marker_pre, &result));
     (captured_card_with(cache, account, result, now, enrich), oauth)
 }
 
@@ -18751,8 +18755,7 @@ mod kiro_tests {
         let a = plan_e_account("sub-a");
         let (fetched, account_scope) = plan_e_captured(&io, &a.key).await;
         let substituted =
-            agent_antigravity::BoundOAuth::from_raw(PLAN_E_MARKER.to_string(), &Ok(fetched))
-                .expect("condition 4 holds")
+            agent_antigravity::BoundOAuth::from_raw(a.key.clone(), PLAN_E_MARKER.to_string(), &Ok(fetched))
                 .substitute(Some(PLAN_E_MARKER.to_string()))
                 .expect("condition 5 holds");
 
@@ -18805,7 +18808,8 @@ mod kiro_tests {
     /// Plan E T17 and T5: the RAW captured result decides. A transient failure
     /// served from last-good still shows the account's card with windows, but
     /// offers no substitution; a terminal failure is its own error card and
-    /// offers none either; only a raw success does.
+    /// offers none either; only a raw success does. Both failures still say
+    /// whose login it is.
     #[tokio::test]
     async fn plan_e_the_raw_captured_result_decides_not_its_last_good_card() {
         let io = crate::agent_antigravity::captured_test_support::FakeIo::new("usage-plan-e-t17");
@@ -18814,11 +18818,17 @@ mod kiro_tests {
         let cache = Mutex::new(ProviderLastGoodCache::default());
         let now = Utc::now();
         let marker = || PLAN_E_MARKER.to_string();
+        // (offers a quota, offers only the identity)
+        let offered = |oauth: Option<agent_antigravity::BoundOAuth>| {
+            let oauth = oauth.expect("the account is known either way");
+            let identity = oauth.identity_without_quota().is_some();
+            (oauth.substitute(Some(marker())).is_some(), identity)
+        };
 
         let (card, oauth) =
             captured_card_and_substitute(&cache, &a, marker(), Ok(fetched), now, |_| {});
         assert!(card.error.is_none() && !card.windows.is_empty());
-        assert!(oauth.is_some(), "a raw success is offered");
+        assert_eq!(offered(oauth), (true, false), "a raw success is offered");
 
         let transient = ProviderFetchFailure::transient(
             "captured transient",
@@ -18830,7 +18840,7 @@ mod kiro_tests {
         assert_eq!(card.account_key.as_deref(), Some(a.key.as_str()));
         assert!(!card.windows.is_empty(), "served from last-good");
         assert_eq!(card.error.as_deref(), Some("captured transient"));
-        assert!(oauth.is_none(), "T17: a last-good stand-in is never substituted");
+        assert_eq!(offered(oauth), (false, true), "T17: a last-good stand-in is never substituted");
 
         let (card, oauth) = captured_card_and_substitute(
             &cache,
@@ -18842,7 +18852,7 @@ mod kiro_tests {
         );
         assert_eq!(card.account_key.as_deref(), Some(a.key.as_str()));
         assert_eq!(card.error.as_deref(), Some("captured terminal"));
-        assert!(oauth.is_none(), "T5: an error card is still shown, and not offered");
+        assert_eq!(offered(oauth), (false, true), "T5: an error card is still shown, and not offered");
     }
 
     /// Plan E orchestration: the bound account is fetched first, its offer
@@ -18888,8 +18898,8 @@ mod kiro_tests {
                     move |account, marker_pre| {
                         bound_events.borrow_mut().push(format!("bound {marker_pre}"));
                         let snapshot = card(&account.key);
-                        let oauth = offer.and_then(|fetched| {
-                            agent_antigravity::BoundOAuth::from_raw(marker_pre, &Ok(fetched))
+                        let oauth = offer.map(|fetched| {
+                            agent_antigravity::BoundOAuth::from_raw(account.key.clone(), marker_pre, &Ok(fetched))
                         });
                         Box::pin(async move { (snapshot, oauth) })
                     },
@@ -19158,10 +19168,10 @@ mod kiro_tests {
             assert_eq!(paused.source, "oauth");
         }
 
-        // Tier 3 on, Tier 2 off: polled, no binding or marker read.
+        // Tier 3 on, Tier 2 off: `a` is bound all the same.
         set(false, true);
         let (counts, snapshots) = run(unexpected_pause).await;
-        assert_eq!(counts, (0, 0, 2, 0));
+        assert_eq!(counts, (1, 1, 1, 1));
         assert_eq!(snapshots.len(), 3);
 
         // Both on: the binding is read and `a` is bound.

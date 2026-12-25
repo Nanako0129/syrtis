@@ -848,6 +848,12 @@ impl Serialize for UsageWindow {
 }
 
 impl UsageWindow {
+    /// A full allowance with no reset time: nothing was used, or nothing was
+    /// measured.
+    pub(crate) fn is_untouched_without_reset(&self) -> bool {
+        self.remaining_percent == 100.0 && self.resets_at.is_none()
+    }
+
     /// Build a window from an absolute used-percent (0..100), with an optional
     /// legacy duration hint. The hint is retained only for existing tests and
     /// converted to exact seconds before any wire serialization.
@@ -2558,7 +2564,6 @@ async fn fetch_antigravity_accounts(id: ProviderId) -> Vec<PendingOutcome> {
         id,
         accounts,
         agent_antigravity::captured_accounts_allowed(),
-        agent_antigravity::remote_fallback_allowed(),
         agent_antigravity::antigravity_binding,
         agent_antigravity::live_agy_marker,
         move |offer| Box::pin(fetch_antigravity(id, offer)),
@@ -2592,7 +2597,6 @@ async fn fetch_antigravity_accounts_with<
     _id: ProviderId,
     accounts: Vec<agent_antigravity::CapturedAccount>,
     captured_allowed: bool,
-    remote_allowed: bool,
     read_binding: Binding,
     live_marker: Marker,
     primary: Primary,
@@ -2621,10 +2625,11 @@ where
         snapshots.extend(accounts.into_iter().map(disabled_card));
         return snapshots;
     }
-    // With OAuth remote routes off, the primary never takes a bound result,
-    // so agy's login marker is not read for it either.
-    let binding = remote_allowed.then(read_binding).flatten();
-    let bound = agent_antigravity::bound_account(binding.as_ref(), &accounts, live_marker).await;
+    // Also with the OAuth remote routes off: the primary then never takes the
+    // bound account's quota (`fetch_oauth_with_bound` checks the gate), but
+    // agy's own result still needs to know whose it is (`BoundIdentity`).
+    let bound =
+        agent_antigravity::bound_account(read_binding().as_ref(), &accounts, live_marker).await;
     antigravity_accounts_with(primary, accounts, each, bound, bound_each).await
 }
 
@@ -2699,7 +2704,7 @@ async fn fetch_antigravity_bound(
 ) -> (PendingOutcome, Option<agent_antigravity::BoundOAuth>) {
     let result = agent_antigravity::fetch_captured(&account.key, &account.label, Utc::now()).await;
     let now = Utc::now();
-    let offer = agent_antigravity::BoundOAuth::from_raw(account.key.clone(), marker_pre, &result);
+    let offer = Some(agent_antigravity::BoundOAuth::from_raw(account.key.clone(), marker_pre, &result));
     let pending = PendingOutcome::with_captured_now(
         id,
         Some(account.key.clone()),
@@ -2725,7 +2730,7 @@ fn captured_card_and_offer<F>(
 where
     F: FnMut(&mut AgentUsageSnapshot),
 {
-    let offer = agent_antigravity::BoundOAuth::from_raw(account.key.clone(), marker_pre, &result);
+    let offer = Some(agent_antigravity::BoundOAuth::from_raw(account.key.clone(), marker_pre, &result));
     let card = apply_provider_outcome_with(
         cache,
         id,
@@ -15730,7 +15735,6 @@ mod tests {
             .expect("fetched");
         let marker = "20260923174056Z".to_string();
         let substituted = BoundOAuth::from_raw(agy_key, marker.clone(), &Ok(agy_fetched))
-            .expect("raw ok")
             .substitute(Some(marker))
             .expect("substituted");
 
@@ -16312,7 +16316,6 @@ mod plan_e_usage_tests {
         let a = account("sub-a");
         let (fetched, account_scope) = captured(&io, &a.key).await;
         let substituted = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &Ok(fetched.clone()))
-            .expect("condition 4 holds")
             .substitute(Some(MARKER.to_string()))
             .expect("condition 5 holds");
 
@@ -16392,8 +16395,9 @@ mod plan_e_usage_tests {
 
     /// T17 and T5: the RAW captured result decides. A transient failure
     /// served from last-good still shows the account's card with windows, but
-    /// offers nothing; a terminal failure is its own error card and offers
-    /// nothing either; only a raw success is offered.
+    /// offers no quota; a terminal failure is its own error card and offers
+    /// none either; only a raw success does. Both failures still say whose
+    /// login it is.
     #[tokio::test]
     async fn the_raw_captured_result_decides_not_its_last_good_card() {
         let io = FakeIo::new("usage-plan-e-t17");
@@ -16403,10 +16407,16 @@ mod plan_e_usage_tests {
         let id = ProviderId::Antigravity;
         let now = Utc::now();
         let marker = || MARKER.to_string();
+        // (offers a quota, offers only the identity)
+        let offered = |offer: Option<BoundOAuth>| {
+            let offer = offer.expect("the account is known either way");
+            let identity = offer.identity_without_quota().is_some();
+            (offer.substitute(Some(marker())).is_some(), identity)
+        };
 
         let (card, offer) = captured_card_and_offer(&cache, id, &a, marker(), Ok(fetched), now, |_| {});
         assert!(card.error.is_none() && !card.windows.is_empty());
-        assert!(offer.is_some(), "a raw success is offered");
+        assert_eq!(offered(offer), (true, false), "a raw success is offered");
 
         let transient = ProviderFetchFailure::transient(
             "captured transient",
@@ -16422,7 +16432,7 @@ mod plan_e_usage_tests {
         assert_eq!(card.account_key.as_deref(), Some(a.key.as_str()));
         assert!(!card.windows.is_empty(), "served from last-good");
         assert_eq!(card.error.as_deref(), Some("captured transient"));
-        assert!(offer.is_none(), "T17: a last-good stand-in is never offered");
+        assert_eq!(offered(offer), (false, true), "T17: a last-good stand-in is never offered");
 
         let (card, offer) = captured_card_and_offer(
             &cache,
@@ -16435,7 +16445,7 @@ mod plan_e_usage_tests {
         );
         assert_eq!(card.account_key.as_deref(), Some(a.key.as_str()));
         assert_eq!(card.error.as_deref(), Some("captured terminal"));
-        assert!(offer.is_none(), "T5: an error card is still shown, and not offered");
+        assert_eq!(offered(offer), (false, true), "T5: an error card is still shown, and not offered");
     }
 
     /// Orchestration: the bound account is fetched first and once, its offer
@@ -16472,7 +16482,7 @@ mod plan_e_usage_tests {
                 Some((b.clone(), MARKER.to_string())),
                 move |account, marker_pre| {
                     bound_events.borrow_mut().push(format!("bound {marker_pre}"));
-                    let offer = offer.and_then(|fetched| {
+                    let offer = offer.map(|fetched| {
                         BoundOAuth::from_raw(account.key.clone(), marker_pre, &Ok(fetched))
                     });
                     Box::pin(async move { (card(Some(&account.key)), offer) })
@@ -16491,9 +16501,7 @@ mod plan_e_usage_tests {
     /// - captured gate OFF + registered accounts -> returns primary plus one
     ///   paused error card per registered account (naming the Settings switch),
     ///   without reading binding/marker or calling per-account fetch;
-    /// - captured gate ON + remote gate OFF -> fetches captured accounts without
-    ///   reading binding/marker for primary substitution;
-    /// - captured gate ON + remote gate ON -> binds matching account.
+    /// - captured gate ON -> binds the matching account.
     #[tokio::test]
     async fn fetch_antigravity_accounts_gate_preserves_paused_cards_and_blocks_polling() {
         use std::cell::Cell;
@@ -16519,7 +16527,6 @@ mod plan_e_usage_tests {
             id,
             vec![a.clone(), b.clone()],
             false,
-            true,
             {
                 let binding_reads = Rc::clone(&binding_reads);
                 let binding = binding.clone();
@@ -16581,7 +16588,7 @@ mod plan_e_usage_tests {
                 .contains("Multi-account capture & polling"));
         }
 
-        // Case 2: captured gate ON, remote gate OFF -> captured accounts poll, no binding/marker read.
+        // Case 2: captured gate ON -> bound account uses bound_each and other uses each.
         let binding_reads = Rc::new(Cell::new(0u32));
         let marker_reads = Rc::new(Cell::new(0u32));
         let each_calls = Rc::new(Cell::new(0u32));
@@ -16589,59 +16596,6 @@ mod plan_e_usage_tests {
         let snapshots = fetch_antigravity_accounts_with(
             id,
             vec![a.clone(), b.clone()],
-            true,
-            false,
-            {
-                let binding_reads = Rc::clone(&binding_reads);
-                let binding = binding.clone();
-                move || {
-                    binding_reads.set(binding_reads.get() + 1);
-                    Some(binding)
-                }
-            },
-            {
-                let marker_reads = Rc::clone(&marker_reads);
-                move || {
-                    marker_reads.set(marker_reads.get() + 1);
-                    async { Some(MARKER.to_string()) }
-                }
-            },
-            move |offer| {
-                assert!(offer.is_none());
-                Box::pin(async move { card(None, "primary") })
-            },
-            {
-                let each_calls = Rc::clone(&each_calls);
-                move |account| {
-                    each_calls.set(each_calls.get() + 1);
-                    Box::pin(async move { card(Some(&account.key), "polled") })
-                }
-            },
-            {
-                let bound_calls = Rc::clone(&bound_calls);
-                move |account, _| {
-                    bound_calls.set(bound_calls.get() + 1);
-                    Box::pin(async move { (card(Some(&account.key), "bound"), None) })
-                }
-            },
-            move |account| card(Some(&account.key), "disabled"),
-        )
-        .await;
-        assert_eq!(binding_reads.get(), 0);
-        assert_eq!(marker_reads.get(), 0);
-        assert_eq!(each_calls.get(), 2);
-        assert_eq!(bound_calls.get(), 0);
-        assert_eq!(snapshots.len(), 3);
-
-        // Case 3: both gates ON -> bound account uses bound_each and other uses each.
-        let binding_reads = Rc::new(Cell::new(0u32));
-        let marker_reads = Rc::new(Cell::new(0u32));
-        let each_calls = Rc::new(Cell::new(0u32));
-        let bound_calls = Rc::new(Cell::new(0u32));
-        let snapshots = fetch_antigravity_accounts_with(
-            id,
-            vec![a.clone(), b.clone()],
-            true,
             true,
             {
                 let binding_reads = Rc::clone(&binding_reads);
