@@ -126,11 +126,11 @@ struct CardsUsage: View {
         return HStack(spacing: 8) {
             layout {
                 Text(device.name).font(context.font(15)).foregroundStyle(palette.ink)
-                Text(Copy.updated(device.updatedAt, now: model.now)).font(context.font(12))
+                Text(Copy.updated(device.updatedAt, now: model.now, device.state)).font(context.font(12))
                     .foregroundStyle(palette.secondary).layoutPriority(1)
             }
             Spacer(minLength: 0)
-            Text(model.text(device.value)).font(context.font(15)).foregroundStyle(palette.ink)
+            Text(device.state == .unread ? "\u{2013}" : model.text(device.value)).font(context.font(15)).foregroundStyle(palette.ink)
                 .layoutPriority(1)
         }
         .monospacedDigit().lineLimit(1).padding(.vertical, context.prefersList ? 8 : 0)

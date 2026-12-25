@@ -44,6 +44,9 @@ public struct WindowReading: Equatable, Sendable, Identifiable {
     /// Positive is reserve, negative is ahead of pace. Nil with `runsOutAt`'s
     /// rules, or when the computer had no pace.
     public var paceDelta: Double?
+    /// The chance in percent of not lasting, when the computer knows one. No
+    /// sentence may promise that such a window lasts.
+    public var runOutRisk: Int?
     public var readAt: Date
     public var isStale: Bool
     public var hasReset: Bool
@@ -96,7 +99,7 @@ public enum OthersSummary: Equatable, Sendable {
     case none
     case runOutEarly(Int)
     case nearlyGone(Int)
-    /// Something is stale, has reset or has no pace, so no promise is made.
+    /// Something is stale, has reset, has no pace or may not last, so no promise is made.
     case readAt(Date)
     case allLast
 }
@@ -197,7 +200,7 @@ public struct HomeModel: Equatable, Sendable {
         if early > 0 { return .runOutEarly(early) }
         let low = others.filter { !$0.isStale && !$0.hasReset && $0.isLow }.count
         if low > 0 { return .nearlyGone(low) }
-        if others.contains(where: { $0.isStale || $0.hasReset || $0.paceDelta == nil }) {
+        if others.contains(where: { $0.isStale || $0.hasReset || $0.paceDelta == nil || $0.runOutRisk != nil }) {
             return .readAt(others.map(\.readAt).min()!)
         }
         return .allLast
@@ -288,6 +291,7 @@ extension QuotaSnapshot {
                     durationSeconds: window.durationSeconds,
                     runsOutAt: known ? window.pace?.runsOutAt : nil,
                     paceDelta: known ? window.pace?.deltaPercent : nil,
+                    runOutRisk: known ? window.pace?.runOutRisk : nil,
                     readAt: card.readAt, isStale: stale, hasReset: reset)
                 reading.isPastRunOut = reading.runsOutAt.map { $0 <= now } ?? false
                 return reading

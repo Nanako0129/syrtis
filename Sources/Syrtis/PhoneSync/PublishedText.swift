@@ -37,8 +37,13 @@ enum PublishedText {
 
     private static func isRevealing(_ text: String) -> Bool {
         let lower = text.lowercased()
-        return ["/", "~"].contains(where: lower.hasPrefix)
-            || ["\\", ":/", "arn:", "file:", "/users/", "/home/", "/volumes/"].contains(where: lower.contains)
+        // A model server without an alias calls a model by the path it was given,
+        // and a private or tuned model carries the account it belongs to.
+        return ["/", "~", ".", "users/", "home/", "projects/", "ft:", "sk-", "localhost"].contains(where: lower.hasPrefix)
+            || ["\\", ":/", "//", "../", "arn:", "file:", "/users/", "/home/", "/volumes/"].contains(where: lower.contains)
+            || [".gguf", ".ggml", ".safetensors", ".bin", ".onnx"].contains(where: lower.hasSuffix)
+            || lower.hasPrefix("accounts/") && !lower.hasPrefix("accounts/fireworks/")
+            || lower.contains(/(^|[^\d.])\d{1,3}(\.\d{1,3}){3}($|[^\d.])/)
             || lower.contains(/^[a-z]:/) && lower.count > 1 && lower.dropFirst(2).first == "/"
             || lower.contains(/[^\s@]+@[^\s@]+\.[a-z]{2,}/)
     }

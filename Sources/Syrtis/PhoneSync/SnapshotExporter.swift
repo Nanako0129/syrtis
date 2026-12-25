@@ -79,8 +79,14 @@ struct SnapshotExporter {
     private func cards(_ quota: Quota, _ memory: inout Memory) -> [QuotaCard] {
         var seen = Set<String>()
         var cards: [QuotaCard] = []
+        // Cursor names no account while there is one and all of them once there
+        // are two. Where none is the unnamed first, the first one read is.
+        let withPrimary = Set(
+            quota.payload.agents.filter {
+                $0.accountKey == nil && (!$0.windows.isEmpty || memory.read.contains(id("account", $0.clientId, "")))
+            }.map(\.clientId))
         for agent in quota.payload.agents where !quota.excluded.contains(agent.clientId) {
-            guard let readAt = parseRFC3339(agent.updatedAt), let provider = PublishedText.name(agent.clientId)
+            guard let readAt = Self.moment(parseRFC3339(agent.updatedAt)), let provider = PublishedText.name(agent.clientId)
             else { continue }
             let id = id("account", agent.clientId, agent.accountKey ?? "")
             guard seen.insert(id).inserted else { continue }
@@ -94,7 +100,8 @@ struct SnapshotExporter {
                 var others = memory.others[agent.clientId] ?? []
                 if !others.contains(id) { others.append(id) }
                 memory.others[agent.clientId] = others
-                number = others.firstIndex(of: id)! + 2
+                let place = others.firstIndex(of: id)! + (withPrimary.contains(agent.clientId) ? 2 : 1)
+                number = place > 1 ? place : nil
             }
             let problem = problem(agent)
             guard !windows.isEmpty || problem != nil else { continue }
@@ -127,7 +134,7 @@ struct SnapshotExporter {
             return QuotaWindow(
                 id: id("window", agent.clientId, agent.accountKey ?? "", window.cardId), kind: kind,
                 label: isNamed ? label : nil, remaining: min(max(window.remainingPercent, 0), 100),
-                resetsAt: window.resetsAt.flatMap(parseRFC3339),
+                resetsAt: Self.moment(window.resetsAt.flatMap(parseRFC3339)),
                 durationSeconds: window.durationSeconds.map(Double.init),
                 pace: Self.pace(window, readAt: readAt, mode: mode))
         }
@@ -161,11 +168,21 @@ struct SnapshotExporter {
             pace.deltaPercent.isFinite
         else { return nil }
         let delta = min(max(-pace.deltaPercent, -100), 100)
-        if pace.willLastToReset { return .init(deltaPercent: delta) }
+        if pace.willLastToReset {
+            // As on the Mac's card: a risk worth showing takes the promise's place.
+            let risk = mode == .historical ? runOutRiskPercent(window: window, pace: pace) : nil
+            return .init(deltaPercent: delta, runOutRisk: risk)
+        }
         // Neither lasting nor a moment to name: to the phone, no moment means it
         // lasts, which nobody has said.
         guard let seconds = pace.etaSeconds, seconds.isFinite, seconds >= 0 else { return nil }
-        return .init(deltaPercent: delta, runsOutAt: readAt.addingTimeInterval(seconds))
+        return moment(readAt.addingTimeInterval(seconds)).map { .init(deltaPercent: delta, runsOutAt: $0) }
+    }
+
+    /// A provider's "never" can be the year 1 or 9999. Without its date a window
+    /// can still be sent; with it, nothing could.
+    private static func moment(_ date: Date?) -> Date? {
+        date.flatMap { QuotaSnapshot.Limit.moments.contains($0) ? $0 : nil }
     }
 
     // MARK: Usage
@@ -190,6 +207,9 @@ struct SnapshotExporter {
                     isExact = false
                     continue
                 }
+                // An earlier link to a computer that was linked again since: the
+                // newer row is the same computer.
+                if computer.row.state == "stale", computer.row.totals == nil { continue }
                 let device = device(computer, today, usage, name: name, isExact: &isExact)
                 if device.state == .unread || computer.row.costIncomplete { isExact = false }
                 devices.append(device)

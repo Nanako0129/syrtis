@@ -35,7 +35,33 @@ enum ScreenRenderer {
             draw("statistics", StatisticsScreen(StatsModel(source), theme, context(top: 103, bottom: 34)))
             draw("devices", tab: 2,
                 DevicesScreen(DevicesModel(source, now: now), theme, context(top: 59, bottom: 100)) {})
-            draw("setup", SetupScreen(theme, context(top: 59, bottom: 34)) {})
+            var linked = source
+            linked.usage.isIncomplete = true
+            linked.usage.devices[1].state = .stale
+            linked.usage.devices[2].state = .unread
+            linked.usage.devices[2].updatedAt = nil
+            linked.usage.devices[2].name = ""
+            var several = DevicesModel(linked, now: now)
+            several.sources = [
+                KnownMac(id: linked.source.id, name: linked.source.name, writtenAt: now),
+                KnownMac(id: "studio", name: "Mac Studio", writtenAt: now),
+            ]
+            draw("devices-several", tab: 2, DevicesScreen(several, theme, context(top: 59, bottom: 100)) {})
+            for reason in SetupReason.allCases {
+                draw(
+                    reason == .notStarted ? "setup" : "setup-\(reason.rawValue)",
+                    SetupScreen(theme, context(top: 59, bottom: 34), reason: reason) {})
+            }
+            // Home as the app stacks it: the notice takes the sample label's line.
+            var missing = linked
+            missing.cards[1].problem = .signedOut
+            let notice = PageNotice(CacheSummary(state: .showing, macs: [], shown: missing, problems: [], notices: []))
+            draw("notice-usage", tab: 0,
+                theme.usage(UsageModel(missing, now: now), context(top: 121, bottom: 100))
+                    .overlay(alignment: .top) {
+                        Text(notice?.text ?? "").font(.system(size: 12)).foregroundStyle(palette.secondary)
+                            .padding(.top, 103)
+                    })
             draw("appearance",
                 AppearanceScreen(
                     themes: ThemeID.allCases.map { PlainTheme($0) }, sample: HomeModel(source, now: now),

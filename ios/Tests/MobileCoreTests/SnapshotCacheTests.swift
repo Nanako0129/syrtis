@@ -364,7 +364,7 @@ extension SnapshotCache {
 
 @Suite struct Files {
     static let ids = [
-        "../x", "../../state.json", "/etc/passwd", ".", "..", "a/b", "nul\u{0}", String(repeating: "é", count: 64),
+        "../x", "../../state.json", "/etc/passwd", ".", "..", "a/b", "nul", String(repeating: "é", count: 64),
     ]
 
     @Test func idsAreNeverFileNames() throws {

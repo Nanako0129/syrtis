@@ -1,12 +1,17 @@
 import MobileCore
 import SwiftUI
 
-/// What the phone shows before any computer has written to iCloud.
+/// What the phone shows while it has nothing to show, and what to do about it.
 public struct SetupScreen: View {
     let theme: any MobileTheme
     let context: ThemeContext
+    let reason: SetupReason
     let tryDemo: () -> Void
-    public init(_ theme: any MobileTheme, _ context: ThemeContext, tryDemo: @escaping () -> Void) {
+    public init(
+        _ theme: any MobileTheme, _ context: ThemeContext, reason: SetupReason = .notStarted,
+        tryDemo: @escaping () -> Void
+    ) {
+        self.reason = reason
         self.theme = theme
         self.context = context
         self.tryDemo = tryDemo
@@ -20,8 +25,9 @@ public struct SetupScreen: View {
             Text(title).font(context.font(30, .light)).lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 18) {
-                step(1, Copy.setupStepSync, Copy.setupStepSyncDetail)
-                step(2, Copy.setupStepAccount, Copy.setupStepAccountDetail)
+                ForEach(Array(reason.steps.enumerated()), id: \.offset) { index, item in
+                    step(index + 1, item.title, item.detail)
+                }
             }
             .padding(.top, 26)
             Button(action: tryDemo) {
@@ -41,18 +47,20 @@ public struct SetupScreen: View {
     /// Broken after its comma, where both halves are a phrase of their own.
     private var title: String {
         for comma in ["，", ", "] {
-            if let range = Copy.setupTitle.range(of: comma) {
-                return Copy.setupTitle.replacingCharacters(
+            if let range = reason.title.range(of: comma) {
+                return reason.title.replacingCharacters(
                     in: range, with: comma.trimmingCharacters(in: .whitespaces) + "\n")
             }
         }
-        return Copy.setupTitle
+        return reason.title
     }
 
     private func step(_ number: Int, _ title: String, _ detail: String) -> some View {
         HStack(alignment: .top, spacing: 14) {
-            Text(String(number)).font(context.font(32, .light)).foregroundStyle(palette.accent)
-                .frame(width: context.scaled(32) * 0.6, alignment: .leading)
+            if reason.steps.count > 1 {
+                Text(String(number)).font(context.font(32, .light)).foregroundStyle(palette.accent)
+                    .frame(width: context.scaled(32) * 0.6, alignment: .leading)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(context.font(17))
                 Text(detail).font(context.font(13)).foregroundStyle(palette.secondary)
@@ -90,9 +98,12 @@ public struct SetupScreen: View {
             }
             .offset(x: -ThemeContext.margin, y: -context.insets.top)
             .accessibilityHidden(true)
-            Text(Copy.headline(.empty, nil, source: "", now: context.now)).font(context.font(17))
-                .multilineTextAlignment(.center).frame(width: inner * 2 - 22)
-                .position(center)
+            // Only then is it the Mac that is waited for.
+            if reason == .notStarted {
+                Text(Copy.headline(.empty, nil, source: "", now: context.now)).font(context.font(17))
+                    .multilineTextAlignment(.center).frame(width: inner * 2 - 22)
+                    .position(center)
+            }
         }
     }
 

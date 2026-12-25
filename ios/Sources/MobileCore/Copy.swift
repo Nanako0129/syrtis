@@ -220,6 +220,7 @@ public enum Copy {
             if let end = hero?.runsOutAt { return t("Runs out about %@", moment(end, now: now)) }
             return t("Nearly used up")
         case .normal, .plenty:
+            if let risk = hero?.runOutRisk { return t("%lld%% chance of running out", risk) }
             return hero?.paceDelta == nil ? t("%@ left", percentText(hero)) : t("Lasts to the reset")
         case .stale: return t("%@ is offline", source)
         case .reset: return t("Quota has reset")
@@ -262,10 +263,16 @@ public enum Copy {
     public static func computer(_ name: String, _ number: Int? = nil) -> String {
         name.isEmpty ? number.map { t("Computer %@", String($0)) } ?? "Mac" : name
     }
+    public static func caveat(incomplete: Bool, twice: Bool) -> String? {
+        incomplete ? t("Some figures are missing, the real total may be higher")
+            : twice ? t("Synced histories may be counted twice") : nil
+    }
+    public static func showing(_ source: String) -> String { t("Showing %@", source) }
     public static var otherModels: String { t("Other models") }
 
     /// "1 min ago", for the header.
-    public static func updated(_ readAt: Date?, now: Date) -> String {
+    public static func updated(_ readAt: Date?, now: Date, _ state: DeviceState = .current) -> String {
+        if state == .unread { return t("Not read yet") }
         guard let readAt else { return t("Update time unknown") }
         let age = now.timeIntervalSince(readAt)
         return age < 60 ? t("Updated just now") : t("Updated %@ ago", duration(age))
@@ -399,7 +406,7 @@ public enum Copy {
     public static var deviceSource: String { t("Sync source, quota and usage") }
     public static func deviceVia(_ source: String) -> String { t("Usage, through %@", source) }
     public static func onlySource(_ source: String) -> String {
-        t("Only %@ writes to your private iCloud, and quotas come only from it", source)
+        t("Everything here was written by %@ to your own iCloud", source)
     }
     public static var setupTitle: String { t("AI quota and usage, away from your Mac") }
     public static var setupStepSync: String { t("Turn on \u{201C}Sync to iPhone\u{201D} on your Mac") }

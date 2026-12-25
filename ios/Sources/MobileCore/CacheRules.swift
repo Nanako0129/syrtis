@@ -32,6 +32,11 @@ public struct KnownMac: Equatable, Sendable, Identifiable {
     public var name: String
     /// When its snapshot was made, by that Mac's clock.
     public var writtenAt: Date
+    public init(id: String, name: String, writtenAt: Date) {
+        self.id = id
+        self.name = name
+        self.writtenAt = writtenAt
+    }
 }
 
 /// A record of the last successful fetch that could not be used.
@@ -81,6 +86,15 @@ public struct CacheSummary: Equatable, Sendable {
     public var notices: [CacheNotice]
     /// False when this could not be stored, so the other process does not see it.
     public var isSaved = true
+    public init(
+        state: State, macs: [KnownMac], shown: QuotaSnapshot?, problems: [RecordProblem], notices: [CacheNotice]
+    ) {
+        self.state = state
+        self.macs = macs
+        self.shown = shown
+        self.problems = problems
+        self.notices = notices
+    }
 }
 
 /// What is held, and the rules for changing it. No files here.

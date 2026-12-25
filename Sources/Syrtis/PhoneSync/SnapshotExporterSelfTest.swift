@@ -143,16 +143,22 @@ enum SnapshotExporterSelfTest {
         let off = try export([agent("claude", [deficit])], mode: .off, memory: &memory)
         expect(off.cards[0].windows[0].pace == nil && off.cards[0].windows[0].remaining == 40, "PHONE pace off sends no pace")
 
-        func projected(_ eta: Any, _ lasts: Bool) throws -> QuotaWindow.Pace? {
+        func projected(_ eta: Any, _ lasts: Bool, risk: Double? = nil) throws -> QuotaWindow.Pace? {
             let window = window(
                 "session.v1", "Session", used: 60,
-                historical: ["expectedUsedPercent": 35.0, "etaSeconds": eta, "willLastToReset": lasts])
+                historical: [
+                    "expectedUsedPercent": 35.0, "etaSeconds": eta, "willLastToReset": lasts,
+                    "runOutProbability": risk as Any? ?? NSNull(),
+                ])
             return try export([agent("claude", [window])], memory: &memory).cards[0].windows[0].pace
         }
         expect(
             try projected(1800.0, false) == .init(deltaPercent: -25, runsOutAt: readAt.addingTimeInterval(1800))
                 && projected(NSNull(), true) == .init(deltaPercent: -25),
             "PHONE the learned pace is passed on as the core gave it")
+        expect(
+            try [0.004, 0.01, 0.3, 0.49].map { try projected(NSNull(), true, risk: $0)?.runOutRisk } == [nil, 1, 30, 49],
+            "PHONE a risk the Mac shows in place of the promise is sent with it")
         let justReset = window("session.v1", "Session", used: 0, resetsIn: 300)
         expect(
             try export([agent("claude", [justReset])], memory: &memory).cards[0].windows[0].pace == nil,
@@ -180,16 +186,39 @@ enum SnapshotExporterSelfTest {
         let two = [agent("claude", [deficit]), agent("claude", [reserve], account: "/Users/someone/.claude-work")]
         let first = try export(two, memory: &memory)
         let known = memory
-        let gone = try export([agent("claude", [reserve], account: "/other"), two[1]], memory: &memory)
+        let gone = try export(
+            [agent("claude", [], source: "unconfigured"), agent("claude", [reserve], account: "/other"), two[1]], memory: &memory)
         expect(
-            first.cards.map(\.accountNumber) == [nil, 2] && gone.cards.map(\.accountNumber) == [3, 2]
-                && gone.cards[1].id == first.cards[1].id && Set(first.cards.map(\.id)).count == 2,
+            first.cards.map(\.accountNumber) == [nil, 2] && gone.cards.map(\.accountNumber) == [nil, 3, 2]
+                && gone.cards[2].id == first.cards[1].id && Set(first.cards.map(\.id)).count == 2,
             "PHONE accounts keep their number and id when others come and go")
         var again = known
         let other = SnapshotExporter(salt: Data(repeating: 8, count: 32), sourceID: "x", computerName: nil).snapshot(
             .init(payload: try payload(two), mode: .historical, excluded: []),
             .init(graph: try graph([]), readAt: readAt, zone: zone, hidden: []), memory: &again, now: readAt)
         expect(Set(other.cards.map(\.id)).isDisjoint(with: first.cards.map(\.id)), "PHONE another Mac gives other ids")
+
+        func numbers(_ agents: [[String: Any]]) throws -> [Int?] { try export(agents, memory: &memory).cards.map(\.accountNumber) }
+        memory = .init()
+        let (one, a, b) = (agent("cursor", [deficit]), agent("cursor", [deficit], account: "a"), agent("cursor", [reserve], account: "b"))
+        expect(
+            try numbers([one]) == [nil] && numbers([a, b]) == [nil, 2] && numbers([b, a]) == [2, nil] && numbers([one]) == [nil],
+            "PHONE an account does not become the second because another signed in")
+        memory = .init()
+        _ = try numbers(two)
+        expect(
+            try numbers([agent("claude", [], source: "unconfigured"), two[1]]) == [nil, 2],
+            "PHONE the second account stays the second while the first is signed out")
+
+        for never in ["0001-01-01T00:00:00Z", "9999-12-31T00:00:00Z"] {
+            var odd = window("monthly.v1", "Month", used: 5, seconds: 2_592_000)
+            odd["resetsAt"] = never
+            let sent = try QuotaSnapshot.decode(
+                SnapshotExporter.encode(export([agent("claude", [deficit]), agent("copilot", [odd])], memory: &memory)))
+            expect(
+                sent.cards.count == 2 && sent.cards[1].windows[0].resetsAt == nil && sent.cards[0].windows[0].resetsAt != nil,
+                "PHONE a reset of \(never.prefix(4)) is left out and the rest is sent")
+        }
 
         memory = .init()
         func problems(_ agents: [[String: Any]]) throws -> [ReadProblem?] {
@@ -282,6 +311,11 @@ enum SnapshotExporterSelfTest {
             partial.devices.map(\.state) == [.current, .stale, .unread] && partial.devices[1].updatedAt == nil
                 && partial.devices[2].usd == 0 && partial.isIncomplete,
             "PHONE old, unread and underpriced computers are marked")
+        linked.computers = [
+            linked.computers[0],
+            .init(row: RemoteDevice(id: "0123456789abcdef", label: "Old", state: "stale", lastSuccessAt: nil), graph: try graph([])),
+        ]
+        expect(try export(linked).devices.count == 1, "PHONE a link that was replaced is not a computer that used nothing")
         linked.computers = [.init(row: row("local", nil, "local", ago: nil), graph: mine), .init(row: row("peers", nil, "unavailable"), graph: nil)]
         let unlisted = try export(linked)
         expect(unlisted.devices.count == 1 && unlisted.isIncomplete, "PHONE an unreadable list of computers is not a computer")
@@ -354,11 +388,12 @@ enum SnapshotExporterSelfTest {
     }
 
     private static func names(_ expect: Expect) {
-        let kept = ["claude-opus-5-5", "vendor/model", "model@20260101", "llama3:8b", "Max 5x", "模型 一", "Fable only"]
+        let kept = ["claude-opus-5-5", "vendor/model", "accounts/fireworks/models/x", "qwen/qwen3.5-32b", "model@20260101", "llama3:8b", "Max 5x", "模型 一", "Fable only"]
         expect(kept.allSatisfy { PublishedText.name($0) == $0 }, "PHONE ordinary names are sent as they are")
         let dropped = [
             "/opt/x", "~/x", "c:/x", "C:\\x", "file:x", "https://x", "a arn:aws:x", "me@x.org", "ollama/users/me/x",
-            "local:/home/me", "\u{7}", " ", "",
+            "local:/home/me", "../models/Llama-Q4.gguf", "./x", "users/me/x", "vllm//data/acme/llama", "Llama-3.1-8B-Q4_K_M.gguf",
+            "accounts/acme/models/x", "projects/acme/locations/us/x", "ft:gpt-4o-mini:acme-corp::id", "192.168.1.20:8080/qwen", "\u{7}", " ", "",
         ]
         let passed = dropped.filter { PublishedText.name($0) != nil }
         expect(passed.isEmpty, "PHONE paths, addresses and accounts are not: \(passed)")
