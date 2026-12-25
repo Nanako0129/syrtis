@@ -244,7 +244,9 @@ extension WindowReading {
         guard let remaining, !isStale, !hasReset, runsOutAt == nil, let startsAt, now > startsAt, let resetsAt,
             resetsAt > now
         else { return nil }
-        return min((100 - remaining) / now.timeIntervalSince(startsAt), remaining / resetsAt.timeIntervalSince(now))
+        // Short of nothing by one, or the figure would say what no sentence does.
+        return min(
+            (100 - remaining) / now.timeIntervalSince(startsAt), max(0, remaining - 1) / resetsAt.timeIntervalSince(now))
     }
 
     /// Whether there is a reset to look ahead to, and something to go by.

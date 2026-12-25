@@ -64,8 +64,9 @@ struct PhoneSyncConsent: View {
         self.hasLinkedDevices = hasLinkedDevices
         self.preview = preview
         self.start = start
-        // Ticked for whoever is being asked, and otherwise what they said.
-        _includesAccounts = State(initialValue: isOn ? PhoneSyncSettings.includesAccounts(.standard) : true)
+        // Ticked for whoever is asked the first time, and then what they said.
+        let isFirst = !isOn && UserDefaults.standard.object(forKey: PhoneSyncSettings.includeAccountsKey) == nil
+        _includesAccounts = State(initialValue: isFirst || PhoneSyncSettings.includesAccounts(.standard))
     }
 
     var body: some View {

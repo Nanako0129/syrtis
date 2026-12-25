@@ -40,6 +40,22 @@ struct QuotaChoiceTests {
         #expect(!shown.cards.contains { $0.id == "c3" } && shown.cards.contains { $0.id == "out" })
     }
 
+    @Test func hidingTheLastQuotaHidesTheAccount() throws {
+        var choice = QuotaChoice()
+        let card = try #require(snapshot.cards.first { $0.id == "c2" })
+        choice.toggle(try reading("c2", .session), of: card)
+        #expect(!choice.hidden.contains("c2"))
+        choice.toggle(try reading("c2", .weekly), of: card)
+        #expect(choice.hidden == ["c2"])
+        // It fails later, and that is no news to someone who hid it.
+        var failed = snapshot
+        failed.cards[1].windows = []
+        failed.cards[1].problem = .signedOut
+        #expect(!failed.showing(choice).cards.contains { $0.id == "c2" })
+        choice.toggle("c2")
+        #expect(choice == QuotaChoice())
+    }
+
     @Test func hidingTheFirstOneGivesUpItsPlace() throws {
         let weekly = try reading("c1", .weekly)
         var one = QuotaChoice(focus: weekly.id)
@@ -71,10 +87,9 @@ struct QuotaChoiceTests {
         let name = "test.quotas.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        #expect(QuotaChoice(defaults) == QuotaChoice())
         let choice = QuotaChoice(hidden: ["c3"], focus: "c1")
-        choice.save(defaults)
-        #expect(QuotaChoice(defaults) == choice)
+        choice.save(defaults, source: "mac")
+        #expect(QuotaChoice(defaults, source: "mac") == choice && QuotaChoice(defaults, source: "other") == QuotaChoice())
     }
 
     @Test func namesFallBackAndLeaveForWidgets() {

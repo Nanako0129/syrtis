@@ -390,6 +390,8 @@ public enum Copy {
     public static var edit: String { t("Edit") }
     public static var quotasShownNote: String { t("Widgets follow this too. New accounts appear by themselves.") }
     public static var allHidden: String { t("Every quota is hidden. Tap Edit to show one") }
+    /// For a widget, which has no such button.
+    public static var allHiddenShort: String { t("Every quota is hidden") }
     public static var show: String { t("Show") }
     public static var openDetails: String { t("Show details") }
     public static var homeTab: String { t("Home") }

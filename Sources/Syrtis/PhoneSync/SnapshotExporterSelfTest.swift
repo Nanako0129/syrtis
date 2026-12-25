@@ -419,6 +419,34 @@ enum SnapshotExporterSelfTest {
             PublishedText.account("Work laptop") == "Work laptop" && PublishedText.account("/Users/x/a@b.co") == nil
                 && PublishedText.account("a@b.co /tmp") == nil && PublishedText.folder("/") == nil,
             "PHONE an account's name is an address or a plain name")
+        // agy signs in to another account: the first card is that one's now.
+        func first(_ login: String) throws -> QuotaCard? {
+            let agents = [
+                agent("antigravity", [window("agy.weekly", "Weekly", used: 10)], source: "agy"),
+                agent("antigravity", [window("agy.weekly", "Weekly", used: 10)], account: "login-a"),
+                agent("antigravity", [window("agy.weekly", "Weekly", used: 20)], account: "login-b"),
+            ]
+            let merged = AntigravityDedup.apply(try payload(agents), currentAgyKey: login, currentAgyMarker: "agy-marker-1")
+            return exporter.snapshot(
+                .init(payload: merged, mode: .linear, excluded: []), usage, memory: &memory, now: readAt).cards.first
+        }
+        let alone = exporter.snapshot(
+            .init(payload: try payload([agent("antigravity", [window("agy.weekly", "Weekly", used: 10)], account: "login-a")]),
+                mode: .linear, excluded: []), usage, memory: &memory, now: readAt).cards.first
+        let (a, b) = (try first("login-a"), try first("login-b"))
+        expect(
+            a != nil && a?.id == alone?.id && a?.windows.first?.id == alone?.windows.first?.id && a?.id != b?.id,
+            "PHONE an Antigravity card is named after its login, not after its place")
+
+        let suite = UserDefaults(suiteName: "test.phonesync.names")!
+        defer { suite.removePersistentDomain(forName: "test.phonesync.names") }
+        let absent = PhoneSyncSettings.includesAccounts(suite)
+        suite.set("true", forKey: PhoneSyncSettings.includeAccountsKey)
+        let text2 = PhoneSyncSettings.includesAccounts(suite)
+        suite.set(true, forKey: PhoneSyncSettings.includeAccountsKey)
+        expect(
+            !absent && !text2 && PhoneSyncSettings.includesAccounts(suite),
+            "PHONE names need a yes of their own: a sync turned on before they were asked for sends none")
         let kept = String(decoding: try JSONEncoder().encode(memory), as: UTF8.self)
         expect(!secrets.contains { kept.contains($0) }, "PHONE what is remembered between runs holds ids only")
     }
