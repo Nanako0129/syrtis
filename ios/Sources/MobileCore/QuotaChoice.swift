@@ -1,7 +1,7 @@
 import Foundation
 
-/// Which quotas the reader wants to see, and which one first. By the ids in
-/// the snapshot, which stay the same for an account on one computer.
+/// Which quotas of one computer the reader wants to see, and which one first. By
+/// the ids in its snapshots, which stay the same for an account.
 public struct QuotaChoice: Codable, Hashable, Sendable {
     /// Of cards, and of windows as `WindowReading.id` has them. What is hidden is
     /// kept and not what is shown, so that a new account appears by itself.
@@ -16,6 +16,17 @@ public struct QuotaChoice: Codable, Hashable, Sendable {
 
     public func shows(_ reading: WindowReading) -> Bool {
         !hidden.contains(reading.cardID) && !hidden.contains(reading.id)
+    }
+
+    /// Hiding the last quota of an account hides the account: it would come back
+    /// by itself with the news that it could not be read.
+    public mutating func toggle(_ reading: WindowReading, of card: QuotaCard) {
+        toggle(reading.id)
+        let all = card.windows.map { card.id + WindowReading.separator + $0.id }
+        if hidden.isSuperset(of: all) {
+            hidden.subtract(all)
+            toggle(card.id)
+        }
     }
 
     /// Hiding the quota that comes first gives up its place.
@@ -36,14 +47,15 @@ public struct QuotaChoice: Codable, Hashable, Sendable {
 
     // MARK: Kept where the widgets can read it
 
-    private static let key = "settings.quotas"
+    /// Each computer has its own ids, so each has its own choice.
+    private static func key(_ source: String) -> String { "settings.quotas." + source }
 
-    public init(_ defaults: UserDefaults?) {
-        self = defaults?.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Self.self, from: $0) } ?? .init()
+    public init(_ defaults: UserDefaults?, source: String) {
+        self = defaults?.data(forKey: Self.key(source)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) } ?? .init()
     }
 
-    public func save(_ defaults: UserDefaults?) {
-        defaults?.set(try? JSONEncoder().encode(self), forKey: Self.key)
+    public func save(_ defaults: UserDefaults?, source: String) {
+        defaults?.set(try? JSONEncoder().encode(self), forKey: Self.key(source))
     }
 }
 

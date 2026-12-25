@@ -88,7 +88,8 @@ struct SnapshotExporter {
         for agent in quota.payload.agents where !quota.excluded.contains(agent.clientId) {
             guard let readAt = Self.moment(parseRFC3339(agent.updatedAt)), let provider = PublishedText.name(agent.clientId)
             else { continue }
-            let id = id("account", agent.clientId, agent.accountKey ?? "")
+            let key = Self.key(agent)
+            let id = id("account", agent.clientId, key)
             guard seen.insert(id).inserted else { continue }
             let windows = windows(agent, readAt: readAt, mode: quota.mode)
             // A login that never gave a reading is a service the user does not
@@ -114,15 +115,23 @@ struct SnapshotExporter {
         return cards
     }
 
+    /// Whose card it is. The first Antigravity card is a place, not an account:
+    /// the login agy has now. What the reader hides there must stay with the
+    /// login when agy changes to another.
+    private static func key(_ agent: AgentUsageSnapshot) -> String {
+        agent.accountKey ?? (agent.clientId == "antigravity" ? agent.historyAccountKey : nil) ?? ""
+    }
+
     /// What the menu bar calls the account.
     private static func account(_ agent: AgentUsageSnapshot) -> String? {
         if let email = PublishedText.account(agent.identity?.email) { return email }
-        // For these the label is a name the app keeps. Until it has one, a
-        // Cursor login is labelled with its id.
-        guard ["cursor", "antigravity"].contains(agent.clientId), let key = agent.accountKey,
-            let label = agent.accountIdentity.accountLabel, label != key
-        else { return nil }
-        return PublishedText.account(label)
+        // For these the app keeps a name.
+        guard let key = agent.accountKey else { return nil }
+        switch agent.clientId {
+        case "cursor": return PublishedText.account(AccountIdentity.cursorLabel(key))
+        case "antigravity": return PublishedText.account(AccountIdentity.antigravityLabel(key))
+        default: return nil
+        }
     }
 
     /// Only a further Claude login has a folder for its key.
@@ -151,7 +160,7 @@ struct SnapshotExporter {
             }
             let isNamed = kind == .model || kind == .other
             return QuotaWindow(
-                id: id("window", agent.clientId, agent.accountKey ?? "", window.cardId), kind: kind,
+                id: id("window", agent.clientId, Self.key(agent), window.cardId), kind: kind,
                 label: isNamed ? label : nil, remaining: min(max(window.remainingPercent, 0), 100),
                 resetsAt: Self.moment(window.resetsAt.flatMap(parseRFC3339)),
                 durationSeconds: window.durationSeconds.map(Double.init),

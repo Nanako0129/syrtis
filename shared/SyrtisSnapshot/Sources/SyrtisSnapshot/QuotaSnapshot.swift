@@ -4,8 +4,9 @@ import Foundation
 ///
 /// The computer owns every calculation that needs history: the phone never
 /// recomputes pace, it only counts down, ages the reading and notices a window
-/// that has already reset. There is deliberately no field for an email, a
-/// path, a credential or raw error text.
+/// that has already reset. There is deliberately no field for a path, a
+/// credential or raw error text; an account's name is there only when the user
+/// asked for it.
 public struct QuotaSnapshot: Codable, Equatable, Sendable {
     public static let currentSchema = 1
 

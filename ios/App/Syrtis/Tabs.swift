@@ -80,6 +80,8 @@ struct HomeTab: View, Equatable {
         (ahead, day, isHeld) = (nil, nil, false)
     }
 
+    private var label: String? { store.focus == .quota ? store.quotaLabel : store.label }
+
     private func page(
         _ theme: any MobileTheme, now: Date, @ViewBuilder content: @escaping (ThemeContext) -> some View
     ) -> some View {
@@ -114,10 +116,10 @@ struct HomeTab: View, Equatable {
                     }
                 },
                 unit: Bindable(store).unit.animation(.change), lockScreen: store.lockScreen, comesFirst: store.comesFirst),
-            bannerHeight: PageLabel.height(store.label),
+            bannerHeight: PageLabel.height(label),
             moves: [ahead, day, month, store.unit, store.focus, now] as [AnyHashable?]
         ) {
-            PageLabel(text: store.label)
+            PageLabel(text: label)
         } content: {
             content($0)
         }

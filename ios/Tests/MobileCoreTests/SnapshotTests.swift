@@ -352,6 +352,10 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         var spiky = value
         spiky.usage.days[spiky.usage.days.count - 1].usd = 4100
         let stats = try #require(StatsModel(spiky, unit: .cost))
+        // Too few days to call one of them the exception.
+        var short = spiky
+        short.usage.days = Array(spiky.usage.days.suffix(3))
+        #expect(StatsModel(short, unit: .cost)?.brightest == 4100)
         #expect(stats.isCapped && stats.brightest < 500 && stats.brightest > 200)
     }
 
@@ -399,7 +403,7 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         #expect(bare.hero?.canLookAhead(from: now) == true && bare.lookingAhead(0.5) != bare)
         // It says the window lasts, though the average so far would not.
         let lasts = model(20, runsOut: nil)
-        #expect(lasts.hero?.canLookAhead(from: now) == true && lasts.lookingAhead(0.9).hero!.remaining! > 0)
+        #expect(lasts.hero?.canLookAhead(from: now) == true && lasts.lookingAhead(1).hero!.shownPercent! >= 1)
     }
 
     @Test func aKnownRiskTakesThePlaceOfThePromise() {

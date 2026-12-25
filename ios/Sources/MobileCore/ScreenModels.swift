@@ -368,6 +368,8 @@ extension StatsModel {
     public var brightest: Double {
         let amounts = daily.values.filter { $0 > 0 }.sorted()
         guard let most = amounts.last else { return 1 }
+        // Among a handful of days none can be told to be the exception.
+        guard amounts.count >= 10 else { return most }
         let usual = amounts[(amounts.count - 1) * 98 / 100]
         return most > usual * 2 ? usual : most
     }

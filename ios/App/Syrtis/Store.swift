@@ -15,14 +15,20 @@ final class Store {
     private(set) var snapshot: QuotaSnapshot? { didSet { loads += 1 } }
     /// What the computer sent, for the page where that is chosen.
     private(set) var everything: QuotaSnapshot?
-    var choice = QuotaChoice(PhoneSync.defaults) {
-        didSet {
-            guard choice != oldValue else { return }
-            choice.save(PhoneSync.defaults)
+    /// Of the computer on screen. One made on sample data ends with it.
+    var choice: QuotaChoice {
+        get { chosen }
+        set {
+            guard newValue != chosen, let everything else { return }
+            chosen = newValue
+            if !isDemo { newValue.save(PhoneSync.defaults, source: everything.source.id) }
             show(everything, at: .now)
+            guard !isDemo else { return }
             WidgetCenter.shared.reloadAllTimelines()
+            if let snapshot { Task { await activities.update(snapshot, focus: chosen.focus, now: now) } }
         }
     }
+    private var chosen = QuotaChoice()
     /// Counts snapshots, so the redraw schedule restarts with each one.
     private(set) var loads = 0
     /// The moment every screen is drawn for. A view that reads this, or `home`,
@@ -81,11 +87,14 @@ final class Store {
     var setupReason: SetupReason { summary.map(SetupReason.init) ?? .notStarted }
     /// The line above every page.
     var label: String? {
-        if snapshot?.cards.isEmpty == true, everything?.cards.isEmpty == false { return Copy.allHidden }
         guard !isDemo, var summary else { return isDemo ? Copy.demoNotice : nil }
         // A hidden account is not one to report on.
         summary.shown = summary.shown?.showing(choice)
         return PageNotice(summary)?.text
+    }
+    /// On the page with the button it speaks of.
+    var quotaLabel: String? {
+        snapshot?.cards.isEmpty == true && everything?.cards.isEmpty == false ? Copy.allHidden : label
     }
     var macs: [KnownMac] { isDemo ? [] : summary?.macs ?? [] }
     /// The last try to delete everything did not get that far.
@@ -128,7 +137,7 @@ final class Store {
             let now = Date.now
             let sample = DemoData.snapshot(scenario, now: now)
             show(sample, at: now)
-            await activities.update(sample, now: now)
+            if let snapshot { await activities.update(snapshot, focus: chosen.focus, now: now) }
             return
         }
         guard let sync = PhoneSync.shared else { return }
@@ -172,7 +181,7 @@ final class Store {
         #endif
         let cleared = new.notices.filter { if case .cleared = $0 { true } else { false } }
         if !cleared.isEmpty { await activities.stopAll() }
-        if let shown = new.shown { await activities.update(shown, now: now) }
+        if let snapshot { await activities.update(snapshot, focus: chosen.focus, now: now) }
         if old != new.shown || !cleared.isEmpty { WidgetCenter.shared.reloadAllTimelines() }
         if !cleared.isEmpty { summary = await PhoneSync.shared?.acknowledge(cleared) ?? summary }
     }
@@ -188,7 +197,13 @@ final class Store {
         }
     }
 
+    @ObservationIgnored private var wasDemo = false
+
     private func show(_ new: QuotaSnapshot?, at date: Date) {
+        if let new, new.source.id != everything?.source.id || isDemo != wasDemo {
+            chosen = isDemo ? QuotaChoice() : QuotaChoice(PhoneSync.defaults, source: new.source.id)
+            wasDemo = isDemo
+        }
         everything = new
         snapshot = new?.showing(choice)
         draw(at: date)
@@ -231,7 +246,7 @@ final class Store {
                 Task { await self.activities.stop(cardID: cardID) }
             } else if let snapshot = self.snapshot {
                 self.activities.start(
-                    snapshot, cardID: cardID, theme: self.theme, isDemo: self.isDemo, now: .now)
+                    snapshot, cardID: cardID, focus: self.chosen.focus, theme: self.theme, isDemo: self.isDemo, now: .now)
             }
         }
     }

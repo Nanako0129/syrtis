@@ -78,7 +78,7 @@ public struct QuotasScreen: View {
     private func group(_ card: QuotaCard, _ readings: [WindowReading]) -> some View {
         let isOn = !choice.hidden.contains(card.id)
         return VStack(alignment: .leading, spacing: 0) {
-            row(isOn, card.id, Copy.provider(card.provider) + (card.accountName.map { ", " + $0 } ?? "")) {
+            row(isOn, Copy.provider(card.provider) + (card.accountName.map { ", " + $0 } ?? "")) { choice.toggle(card.id) } label: {
                 ProviderIcon(card.provider, size: 28, edge: palette.hairline).grayscale(isOn ? 0 : 1)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(Copy.provider(card.provider)).font(context.font(17, .medium))
@@ -90,7 +90,7 @@ public struct QuotasScreen: View {
                     Rectangle().fill(palette.hairline).frame(height: 0.5).padding(.leading, 38)
                     HStack(spacing: 0) {
                         star(reading)
-                        row(!choice.hidden.contains(reading.id), reading.id, Copy.title(reading)) {
+                        row(!choice.hidden.contains(reading.id), Copy.title(reading)) { choice.toggle(reading, of: card) } label: {
                             Text(Copy.window(reading)).font(context.font(15)).lineLimit(1).minimumScaleFactor(0.8)
                             Spacer(minLength: 0)
                             Text(Copy.percent(reading)).font(context.font(15)).monospacedDigit()
@@ -115,8 +115,10 @@ public struct QuotasScreen: View {
         .font(context.font(13)).foregroundStyle(palette.secondary).lineLimit(1) }
     }
 
-    private func row(_ isOn: Bool, _ id: String, _ name: String, @ViewBuilder _ label: () -> some View) -> some View {
-        Button { withAnimation(.change) { choice.toggle(id) } } label: {
+    private func row(
+        _ isOn: Bool, _ name: String, _ toggle: @escaping () -> Void, @ViewBuilder label: () -> some View
+    ) -> some View {
+        Button { withAnimation(.change) { toggle() } } label: {
             HStack(spacing: 10) {
                 HStack(spacing: 10) { label() }.frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
