@@ -37,7 +37,7 @@ enum PhoneSyncCopy {
     static let starting = "Sending for the first time…"
     static let synced = "Synced at %@"
     static let deleting = "Deleting this Mac's data from iCloud…"
-    static let deleted = "Off. iCloud holds nothing from this Mac any more."
+    static let deleted = "Off. The iCloud account signed in now holds nothing from this Mac."
     static let removed = "Turned off, because the data was deleted from iCloud."
     static let notSent = "Not sent: %@"
     static let notDeleted = "Not deleted yet: %@ Syrtis keeps trying."

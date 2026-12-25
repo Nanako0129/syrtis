@@ -476,6 +476,48 @@ enum PhoneSyncSelfTest {
         moved.ends(.absent, mine)
         expect(moved.machine.phase == .deleted, "PHONESYNC back in the earlier account it is deleted there")
 
+        var gone = try Drive.written()
+        gone.machine.set(isOn: false)
+        var waits: [PhoneSyncMachine.Step] = []
+        for _ in 0..<5 {
+            guard gone.next() == .delete else { break }
+            gone.ends(.absent, other)
+            let wait = gone.next()
+            waits.append(wait)
+            if case .wait(let seconds?) = wait { gone.now += seconds }
+        }
+        expect(
+            waits == [300, 600, 1200, 3600, 3600].map { .wait($0) },
+            "PHONESYNC while the data is in an earlier account it is asked for less and less often: \(waits)")
+
+        // It arrived, though iCloud answered with an error.
+        for code in [SyncCode.offline, .later, .older] {
+            var unsure = Drive()
+            _ = try unsure.offers(60)
+            unsure.ends(code)
+            unsure.machine.set(isOn: false)
+            _ = unsure.next()
+            unsure.ends(.absent, other)
+            expect(
+                unsure.machine.phase == .deletionWaiting(.earlierAccount),
+                "PHONESYNC a write answered with \(code) is not said to be deleted from another account")
+        }
+        var older = Drive()
+        _ = try older.offers(60)
+        older.ends(.older)
+        var twice = try Drive.writing()
+        twice.machine.set(isOn: false)
+        twice.machine.set(isOn: true)
+        twice.ends(.written)
+        expect(
+            older.machine.memory.writtenIn == [mine] && twice.machine.memory.writtenIn == [mine],
+            "PHONESYNC wherever a record was seen, its absence is the user's deletion")
+        var quick = Drive()
+        _ = try quick.offers(60)
+        quick.loses()
+        quick = quick.relaunched(isOn: true)
+        expect(quick.next(after: 60) == .wait(234), "PHONESYNC a relaunch does not shorten the five minutes")
+
         // The phone deleted everything.
         var removed = try Drive.writing()
         removed.ends(.removed)
@@ -734,6 +776,18 @@ enum PhoneSyncSelfTest {
                     && stage.store.load() == nil && stage.coordinator.status == .phase(.off),
                 "PHONESYNC consent is \(what): no helper, no reading, nothing stored")
         }
+        let forced = try Stage(isOn: false)
+        defer { forced.clear() }
+        let arguments = forced.defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        forced.defaults.setVolatileDomain(
+            arguments.merging([PhoneSyncSettings.enabledKey: true]) { $1 }, forName: UserDefaults.argumentDomain)
+        try forced.launch()
+        forced.later(3600)
+        forced.settle()
+        expect(
+            forced.launches.value.isEmpty && forced.asked.isEmpty && forced.coordinator.status == .phase(.off),
+            "PHONESYNC a yes given on the command line is not the user's")
+        forced.defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
         for argument in DiscordPresence.testArguments {
             let sync = PhoneSyncCoordinator.make(
                 source: FakeSource(try Fixtures.graph([])), arguments: ["Syrtis", argument], isPanelOpen: { false })
@@ -766,7 +820,9 @@ enum PhoneSyncSelfTest {
         expect(
             moved.launches.value.isEmpty && moved.asked.isEmpty && !PhoneSyncSettings.enabled(moved.defaults),
             "PHONESYNC a yes given on another Mac does not count here")
-        moved.set(true)
+        // The button is heard before the pass over the settings.
+        moved.defaults.set(true, forKey: PhoneSyncSettings.enabledKey)
+        moved.coordinator.syncNow()
         try moved.launch()
         expect(moved.has(.synced(moved.now)), "PHONESYNC a yes given here does, also after a relaunch")
 

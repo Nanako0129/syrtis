@@ -239,7 +239,7 @@
 "Sending for the first time…" = "Sending for the first time…";
 "Synced at %@" = "Synced at %@";
 "Deleting this Mac's data from iCloud…" = "Deleting this Mac's data from iCloud…";
-"Off. iCloud holds nothing from this Mac any more." = "Off. iCloud holds nothing from this Mac any more.";
+"Off. The iCloud account signed in now holds nothing from this Mac." = "Off. The iCloud account signed in now holds nothing from this Mac.";
 "Turned off, because the data was deleted from iCloud." = "Turned off, because the data was deleted from iCloud.";
 "Not sent: %@" = "Not sent: %@";
 "Not deleted yet: %@ Syrtis keeps trying." = "Not deleted yet: %@ Syrtis keeps trying.";
