@@ -1,0 +1,9 @@
+/* The widget settings sheet reads these at build time, so they cannot come from Copy. */
+"Quota" = "額度";
+"Theme" = "主題";
+"Contour" = "等高線";
+"Sky" = "天色";
+"Tide" = "潮位";
+"Dial" = "錶盤";
+"Hours" = "時刻";
+"Cards" = "色卡";
