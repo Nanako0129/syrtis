@@ -11,6 +11,8 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
+        // The format the iPhone app reads, shared with ios/.
+        .package(path: "shared/SyrtisSnapshot"),
     ],
     targets: [
         .target(name: "CTB", path: "Sources/CTB"),
@@ -24,6 +26,7 @@ let package = Package(
             dependencies: [
                 "TokenBarCore",
                 .product(name: "Sparkle", package: "Sparkle"),
+                .product(name: "SyrtisSnapshot", package: "SyrtisSnapshot"),
             ],
             path: "Sources/Syrtis",
             resources: [

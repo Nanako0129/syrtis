@@ -9,6 +9,21 @@ import Foundation
 public struct QuotaSnapshot: Codable, Equatable, Sendable {
     public static let currentSchema = 1
 
+    /// What a snapshot may hold. The computer trims to these; the phone refuses
+    /// anything beyond them, since what comes out of iCloud is input like any other.
+    public enum Limit {
+        public static let bytes = 128 * 1024
+        public static let cards = 64
+        public static let windows = 32
+        public static let models = 200
+        public static let devices = 64
+        public static let days = 400
+        /// Characters in a name somebody else chose.
+        public static let text = 60
+        /// Bytes in an opaque id.
+        public static let id = 128
+    }
+
     public var schema: Int
     public var generatedAt: Date
     public var source: Source
@@ -115,6 +130,19 @@ public enum ReadProblem: String, Codable, Equatable, Sendable {
     }
 }
 
+/// How a computer's figures were obtained. An unknown value decodes to `.stale`.
+public enum DeviceState: String, Codable, Equatable, Sendable {
+    /// Read just now, or the computer that wrote the snapshot.
+    case current
+    /// An earlier answer, kept because the last attempt failed.
+    case stale
+    /// Never answered: its figures are zero because they are unknown.
+    case unread
+    public init(from decoder: Decoder) throws {
+        self = DeviceState(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .stale
+    }
+}
+
 public struct UsageSummary: Codable, Equatable, Sendable {
     /// The day `usd`, `tokens`, `models` and `devices` describe, "yyyy-MM-dd"
     /// in `timeZone`.
@@ -126,6 +154,10 @@ public struct UsageSummary: Codable, Equatable, Sendable {
     public var tokens: Int64
     public var models: [Model]
     public var devices: [Device]
+    /// The computer knows its figures are too low: a price or a device was missing.
+    public var isIncomplete: Bool
+    /// Two computers may have counted the same work.
+    public var mayDoubleCount: Bool
     /// Oldest first, one entry per day, ending with `day`.
     public var days: [Day]
 
@@ -145,17 +177,21 @@ public struct UsageSummary: Codable, Equatable, Sendable {
         public var name: String
         public var usd: Double
         public var tokens: Int64
-        public var updatedAt: Date
+        /// Nil when the computer has figures for it but no longer knows from when.
+        public var updatedAt: Date?
+        public var state: DeviceState
         /// The computer that wrote the snapshot; the others reached it first.
         public var isSource: Bool
         public init(
-            id: String, name: String, usd: Double, tokens: Int64, updatedAt: Date, isSource: Bool
+            id: String, name: String, usd: Double, tokens: Int64, updatedAt: Date?,
+            state: DeviceState = .current, isSource: Bool
         ) {
             self.id = id
             self.name = name
             self.usd = usd
             self.tokens = tokens
             self.updatedAt = updatedAt
+            self.state = state
             self.isSource = isSource
         }
     }
@@ -173,7 +209,8 @@ public struct UsageSummary: Codable, Equatable, Sendable {
 
     public init(
         day: String, timeZone: String, readAt: Date, usd: Double, tokens: Int64,
-        models: [Model], devices: [Device], days: [Day]
+        models: [Model], devices: [Device], isIncomplete: Bool = false, mayDoubleCount: Bool = false,
+        days: [Day]
     ) {
         self.day = day
         self.timeZone = timeZone
@@ -182,6 +219,8 @@ public struct UsageSummary: Codable, Equatable, Sendable {
         self.tokens = tokens
         self.models = models
         self.devices = devices
+        self.isIncomplete = isIncomplete
+        self.mayDoubleCount = mayDoubleCount
         self.days = days
     }
 }
@@ -190,10 +229,13 @@ public enum SnapshotError: Error, Equatable, Sendable {
     /// Written by a newer app: ask the user to update this one.
     case newerSchema(Int)
     case malformed
+    /// More than `QuotaSnapshot.Limit.bytes` once encoded.
+    case tooLarge
 }
 
 extension QuotaSnapshot {
     public static func decode(_ data: Data) throws -> QuotaSnapshot {
+        guard data.count <= Limit.bytes else { throw SnapshotError.malformed }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let millis = try decoder.singleValueContainer().decode(Int64.self)
@@ -219,7 +261,9 @@ extension QuotaSnapshot {
             var container = encoder.singleValueContainer()
             try container.encode(Int64((date.timeIntervalSince1970 * 1000).rounded()))
         }
-        return try encoder.encode(self)
+        let data = try encoder.encode(self)
+        guard data.count <= Limit.bytes else { throw SnapshotError.tooLarge }
+        return data
     }
 
     /// One bad number rejects the whole snapshot, and the caller keeps the last
@@ -231,11 +275,25 @@ extension QuotaSnapshot {
         func moment(_ date: Date?) -> Bool {
             date.map { (0...7_258_118_400).contains($0.timeIntervalSince1970) } ?? true
         }
+        func text(_ value: String?) -> Bool {
+            guard let value else { return true }
+            return value.count <= Limit.text && value.utf8.count <= 8 * Limit.text
+                && !value.unicodeScalars.contains { $0.properties.generalCategory == .control }
+        }
+        func id(_ value: String) -> Bool { !value.isEmpty && value.utf8.count <= Limit.id }
+        guard cards.count <= Limit.cards, usage.models.count <= Limit.models,
+            usage.devices.count <= Limit.devices, usage.days.count <= Limit.days,
+            id(source.id), text(source.name), usage.models.allSatisfy({ text($0.name) }),
+            usage.devices.allSatisfy({ id($0.id) && text($0.name) })
+        else { return false }
         guard Set(cards.map(\.id)).count == cards.count else { return false }
         for card in cards {
-            guard moment(card.readAt) else { return false }
+            guard moment(card.readAt), id(card.id), id(card.provider), text(card.plan), text(card.accountLabel),
+                card.windows.count <= Limit.windows
+            else { return false }
             guard Set(card.windows.map(\.id)).count == card.windows.count else { return false }
             for window in card.windows {
+                guard id(window.id), text(window.label) else { return false }
                 guard window.remaining.isFinite, (0...100).contains(window.remaining) else { return false }
                 if let duration = window.durationSeconds {
                     guard duration > 0, duration <= 10 * 366 * 86_400 else { return false }
@@ -255,61 +313,5 @@ extension QuotaSnapshot {
         else { return false }
         // "yyyy-MM-dd" sorts as text, so this is both order and uniqueness.
         return zip(usage.days, usage.days.dropFirst()).allSatisfy { $0.day < $1.day }
-    }
-}
-
-/// A calendar day with no time in it.
-public struct DayKey: Hashable, Comparable, Sendable {
-    public var year: Int
-    public var month: Int
-    public var day: Int
-
-    public init?(_ text: String) {
-        let parts = text.split(separator: "-", omittingEmptySubsequences: false)
-        guard text.utf8.count == 10, parts.count == 3, let year = Int(parts[0]),
-            let month = Int(parts[1]), let day = Int(parts[2])
-        else { return nil }
-        self.init(year: year, month: month, day: day)
-        // Rejects 2026-02-30, which DateComponents would roll into March.
-        guard let date = noonUTC, DayKey(date, in: .gmt) == self, self.text == text else { return nil }
-    }
-
-    public init(year: Int, month: Int, day: Int) {
-        self.year = year
-        self.month = month
-        self.day = day
-    }
-
-    public init(_ date: Date, in zone: TimeZone) {
-        let parts = Self.calendar(zone).dateComponents([.year, .month, .day], from: date)
-        self.init(year: parts.year!, month: parts.month!, day: parts.day!)
-    }
-
-    public var text: String { String(format: "%04d-%02d-%02d", year, month, day) }
-
-    /// Noon, so whole-day arithmetic never lands on a clock change.
-    public var noonUTC: Date? {
-        Self.calendar(.gmt).date(from: DateComponents(year: year, month: month, day: day, hour: 12))
-    }
-
-    public func adding(days: Int) -> DayKey {
-        DayKey(noonUTC!.addingTimeInterval(Double(days) * 86_400), in: .gmt)
-    }
-
-    /// 0 = Monday ... 6 = Sunday.
-    public var weekday: Int { (Self.calendar(.gmt).component(.weekday, from: noonUTC!) + 5) % 7 }
-
-    public var daysInMonth: Int {
-        Self.calendar(.gmt).range(of: .day, in: .month, for: noonUTC!)!.count
-    }
-
-    public static func < (a: DayKey, b: DayKey) -> Bool {
-        (a.year, a.month, a.day) < (b.year, b.month, b.day)
-    }
-
-    static func calendar(_ zone: TimeZone) -> Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
-        return calendar
     }
 }

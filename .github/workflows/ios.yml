@@ -1,0 +1,42 @@
+name: iOS
+
+# The iPhone app and the format it shares with the Mac app. Apart from ci.yml so
+# that a change to neither does not wait for a second machine.
+on:
+  push:
+    branches: [main]
+    paths: ['ios/**', 'shared/**', '.github/workflows/ios.yml']
+  pull_request:
+    paths: ['ios/**', 'shared/**', '.github/workflows/ios.yml']
+
+concurrency:
+  group: ios-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    name: ios-build
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Holds the written form against a file: a renamed field or another way of
+      # writing dates would leave installed phones unable to read their Mac.
+      - name: Test the shared format
+        run: swift test --package-path shared/SyrtisSnapshot
+
+      - name: Test the iPhone app's models
+        run: swift test --package-path ios
+
+      # Unsigned, and for devices: no simulator is started.
+      - name: Build the app and its widgets
+        run: |
+          xcodebuild -project ios/App/Syrtis.xcodeproj -scheme Syrtis \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios" \
+            CODE_SIGNING_ALLOWED=NO -quiet build

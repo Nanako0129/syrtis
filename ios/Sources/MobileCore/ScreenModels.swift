@@ -93,7 +93,7 @@ public struct UsageModel: Equatable, Sendable {
         public var id: String
         public var name: String
         public var value: Double
-        public var updatedAt: Date
+        public var updatedAt: Date?
     }
 
     public var now: Date
@@ -323,7 +323,7 @@ public struct DevicesModel: Equatable, Sendable {
         public var otherText: String
         /// 0...1 of today's use on all computers.
         public var share: Double
-        public var updatedAt: Date
+        public var updatedAt: Date?
         public var isSource: Bool
     }
 
