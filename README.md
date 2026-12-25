@@ -18,7 +18,7 @@
 
 <br>
 
-**Syrtis** is a free, open-source app for the macOS menu bar and the Windows system tray that reads the session logs your AI coding tools already write to disk and displays your tokens, costs, and subscription quotas. It supports 25+ tools—including Claude Code, Codex, Cursor, OpenCode, Gemini CLI, Copilot, Kiro, and Antigravity—completely on-device, with no telemetry, no user account, and no cloud sync.
+**Syrtis** is a free, open-source app for the macOS menu bar and the Windows system tray that reads the session logs your AI coding tools already write to disk and displays your tokens, costs, and subscription quotas. It supports 25+ tools—including Claude Code, Codex, Cursor, OpenCode, Gemini CLI, Copilot, Kiro, and Antigravity—completely on-device, with no telemetry and no user account. Nothing is uploaded unless you turn on sync for the iPhone app, which keeps a summary in your own iCloud.
 
 Until version 2.0, the app was called TokenBar on macOS; upgrading preserves your settings, history, and login item unchanged. The Windows app is built on the same Rust core, lives in [`windows/`](windows/README.md), and is released together with the Mac app under one version number. The screenshots and keyboard shortcuts below are from the Mac app.
 
