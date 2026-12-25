@@ -996,7 +996,7 @@
 "Sending for the first time…" = "正在第一次发送…";
 "Synced at %@" = "%@ 已同步";
 "Deleting this Mac's data from iCloud…" = "正在删除 iCloud 里这台 Mac 的数据…";
-"Off. iCloud holds nothing from this Mac any more." = "已关闭，iCloud 里已经没有这台 Mac 的数据。";
+"Off. The iCloud account signed in now holds nothing from this Mac." = "已关闭。目前登录的 iCloud 账号里，已经没有这台 Mac 的数据。";
 "Turned off, because the data was deleted from iCloud." = "iCloud 里的数据被删除了，所以同步已关闭。";
 "Not sent: %@" = "没有发送：%@";
 "Not deleted yet: %@ Syrtis keeps trying." = "还没删除：%@Syrtis 会继续尝试。";

@@ -997,7 +997,7 @@
 "Sending for the first time…" = "正在第一次傳送…";
 "Synced at %@" = "%@ 已同步";
 "Deleting this Mac's data from iCloud…" = "正在刪除 iCloud 裡這台 Mac 的資料…";
-"Off. iCloud holds nothing from this Mac any more." = "已關閉，iCloud 裡已經沒有這台 Mac 的資料。";
+"Off. The iCloud account signed in now holds nothing from this Mac." = "已關閉。目前登入的 iCloud 帳號裡，已經沒有這台 Mac 的資料。";
 "Turned off, because the data was deleted from iCloud." = "iCloud 裡的資料被刪除了，所以同步已關閉。";
 "Not sent: %@" = "沒有送出：%@";
 "Not deleted yet: %@ Syrtis keeps trying." = "還沒刪除：%@Syrtis 會繼續嘗試。";

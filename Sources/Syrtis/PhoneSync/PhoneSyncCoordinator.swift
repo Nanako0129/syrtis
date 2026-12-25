@@ -121,13 +121,17 @@ final class PhoneSyncCoordinator {
         let options = isOn ? world.options(world.defaults) : nil
         guard isOn != machine.isOn || options != self.options else { return }
         self.options = options
-        // What makes the consent this Mac's own. See `init`.
-        if isOn, !machine.isOn { _ = world.store.save(saved) }
         machine.inputsChanged()
         step()
     }
 
-    private func followConsent() { machine.set(isOn: PhoneSyncSettings.enabled(world.defaults)) }
+    private func followConsent() {
+        let isOn = PhoneSyncSettings.enabled(world.defaults)
+        guard isOn != machine.isOn else { return }
+        // What makes the yes this Mac's own, and lets it outlive a quit. See `init`.
+        if isOn { _ = world.store.save(saved) }
+        machine.set(isOn: isOn)
+    }
 
     /// Every way to the helper and to a reading leads through here.
     private func step() {

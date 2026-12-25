@@ -10,8 +10,10 @@ enum PhoneSyncSettings {
     /// Absent: `model`. Empty: no name is sent.
     static let computerNameKey = "tokenbar.phoneSync.computerName"
 
+    /// A value given on the command line or by an administrator is nobody's yes.
     static func enabled(_ defaults: UserDefaults) -> Bool {
-        DiscordPresence.strictBool(enabledKey, defaults: defaults)
+        DiscordPresence.strictBool(enabledKey, defaults: defaults) && !defaults.objectIsForced(forKey: enabledKey)
+            && defaults.volatileDomain(forName: UserDefaults.argumentDomain)[enabledKey] == nil
     }
 
     static func includesComputers(_ defaults: UserDefaults) -> Bool {

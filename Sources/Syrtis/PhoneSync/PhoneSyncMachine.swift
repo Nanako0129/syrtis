@@ -32,6 +32,8 @@ struct PhoneSyncMachine {
         /// Accounts a record was written to and not yet deleted from.
         var heldIn: [String] = []
         var lastSuccess: Date?
+        /// When a write was last begun, whatever became of it.
+        var lastWrite: Date?
         /// Sync was turned off because the user deleted the record elsewhere.
         var wasRemoved = false
     }
@@ -98,7 +100,7 @@ struct PhoneSyncMachine {
         self.memory = memory
         self.isOn = isOn
         if isOn { self.memory.wasRemoved = false }
-        lastWrite = memory.lastSuccess
+        lastWrite = memory.lastWrite
         orphanSince = memory.isRunning ? now : nil
     }
 
@@ -177,6 +179,7 @@ struct PhoneSyncMachine {
         guard isManual || isDue || Self.content(snapshot) != sent else { return false }
         start(Self.content(snapshot), now)
         lastWrite = now
+        memory.lastWrite = now
         memory.mayExist = true
         return true
     }
@@ -205,12 +208,16 @@ struct PhoneSyncMachine {
             memory.mayExist = run.mayHaveExisted
             return fail(Self.problem(answer.code), run, now)
         }
+        // A write that was answered with an error may have arrived all the same.
+        if run.content != nil, answer.code != .removed, !memory.heldIn.contains(account) { memory.heldIn.append(account) }
+        // In these a record of this Mac was seen, whichever yes it was sent under.
+        if isOn, [.written, .older].contains(answer.code), !memory.writtenIn.contains(account) {
+            memory.writtenIn.append(account)
+        }
         switch answer.code {
         case .written:
-            if !memory.heldIn.contains(account) { memory.heldIn.append(account) }
             memory.lastSuccess = now
             guard run.consent == consent else { return }
-            if !memory.writtenIn.contains(account) { memory.writtenIn.append(account) }
             sent = run.content
             succeed()
         case .older:
@@ -225,15 +232,19 @@ struct PhoneSyncMachine {
             memory.mayExist = !memory.heldIn.isEmpty
             memory.wasRemoved = true
         case .absent:
-            succeed()
             guard Self.left(Self.settling, since: memory.lostAt, run.startedAt) == 0 else {
+                succeed()
                 looksAgain = true
                 return
             }
             memory.heldIn.removeAll { $0 == account }
             memory.lastSuccess = nil
             memory.mayExist = !memory.heldIn.isEmpty
-            if memory.mayExist { fail(.earlierAccount, run, now) } else { didDelete = !isOn }
+            // Asked again and again this gives the same answer until the user
+            // signs in to the other account, so it backs off like a failure.
+            guard !memory.mayExist else { return fail(.earlierAccount, run, now) }
+            succeed()
+            didDelete = !isOn
         default: fail(Self.problem(answer.code), run, now, soon: answer.code == .present)
         }
     }
