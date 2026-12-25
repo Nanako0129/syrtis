@@ -67,7 +67,8 @@ struct HomeTab: View, Equatable {
         }
         .navigationTitle(Copy.homeTab)
         .navigationBarTitleDisplayMode(.inline)
-        .followsFinger(ahead != nil || day != nil)
+        .countsFrames(while: ahead != nil, "home " + store.pageTheme.rawValue)
+        .countsFrames(while: day != nil, "usage " + store.pageTheme.rawValue)
         .sensoryFeedback(.selection, trigger: ahead) { $1 != nil }
         .sensoryFeedback(.selection, trigger: day) { $1 != nil }
         .onChange(of: store.scenario) { month = nil }
@@ -98,7 +99,7 @@ struct HomeTab: View, Equatable {
                 holdCounts: { isHeld = true },
                 readDay: { new in
                     guard new != day else { return }
-                    withAnimation(.snappy(duration: 0.18)) { day = new }
+                    withAnimation(.snappy(duration: 0.25)) { day = new }
                 },
                 turnMonth: { months in
                     withAnimation(.change) {

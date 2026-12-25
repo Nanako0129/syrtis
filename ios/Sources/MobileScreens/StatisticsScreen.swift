@@ -30,7 +30,7 @@ public struct StatisticsScreen: View {
                 HeatMap(
                     model: model, context: context, palette: palette, width: width, day: day, month: month
                 ) { new in
-                    if new != day { withAnimation(.snappy(duration: 0.18)) { day = new } }
+                    if new != day { withAnimation(.snappy(duration: 0.25)) { day = new } }
                 }
                     .padding(.top, context.prefersList ? 34 : 24)
                 Text(Copy.byMonth(model.unit)).font(context.font(13)).foregroundStyle(palette.secondary)
@@ -47,7 +47,7 @@ public struct StatisticsScreen: View {
                 empty
             }
         }
-        .followsFinger(day != nil)
+        .countsFrames(while: day != nil, "statistics")
         .sensoryFeedback(.selection, trigger: day) { $1 != nil }
         .sensoryFeedback(.selection, trigger: month)
     }
@@ -60,6 +60,7 @@ public struct StatisticsScreen: View {
         return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 8) {
                 Text(title).font(context.font(15, .medium)).lineLimit(1).minimumScaleFactor(0.8)
+                    .contentTransition(.numericText())
                 Spacer(minLength: 0)
                 UnitPicker(context, palette)
             }

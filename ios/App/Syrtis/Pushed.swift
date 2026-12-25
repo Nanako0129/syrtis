@@ -29,7 +29,7 @@ struct DetailPage: View {
             } content: {
                 theme.detail(model.slowed(by: slowdown).lookingAhead(ahead), $0)
             }
-            .followsFinger(ahead != nil)
+            .countsFrames(while: ahead != nil, "detail " + store.pageTheme.rawValue)
             .sensoryFeedback(.selection, trigger: ahead) { $1 != nil }
             .navigationTitle(Copy.title(model.hero))
             .navigationBarTitleDisplayMode(.inline)

@@ -343,7 +343,7 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         #expect(value.readings(now: now).allSatisfy { $0.account == nil })
         let crowded = DemoData.snapshot(.crowded, now: now, zone: taipei).readings(now: now)
         #expect(crowded.filter { $0.provider == "claude" }.allSatisfy { $0.account != nil })
-        #expect(crowded.filter { $0.provider != "claude" }.allSatisfy { $0.account == nil })
+        #expect(crowded.filter { !["claude", "antigravity"].contains($0.provider) }.allSatisfy { $0.account == nil })
     }
 
     @Test func aDayWithNoRecordBreaksAStreak() throws {

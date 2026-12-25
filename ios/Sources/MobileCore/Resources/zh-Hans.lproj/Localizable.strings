@@ -146,3 +146,5 @@
 "Widgets follow this too. New accounts appear by themselves." = "小组件也会照这里显示，新账号会自动出现。";
 "Every quota is hidden. Tap Edit to show one" = "额度全部隐藏了，点“编辑”可以打开";
 "Show" = "显示";
+"Use automatic" = "改回自动";
+"Tap a star to keep one quota there" = "点星号可以固定其中一个";

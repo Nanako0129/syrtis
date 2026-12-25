@@ -120,27 +120,11 @@ struct OtherCards: View {
         HStack(spacing: 10) {
             ProviderIcon(reading.provider, size: 20, edge: palette.iconEdge)
                 .grayscale(reading.isStale ? 1 : 0)
-            name(reading)
+            WindowRowName(reading, context, palette)
             Spacer(minLength: 8)
             Text(Copy.percent(reading)).font(context.font(17)).monospacedDigit()
                 .foregroundStyle(reading.isStale || reading.hasReset ? palette.secondary : palette.ink)
         }
         .padding(.vertical, context.prefersList ? 8 : 0)
-    }
-
-    private func name(_ reading: WindowReading) -> some View {
-        let layout = context.prefersList
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 7))
-        return layout {
-            Text(Copy.providerShort(reading.provider)).font(context.font(15))
-                .foregroundStyle(palette.ink).layoutPriority(1)
-            Text(
-                ([Copy.windowOrReset(reading)] + [reading.account].compactMap(\.self))
-                    .joined(separator: " · ")
-            )
-            .font(context.font(13)).foregroundStyle(palette.secondary)
-        }
-        .lineLimit(1)
     }
 }

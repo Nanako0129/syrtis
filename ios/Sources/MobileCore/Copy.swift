@@ -194,8 +194,17 @@ public enum Copy {
         case .session: t("Session")
         case .weekly: t("Weekly")
         case .monthly: t("Monthly")
-        case .model, .other: label ?? t("Quota")
+        case .model, .other: label.map(shortened) ?? t("Quota")
         }
+    }
+    /// "Gemini Models · Weekly Limit Remaining" says what matters last, where a
+    /// row cuts it off.
+    private static func shortened(_ label: String) -> String {
+        for (ending, name) in [(" Weekly Limit Remaining", "Weekly"), (" Five Hour Limit Remaining", "Session")]
+        where label.hasSuffix(ending) {
+            return label.dropLast(ending.count) + " " + t(name)
+        }
+        return label
     }
     /// "Reset" for a window whose figure is gone, its name otherwise.
     public static func windowOrReset(_ reading: WindowReading) -> String {
@@ -375,6 +384,8 @@ public enum Copy {
     public static var lockScreenDetail: String { t("And in the Dynamic Island") }
     public static var comesFirst: String { t("Main quota on Home") }
     public static var mostPressing: String { t("Automatic, the first to run out") }
+    public static var backToAutomatic: String { t("Use automatic") }
+    public static var starHint: String { t("Tap a star to keep one quota there") }
     public static var quotasShown: String { t("Quotas shown") }
     public static var edit: String { t("Edit") }
     public static var quotasShownNote: String { t("Widgets follow this too. New accounts appear by themselves.") }
