@@ -113,7 +113,7 @@
 "%@ is signed out on %@" = "%@ 已在 %@ 退出登录";
 "%@ could not reach %@" = "%@ 连不上 %@";
 "%@ could not read %@" = "%@ 读不到 %@";
-"%lld services could not be read" = "%lld 项服务读不到";
+"%lld accounts could not be read" = "%lld 个账号读不到";
 "Now showing %@" = "已改为显示 %@";
 "This iPhone is not signed in to iCloud" = "iPhone 还没登录 iCloud";
 "Your Mac has a newer Syrtis, update this app" = "Mac 的 Syrtis 较新，请更新这个 App";
@@ -132,3 +132,6 @@
 "Showing %@" = "正在显示 %@";
 "Everything here was written by %@ to your own iCloud" = "这些数据由 %@ 写入你自己的 iCloud";
 "%lld%% chance of running out" = "约 %lld%% 概率提前用尽";
+"iCloud cannot be reached yet" = "还连不上 iCloud";
+"Check this iPhone's connection" = "检查 iPhone 的网络连接";
+"Pull down to try again" = "下拉可以再试一次";

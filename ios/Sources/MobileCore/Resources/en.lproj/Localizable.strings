@@ -113,7 +113,7 @@
 "%@ is signed out on %@" = "%@ is signed out on %@";
 "%@ could not reach %@" = "%@ could not reach %@";
 "%@ could not read %@" = "%@ could not read %@";
-"%lld services could not be read" = "%lld services could not be read";
+"%lld accounts could not be read" = "%lld accounts could not be read";
 "Now showing %@" = "Now showing %@";
 "This iPhone is not signed in to iCloud" = "This iPhone is not signed in to iCloud";
 "Your Mac has a newer Syrtis, update this app" = "Your Mac has a newer Syrtis, update this app";
@@ -132,3 +132,6 @@
 "Showing %@" = "Showing %@";
 "Everything here was written by %@ to your own iCloud" = "Everything here was written by %@ to your own iCloud";
 "%lld%% chance of running out" = "%lld%% chance of running out";
+"iCloud cannot be reached yet" = "iCloud cannot be reached yet";
+"Check this iPhone's connection" = "Check this iPhone's connection";
+"Pull down to try again" = "Pull down to try again";

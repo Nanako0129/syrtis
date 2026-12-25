@@ -81,10 +81,8 @@ struct SnapshotExporter {
         var cards: [QuotaCard] = []
         // Cursor names no account while there is one and all of them once there
         // are two. Where none is the unnamed first, the first one read is.
-        let withPrimary = Set(
-            quota.payload.agents.filter {
-                $0.accountKey == nil && (!$0.windows.isEmpty || memory.read.contains(id("account", $0.clientId, "")))
-            }.map(\.clientId))
+        // A first account that could not be read still is the first.
+        let withPrimary = Set(quota.payload.agents.filter { $0.accountKey == nil }.map(\.clientId))
         for agent in quota.payload.agents where !quota.excluded.contains(agent.clientId) {
             guard let readAt = Self.moment(parseRFC3339(agent.updatedAt)), let provider = PublishedText.name(agent.clientId)
             else { continue }
@@ -117,7 +115,8 @@ struct SnapshotExporter {
     /// expired login arrives as text alone and is `other`.
     private func problem(_ agent: AgentUsageSnapshot) -> ReadProblem? {
         if agent.source == "unconfigured" { return .signedOut }
-        if agent.transportDiagnostic != nil { return .unreachable }
+        // An answer that says "too many requests" or "server error" is an answer.
+        if let transport = agent.transportDiagnostic, transport.status == nil { return .unreachable }
         return agent.isSetupPlaceholder || agent.error != nil ? .other : nil
     }
 
@@ -228,7 +227,7 @@ struct SnapshotExporter {
     ) -> UsageSummary.Device {
         let row = computer.row
         let isLocal = row.id == "local"
-        let readAt = isLocal ? usage.readAt : row.lastSuccessAt.map { Date(timeIntervalSince1970: Double($0)) }
+        let readAt = isLocal ? usage.readAt : Self.moment(row.lastSuccessAt.map { Date(timeIntervalSince1970: Double($0)) })
         let state: DeviceState =
             switch row.state {
             case _ where computer.graph == nil: .unread

@@ -31,7 +31,7 @@ public final class SnapshotCache: Sendable {
     public init(directory: URL) { folder = directory }
 
     public func summary() -> CacheSummary {
-        (locked { stored().flatMap { isTrusted($0) ? $0 : nil } } ?? CacheState()).summary
+        (locked { stored().flatMap { isTrusted($0, .now) ? $0 : nil } } ?? CacheState()).summary
     }
 
     /// `begunAt` is taken before the fetch starts, not when it answers: it is
@@ -54,15 +54,16 @@ public final class SnapshotCache: Sendable {
 
     // MARK: Changing
 
-    private func isTrusted(_ state: CacheState) -> Bool {
-        disproved.withLock { $0.map { state.asOf >= $0 } ?? true }
+    private func isTrusted(_ state: CacheState, _ now: Date) -> Bool {
+        // A time still to come was stored under a wrong clock and proves nothing.
+        disproved.withLock { $0.map { state.asOf >= $0 && state.asOf <= max(now, $0) } ?? true }
     }
 
     /// `disk` is nil when it cannot be read now, as before the first unlock.
     /// It may hold good snapshots, so it is left alone.
     private func apply(_ result: FetchResult, _ begunAt: Date, _ now: Date, to disk: CacheState?) -> CacheSummary {
         var state = disk ?? CacheState()
-        let trusted = isTrusted(state)
+        let trusted = isTrusted(state, now)
         if let limit = disproved.withLock({ $0 }) { state.asOf = max(state.asOf, limit) }
         let outcome = state.take(result, begunAt: begunAt, now: now, unlisted: unlisted)
 
@@ -94,7 +95,7 @@ public final class SnapshotCache: Sendable {
 
     private func change(_ edit: (inout CacheState) -> Void) -> CacheSummary {
         let changed = locked { () -> CacheSummary? in
-            guard var state = stored(), isTrusted(state) else { return nil }
+            guard var state = stored(), isTrusted(state, .now) else { return nil }
             let before = state
             edit(&state)
             var summary = state.summary
@@ -181,7 +182,8 @@ public final class SnapshotCache: Sendable {
             }
         }
         let isIndexed = replace(index, with: state)
-        if !state.isIndexLost {
+        // An old index that could not be replaced still needs its files.
+        if !state.isIndexLost, isIndexed || clearing {
             // Includes what an interrupted write or an earlier failed removal left.
             for url in files() where !kept.contains(url.lastPathComponent) {
                 try? FileManager.default.removeItem(at: url)

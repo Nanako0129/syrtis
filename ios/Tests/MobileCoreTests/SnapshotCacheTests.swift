@@ -381,6 +381,39 @@ extension SnapshotCache {
             == ["lock", "macs", "state.json"])
     }
 
+    /// Stored under a clock that was ahead, its time never ends up behind the
+    /// fetch that proved it to be another account's.
+    @Test func anotherAccountIsNotTrustedForATimeYetToCome() throws {
+        let fixture = Fixture()
+        let present = Date.now
+        fixture.found([try record("a", 0)], began: present.timeIntervalSince(now) / 60 + 500, now: present + 30_000)
+        #expect(chmod(fixture.index.path, 0) == 0)
+        _ = fixture.cache.apply(.found(account: "B", records: [try record("b", 0)]), begunAt: present, now: present)
+        #expect(chmod(fixture.index.path, 0o600) == 0)
+        #expect(fixture.cache.summary().shown == nil && fixture.cache.summary().macs.isEmpty)
+        #expect(fixture.cache.apply(.failed(), begunAt: present + 1, now: present + 1).shown == nil)
+    }
+
+    @Test func anIndexThatCannotBeReplacedKeepsItsSnapshots() throws {
+        let fixture = Fixture()
+        fixture.found([try record("a", 1), try record("b", 0)])
+        #expect(fixture.cache.summary().shown?.source.id == "a")
+        fixture.lock(fixture.index)
+        let answer = fixture.found([try record("b", 0)], began: 1)
+        #expect(answer.shown?.source.id == "b" && !answer.isSaved)
+        #expect(fixture.other().summary().shown?.source.id == "a")
+    }
+
+    @Test func onlySoManyMacsAreHeld() throws {
+        let fixture = Fixture()
+        fixture.found([try record("old", -9)])
+        let crowd = try (0..<40).map { try record("m\($0)", Double($0) / 10) }
+        let summary = fixture.found(crowd + [try record("old", -9)], began: 1)
+        #expect(summary.macs.count == 16 && fixture.files().count == 16)
+        #expect(summary.shown?.source.id == "old" && summary.macs.contains { $0.id == "m39" })
+        #expect(fixture.other().summary() == summary)
+    }
+
     @Test func anIdThatIsTooLongIsRefused() throws {
         let long = String(repeating: "x", count: QuotaSnapshot.Limit.id + 1)
         var object = try #require(

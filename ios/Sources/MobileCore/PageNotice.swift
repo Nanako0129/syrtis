@@ -19,7 +19,11 @@ public enum PageNotice: Equatable, Sendable {
         } else if unread.count > 1 {
             self = .severalUnread(unread.count)
         } else if let card = unread.first, let problem = card.problem {
-            self = .unread(provider: Copy.provider(card.provider), problem, source: source)
+            // One of several accounts must not pass for the whole service.
+            let isOnly = shown.cards.filter { $0.provider == card.provider }.count == 1
+            let name = Copy.provider(card.provider)
+            self = .unread(
+                provider: isOnly ? name : name + " " + Copy.account(card.accountNumber ?? 1), problem, source: source)
         } else if summary.notices.contains(where: { if case .replaced = $0 { true } else { false } }) {
             self = .replaced(source: source)
         } else {
@@ -33,7 +37,7 @@ public enum PageNotice: Equatable, Sendable {
         case .unread(let provider, .signedOut, let source): Copy.t("%@ is signed out on %@", provider, source)
         case .unread(let provider, .unreachable, let source): Copy.t("%@ could not reach %@", source, provider)
         case .unread(let provider, .other, let source): Copy.t("%@ could not read %@", source, provider)
-        case .severalUnread(let count): Copy.t("%lld services could not be read", count)
+        case .severalUnread(let count): Copy.t("%lld accounts could not be read", count)
         case .replaced(let source): Copy.t("Now showing %@", source)
         }
     }
@@ -41,13 +45,16 @@ public enum PageNotice: Equatable, Sendable {
 
 /// Why there is nothing to show, which decides what the reader is asked to do.
 public enum SetupReason: String, Equatable, Sendable, CaseIterable {
-    case notStarted, noAccount, needsUpdate, unreadable
+    case notStarted, noAccount, needsUpdate, unreadable, offline
 
     public init(_ summary: CacheSummary) {
         self = switch summary.state {
         case .noAccount: .noAccount
         case .needsUpdate: .needsUpdate
-        default: summary.problems.isEmpty ? .notStarted : .unreadable
+        // Something was written, so sync is on.
+        case _ where !summary.problems.isEmpty || !summary.macs.isEmpty: .unreadable
+        case .failed: .offline
+        default: .notStarted
         }
     }
 
@@ -57,6 +64,7 @@ public enum SetupReason: String, Equatable, Sendable, CaseIterable {
         case .noAccount: Copy.t("This iPhone is not signed in to iCloud")
         case .needsUpdate: Copy.t("Your Mac has a newer Syrtis, update this app")
         case .unreadable: Copy.t("Something arrived, but it cannot be read")
+        case .offline: Copy.t("iCloud cannot be reached yet")
         }
     }
     public var steps: [(title: String, detail: String)] {
@@ -72,6 +80,8 @@ public enum SetupReason: String, Equatable, Sendable, CaseIterable {
             [(Copy.t("Update Syrtis on this iPhone"), Copy.t("Nothing is lost, it appears after the update"))]
         case .unreadable:
             [(Copy.t("Press \u{201C}Sync now\u{201D} on your Mac"), Copy.t("Syrtis \u{2192} Settings \u{2192} Devices"))]
+        case .offline:
+            [(Copy.t("Check this iPhone's connection"), Copy.t("Pull down to try again"))]
         }
     }
 }
