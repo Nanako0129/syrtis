@@ -781,7 +781,7 @@ enum DevicesCopy {
     static let compareCode = "Check that the other device shows the same code."
     static let approve = "Approve"
     static let reject = "Reject"
-    static let approveEffect = "Approving lets that device read this Mac's usage totals in the approved scan scope until you revoke it. That device may show them combined with its own, including on its Discord status."
+    static let approveEffect = "Approving lets that device read this Mac's usage totals in the approved scan scope until you revoke it. That device may show them combined with its own, including on its Discord status. If it syncs with an iPhone and includes other computers, these totals are also stored in its user's iCloud."
     static let requestExpired = "This request has expired."
     static let grantsHeader = "Devices with access"
     static let revoke = "Revoke"

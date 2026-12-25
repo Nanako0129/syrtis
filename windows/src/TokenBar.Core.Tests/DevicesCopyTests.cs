@@ -78,12 +78,12 @@ public class DevicesCopyTests : IDisposable
     public void TheApprovedWindowsSentencesAreExact()
     {
         Load("zh-Hant");
-        Assert.Equal("核准後，該裝置可以讀取這台電腦在已核准掃描範圍內的用量彙總，直到你撤銷為止。該裝置可能會把它與自己的用量合併顯示，包括顯示在它的 Discord 狀態上。", C.ApproveEffect.Localized());
+        Assert.Equal("核准後，該裝置可以讀取這台電腦在已核准掃描範圍內的用量彙總，直到你撤銷為止。該裝置可能會把它與自己的用量合併顯示，包括顯示在它的 Discord 狀態上。如果那台裝置開啟了 iPhone 同步並包含其他電腦，這些總計也會存進它使用者的 iCloud。", C.ApproveEffect.Localized());
         Assert.Equal("第一次套用時 Windows 可能詢問是否允許 Syrtis 通過防火牆，請選擇允許，否則其他裝置連不到這台電腦。", C.FirewallNote.Localized());
         Assert.Equal("能寫入你 AppData 資料夾的程式或帳號（例如 OpenAI Codex 的 sandbox），可以在 Syrtis 沒有執行時更動分享服務的資料夾。", C.FolderWritable.Localized());
         Assert.Equal("被這樣替換的資料夾，可能讓這台電腦分享給你沒有核准的裝置。", C.FolderReplaced.Localized());
         Assert.Equal("放回較舊的副本會還原你之後做的變更，讓你已撤銷的裝置又能讀取你的用量。", C.FolderRestored.Localized());
-        Assert.Equal("Approving lets that device read this PC's usage totals in the approved scan scope until you revoke it. That device may show them combined with its own, including on its Discord status.", C.ApproveEffect);
+        Assert.Equal("Approving lets that device read this PC's usage totals in the approved scan scope until you revoke it. That device may show them combined with its own, including on its Discord status. If it syncs with an iPhone and includes other computers, these totals are also stored in its user's iCloud.", C.ApproveEffect);
         Assert.Equal("The first time you apply, Windows may ask whether to allow Syrtis through the firewall. Choose Allow, or other devices can't reach this PC.", C.FirewallNote);
         // The three W4 lines sit in the "Share this PC" info flyout, after macOS's two.
         Assert.Equal([C.ShareOffNote, C.ApproveEffect, C.FolderWritable, C.FolderReplaced, C.FolderRestored],
