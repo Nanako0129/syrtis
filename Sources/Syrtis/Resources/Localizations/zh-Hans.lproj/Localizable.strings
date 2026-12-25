@@ -776,7 +776,7 @@
 "Check that the other device shows the same code." = "请确认对方屏幕上的代码相同。";
 "Approve" = "批准";
 "Reject" = "拒绝";
-"Approving lets that device read this Mac's usage totals in the approved scan scope until you revoke it. That device may show them combined with its own, including on its Discord status." = "批准后，该设备可以读取这台 Mac 在已批准扫描范围内的用量汇总，直到你撤销为止。该设备可能会把它与自己的用量合并显示，包括显示在它的 Discord 状态上。";
+"Approving lets that device read this Mac's usage totals in the approved scan scope until you revoke it. That device may show them combined with its own, including on its Discord status. If it syncs with an iPhone and includes other computers, these totals are also stored in its user's iCloud." = "批准后，该设备可以读取这台 Mac 在已批准扫描范围内的用量汇总，直到你撤销为止。该设备可能会把它与自己的用量合并显示，包括显示在它的 Discord 状态上。如果那台设备开启了 iPhone 同步并包含其他电脑，这些总计也会存进它使用者的 iCloud。";
 "This request has expired." = "这个请求已经过期。";
 "Devices with access" = "可访问的设备";
 "Revoke" = "撤销";
