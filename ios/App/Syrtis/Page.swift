@@ -155,12 +155,13 @@ extension EnvironmentValues {
     @Entry var isCoveredByPush = false
 }
 
-/// One quiet line at the top of a tab that shows made-up figures.
-struct DemoLabel: View {
-    static let height: CGFloat = 18
-    let isShown: Bool
+/// One quiet line at the top of a tab: that its figures are made up, or why
+/// they may not be the whole story.
+struct PageLabel: View {
+    let text: String?
+    static func height(_ text: String?) -> CGFloat { text == nil ? 0 : 18 }
     var body: some View {
-        if isShown { Text(Copy.demoNotice).lineLimit(1) }
+        if let text { Text(text).lineLimit(1).minimumScaleFactor(0.7) }
     }
 }
 

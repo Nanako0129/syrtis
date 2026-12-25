@@ -3,11 +3,14 @@ import MobileCore
 import MobileScreens
 import SwiftUI
 import Observation
+import WidgetKit
 
 enum HomeFocus: String, CaseIterable { case quota, usage }
 
 @Observable @MainActor
 final class Store {
+    static let shared = Store()
+
     private(set) var snapshot: QuotaSnapshot? { didSet { loads += 1 } }
     /// Counts snapshots, so the redraw schedule restarts with each one.
     private(set) var loads = 0
@@ -15,10 +18,9 @@ final class Store {
     /// is rebuilt every minute.
     private(set) var now = Date.now
     private(set) var home: HomeModel?
-    private(set) var source: (any SnapshotSource)?
     let activities = LiveActivities()
 
-    /// Nil when there is no sample data, and so no data at all for now.
+    /// Nil when the reader has not asked for sample data.
     private(set) var scenario: DemoScenario?
     /// The reader's choice. `pageTheme` follows a moment later.
     var theme: ThemeID {
@@ -55,39 +57,85 @@ final class Store {
         focus = value(.focus) ?? .quota
         unit = value(.unit) ?? .cost
         scenario = value(.scenario)
-        source = scenario.map(DemoSource.init)
     }
 
-    var isDemo: Bool { source?.isDemo ?? false }
+    var isDemo: Bool { scenario != nil }
 
     // MARK: Data
+
+    /// Nil until the cache has been read once.
+    private(set) var summary: CacheSummary?
+    /// Setup would flash by while what is held is being read.
+    var isLoading: Bool { !isDemo && summary == nil && PhoneSync.shared != nil }
+    var setupReason: SetupReason { summary.map(SetupReason.init) ?? .notStarted }
+    /// The line above every page.
+    var label: String? { isDemo ? Copy.demoNotice : summary.flatMap(PageNotice.init)?.text }
+    var macs: [KnownMac] { isDemo ? [] : summary?.macs ?? [] }
+    /// The last try to delete everything did not get that far.
+    var couldNotErase = false
+    @ObservationIgnored private var isSubscribed = false
 
     func showDemo(_ scenario: DemoScenario) async {
         self.scenario = scenario
         save(scenario.rawValue, .scenario)
-        source = DemoSource(scenario: scenario)
-        // What is on screen stays until its replacement is loaded, so the one
-        // turns into the other.
+        // What is on screen stays until this replaces it, so the one turns
+        // into the other.
         await refresh()
     }
 
     func endDemo() async {
         scenario = nil
         save(nil, .scenario)
-        source = nil
-        show(nil, at: .now)
+        show(summary?.shown, at: .now)
         await activities.stopAll()
+        await refresh()
     }
 
-    /// Keeps the last good snapshot when the source fails.
+    /// Shows what is held at once, then what iCloud has. A failed fetch keeps
+    /// the last good snapshot.
     func refresh() async {
-        guard let source else { return }
-        let asked = scenario
-        let loaded = try? await source.load(now: .now)
-        // The answer to a source that has since been replaced is not shown.
-        guard asked == scenario, self.source != nil else { return }
-        show(loaded ?? snapshot, at: .now)
-        if let snapshot { await activities.update(snapshot, now: now) }
+        if let scenario {
+            let now = Date.now
+            let sample = DemoData.snapshot(scenario, now: now)
+            show(sample, at: now)
+            await activities.update(sample, now: now)
+            return
+        }
+        guard let sync = PhoneSync.shared else { return }
+        if let summary {
+            // It has been on screen since the last time.
+            let seen = summary.notices.filter { if case .replaced = $0 { true } else { false } }
+            if !seen.isEmpty { await take(sync.acknowledge(seen)) }
+        } else {
+            await take(sync.held())
+        }
+        await take(sync.refresh())
+        guard !isSubscribed, summary?.state == .showing || summary?.state == .nothing else { return }
+        isSubscribed = (try? await sync.subscribe()) != nil
+        if isSubscribed { UIApplication.shared.registerForRemoteNotifications() }
+    }
+
+    func show(source id: String) async { await take(PhoneSync.shared?.show(id)) }
+
+    /// Deletes what every Mac wrote to iCloud, and with it what is held here.
+    func erase() async {
+        guard let answer = await PhoneSync.shared?.erase() else { return }
+        couldNotErase = !answer.isGone
+        await take(answer.summary)
+    }
+
+    private func take(_ new: CacheSummary?) async {
+        guard let new else { return }
+        summary = new
+        // Sample data stays on screen until the reader ends it.
+        guard !isDemo else { return }
+        let old = snapshot
+        show(new.shown, at: .now)
+        let cleared = new.notices.filter { if case .cleared = $0 { true } else { false } }
+        if !cleared.isEmpty { await activities.stopAll() }
+        if let shown = new.shown { await activities.update(shown, now: now) }
+        if old != new.shown || !cleared.isEmpty { WidgetCenter.shared.reloadAllTimelines() }
+        if !cleared.isEmpty { summary = await PhoneSync.shared?.acknowledge(cleared) ?? summary }
     }
 
     /// Runs while the app is in front: redraws every minute and at each moment

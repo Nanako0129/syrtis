@@ -1,0 +1,56 @@
+import Foundation
+import MobileCore
+import Synchronization
+
+/// Reads iCloud into the cache that the app and its widgets share.
+struct PhoneSync: Sendable {
+    /// Nil in a build without the App Group. Such a build has no iCloud either,
+    /// and asking CloudKit for a container then ends the process.
+    static let shared: PhoneSync? = FileManager.default
+        .containerURL(forSecurityApplicationGroupIdentifier: "group.com.nyanako.syrtis")
+        .map { PhoneSync(cache: SnapshotCache(directory: $0.appending(path: "Sync", directoryHint: .isDirectory))) }
+
+    private let cache: SnapshotCache
+
+    func held() async -> CacheSummary? { await use { $0.summary() } }
+
+    /// Nil when the system would not let the cache be touched.
+    func refresh(timeout: TimeInterval = 30) async -> CacheSummary? {
+        let begun = Date.now
+        let result = await CloudFetch(CloudKitDatabase(timeout: timeout)).run(within: .seconds(timeout))
+        return await use { $0.apply(result, begunAt: begun) }
+    }
+
+    /// True only when a look afterwards found nothing.
+    func erase() async -> (isGone: Bool, summary: CacheSummary?) {
+        let begun = Date.now
+        let result = await CloudFetch(CloudKitDatabase(timeout: 30)).erase()
+        let summary = await use { $0.apply(result, begunAt: begun) }
+        if case .empty = result { return (true, summary) }
+        return (false, summary)
+    }
+
+    func show(_ id: String) async -> CacheSummary? { await use { $0.show(id) } }
+
+    func acknowledge(_ notices: [CacheNotice]) async -> CacheSummary? {
+        await use { cache in notices.reduce(nil) { _, notice in cache.acknowledge(notice) } ?? cache.summary() }
+    }
+
+    func subscribe() async throws { try await CloudKitDatabase(timeout: 30).subscribe() }
+
+    /// Off the main thread, and never while the system suspends the process: it
+    /// ends one that sleeps while holding a lock in a shared container.
+    private func use(_ body: @escaping @Sendable (SnapshotCache) -> CacheSummary) async -> CacheSummary? {
+        await withCheckedContinuation { continuation in
+            // Called again, with `true`, if time runs out while it works.
+            let answered = Mutex(false)
+            ProcessInfo.processInfo.performExpiringActivity(withReason: "Reading the snapshot") { isExpired in
+                let isFirst = answered.withLock { done in
+                    defer { done = true }
+                    return !done
+                }
+                if isFirst { continuation.resume(returning: isExpired ? nil : body(cache)) }
+            }
+        }
+    }
+}
