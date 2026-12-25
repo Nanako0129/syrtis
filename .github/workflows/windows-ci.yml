@@ -652,6 +652,25 @@ jobs:
       - name: Authenticode signing and verification self-test
         shell: pwsh
         run: pwsh -File ./scripts/tests/test-authenticode-signing.ps1
+      # The same two steps as sign-and-package in windows-release.yml. A JDK that no
+      # longer downloads or unpacks turns this job red, and the release gate then
+      # refuses the tag: without it no Windows package can be signed. It comes after
+      # the self-test, which does not need it.
+      - name: Download the pinned signing JDK
+        shell: pwsh
+        run: ./scripts/download-signing-jdk.ps1 -OutFile (Join-Path $env:RUNNER_TEMP "signing-jdk.zip")
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: jdkfile
+          jdk-file: ${{ runner.temp }}/signing-jdk.zip
+          java-version: "21.0.7"
+      - name: Require the pinned JDK on PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (& java -version 2>&1 | Out-String)
+          Write-Output $version
+          if ($version -cnotmatch 'Temurin-21\.0\.7\+6') { throw "java on PATH is not the pinned signing JDK." }
 
   # Whether this change touches the release workflow or the shared jsign build.
   # HEAD^1 is the base branch for a pull request's merge commit and the previous
