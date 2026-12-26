@@ -5,11 +5,12 @@
 //! interface is the only usable signal. Routes are tiered by TOS compliance,
 //! with all non-`-p` routes off by default:
 //!
-//! - **Tier 0 (default ON, TOS-compliant): Headless CLI `-p` (`agy`)** —
-//!   run `agy --print /usage --output-format json` (`-p`) for grouped 5-hour
-//!   and weekly quota buckets. The snapshot carries no plan/tier: `agy acp`
-//!   `session/new` was the only source and leaves a conversation database in
-//!   agy's data directory per call, so it is not used. Works with Antigravity
+//! - **Tier 0 (default ON, TOS-compliant): the `agy` CLI's usage command** —
+//!   run `agy usage --json` (before 1.5.22 `agy --print /usage`, see
+//!   `agy_usage_command`) for grouped 5-hour and weekly quota buckets. The
+//!   snapshot carries no plan/tier: `agy acp` `session/new` was the only source
+//!   and leaves a conversation database in agy's data directory per call, so it
+//!   is not used. Works with Antigravity
 //!   IDE closed (including CLI-only installs), without scanning binaries,
 //!   reading secrets, calling internal APIs, or pooling accounts.
 //! - **Tier 1 (default OFF, opt-in): Local IDE Loopback RPC (`cli`)** — gated
@@ -44,6 +45,8 @@ use crate::agent_usage::{
 };
 use crate::agent_quota_duration::DurationEvidence;
 use crate::agy_run_log;
+#[cfg(target_os = "macos")]
+use crate::agy_usage_command::{UsageCommand, VERSION_ARGUMENT, VERSION_TIMEOUT};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
@@ -871,8 +874,9 @@ async fn oauth_endpoint_resolves() -> bool {
 /// The same freeze applies to the logged-out case below: with `agy` signed out,
 /// `agy --print /usage --output-format json --print-timeout 30s </dev/null` was
 /// measured on macOS to open a browser tab on Google's OAuth consent page and
-/// wait there. That is exactly the command this route runs unattended, so the
-/// login check also has to happen before the spawn, not after it.
+/// wait there. An agy before 1.5.22 still gets that command, and `agy usage` was
+/// not measured signed out, so the login check also has to happen before the
+/// spawn, not after it.
 ///
 /// Taking the runner, the login marker and the latch as parameters is what
 /// lets a test assert the child is never spawned, rather than inferring it
@@ -1132,9 +1136,10 @@ async fn fetch_agy_cli_from(
     executable: &Path,
     now: DateTime<Utc>,
 ) -> Result<Fetched, ProviderFetchFailure> {
+    let command = UsageCommand::of(executable, || agy_version(executable)).await;
     let (stdout, account) = agy_run_log::run_with_log(
         agy_run_log::RunLog::for_next_run(),
-        |log| run_agy_usage(executable, log),
+        |log| run_agy_usage(executable, command, log),
         |exit| *exit == AgyExit::Failed,
     )
     .await
@@ -1152,24 +1157,34 @@ async fn fetch_agy_cli_from(
     Ok(fetched)
 }
 
+/// What `agy --version` prints, or `None` when it did not end well in time.
 #[cfg(target_os = "macos")]
-async fn run_agy_usage(executable: &Path, log: Option<PathBuf>) -> Result<Vec<u8>, AgyExit> {
+async fn agy_version(executable: &Path) -> Option<Vec<u8>> {
     let mut command = tokio::process::Command::new(executable);
     command
-        .args([
-            "--print",
-            "/usage",
-            "--output-format",
-            "json",
-            "--print-timeout",
-            "30s",
-        ])
+        .arg(VERSION_ARGUMENT)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    if let Some(log) = log {
-        command.arg(agy_run_log::LOG_FILE_OPTION).arg(log);
-    }
+    let output = tokio::time::timeout(VERSION_TIMEOUT, command.output())
+        .await
+        .ok()?
+        .ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+#[cfg(target_os = "macos")]
+async fn run_agy_usage(
+    executable: &Path,
+    usage: UsageCommand,
+    log: Option<PathBuf>,
+) -> Result<Vec<u8>, AgyExit> {
+    let mut command = tokio::process::Command::new(executable);
+    command
+        .args(usage.arguments(log.as_deref()))
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
     let output = tokio::time::timeout(std::time::Duration::from_secs(35), command.output())
         .await
         .map_err(|_| AgyExit::TimedOut)?

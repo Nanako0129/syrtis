@@ -40,6 +40,8 @@ use crate::agent_account_scope::{
 use crate::agent_quota_duration::DurationEvidence;
 #[cfg(windows)]
 use crate::agy_run_log;
+#[cfg(windows)]
+use crate::agy_usage_command::{UsageCommand, VERSION_ARGUMENT, VERSION_TIMEOUT};
 use crate::agent_usage::{
     clean_plan, parse_datetime, percent_encode, provider_http_client_builder, read_response_body,
     request_after_verified_binding, AgentIdentity, ProviderCacheBinding, ProviderFetchFailure,
@@ -1244,22 +1246,19 @@ async fn oauth_endpoint_resolves() -> bool {
 #[cfg(windows)]
 const AGY_DISABLE_AUTO_UPDATE: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 
-/// The `agy --print /usage` command Syrtis runs, without spawning it.
+/// One run of agy with `arguments`, without spawning it.
 /// Direct spawn, no shell and no Job Object (measured: a native exe whose only
 /// child is conhost; a job could also kill a browser agy started). The working
 /// directory is agy's own bin directory, not whatever Syrtis inherited.
 #[cfg(windows)]
-fn agy_command(executable: &Path, bin_dir: &Path, log: Option<&Path>) -> tokio::process::Command {
+fn agy_command(
+    executable: &Path,
+    bin_dir: &Path,
+    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(executable);
     command
-        .args([
-            "--print",
-            "/usage",
-            "--output-format",
-            "json",
-            "--print-timeout",
-            "30s",
-        ])
+        .args(arguments)
         .current_dir(bin_dir)
         .env(AGY_DISABLE_AUTO_UPDATE.0, AGY_DISABLE_AUTO_UPDATE.1)
         .stdin(std::process::Stdio::null())
@@ -1267,17 +1266,26 @@ fn agy_command(executable: &Path, bin_dir: &Path, log: Option<&Path>) -> tokio::
         .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .kill_on_drop(true);
-    if let Some(log) = log {
-        command.arg(agy_run_log::LOG_FILE_OPTION).arg(log);
-    }
     command
+}
+
+/// What `agy --version` prints, or `None` when it did not end well in time.
+#[cfg(windows)]
+async fn agy_version(executable: &Path) -> Option<Vec<u8>> {
+    let mut command = agy_command(executable, executable.parent()?, [VERSION_ARGUMENT.into()]);
+    let output = tokio::time::timeout(VERSION_TIMEOUT, command.output())
+        .await
+        .ok()?
+        .ok()?;
+    output.status.success().then_some(output.stdout)
 }
 
 #[cfg(windows)]
 async fn run_agy_cli(executable: PathBuf) -> Result<AgyOutput, AgyRunFailure> {
+    let command = UsageCommand::of(&executable, || agy_version(&executable)).await;
     let (stdout, account) = agy_run_log::run_with_log(
         agy_run_log::RunLog::for_next_run(),
-        |log| run_agy_usage(&executable, log),
+        |log| run_agy_usage(&executable, command, log),
         |failure| matches!(failure, AgyRunFailure::Failed),
     )
     .await?;
@@ -1285,11 +1293,15 @@ async fn run_agy_cli(executable: PathBuf) -> Result<AgyOutput, AgyRunFailure> {
 }
 
 #[cfg(windows)]
-async fn run_agy_usage(executable: &Path, log: Option<PathBuf>) -> Result<Vec<u8>, AgyRunFailure> {
+async fn run_agy_usage(
+    executable: &Path,
+    usage: UsageCommand,
+    log: Option<PathBuf>,
+) -> Result<Vec<u8>, AgyRunFailure> {
     use tokio::io::AsyncReadExt as _;
 
     let bin_dir = executable.parent().ok_or(AgyRunFailure::NotStarted)?;
-    let mut child = agy_command(executable, bin_dir, log.as_deref())
+    let mut child = agy_command(executable, bin_dir, usage.arguments(log.as_deref()))
         .spawn()
         .map_err(|_| AgyRunFailure::NotStarted)?;
     // `child` moves into the future, so a timeout or an early return drops it
@@ -5503,11 +5515,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_agy_run_disables_agys_auto_update() {
-        let command = |log| {
-            agy_command(Path::new(r"C:\agy\bin\agy.exe"), Path::new(r"C:\agy\bin"), log)
-        };
-        let with_log = command(Some(Path::new(r"C:\temp\run.log")));
-        let command = command(None);
+        let command = agy_command(
+            Path::new(r"C:\agy\bin\agy.exe"),
+            Path::new(r"C:\agy\bin"),
+            UsageCommand::Usage.arguments(None),
+        );
         let envs: Vec<_> = command.as_std().get_envs().collect();
         assert!(
             envs.contains(&(
@@ -5517,10 +5529,7 @@ mod tests {
             "agy would start its updater (and a Terminal window): {envs:?}"
         );
         let args: Vec<_> = command.as_std().get_args().collect();
-        let quota = ["--print", "/usage", "--output-format", "json", "--print-timeout", "30s"];
-        assert_eq!(args, quota);
-        let args: Vec<_> = with_log.as_std().get_args().collect();
-        assert_eq!(args, [&quota[..], &["--log-file", r"C:\temp\run.log"]].concat());
+        assert_eq!(args, ["usage", "--json"]);
     }
 
     /// An **absent** credential file must report the marker verbatim.
