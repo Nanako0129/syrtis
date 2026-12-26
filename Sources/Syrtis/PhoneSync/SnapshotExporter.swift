@@ -124,8 +124,8 @@ struct SnapshotExporter {
     private func accounts(_ agents: [AgentUsageSnapshot], _ memory: inout Memory) -> [String] {
         var named = memory.named ?? [:]
         var known = agents.map { agent in Self.login(agent).map { self.id("account", agent.clientId, $0) } }
-        // agy and the IDE name their account by its address alone, a stored
-        // login by its key as well: they are one account.
+        // agy names its account by its address alone, a stored login by its
+        // key as well: they are one account.
         let addresses = agents.map { agent in
             agent.clientId == "antigravity" ? Self.address(agent).map { self.id("account", agent.clientId, $0) } : nil
         }
@@ -162,7 +162,7 @@ struct SnapshotExporter {
 
     /// Who is signed in, as far as this answer says.
     private static func login(_ agent: AgentUsageSnapshot) -> String? {
-        let key = agent.accountKey ?? agent.loginAccountKey ?? agent.boundAccountKey
+        let key = agent.accountKey ?? agent.loginAccountKey
         // Google's account, which has cards both with and without an address.
         if agent.clientId == "antigravity", let key { return key }
         guard let address = address(agent) else { return nil }
@@ -171,7 +171,7 @@ struct SnapshotExporter {
     }
 
     private static func address(_ agent: AgentUsageSnapshot) -> String? {
-        let key = agent.accountKey ?? agent.loginAccountKey ?? agent.boundAccountKey
+        let key = agent.accountKey ?? agent.loginAccountKey
         let label = agent.clientId == "cursor" ? key.flatMap(AccountIdentity.cursorLabel) : nil
         guard let email = agent.identity?.email ?? label else { return nil }
         return "email:" + email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

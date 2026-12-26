@@ -14,7 +14,7 @@ enum SnapshotExporterSelfTest {
     private static let salt = Data(repeating: 7, count: 32)
     static let secrets = [
         "someone@example.com", "/Users/someone/.claude-work", "10.0.0.2:4000", "10.0.0.2", "0123456789abcdef",
-        "agy-marker-1", "bound-key-1", "HTTP 401 for token sk-abc", "/users/someone/models/private.gguf",
+        "agy-marker-1", "HTTP 401 for token sk-abc", "/users/someone/models/private.gguf",
         "arn:aws:bedrock:us-west-2:123456789012:model", "row-secret-path", "dnsFailure",
     ]
 
@@ -58,14 +58,13 @@ enum SnapshotExporterSelfTest {
     static func agent(
         _ client: String, _ windows: [[String: Any]], account: String? = nil, source: String = "oauth",
         plan: String? = nil, error: String? = nil, transport: String? = nil,
-        email: String? = "someone@example.com", bound: String? = nil
+        email: String? = "someone@example.com"
     ) -> [String: Any] {
         var agent: [String: Any] = [
             "clientId": client, "source": source, "updatedAt": text(readAt), "windows": windows,
             "identity": ["email": email as Any? ?? NSNull(), "plan": plan as Any? ?? NSNull()],
             "agyLoginMarker": "agy-marker-1",
         ]
-        agent["boundAccountKey"] = client == "antigravity" ? bound : "bound-key-1"
         agent["accountKey"] = account
         agent["error"] = error
         if let transport { agent["transportDiagnostic"] = ["category": transport] }
@@ -452,7 +451,7 @@ enum SnapshotExporterSelfTest {
         let agy = agent("antigravity", [agyWindow], source: "agy", email: nil)
         let captured = agent("antigravity", [agyWindow], account: "login-a")
         let broken = agent("antigravity", [], account: "login-a", error: "HTTP 500")
-        let agyDown = agent("antigravity", [], error: "agy timed out", email: nil)
+        let agyDown = agent("antigravity", [], source: "agy", error: "agy timed out", email: nil)
         var run = SnapshotExporter.Memory()
         let whole = try ids([agy, captured], agy: "login-a", &run)
         let unchecked = try ids([agy, broken], agy: "login-a", &run)
@@ -460,12 +459,10 @@ enum SnapshotExporterSelfTest {
         let failed = try ids([agyDown, captured], agy: "login-a", &run)
         let bothFailed = try ids([agyDown, broken], agy: "login-a", &run)
         var fresh = SnapshotExporter.Memory()
-        let substituted = try ids([agent("antigravity", [agyWindow], email: nil, bound: "login-a"), broken], &fresh)
-        fresh = .init()
         let neverChecked = try ids([agy, broken], agy: "login-a", &fresh)
         let otherLogin = try ids([agy, agent("antigravity", [], account: "login-b", error: "x")], agy: "login-b", &fresh)
         expect(
-            whole.count == 1 && unchecked == whole && neverChecked == whole && substituted == whole && renewed.contains(whole[0]) && failed.contains(whole[0])
+            whole.count == 1 && unchecked == whole && neverChecked == whole && renewed.contains(whole[0]) && failed.contains(whole[0])
                 && bothFailed.contains(whole[0]) && otherLogin != whole,
             "PHONE an Antigravity login keeps its id through a failed check, a renewed sign-in and agy not answering")
         expect(
@@ -494,6 +491,21 @@ enum SnapshotExporterSelfTest {
         expect(
             other.count == 2 && !matched.contains(other[0]) && otherBack == matched,
             "PHONE agy signed in to an account that is not stored is another account")
+        // The address comes from agy's own log, which cannot always be read.
+        run = .init()
+        let onlyAgy = try ids([stranger], &run)
+        let (noAddress, noAnswer) = (try ids([agy], &run), try ids([agyDown], &run))
+        let addressAgain = try ids([stranger], &run)
+        expect(
+            onlyAgy.count == 1 && noAddress == onlyAgy && noAnswer == onlyAgy && addressAgain == onlyAgy,
+            "PHONE agy's only card keeps its id when its log names nobody, with and without an answer")
+        run = .init()
+        let storedToo = try ids([agyNamed, ownA, ownB], agy: "login-a", &run)
+        let unnamed = try ids([agy, ownB], &run)
+        let unnamedDown = try ids([agyDown, ownB], &run)
+        expect(
+            storedToo.count == 2 && unnamed == storedToo && unnamedDown == storedToo,
+            "PHONE agy's card keeps a stored login's id when neither the key nor the address is known")
 
         let (soleA, soleB) = (agent("cursor", [agyWindow], email: "a@example.com"), agent("cursor", [agyWindow], email: "B@example.com "))
         let (cursorA, cursorB) = (
