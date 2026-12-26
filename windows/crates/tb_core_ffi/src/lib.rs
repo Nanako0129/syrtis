@@ -29,10 +29,13 @@ mod agent_quota_history;
 mod agent_storage_windows;
 mod agent_usage;
 mod agents_report;
-// The same file as in the macOS crate. Only the Windows build runs agy.
+// The same files as in the macOS crate. Only the Windows build runs agy.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[path = "../../../../crates/tb_core_ffi/src/agy_run_log.rs"]
 mod agy_run_log;
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "../../../../crates/tb_core_ffi/src/agy_usage_command.rs"]
+mod agy_usage_command;
 mod claude_config_dirs;
 mod cursor_billing_v2;
 mod cursor_desktop;

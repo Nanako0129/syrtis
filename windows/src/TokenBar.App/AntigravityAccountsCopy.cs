@@ -21,7 +21,7 @@ internal static class AntigravityAccountsCopy
     /// the info button (<see cref="Info"/>). macOS #605 wording without the
     /// ACP part.</summary>
     // The macOS #605 wording mentioned ACP; this app does not use agy acp (every ACP session leaves a conversation database in agy's data folder).
-    internal const string Summary = "Uses agy CLI (-p) by default; risky routes are off by default.";
+    internal const string Summary = "Uses agy CLI by default; risky routes are off by default.";
 
     /// <summary>The first line of the section body: what the default route
     /// (Tier 0, always on) does. macOS #605 wording with Windows' Credential
@@ -29,7 +29,7 @@ internal static class AntigravityAccountsCopy
     /// only <c>TrayFeed</c>'s 300 s tick polls.</summary>
     // The macOS #605 wording mentioned ACP; this app does not use agy acp (every ACP session leaves a conversation database in agy's data folder).
     internal const string CompliantNote =
-        "Default: Syrtis checks agy's Credential Manager entry and queries quota via agy -p /usage, without opening the Antigravity IDE.";
+        "Default: Syrtis checks agy's Credential Manager entry and queries quota via agy usage, without opening the Antigravity IDE.";
 
     internal const string Capture = "Capture current agy login";
 

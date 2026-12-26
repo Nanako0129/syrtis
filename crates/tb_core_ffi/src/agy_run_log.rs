@@ -1,6 +1,6 @@
 //! Which account one `agy` run was signed in to, read from the log of that run.
 //!
-//! `agy --print /usage` answers with the quota and says nothing about whose it
+//! agy's usage command answers with the quota and says nothing about whose it
 //! is, so its readings could not be recorded for anyone and the card had no pace
 //! (#667). agy does name the account in its own log, once it has authenticated:
 //!
