@@ -919,8 +919,10 @@ package func agentUsageErrorLine(_ text: String, diagnostic: AgentUsageTransport
 
 extension AgentUsageSnapshot {
     /// The error as every surface shows it (the core's text, as before), coded.
+    /// Core texts are English; one with an entry in the string tables is shown
+    /// translated: the two that ask to install agy or to sign in to it.
     package var errorLine: String? {
-        error.map { agentUsageErrorLine($0, diagnostic: transportDiagnostic) }
+        error.map { agentUsageErrorLine($0, diagnostic: transportDiagnostic).localized }
     }
 }
 

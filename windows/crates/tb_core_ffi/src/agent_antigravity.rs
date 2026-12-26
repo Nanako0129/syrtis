@@ -5307,6 +5307,20 @@ mod tests {
         assert_eq!(fetched.source, "agy");
     }
 
+    /// The card looks these texts up in the app's string tables. A text that is
+    /// changed here only would be shown in English.
+    #[test]
+    fn the_messages_about_agy_have_translations() {
+        for table in [
+            include_str!("../../../src/TokenBar.App/Assets/strings-zh-Hant.json"),
+            include_str!("../../../src/TokenBar.App/Assets/strings-zh-Hans.json"),
+        ] {
+            for text in [ANTIGRAVITY_CLI_REQUIRED_ERROR, ANTIGRAVITY_CLI_NOT_SIGNED_IN_ERROR] {
+                assert!(table.contains(&format!("\n  \"{text}\": \"")), "{text}");
+            }
+        }
+    }
+
     /// The two messages a user acts on, word for word (macOS shows the same).
     #[test]
     fn a_missing_or_signed_out_agy_says_what_to_do() {

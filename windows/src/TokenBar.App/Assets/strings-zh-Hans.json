@@ -796,5 +796,7 @@
   "A folder replaced that way can make this PC share with devices you didn't approve.": "被这样替换的文件夹，可能让这台电脑共享给你没有批准的设备。",
   "An older copy put back can undo what you changed since, so a device you revoked can read your usage again.": "放回较旧的副本会还原你之后做的变更，让你已撤销的设备又能读取你的用量。",
   "Syrtis now reads this card with agy only. “Read from running Antigravity IDE” and “Use OAuth direct internal API” were removed. If you see no quota here, install agy and sign in to it.": "Syrtis 现在只用 agy 读取这张卡片。“从运行中的 Antigravity IDE 读取”和“使用 OAuth 直连内部 API”已移除。如果这里看不到额度，请安装 agy 并登录。",
+  "Antigravity CLI (agy) was not found. Install agy and sign in to it to see your quota.": "找不到 Antigravity CLI（agy）。请安装 agy 并登录，才能看到额度。",
+  "Antigravity CLI is not signed in. Sign in to agy to see your quota.": "Antigravity CLI 尚未登录。请登录 agy，才能看到额度。",
   "Got it": "知道了"
 }

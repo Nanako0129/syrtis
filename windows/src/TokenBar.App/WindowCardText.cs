@@ -186,7 +186,7 @@ public static class WindowCardText
 
         if (agent.Error is { } error)
         {
-            return error;
+            return error.Localized();
         }
 
         return agent.UniqueCardWindows.Count == 0

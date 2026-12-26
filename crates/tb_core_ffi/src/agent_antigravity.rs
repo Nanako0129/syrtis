@@ -4885,6 +4885,20 @@ mod tests {
         }
     }
 
+    /// The card looks these texts up in the app's string tables. A text that is
+    /// changed here only would be shown in English.
+    #[test]
+    fn the_messages_about_agy_have_translations() {
+        for table in [
+            include_str!("../../../Sources/Syrtis/Resources/Localizations/zh-Hant.lproj/Localizable.strings"),
+            include_str!("../../../Sources/Syrtis/Resources/Localizations/zh-Hans.lproj/Localizable.strings"),
+        ] {
+            for text in [AGY_NOT_FOUND, AGY_NOT_SIGNED_IN] {
+                assert!(table.contains(&format!("\n\"{text}\" = \"")), "{text}");
+            }
+        }
+    }
+
     /// The two messages a user can act on, as the card shows them; without any
     /// trace of Antigravity the card is unconfigured instead.
     #[tokio::test]
