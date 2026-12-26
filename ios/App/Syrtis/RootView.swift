@@ -78,6 +78,7 @@ struct RootView: View {
             return
         }
         store.focus = .quota
+        Task { await store.bring(cardID) }
         homePath = [.detail(cardID: cardID, source: id, isLed: true)]
     }
 

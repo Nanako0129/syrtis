@@ -23,7 +23,7 @@ public struct QuotaWidgetBody: View {
     }
 
     /// Where a tap that hits no part of its own leads.
-    public var link: URL? { content.gap == nil ? lead.map { AppLink.quota($0).url } : nil }
+    public var link: URL? { content.gap == nil && !context.isDemo ? lead.map { AppLink.quota($0).url } : nil }
 
     public var body: some View {
         let paint = WidgetPaint(theme, context)
@@ -256,7 +256,7 @@ struct LoginRows: View {
                 paint.icon(all[0].lead, 16)
                 Text(Copy.providerShort(all[0].provider)).font(.system(size: 13, weight: .semibold)).foregroundStyle(paint.ink)
                 Spacer(minLength: 0)
-                if let note = Copy.more(all.count - shown.count, missing: 0) {
+                if let note = Copy.unread(content) ?? Copy.more(all.count - shown.count, missing: 0) {
                     Text(note).font(.system(size: 11)).foregroundStyle(paint.secondary)
                 }
                 paint.stamp(content)
@@ -505,7 +505,7 @@ struct LoginTable: View {
                         .foregroundStyle(paint.secondary)
                 }
                 Spacer(minLength: 4)
-                if let note = Copy.more(content.logins.count - logins.count, missing: 0) {
+                if let note = Copy.unread(content) ?? Copy.more(content.logins.count - logins.count, missing: 0) {
                     Text(note).font(.system(size: 11)).foregroundStyle(paint.secondary)
                 }
                 paint.stamp(content)

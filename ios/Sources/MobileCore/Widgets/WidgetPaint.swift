@@ -68,7 +68,8 @@ struct WidgetPaint {
     @ViewBuilder func link(_ reading: WindowReading, @ViewBuilder _ label: () -> some View) -> some View {
         let label = label().accessibilityElement(children: .ignore)
             .accessibilityLabel(Copy.spoken(reading, now: context.now))
-        if context.isStatic { label } else { Link(destination: AppLink.quota(reading).url) { label } }
+        // Sample data has no page to open.
+        if context.isStatic || context.isDemo { label } else { Link(destination: AppLink.quota(reading).url) { label } }
     }
 }
 

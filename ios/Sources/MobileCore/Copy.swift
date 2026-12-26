@@ -378,6 +378,14 @@ public enum Copy {
         if missing > 0 { return t("%lld chosen are gone", missing) }
         return count > 0 ? t("%lld more", count) : nil
     }
+    /// Beside the logins that are drawn.
+    static func unread(_ content: WidgetContent) -> String? {
+        switch content.unread.count {
+        case 0: nil
+        case 1: t("%@ could not be read", content.unread[0])
+        default: t("%lld accounts could not be read", content.unread.count)
+        }
+    }
     /// "9 more, today $480.41" under a large widget.
     static func foot(_ content: WidgetContent, hidden: Int) -> String {
         let figure = content.home.today
@@ -399,6 +407,7 @@ public enum Copy {
             verdict(reading, now: now), resetLine(reading, now: now), updatedAt(reading.readAt, now: now),
         ].compactMap(\.self).joined(separator: t(", "))
     }
+    public static func gapText(_ reason: WidgetContent.Gap) -> (title: String, hint: String?) { gap(reason) }
     static func gapShort(_ gap: WidgetContent.Gap) -> String {
         switch gap {
         case .hidden, .allHidden: t("Hidden")

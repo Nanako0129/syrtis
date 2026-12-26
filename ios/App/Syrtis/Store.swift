@@ -173,6 +173,23 @@ final class Store {
         if isSubscribed { UIApplication.shared.registerForRemoteNotifications() }
     }
 
+    /// For a widget of another computer's account: that computer comes on screen.
+    func bring(_ cardID: String) async {
+        guard !isDemo, everything?.cards.contains(where: { $0.id == cardID }) != true,
+            let owner = summary?.snapshots.first(where: { $0.cards.contains { $0.id == cardID } })
+        else { return }
+        await show(source: owner.source.id)
+    }
+
+    /// Why an account that was asked for is not on its page.
+    func reason(_ cardID: String) -> (title: String, hint: String?)? {
+        guard !isLoading else { return nil }
+        guard !isDemo else { return (Copy.demoNotice, nil) }
+        guard let everything else { return (Copy.headline(.empty, nil, source: "", now: now), nil) }
+        let source = WidgetSource(.login(cardID), shown: everything, snapshots: summary?.snapshots ?? [], defaults: PhoneSync.defaults)
+        return source.content(at: now).gap.map(Copy.gapText)
+    }
+
     func show(source id: String) async { await take(PhoneSync.shared?.show(id)) }
 
     /// Deletes what every Mac wrote to iCloud, and with it what is held here.
@@ -202,19 +219,27 @@ final class Store {
             reminders.removeAll()
             WidgetNames.forget(PhoneSync.defaults)
         }
-        if let shown = new.shown { reminders.update(shown, choice, marks(shown)) }
+        if let shown = new.shown {
+            // Only with every computer's snapshot at hand can an account be gone.
+            let all = new.snapshots.count == new.macs.count ? Set(new.snapshots.flatMap(\.cards).map(\.id)) : nil
+            reminders.update(shown, choice, marks(shown), all: all)
+        }
         if let snapshot { await activities.update(snapshot, focus: chosen.focus, now: now) }
         drawWidgets(new.shown, isNew: old != new.shown, isCleared: !cleared.isEmpty)
         if !cleared.isEmpty { summary = await PhoneSync.shared?.acknowledge(cleared) ?? summary }
     }
 
+    @ObservationIgnored private var isOwed = false
     private func drawWidgets(_ shown: QuotaSnapshot?, isNew: Bool, isCleared: Bool) {
         let next = WidgetDrawing(shown, at: .now)
         let isInFront = UIApplication.shared.applicationState == .active
+        // One that was put off is made up for as soon as it is due or free.
+        let isNew = isNew || isOwed
         let isDue = isNew && WidgetDrawing.last(PhoneSync.defaults)?.isOutdated(by: next, isFree: isInFront) ?? true
         #if DEBUG
             CloudLog.add("widgets drawn=\(isDue || isCleared) front=\(isInFront)")
         #endif
+        isOwed = isNew && !isDue && !isCleared
         guard isDue || isCleared else { return }
         next.save(PhoneSync.defaults)
         WidgetCenter.shared.reloadAllTimelines()

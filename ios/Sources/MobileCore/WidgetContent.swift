@@ -43,6 +43,8 @@ public struct WidgetContent: Equatable, Sendable {
     public var columns: [String] = []
     /// Chosen quotas that no longer exist.
     public var missing = 0
+    /// Logins of the service that could not be read, by name.
+    public var unread: [String] = []
     public var gap: Gap?
 
     /// Whether the theme's own drawing is used, which may fill the whole widget.
@@ -65,9 +67,11 @@ public struct WidgetContent: Equatable, Sendable {
     static func pressing(_ readings: [WindowReading]) -> WindowReading? {
         readings.min { urgency($0) < urgency($1) }
     }
-    /// Smaller is more pressing.
+    /// Smaller is more pressing. What is used up stops the login now, whatever the
+    /// others will do, and of several such the last to come back.
     static func urgency(_ reading: WindowReading) -> (Int, Double) {
         guard let left = reading.remaining, !reading.isStale else { return (3, reading.remaining ?? 100) }
+        if reading.shownPercent == 0 { return (-1, -(reading.resetsAt?.timeIntervalSinceReferenceDate ?? .greatestFiniteMagnitude)) }
         if let end = reading.runsOutAt, reading.runsOutEarly { return (0, end.timeIntervalSinceReferenceDate) }
         return (reading.isLow ? 1 : 2, left)
     }
@@ -92,10 +96,27 @@ public struct WidgetSource: Equatable, Sendable {
         case .picked(let ids): ids.map(Self.cardID)
         default: []
         }
-        let owner = ids.lazy.compactMap { id in ([shown] + snapshots).first { $0.cards.contains { $0.id == id } } }.first
-        everything = owner ?? shown
-        choice = QuotaChoice(defaults, source: everything.source.id)
-        marks = AccountMarks(everything, own: AccountMarks.own(defaults, source: everything.source.id))
+        var owners: [QuotaSnapshot] = []
+        for id in ids {
+            guard let owner = ([shown] + snapshots).first(where: { $0.cards.contains { $0.id == id } }),
+                !owners.contains(where: { $0.source.id == owner.source.id })
+            else { continue }
+            owners.append(owner)
+        }
+        if owners.isEmpty { owners = [shown] }
+        func choice(_ owner: QuotaSnapshot) -> QuotaChoice { QuotaChoice(defaults, source: owner.source.id) }
+        func marks(_ owner: QuotaSnapshot) -> AccountMarks {
+            AccountMarks(owner, own: AccountMarks.own(defaults, source: owner.source.id))
+        }
+        everything = owners[0]
+        self.choice = choice(owners[0])
+        self.marks = marks(owners[0])
+        // Chosen from several computers.
+        for owner in owners.dropFirst() {
+            everything.cards += owner.cards
+            self.choice.hidden.formUnion(choice(owner).hidden)
+            self.marks = self.marks.joined(marks(owner))
+        }
         names = WidgetNames.load(defaults)
         self.scope = scope
     }
@@ -186,34 +207,51 @@ public struct WidgetSource: Equatable, Sendable {
                 windows: columns.map { name in own.first { Copy.window(kind: $0.kind, label: $0.label) == name } })
         }
         content.readings = content.logins.map(\.lead)
+        let drawn = Set(content.logins.map(\.id))
+        content.unread = cards.filter { !drawn.contains($0.id) && $0.problem != nil }.map(name)
     }
 
     /// Compares quotas and not accounts: one that could not be read has none, and
     /// would pass for something to show.
     private func gap(_ shown: [WindowReading]) -> WidgetContent.Gap? {
         guard shown.isEmpty else { return nil }
+        // One that is not hidden and could not be read is the reason, whatever
+        // else is hidden.
+        func unread(_ cards: [QuotaCard]) -> WidgetContent.Gap? {
+            for card in cards where card.windows.isEmpty && !choice.hidden.contains(card.id) {
+                if let problem = card.problem { return .unread(name: name(card), problem) }
+            }
+            return nil
+        }
         switch scope {
-        case .automatic, .logins:
-            if everything.cards.contains(where: { !$0.windows.isEmpty }) { return hiddenOrGone }
-            return .waiting
+        case .automatic:
+            return everything.cards.contains { !$0.windows.isEmpty } ? .allHidden : unread(everything.cards) ?? .waiting
+        case .logins(let provider):
+            let cards = everything.cards.filter { $0.provider == provider }
+            let service = Copy.providerShort(provider)
+            guard !cards.isEmpty else { return everything.cards.isEmpty ? .waiting : .gone(name: service) }
+            if case .unread(_, let problem) = unread(cards) { return .unread(name: service, problem) }
+            return .hidden(name: service)
         case .login(let id):
             guard let card = everything.cards.first(where: { $0.id == id }) else { return .gone(name: names[id]) }
             if choice.hidden.contains(id) { return .hidden(name: name(card)) }
             if let problem = card.problem, card.windows.isEmpty { return .unread(name: name(card), problem) }
             return card.windows.isEmpty ? .waiting : .hidden(name: name(card))
         case .picked(let ids):
+            let chosen = Set(ids.map(Self.cardID))
+            if let reason = unread(everything.cards.filter { chosen.contains($0.id) }) { return reason }
             if ids.contains(where: exists) { return .hidden(name: nil) }
             return .gone(name: ids.first.flatMap { names[Self.cardID($0)] })
         }
     }
-    private var hiddenOrGone: WidgetContent.Gap {
-        guard case .logins(let provider) = scope else { return .allHidden }
-        let name = Copy.providerShort(provider)
-        return everything.cards.contains { $0.provider == provider } ? .hidden(name: name) : .gone(name: name)
-    }
 
+    /// An account that could not be read has no quotas for now. That is no reason
+    /// to call them gone.
     private func exists(_ id: String) -> Bool {
-        everything.cards.contains { card in card.windows.contains { card.id + WindowReading.separator + $0.id == id } }
+        everything.cards.contains { card in
+            card.id == Self.cardID(id)
+                && (card.windows.isEmpty || card.windows.contains { card.id + WindowReading.separator + $0.id == id })
+        }
     }
 
     public func name(_ card: QuotaCard) -> String {

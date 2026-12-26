@@ -31,6 +31,13 @@ public struct AccountMarks: Equatable, Sendable {
     /// Nil for the only login of a service that was given none.
     public subscript(cardID: String) -> String? { marks[cardID] }
 
+    /// Of several computers, whose ids never meet.
+    func joined(_ other: AccountMarks) -> AccountMarks {
+        var all = self
+        all.marks.merge(other.marks) { mine, _ in mine }
+        return all
+    }
+
     static func letter(_ number: Int) -> String {
         (1...26).contains(number) ? String(UnicodeScalar(UInt8(64 + number))) : String(number)
     }

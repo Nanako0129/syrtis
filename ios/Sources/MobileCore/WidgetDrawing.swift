@@ -54,14 +54,15 @@ public struct WidgetDrawing: Codable, Equatable, Sendable {
     private func isAnotherStory(than new: WidgetDrawing) -> Bool {
         guard source == new.source, problems == new.problems, windows.keys == new.windows.keys else { return true }
         return windows.contains { id, old in
-            let now = new.windows[id]!
+            guard let now = new.windows[id] else { return true }
             return old.runsOutEarly != now.runsOutEarly || old.isLow != now.isLow
         }
     }
 
     private func hasOtherFigures(than new: WidgetDrawing) -> Bool {
         usd != new.usd || windows.contains { id, old in
-            let now = new.windows[id]!
+            // Another story, but too soon after the last one.
+            guard let now = new.windows[id] else { return true }
             let moved = switch (old.resetsAt, now.resetsAt) {
             case (let a?, let b?): abs(a.timeIntervalSince(b)) > 60
             case (nil, nil): false

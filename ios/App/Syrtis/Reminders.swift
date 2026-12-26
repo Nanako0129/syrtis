@@ -28,11 +28,12 @@ final class Reminders {
     func removeAll() { set([]) }
 
     /// After every reading: the moment may have moved, or the quota may be back.
-    func update(_ everything: QuotaSnapshot, _ choice: QuotaChoice, _ marks: AccountMarks) {
+    /// `all` are the accounts of every computer, when they are known.
+    func update(_ everything: QuotaSnapshot, _ choice: QuotaChoice, _ marks: AccountMarks, all held: Set<String>? = nil) {
         guard !all.isEmpty else { return }
         // Another computer's quotas are not in this snapshot and say nothing.
         let known = Set(everything.cards.map(\.id))
-        let mine = all.filter { known.contains($0.cardID) || $0.at <= .now }
+        let mine = all.filter { known.contains($0.cardID) || $0.at <= .now || held?.contains($0.cardID) == false }
         let unread = Set(everything.cards.filter { $0.windows.isEmpty }.map(\.id))
         let kept = ResetReminder.kept(mine, everything.named(choice, marks, now: .now), unread: unread, now: .now)
         set(all.filter { reminder in !mine.contains { $0.id == reminder.id } } + kept)

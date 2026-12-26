@@ -141,6 +141,46 @@ struct WidgetTests {
         }
     }
 
+    @Test func whatIsUsedUpStopsALoginWhateverElseItHas() {
+        var used = several
+        used.cards[0].windows[0].remaining = 0
+        used.cards[0].windows[0].pace?.runsOutAt = now
+        used.cards[0].windows[1].pace?.runsOutAt = minutes(150)
+        #expect(WidgetSource(.logins(provider: "claude"), shown: used).content(at: now).logins[0].lead.windowID == "s")
+        // Both used up: the one that comes back last.
+        used.cards[0].windows[1].remaining = 0
+        used.cards[0].windows[1].resetsAt = minutes(5000)
+        #expect(WidgetSource(.logins(provider: "claude"), shown: used).content(at: now).logins[0].lead.windowID == "w")
+    }
+
+    @Test func whatCouldNotBeReadIsNeitherGoneNorHidden() {
+        var out = several
+        for index in [0, 1, 2] { (out.cards[index].windows, out.cards[index].problem) = ([], .signedOut) }
+        func content(_ scope: WidgetScope) -> WidgetContent { WidgetSource(scope, shown: out).content(at: now) }
+        #expect(content(.picked([id("b", "s")])).gap == .unread(name: "Claude B", .signedOut))
+        #expect(content(.logins(provider: "claude")).gap == .unread(name: "Claude", .signedOut))
+        let mixed = content(.picked([id("b", "s"), id("d", "s")]))
+        #expect(mixed.readings.map(\.id) == [id("d", "s")] && mixed.missing == 0)
+        // One login of three: the others are drawn and it is named.
+        var one = several
+        (one.cards[2].windows, one.cards[2].problem) = ([], .other)
+        let rest = WidgetSource(.logins(provider: "claude"), shown: one).content(at: now)
+        #expect(rest.logins.map(\.mark) == ["A", "C"] && rest.unread == ["Claude B"])
+        #expect(content(.automatic).gap == nil)
+    }
+
+    @Test func quotasOfTwoMacsStandSideBySide() throws {
+        try withDefaults { defaults in
+            let other = snapshot([card("z", "grok", windows: [window("w", .weekly, 64), window("m", .monthly, 5)])], source: "other")
+            AccountMarks.save(["z": "工"], defaults, source: "other")
+            QuotaChoice(hidden: [id("z", "m")]).save(defaults, source: "other")
+            let source = WidgetSource(.picked([id("a", "s"), id("z", "w"), id("z", "m")]), shown: several, snapshots: [several, other], defaults: defaults)
+            let content = source.content(at: now)
+            #expect(content.readings.map(\.id) == [id("a", "s"), id("z", "w")] && content.missing == 0)
+            #expect(content.readings.map(\.mark) == ["A", "工"])
+        }
+    }
+
     @Test func anAccountOfAnotherMacIsFound() {
         let other = snapshot([card("z", "grok", windows: [window("w", .weekly, 64)])], source: "other")
         let source = WidgetSource(.login("z"), shown: several, snapshots: [several, other])
@@ -246,6 +286,8 @@ struct WidgetTests {
         #expect(isDue({ $0.cards[2].windows[0].pace?.runsOutAt = minutes(100) }, after: 5))
         #expect(!isDue({ $0.cards[2].windows[0].remaining = 10 }, after: 4))
         #expect(isDue({ $0.cards.removeLast() }, after: 5) && isDue({ $0.cards[0].problem = .signedOut }, after: 5))
+        // Gone, or not read, too soon to draw. This once ended the app.
+        #expect(!isDue({ $0.cards.removeLast() }, after: 4) && !isDue({ $0.cards[0].windows = [] }, after: 4))
         // The phone's clock was set back.
         #expect(isDue({ _ in }, after: -60))
     }

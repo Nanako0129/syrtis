@@ -107,12 +107,14 @@ public struct UsageWidgetBody: View {
 
     private func circular(_ figure: TodayFigure) -> some View {
         let side = min(paint.context.size.width, paint.context.size.height)
+        // Yesterday's must not pass for today's.
+        let isPast = if case .day = figure.label { true } else { false }
         return VStack(spacing: 0) {
             Image(systemName: "chart.bar.fill").font(.system(size: side * 0.2)).foregroundStyle(paint.secondary)
             // The unit stands below, so the figure keeps the width.
             Text(isCost ? Copy.usdRound(figure.usd.rounded()) : Copy.compact(figure.tokens))
                 .font(.system(size: side * 0.27, weight: .semibold)).monospacedDigit().foregroundStyle(paint.ink).widgetAccentable()
-            Text(isCost ? Copy.todayShort(figure) : "tokens").font(.system(size: max(9, side * 0.145), weight: .medium))
+            Text(isCost || isPast ? Copy.todayShort(figure) : "tokens").font(.system(size: max(9, side * 0.145), weight: .medium))
                 .foregroundStyle(paint.secondary)
         }
         .frame(width: side * 0.86, height: side).frame(maxWidth: .infinity, maxHeight: .infinity)

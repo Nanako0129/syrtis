@@ -39,7 +39,18 @@ struct DetailPage: View {
             // This card's state may not be the one the tab bar is tinted for.
             .tint(palette.accent)
         } else {
-            theme.palette(scheme).background.ignoresSafeArea()
+            // A widget or a notice may lead to what is hidden or gone.
+            let palette = theme.palette(scheme)
+            ZStack {
+                palette.background.ignoresSafeArea()
+                if let reason = store.reason(cardID) {
+                    VStack(spacing: 6) {
+                        Text(reason.title).font(.headline).foregroundStyle(palette.ink)
+                        if let hint = reason.hint { Text(hint).font(.subheadline).foregroundStyle(palette.secondary) }
+                    }
+                    .multilineTextAlignment(.center).padding(32)
+                }
+            }
         }
     }
 }
