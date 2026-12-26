@@ -730,3 +730,9 @@ extension View {
         #endif
     }
 }
+
+extension View {
+    /// A figure cut short is a wrong figure. It takes the room it needs before the
+    /// words around it do, and gets smaller only when it is alone too wide.
+    public func wholeFigure() -> some View { lineLimit(1).minimumScaleFactor(0.5).layoutPriority(2) }
+}

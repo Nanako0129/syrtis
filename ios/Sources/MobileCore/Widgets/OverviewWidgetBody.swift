@@ -109,7 +109,7 @@ public struct OverviewWidgetBody: View {
         let main = (snapshot.usage.isIncomplete ? "\u{2265}" : "") + (isCost ? Copy.usd(figure.usd) : Copy.compact(figure.tokens))
         let other = isCost ? Copy.tokens(figure.tokens) : Copy.usd(figure.usd)
         let number = HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text(main).font(.system(size: isTall ? 34 : 20, weight: isTall ? .light : .regular)).monospacedDigit().foregroundStyle(paint.ink).widgetAccentable()
+            Text(main).font(.system(size: isTall ? 34 : 20, weight: isTall ? .light : .regular)).monospacedDigit().foregroundStyle(paint.ink).widgetAccentable().wholeFigure()
             if !isCost { Text("tokens").font(.system(size: 11)).foregroundStyle(paint.secondary) }
             if swap != nil {
                 Image(systemName: "arrow.left.arrow.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(paint.secondary)

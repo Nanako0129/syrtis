@@ -248,7 +248,9 @@ struct WidgetTests {
             let unread = Set(snapshot.cards.filter { $0.windows.isEmpty }.map(\.id))
             return ResetReminder.kept([asked], snapshot.named(choice, marks, now: at ?? now), unread: unread, now: at ?? now)
         }
-        #expect(kept(several) == [asked])
+        // Not the name: another test may change the language of `Copy` meanwhile.
+        func isAsAsked(_ all: [ResetReminder]) -> Bool { all.map(\.id) == [asked.id] && all.map(\.at) == [asked.at] }
+        #expect(isAsAsked(kept(several)) && kept(several).first?.name.hasPrefix("Claude B ") == true)
         var moved = several
         moved.cards[2].windows[1].resetsAt = minutes(260)
         #expect(kept(moved).first?.at == minutes(260))
@@ -259,7 +261,7 @@ struct WidgetTests {
         #expect(kept(several, QuotaChoice(hidden: ["b"])).isEmpty)
         var out = several
         out.cards[2].windows = []
-        #expect(kept(out) == [asked])
+        #expect(isAsAsked(kept(out)))
         out.cards.remove(at: 2)
         #expect(kept(out).isEmpty && kept(several, at: minutes(201)).isEmpty)
     }

@@ -215,10 +215,12 @@ public struct WatchUsage: View {
                         .foregroundStyle(palette.secondary)
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(Copy.compact(model.today.tokens)).font(.system(size: 36, weight: .light)).monospacedDigit().foregroundStyle(palette.ink)
+                            .wholeFigure()
                         Text("tokens").font(.system(size: 13)).foregroundStyle(palette.secondary)
-                        Spacer(minLength: 4)
-                        Text(Copy.usd(model.today.usd)).font(.system(size: 13)).foregroundStyle(palette.secondary).privacySensitive()
                     }
+                    // On a line of its own: beside the tokens it cut their figure.
+                    Text(Copy.usd(model.today.usd)).font(.system(size: 13)).monospacedDigit().foregroundStyle(palette.secondary)
+                        .privacySensitive().padding(.top, -3)
                     if look.scenic == nil {
                         UsageBars(model, look.theme, look.context(size, model.now)).padding(.top, 8)
                     } else {

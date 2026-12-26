@@ -52,14 +52,24 @@ public struct UsageWidgetBody: View {
     /// "at least" when the computer knows that something is missing.
     private func amount(_ value: Double, _ size: CGFloat) -> some View {
         let text = isCost ? (value >= 1000 ? Copy.usdRound(value.rounded()) : Copy.usd(value)) : Copy.count(value)
-        let label = HStack(alignment: .firstTextBaseline, spacing: 4) {
+        func row(_ size: CGFloat, isTight: Bool = false) -> some View {
+            HStack(alignment: .firstTextBaseline, spacing: isTight ? 3 : 4) {
             Text((snapshot.usage.isIncomplete ? "\u{2265}" : "") + text).font(.system(size: size, weight: .light)).monospacedDigit()
                 .foregroundStyle(paint.ink).widgetAccentable()
-            if !isCost { small("tokens", 12) }
+            if !isCost { small("tokens", isTight ? 11 : 12) }
             if swap != nil {
                 Image(systemName: "arrow.left.arrow.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(paint.secondary)
-                    .padding(.leading, 2).accessibilityHidden(true)
+                    .padding(.leading, isTight ? 0 : 2).accessibilityHidden(true)
             }
+            }
+            .fixedSize()
+        }
+        // Neither the figure nor its unit is ever cut: a wide one is drawn smaller.
+        let label = ViewThatFits(in: .horizontal) {
+            row(size)
+            row(size * 0.85)
+            row(size * 0.7, isTight: true)
+            row(size * 0.6, isTight: true)
         }
         return Group { if let swap { swap(AnyView(label.contentShape(Rectangle()))) } else { label } }
     }
@@ -86,6 +96,8 @@ public struct UsageWidgetBody: View {
                     amount(main(figure), size == .large ? 42 : 30)
                     small(other(figure), size == .large ? 14 : 13)
                 }
+                // Clear of the bars beside it.
+                .frame(maxWidth: size == .medium ? month.left - 26 : nil, alignment: .leading)
                 Spacer(minLength: 8)
                 if size == .large {
                     VStack(alignment: .trailing, spacing: 1) {
@@ -118,7 +130,7 @@ public struct UsageWidgetBody: View {
                                     Capsule().fill(paint.ink.opacity(0.8)).frame(width: max(4, 70 * item.share), height: 4)
                                 }
                                 Text(isCost ? Copy.usd(item.value) : Copy.count(item.value)).font(.system(size: 13, weight: .medium)).monospacedDigit()
-                                    .foregroundStyle(paint.ink).frame(width: 62, alignment: .trailing)
+                                    .foregroundStyle(paint.ink).wholeFigure().frame(width: 68, alignment: .trailing)
                             }
                             .frame(height: 27)
                             paint.rule
@@ -157,7 +169,7 @@ public struct UsageWidgetBody: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 1) {
                     small(day(model, figure), 13)
-                    amount(main(figure), 40)
+                    amount(main(figure), 36)
                     small(other(figure), 14)
                 }
                 Spacer(minLength: 8)
@@ -178,7 +190,7 @@ public struct UsageWidgetBody: View {
                         Capsule().fill(paint.isTinted ? .white : paint.palette.line).frame(width: max(4, 70 * item.share), height: 4)
                     }
                     Text(isCost ? Copy.usd(item.value) : Copy.count(item.value)).font(.system(size: 13, weight: .medium)).monospacedDigit()
-                        .foregroundStyle(paint.ink).frame(width: 62, alignment: .trailing)
+                        .foregroundStyle(paint.ink).wholeFigure().frame(width: 68, alignment: .trailing)
                 }
                 .frame(height: 27)
             }
@@ -211,7 +223,7 @@ public struct UsageWidgetBody: View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(isCost ? Copy.usd(figure.usd) : Copy.tokens(figure.tokens)).font(.system(size: 17, weight: .semibold)).monospacedDigit()
-                    .foregroundStyle(paint.ink).widgetAccentable()
+                    .foregroundStyle(paint.ink).widgetAccentable().wholeFigure()
                 Spacer(minLength: 0)
                 small(Copy.todayShort(figure))
             }
