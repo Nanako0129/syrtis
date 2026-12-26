@@ -1034,7 +1034,7 @@ async fn run_agy_usage(
         .map_err(|_| AgyRunFailure::TimedOut)?
 }
 
-// ── Local IDE API ───────────────────────────────────────────────────────────
+// ── Quota response types ─────────────────────────────────────────────────────
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
