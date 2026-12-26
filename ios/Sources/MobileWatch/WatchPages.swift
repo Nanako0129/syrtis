@@ -86,9 +86,20 @@ public struct WatchHome: View {
                         Rectangle().fill(ink.hairline).frame(height: 0.5).padding(.top, 6).padding(.bottom, 4)
                         let own = look.words(next)
                         HStack(spacing: 6) {
-                            Text(Copy.who(next)).font(.system(size: 14, weight: .medium)).foregroundStyle(ink.ink).layoutPriority(1)
-                            Text(next.needsAttention ? Copy.shortTime(next, now: now) : Copy.windowName(next)).font(.system(size: 12))
+                            // The icon says which service, and leaves the room to say when.
+                            ProviderIcon(next.provider, size: 16, edge: ink.hairline).grayscale(next.isStale ? 1 : 0)
+                            let detail = Text(next.needsAttention ? Copy.shortTime(next, now: now) : Copy.windowName(next)).font(.system(size: 12))
                                 .foregroundStyle(next.needsAttention ? own.tone(next) : ink.secondary)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 6) {
+                                    Text(Copy.who(next)).font(.system(size: 14, weight: .medium)).foregroundStyle(ink.ink)
+                                    detail
+                                }
+                                HStack(spacing: 6) {
+                                    if let mark = next.mark { Text(mark).font(.system(size: 14, weight: .medium)).foregroundStyle(ink.ink) }
+                                    detail
+                                }
+                            }
                             Spacer(minLength: 0)
                             Text(Copy.percent(next)).font(.system(size: 15, weight: .medium)).monospacedDigit()
                                 .foregroundStyle(next.needsAttention ? own.tone(next) : ink.ink).fixedSize()

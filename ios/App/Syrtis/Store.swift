@@ -36,6 +36,7 @@ final class Store {
         didSet {
             guard ownMarks != oldValue, !isDemo, let everything, marksOf == everything.source.id else { return }
             AccountMarks.save(ownMarks, PhoneSync.defaults, source: everything.source.id)
+            draw(at: now)
             WidgetCenter.shared.reloadAllTimelines()
             reminders.update(everything, choice, marks(everything))
             tellWatch()
@@ -297,7 +298,7 @@ final class Store {
     private func draw(at date: Date) {
         withAnimation(.change) {
             now = date
-            home = snapshot.map { HomeModel($0, now: date, focus: choice.focus) }
+            home = snapshot.map { HomeModel($0, now: date, focus: choice.focus).lettered(marks(everything ?? $0)) }
             // Not the same as waiting for the computer.
             if home?.state == .empty, everything?.cards.isEmpty == false { home?.state = .hidden }
         }
@@ -309,6 +310,10 @@ final class Store {
         return min(minute, snapshot?.transitionDates(after: date).first ?? minute)
     }
 
+    func detail(_ cardID: String, leading: String?) -> DetailModel? {
+        guard let snapshot else { return nil }
+        return DetailModel(snapshot, cardID: cardID, now: now, focus: leading ?? choice.focus)?.lettered(marks(everything ?? snapshot))
+    }
     /// Before a tab is shown, and once a choice has stood for a while.
     func settleTheme() {
         settling?.cancel()

@@ -87,7 +87,11 @@ struct QuotaChoiceTests {
 
     @Test func aLongNameKeepsItsEnd() {
         let name = Copy.window(kind: .model, label: "Gemini Models · Weekly Limit Remaining")
-        #expect(name.hasPrefix("Gemini Models · ") && !name.contains("Limit"))
+        #expect(name.hasPrefix("Gemini \u{B7} ") && !name.contains("Limit") && name.count < 20)
+        // The weekly and the five-hour one stay apart, and so do the two families.
+        let other = Copy.window(kind: .model, label: "Claude and GPT models \u{B7} Five Hour Limit Remaining")
+        #expect(other.hasPrefix("Claude/GPT \u{B7} ") && !other.contains("Limit"))
+        #expect(other != Copy.window(kind: .model, label: "Claude and GPT models \u{B7} Weekly Limit Remaining"))
         #expect(Copy.window(kind: .model, label: "Fable") == "Fable")
     }
 

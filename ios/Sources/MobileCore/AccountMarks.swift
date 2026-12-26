@@ -74,6 +74,32 @@ extension HomeModel {
         return model
     }
 }
+// The phone's own pages name an account by its address. The letter goes before it
+// there, so that "Claude B" on a widget or the Watch can be looked up.
+extension AccountMarks {
+    func before(_ name: String?, _ cardID: String) -> String? {
+        // One whose address stays on the computer still has its letter.
+        let all = [self[cardID], name].compactMap(\.self)
+        return all.isEmpty ? nil : all.joined(separator: " \u{B7} ")
+    }
+}
+extension HomeModel {
+    public func lettered(_ marks: AccountMarks) -> HomeModel {
+        var model = self
+        if let hero { model.accountLabel = marks.before(accountLabel, hero.cardID) }
+        model.hero?.account = hero.flatMap { marks.before($0.account, $0.cardID) }
+        model.actual?.account = actual.flatMap { marks.before($0.account, $0.cardID) }
+        for index in others.indices { model.others[index].account = marks.before(others[index].account, others[index].cardID) }
+        return model
+    }
+}
+extension DetailModel {
+    public func lettered(_ marks: AccountMarks) -> DetailModel {
+        var model = self
+        model.accountLabel = marks.before(accountLabel ?? plan, hero.cardID)
+        return model
+    }
+}
 extension WindowReading {
     func marked(_ marks: AccountMarks) -> WindowReading {
         var reading = self

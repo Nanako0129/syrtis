@@ -124,4 +124,22 @@ struct WatchTests {
         WatchPin.set("gone|window", defaults)
         #expect(hero() == id("c2", "weekly"))
     }
+
+    @Test func thePhoneShowsTheLetterBesideTheAddress() throws {
+        let now = Date(timeIntervalSince1970: 1_798_183_200)
+        let everything = DemoData.snapshot(.crowded, now: now, zone: .gmt)
+        let marks = AccountMarks(everything, own: ["c61": "\u{5BB6}"])
+        // Hiding an account does not move the letters of the others.
+        let shown = everything.showing(QuotaChoice(hidden: ["c1"]))
+        let home = HomeModel(shown, now: now, focus: "c6" + WindowReading.separator + "a").lettered(marks)
+        #expect(home.accountLabel == "A \u{B7} someone.long@example.com" && home.hero?.account == home.accountLabel)
+        #expect(home.others.first { $0.cardID == "c61" }?.account == "\u{5BB6} \u{B7} another.person@example.com")
+        #expect(DetailModel(shown, cardID: "c5", now: now)?.lettered(marks).accountLabel == "B \u{B7} work@example.com")
+        // One without an address has the letter alone.
+        var bare = shown
+        for index in bare.cards.indices { (bare.cards[index].account, bare.cards[index].folder, bare.cards[index].plan, bare.cards[index].accountNumber) = (nil, nil, nil, nil) }
+        #expect(HomeModel(bare, now: now).lettered(marks).others.first { $0.cardID == "c61" }?.account == "\u{5BB6}")
+        // The only login of a service has no letter.
+        #expect(home.others.first { $0.provider == "grok" }?.account == nil)
+    }
 }

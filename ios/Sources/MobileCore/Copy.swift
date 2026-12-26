@@ -211,11 +211,13 @@ public enum Copy {
         }
     }
     /// "Gemini Models · Weekly Limit Remaining" says what matters last, where a
-    /// row cuts it off.
+    /// row cuts it off. It becomes "Gemini · Weekly", which fits a Watch.
     private static func shortened(_ label: String) -> String {
         for (ending, name) in [(" Weekly Limit Remaining", "Weekly"), (" Five Hour Limit Remaining", "Session")]
         where label.hasSuffix(ending) {
-            return label.dropLast(ending.count) + " " + t(name)
+            var models = String(label.dropLast(ending.count))
+            for word in [" Models", " models"] { models = models.replacingOccurrences(of: word, with: "") }
+            return models.replacingOccurrences(of: " and ", with: "/") + " " + t(name)
         }
         return label
     }

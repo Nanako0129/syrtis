@@ -156,6 +156,7 @@ extension Sample {
         }
         ThemeRenderer.write(Board(theme: theme, look: .dark, isOld: true), "widgets-\(id)-old", options)
         ThemeRenderer.write(WatchBoard(theme: theme), "watch-\(id)", options)
+        ThemeRenderer.write(LettersBoard(theme: theme), "letters-\(id)", options)
     }
 }
 main()
