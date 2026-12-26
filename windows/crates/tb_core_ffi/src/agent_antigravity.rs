@@ -215,28 +215,20 @@ pub(crate) async fn fetch(
     bound: Option<BoundOAuth>,
 ) -> Result<Fetched, ProviderFetchFailure> {
     let identity = bound.as_ref().and_then(BoundOAuth::identity_without_quota);
-    // The bound account's own card has its quota and records it.
-    let recorded_by_its_card = bound.is_some() && identity.is_none();
+    let bound_key = bound.as_ref().map(|bound| bound.key.clone());
     fetch_tiers(
         || async move {
             let mut fetched = fetch_agy_cli(now).await?;
-            if let Some(identity) = identity {
-                identity.adopt(
-                    &mut fetched,
-                    agent_account_scope::resolve_authoritative,
-                    agent_account_scope::resolve_history_scope,
-                );
-            }
-            if !recorded_by_its_card {
-                // Switched off, the stored accounts have no cards that record.
-                let stored = if captured_accounts_allowed() { captured_accounts() } else { Vec::new() };
-                adopt_run_account(
-                    &mut fetched,
-                    &stored,
-                    agent_account_scope::resolve_authoritative,
-                    agent_account_scope::resolve_history_scope,
-                );
-            }
+            // Switched off, the stored accounts have no cards that record.
+            let stored = if captured_accounts_allowed() { captured_accounts() } else { Vec::new() };
+            assign_history(
+                &mut fetched,
+                bound_key.as_deref(),
+                identity,
+                &stored,
+                agent_account_scope::resolve_authoritative,
+                agent_account_scope::resolve_history_scope,
+            );
             Ok(fetched)
         },
         || async move {
@@ -850,6 +842,43 @@ fn run_identity(account: Option<String>) -> Option<AgentIdentity> {
         email: Some(email),
         plan: None,
     })
+}
+
+/// Decides whose pace history agy's result continues: the bound account's, or
+/// else the one the run names.
+///
+/// The binding is about the login before the run. agy can be signed in to
+/// another account by the time it runs, and the run says so: then the binding is
+/// not about this result, and neither is the login marker, which would let the
+/// app show the two accounts as one card.
+fn assign_history<Auth, History>(
+    fetched: &mut Fetched,
+    bound_key: Option<&str>,
+    identity: Option<BoundIdentity>,
+    stored: &[CapturedAccount],
+    resolve_authoritative: Auth,
+    resolve_history: History,
+) where
+    Auth: Fn(&str, AuthoritativeIdKind, &str) -> Result<AccountScope, AccountScopeError> + Copy,
+    History: Fn(&str, Option<(AuthoritativeIdKind, &str)>) -> Result<HistoryScope, AccountScopeError>
+        + Copy,
+{
+    let run = fetched.identity.as_ref().and_then(|identity| identity.email.as_deref());
+    let bound = stored.iter().find(|account| Some(account.key.as_str()) == bound_key);
+    let bound = bound.map(|account| account.label.trim()).filter(|label| label.contains('@'));
+    let switched = matches!((run, bound), (Some(run), Some(bound)) if !run.eq_ignore_ascii_case(bound));
+    if switched {
+        fetched.agy_login_marker = None;
+    }
+    // Without an identity to take over, the bound account's own card has its
+    // quota and records it.
+    let recorded = bound_key.is_some() && identity.is_none() && !switched;
+    if let Some(identity) = identity {
+        identity.adopt(fetched, resolve_authoritative, resolve_history);
+    }
+    if !recorded {
+        adopt_run_account(fetched, stored, resolve_authoritative, resolve_history);
+    }
 }
 
 /// Gives agy's result the scopes of the account its own log names (#667), the
@@ -12054,6 +12083,54 @@ mod plan_e_tests {
             assert_eq!(offer.identity_without_quota().is_none(), has_quota);
             assert_eq!(offer.substitute(Some(MARKER.to_string())).is_some(), has_quota);
         }
+    }
+
+    /// The login can change between the marker and the run. The account the run
+    /// names decides, and never gets its reading into the other one's history.
+    #[tokio::test]
+    async fn a_run_under_another_login_leaves_the_bound_account_alone() {
+        let scopes = crate::agent_account_scope::test_support::TestRefreshScope::new("antigravity", "agy-run-switched");
+        let io = FakeIo::new("plan-e-run-switched");
+        let a = CapturedAccount { label: "a@example.com".to_string(), ..account("sub-a") };
+        let captured = captured_ok(&io, &a.key).await;
+        let scope_of = |kind: AuthoritativeIdKind, id: &str| scopes.resolve_history("antigravity", Some((kind, id))).unwrap();
+        let of_a = scope_of(AuthoritativeIdKind::OpaqueId, &a.key);
+        let of_b = scope_of(AuthoritativeIdKind::Email, "b@example.com");
+        // (account of the run, A's own card has its quota, label of A, history, marker kept)
+        for (run, has_quota, label, history, marker_kept) in [
+            (Some("A@example.com"), false, "a@example.com", Some(&of_a), true),
+            (Some("A@example.com"), true, "a@example.com", None, true),
+            (None, false, "a@example.com", Some(&of_a), true),
+            (Some("b@example.com"), false, "a@example.com", Some(&of_b), false),
+            (Some("b@example.com"), true, "a@example.com", Some(&of_b), false),
+            // A label that is no address cannot contradict the run.
+            (Some("b@example.com"), false, "Work", Some(&of_a), true),
+        ] {
+            let case = format!("run={run:?} has_quota={has_quota} label={label}");
+            let mut agy = captured.clone();
+            agy.identity = run_identity(run.map(str::to_string));
+            agy.agy_login_marker = Some(MARKER.to_string());
+            agy.account_scope = Err(AccountScopeError::NoTrustedEvidence);
+            agy.history_scope = Err(AccountScopeError::NoTrustedEvidence);
+            let raw = if has_quota {
+                Ok(captured.clone())
+            } else {
+                Err(ProviderFetchFailure::terminal(ANTIGRAVITY_PLACEHOLDER_QUOTA))
+            };
+            let identity = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &raw).identity_without_quota();
+            assign_history(
+                &mut agy,
+                Some(&a.key),
+                identity,
+                &[CapturedAccount { label: label.to_string(), ..a.clone() }],
+                |provider, kind, id| scopes.resolve_authoritative(provider, kind, id),
+                |provider, id| scopes.resolve_history(provider, id),
+            );
+            assert_eq!(agy.history_scope.as_ref().ok().map(|s| s.as_str()), history.map(|s| s.as_str()), "{case}");
+            assert_eq!(agy.account_scope.is_ok(), history.is_some(), "{case}");
+            assert_eq!(agy.agy_login_marker.is_some(), marker_kept, "{case}");
+        }
+        scopes.cleanup();
     }
 
     /// #667: the account that the log of agy's run names owns the reading, in

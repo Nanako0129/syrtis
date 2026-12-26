@@ -141,8 +141,7 @@ fn private_folder(folder: &Path) -> bool {
 }
 
 /// Folders of runs that a crash or a locked file left behind. The name alone does
-/// not make a folder ours, so nothing but a log goes with it: one that holds
-/// anything else stays.
+/// not make a folder ours: one that holds anything but a log stays as it is.
 fn remove_leftovers(parent: &Path) {
     let Ok(entries) = fs::read_dir(parent) else {
         return;
@@ -161,8 +160,13 @@ fn remove_leftovers(parent: &Path) {
                         .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LEFTOVER_AGE))
             });
         if old {
-            let _ = fs::remove_file(entry.path().join(LOG_NAME));
-            let _ = fs::remove_dir(entry.path());
+            let only_a_log = fs::read_dir(entry.path()).is_ok_and(|mut held| {
+                held.all(|file| file.is_ok_and(|file| file.file_name() == LOG_NAME))
+            });
+            if only_a_log {
+                let _ = fs::remove_file(entry.path().join(LOG_NAME));
+                let _ = fs::remove_dir(entry.path());
+            }
         }
     }
 }
@@ -450,6 +454,7 @@ I1226 20:45:14.403658 53 server_oauth.go:408] OAuth: authenticated successfully 
         assert!(!left("syrtis-agy-1-1"), "old and ours");
         assert!(left("syrtis-agy-1-2"), "a run may still be using it");
         assert!(left("syrtis-agy-notes/notes.txt"), "not a run's folder");
+        assert!(left("syrtis-agy-notes/run.log"));
         assert!(left("someone-else/run.log"));
     }
 
