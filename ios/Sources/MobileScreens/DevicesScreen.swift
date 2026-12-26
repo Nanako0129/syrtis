@@ -9,12 +9,15 @@ public struct DevicesScreen: View {
     let context: ThemeContext
     let openAppearance: () -> Void
     let chooseSource: (String) -> Void
+    let deleteAll: (() -> Void)?
     @State private var opened: String?
 
     public init(
         _ model: DevicesModel, _ theme: any MobileTheme, _ context: ThemeContext,
-        openAppearance: @escaping () -> Void, chooseSource: @escaping (String) -> Void = { _ in }
+        openAppearance: @escaping () -> Void, chooseSource: @escaping (String) -> Void = { _ in },
+        deleteAll: (() -> Void)? = nil
     ) {
+        self.deleteAll = deleteAll
         self.chooseSource = chooseSource
         self.model = model
         self.theme = theme
@@ -65,6 +68,13 @@ public struct DevicesScreen: View {
             if !model.isDemo {
                 Text(Copy.onlySource(model.sourceName)).font(context.font(13))
                     .foregroundStyle(palette.secondary)
+                if let deleteAll {
+                    Button(action: deleteAll) {
+                        Text(Copy.deleteAll).font(context.font(13)).foregroundStyle(palette.critical)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }

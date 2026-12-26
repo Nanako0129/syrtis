@@ -135,3 +135,7 @@
 "iCloud cannot be reached yet" = "iCloud cannot be reached yet";
 "Check this iPhone's connection" = "Check this iPhone's connection";
 "Pull down to try again" = "Pull down to try again";
+"Delete all Syrtis data in iCloud" = "Delete all Syrtis data in iCloud";
+"Delete" = "Delete";
+"Only the copies in iCloud and on this iPhone are deleted. Nothing on your Macs is touched, except that syncing turns itself off there." = "Only the copies in iCloud and on this iPhone are deleted. Nothing on your Macs is touched, except that syncing turns itself off there.";
+"Could not confirm that it is deleted. Try again" = "Could not confirm that it is deleted. Try again";

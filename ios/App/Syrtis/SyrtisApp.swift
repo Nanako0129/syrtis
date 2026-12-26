@@ -1,12 +1,15 @@
 // Unused here. Without it Xcode warns that it cannot look for app intents.
 import AppIntents
+import BackgroundTasks
 import MobileCore
 import SwiftUI
 import TipKit
 
 @main
 struct SyrtisApp: App {
-    @State private var store = Store()
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
+    @State private var store = Store.shared
+    @Environment(\.scenePhase) private var phase
 
     init() {
         Copy.zone = .autoupdatingCurrent
@@ -15,6 +18,35 @@ struct SyrtisApp: App {
     }
 
     var body: some Scene {
-        WindowGroup { RootView().environment(store) }
+        WindowGroup {
+            RootView().environment(store)
+        }
+        .onChange(of: phase) { if phase == .background { BackgroundRefresh.ask() } }
+        .backgroundTask(.appRefresh(BackgroundRefresh.name)) {
+            await BackgroundRefresh.ask()
+            await store.refresh()
+        }
+    }
+}
+
+/// Now and then, when the system finds it worth while. Nothing relies on it.
+enum BackgroundRefresh {
+    static let name = "com.nyanako.syrtis.mobile.refresh"
+    @MainActor static func ask() {
+        let request = BGAppRefreshTaskRequest(identifier: name)
+        request.earliestBeginDate = .now.addingTimeInterval(15 * 60)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    /// iCloud says that something changed. The notice is only a hint. It can
+    /// start the app in the background, where no view is ever built.
+    func application(
+        _ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]
+    ) async -> UIBackgroundFetchResult {
+        let old = Store.shared.snapshot
+        await Store.shared.refresh()
+        return Store.shared.snapshot == old ? .noData : .newData
     }
 }
