@@ -574,7 +574,7 @@
   "Syrtis can't save its Antigravity settings on this PC right now, so Capture, automatic capture and Remove are off until Syrtis restarts.": "Syrtis 目前无法在这台电脑上保存 Antigravity 设置，在 Syrtis 重新启动前，捕获、自动捕获和移除都会停用。",
   "Syrtis couldn't update its account list, so nothing was removed. Try again.": "Syrtis 无法更新账号列表，所以没有移除任何内容。请再试一次。",
   "Turn on multi-account capture & polling first.": "请先开启多账户捕获与轮询。",
-  "Default: Syrtis checks agy's Credential Manager entry and queries quota via agy usage, without opening the Antigravity IDE.": "默认：Syrtis 会检查 agy 的凭据管理器项目，并用 agy usage 查询额度，不需要打开 Antigravity IDE。",
+  "Default: Syrtis checks agy's Credential Manager entry and queries quota via the agy CLI, without opening the Antigravity IDE.": "默认：Syrtis 会检查 agy 的凭据管理器项目，并用 agy CLI 查询额度，不需要打开 Antigravity IDE。",
   "Read from running Antigravity IDE (internal local RPC)": "从运行中的 Antigravity IDE 读取（本机内部 RPC）",
   "Off by default. When on, Syrtis asks the running Antigravity IDE before agy; when the IDE answers, the card shows the account, plan and pace. It reads the running Antigravity language server's CSRF token from process arguments and calls its local internal RPC (not headless -p). With Antigravity 2.38 the language server no longer receives that token as an argument, so there Syrtis falls back to agy.": "默认关闭。开启后，Syrtis 会先向运行中的 Antigravity IDE 读取，读不到才用 agy；IDE 有回应时，卡片会显示账号、方案与步调。做法是从运行中的 Antigravity 语言服务器的进程参数读取 CSRF 令牌，并调用它的本地内部 RPC（不是 agy -p）。Antigravity 2.38 的语言服务器已不再用参数传这个令牌，在那个版本上会读不到而改用 agy。",
   "Enable local IDE internal RPC?": "要开启本机 IDE 内部 RPC 吗？",

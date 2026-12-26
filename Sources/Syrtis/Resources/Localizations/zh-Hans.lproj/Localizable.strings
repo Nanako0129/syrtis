@@ -610,7 +610,7 @@
 "Add another DSH home's sessions folder; its usage joins your totals." = "添加另一个 DSH home 的 sessions 文件夹；其用量会并入你的总计。";
 "Example: <DSH_HOME>/sessions. Homes aren't shown separately, and a session found in two folders counts once." = "例如 <DSH_HOME>/sessions。各个 home 不会分开显示；同一个会话出现在两个文件夹时只计一次。";
 "Uses agy CLI by default; risky routes are off by default." = "默认通过 agy CLI 查询；有风险的路线默认关闭。";
-"Default: Syrtis checks the agy keychain item and queries quota via agy usage, without opening the Antigravity IDE." = "默认：Syrtis 会检查 agy 的钥匙串项目，并用 agy usage 查询额度，不需要打开 Antigravity IDE。";
+"Default: Syrtis checks the agy keychain item and queries quota via the agy CLI, without opening the Antigravity IDE." = "默认：Syrtis 会检查 agy 的钥匙串项目，并用 agy CLI 查询额度，不需要打开 Antigravity IDE。";
 "More details" = "详细说明";
 "Antigravity account" = "Antigravity 账户";
 "Capture current agy login" = "捕获当前 agy 登录";
