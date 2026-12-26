@@ -582,8 +582,8 @@
 "Heavy pace" = "重度";
 "Most people: Moderate" = "大多数人适合“中度”";
 "Fastest at: Light 600K tokens/min, Moderate 3M, Heavy 10M." = "动画最快时的流量：轻度每分钟 60 万 token、中度 300 万、重度 1,000 万。";
-"A few agents at once, or a plan like Claude Max 5x" = "几个 agent 同时跑，或像 Claude Max 5x 这类方案";
-"Lots of agents at once, such as Claude Code's ultracode, or a plan like Claude Max 20x" = "超多 agent 同时跑（例如 Claude Code 的 ultracode），或像 Claude Max 20x 这类方案";
+"A few agents at once, or a plan like Claude Max" = "几个 agent 同时跑，或像 Claude Max 这类方案";
+"Lots of agents at once, such as Claude Code's ultracode, or a plan like Claude Ultra" = "超多 agent 同时跑（例如 Claude Code 的 ultracode），或像 Claude Ultra 这类方案";
 "Set up Syrtis" = "设置 Syrtis";
 "%lld left · everything here is also in Settings" = "还有 %lld 项・这里的每一项都能在“设置”里改";
 "Skip setup" = "跳过设置";

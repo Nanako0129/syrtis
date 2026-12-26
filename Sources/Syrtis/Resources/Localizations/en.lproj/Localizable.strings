@@ -173,8 +173,8 @@
 "Heavy pace" = "Heavy";
 "Most people: Moderate" = "Most people: Moderate";
 "Fastest at: Light 600K tokens/min, Moderate 3M, Heavy 10M." = "Fastest at: Light 600K tokens/min, Moderate 3M, Heavy 10M.";
-"A few agents at once, or a plan like Claude Max 5x" = "A few agents at once, or a plan like Claude Max 5x";
-"Lots of agents at once, such as Claude Code's ultracode, or a plan like Claude Max 20x" = "Lots of agents at once, such as Claude Code's ultracode, or a plan like Claude Max 20x";
+"A few agents at once, or a plan like Claude Max" = "A few agents at once, or a plan like Claude Max";
+"Lots of agents at once, such as Claude Code's ultracode, or a plan like Claude Ultra" = "Lots of agents at once, such as Claude Code's ultracode, or a plan like Claude Ultra";
 "Set up Syrtis" = "Set up Syrtis";
 "%lld left · everything here is also in Settings" = "%lld left · everything here is also in Settings";
 "Skip setup" = "Skip setup";

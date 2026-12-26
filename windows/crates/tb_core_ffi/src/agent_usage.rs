@@ -4791,10 +4791,11 @@ fn claude_profile_uuid(value: String) -> Option<String> {
     valid.then(|| value.to_ascii_lowercase())
 }
 
-/// `claude_max` + `default_claude_max_5x` -> `Max 5x`; `claude_pro` -> `Pro`.
-/// The multiplier only exists on the rate-limit tier (ported from macOS).
-/// Anthropic renamed the Max 20x plan to Ultra but the profile still reports
-/// `claude_max` + `..._20x`, so that exact pair is shown as `Ultra`.
+/// `claude_max` + `default_claude_max_5x` -> `Max`; `claude_pro` -> `Pro`.
+/// The multiplier only exists on the rate-limit tier, so it is appended when the
+/// tier ends in one. Anthropic sells the two Max plans as Max and Ultra now, but
+/// the profile still reports `claude_max` + `..._5x` and `..._20x`, so those exact
+/// pairs are shown under the names of the plans.
 fn claude_profile_plan(org: &ClaudeProfileOrganization) -> Option<String> {
     let kind = org
         .organization_type
@@ -4813,6 +4814,7 @@ fn claude_profile_plan(org: &ClaudeProfileOrganization) -> Option<String> {
         });
     Some(match multiplier {
         Some("20x") if kind == "claude_max" => "Ultra".to_string(),
+        Some("5x") if kind == "claude_max" => base,
         Some(multiplier) => format!("{base} {multiplier}"),
         None => base,
     })
@@ -11811,7 +11813,7 @@ mod tests {
                 r#"{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_5x"}}"#
             )
             .as_deref(),
-            Some("Max 5x")
+            Some("Max")
         );
         assert_eq!(
             profile(
@@ -11820,7 +11822,8 @@ mod tests {
             .as_deref(),
             Some("Pro")
         );
-        // Max 20x is now sold as Ultra; the API identifiers did not change.
+        // Max 5x and Max 20x are sold as Max and Ultra now; the API identifiers
+        // did not change.
         assert_eq!(
             profile(
                 r#"{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x"}}"#
@@ -11828,7 +11831,14 @@ mod tests {
             .as_deref(),
             Some("Ultra")
         );
-        // Only that exact pair is renamed: another type with a 20x tier keeps its multiplier.
+        // Only those exact pairs are renamed: another type with such a tier keeps its multiplier.
+        assert_eq!(
+            profile(
+                r#"{"organization":{"organization_type":"claude_team","rate_limit_tier":"default_claude_max_5x"}}"#
+            )
+            .as_deref(),
+            Some("Team 5x")
+        );
         assert_eq!(
             profile(
                 r#"{"organization":{"organization_type":"claude_team","rate_limit_tier":"default_claude_team_20x"}}"#
