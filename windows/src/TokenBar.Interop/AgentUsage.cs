@@ -796,7 +796,7 @@ public sealed record AgentUsageSnapshot(
     /// publishes the primary. Read it through <see cref="Account"/>, never
     /// compare it raw: null and "" both mean primary.</summary>
     string? AccountKey = null,
-    /// <summary>Antigravity primary on the agy route only: agy's login marker
+    /// <summary>Antigravity primary read by agy only: agy's login marker
     /// read just before this card was fetched. Display-only (Antigravity
     /// dedup); absent everywhere else.</summary>
     string? AgyLoginMarker = null,

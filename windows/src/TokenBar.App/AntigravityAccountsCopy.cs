@@ -20,8 +20,8 @@ internal static class AntigravityAccountsCopy
     /// <summary>The one line kept under the header; everything else is behind
     /// the info button (<see cref="Info"/>). macOS #605 wording without the
     /// ACP part.</summary>
-    // The macOS #605 wording mentioned ACP; this app does not use agy acp (every ACP session leaves a conversation database in agy's data folder).
-    internal const string Summary = "Uses agy CLI by default; risky routes are off by default.";
+    // This app does not use agy acp (every ACP session leaves a conversation database in agy's data folder).
+    internal const string Summary = "Reads quota with the agy CLI.";
 
     /// <summary>The first line of the section body: what the default route
     /// (Tier 0, always on) does. macOS #605 wording with Windows' Credential
@@ -51,34 +51,14 @@ internal static class AntigravityAccountsCopy
     /// LastWritten every hour at the same minute (18:43:47, 19:43:47,
     /// 20:43:47 UTC), plus one extra write about two minutes before each
     /// (19:41:25, 20:41:05). Text: shared Mac/Windows spec §6 (approved
-    /// 2026-10-08) — plan E reads the primary through the captured sign-in
-    /// only while automatic capture keeps the binding fresh. macOS #605
-    /// wording: the substitution needs <see cref="RemoteToggle"/> and
-    /// <see cref="CapturedGateToggle"/> on, and is used only when agy cannot
-    /// answer.</summary>
+    /// 2026-10-08).</summary>
     internal const string MergeOnlyUntilRefresh =
-        "Turn this on to keep reading agy's current account through its captured sign-in. While both “Use OAuth direct internal API (Cloud Code)” and “Multi-account capture & polling (Account Pooling)” are on, that account appears in place of the main card as an OAUTH card only when agy cannot answer; otherwise the main card shows agy's result. With this off, a Capture lasts only until agy next refreshes its sign-in (usually within an hour).";
+        "Turn this on to keep reading agy's current account through its captured sign-in. With this off, a Capture lasts only until agy next refreshes its sign-in (usually within an hour).";
 
-    // macOS #605: the three switches for the routes that are off by default.
-    // Each caption is also its confirmation's message; the buttons reuse
-    // ConfirmCancel / ConfirmOk. Windows wording: "agy's keychain login" ->
-    // "agy's login in Credential Manager"; nothing else reworded.
-
-    // Tier 1.
-    internal const string LocalIdeToggle = "Read from running Antigravity IDE (internal local RPC)";
-
-    internal const string LocalIdeCaption =
-        "Off by default. When on, Syrtis asks the running Antigravity IDE before agy; when the IDE answers, the card shows the account, plan and pace. It reads the running Antigravity language server's CSRF token from process arguments and calls its local internal RPC (not headless -p). With Antigravity 2.38 the language server no longer receives that token as an argument, so there Syrtis falls back to agy.";
-
-    internal const string LocalIdeConfirmTitle = "Enable local IDE internal RPC?";
-
-    // Tier 2: the v1.5.0 switch, renamed (same stored value).
-    internal const string RemoteToggle = "Use OAuth direct internal API (Cloud Code)";
-
-    internal const string RemoteCaption =
-        "Off by default. Reads and writes back Antigravity's oauth_creds.json, scans local binaries for OAuth client secrets, sends the refresh token to Google, spoofs the Antigravity User-Agent, and calls Google's internal v1internal endpoints directly. Google's Antigravity terms say that using third-party software to access the service can lead to account suspension.";
-
-    internal const string RemoteConfirmTitle = "Enable OAuth internal API?";
+    // macOS #605: the multi-account switch, off by default. Its caption is
+    // also its confirmation's message; the buttons reuse ConfirmCancel /
+    // ConfirmOk. Windows wording: "agy's keychain login" -> "agy's login in
+    // Credential Manager"; nothing else reworded.
 
     // Tier 3.
     internal const string CapturedGateToggle = "Multi-account capture & polling (Account Pooling)";
@@ -101,8 +81,6 @@ internal static class AntigravityAccountsCopy
     internal static readonly string[] Tiers =
     [
         CompliantNote,
-        LocalIdeToggle, LocalIdeCaption, LocalIdeConfirmTitle,
-        RemoteToggle, RemoteCaption, RemoteConfirmTitle,
         CapturedGateToggle, CapturedGateCaption, CapturedGateConfirmTitle,
         CapturedGateAutoCaptureResume, CapturedAccountsPaused,
     ];
@@ -119,12 +97,9 @@ internal static class AntigravityAccountsCopy
     internal const string RemoveMeans =
         "Remove deletes only the copy on this PC. Google still accepts it until you revoke access in Google Account → third-party access, which also signs Antigravity out of that account.";
 
-    internal const string TwiceFromIde =
-        "If Antigravity's own sign-in (not agy) supplies the main card, the same account can appear twice.";
-
     /// <summary>The explanations behind the info button that do not depend on
     /// the automatic-capture toggle, in reading order.</summary>
-    internal static readonly string[] Info = [HowTo, Reads, RemoveMeans, TwiceFromIde];
+    internal static readonly string[] Info = [HowTo, Reads, RemoveMeans];
 
     /// <summary>The info flyout's rows. The toggle's group comes last, under the
     /// toggle's own label (<see cref="Toggle"/>) as a heading, so nothing after

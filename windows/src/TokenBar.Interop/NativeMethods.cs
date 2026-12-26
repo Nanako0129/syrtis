@@ -79,12 +79,6 @@ internal static partial class NativeMethods
     internal static partial nint tb_set_antigravity_binding(string json);
 
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial nint tb_set_antigravity_remote_fallback(string json);
-
-    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial nint tb_set_antigravity_local_ide_rpc(string json);
-
-    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial nint tb_set_antigravity_captured_accounts_enabled(string json);
 
     [LibraryImport(Lib)]
