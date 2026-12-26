@@ -28,6 +28,7 @@ mod agent_quota_duration;
 mod agent_quota_history;
 mod agent_usage;
 mod agents_report;
+mod agy_run_log;
 mod claude_config_dirs;
 mod cursor_billing_v2;
 mod cursor_desktop;

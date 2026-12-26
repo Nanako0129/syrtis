@@ -38,6 +38,8 @@ use crate::agent_account_scope::{
     RefreshScopeTransaction,
 };
 use crate::agent_quota_duration::DurationEvidence;
+#[cfg(windows)]
+use crate::agy_run_log;
 use crate::agent_usage::{
     clean_plan, parse_datetime, percent_encode, provider_http_client_builder, read_response_body,
     request_after_verified_binding, AgentIdentity, ProviderCacheBinding, ProviderFetchFailure,
@@ -213,16 +215,20 @@ pub(crate) async fn fetch(
     bound: Option<BoundOAuth>,
 ) -> Result<Fetched, ProviderFetchFailure> {
     let identity = bound.as_ref().and_then(BoundOAuth::identity_without_quota);
+    let bound_key = bound.as_ref().map(|bound| bound.key.clone());
     fetch_tiers(
         || async move {
             let mut fetched = fetch_agy_cli(now).await?;
-            if let Some(identity) = identity {
-                identity.adopt(
-                    &mut fetched,
-                    agent_account_scope::resolve_authoritative,
-                    agent_account_scope::resolve_history_scope,
-                );
-            }
+            // Switched off, the stored accounts have no cards that record.
+            let stored = if captured_accounts_allowed() { captured_accounts() } else { Vec::new() };
+            assign_history(
+                &mut fetched,
+                bound_key.as_deref(),
+                identity,
+                &stored,
+                agent_account_scope::resolve_authoritative,
+                agent_account_scope::resolve_history_scope,
+            );
             Ok(fetched)
         },
         || async move {
@@ -828,6 +834,91 @@ impl BoundIdentity {
     }
 }
 
+/// The account agy signed in as during this very run (`agy_run_log`). The card
+/// shows it. No plan: agy does not print one.
+#[cfg(any(windows, test))]
+fn run_identity(account: Option<String>) -> Option<AgentIdentity> {
+    account.map(|email| AgentIdentity {
+        email: Some(email),
+        plan: None,
+    })
+}
+
+/// Decides whose pace history agy's result continues: the bound account's, or
+/// else the one the run names.
+///
+/// The binding is about the login before the run. agy can be signed in to
+/// another account by the time it runs, and the run says so: then the binding is
+/// not about this result, and neither is the login marker, which would let the
+/// app show the two accounts as one card.
+fn assign_history<Auth, History>(
+    fetched: &mut Fetched,
+    bound_key: Option<&str>,
+    identity: Option<BoundIdentity>,
+    stored: &[CapturedAccount],
+    resolve_authoritative: Auth,
+    resolve_history: History,
+) where
+    Auth: Fn(&str, AuthoritativeIdKind, &str) -> Result<AccountScope, AccountScopeError> + Copy,
+    History: Fn(&str, Option<(AuthoritativeIdKind, &str)>) -> Result<HistoryScope, AccountScopeError>
+        + Copy,
+{
+    let run = fetched.identity.as_ref().and_then(|identity| identity.email.as_deref());
+    let bound = stored.iter().find(|account| Some(account.key.as_str()) == bound_key);
+    let bound = bound.map(|account| account.label.trim()).filter(|label| label.contains('@'));
+    let switched = matches!((run, bound), (Some(run), Some(bound)) if !run.eq_ignore_ascii_case(bound));
+    if switched {
+        fetched.agy_login_marker = None;
+    }
+    // Without an identity to take over, the bound account's own card has its
+    // quota and records it.
+    let recorded = bound_key.is_some() && identity.is_none() && !switched;
+    if let Some(identity) = identity {
+        identity.adopt(fetched, resolve_authoritative, resolve_history);
+    }
+    if !recorded {
+        adopt_run_account(fetched, stored, resolve_authoritative, resolve_history);
+    }
+}
+
+/// Gives agy's result the scopes of the account its own log names (#667), the
+/// ones the local IDE route uses for the same address, so the two continue one
+/// pace history. Without that name, or with an address no scope can be made of,
+/// the result keeps no identity in the history, as before.
+///
+/// Left alone when a stored account answers for this login already: one that
+/// `BoundIdentity::adopt` named, or one listed under the same address, whose own
+/// card records it. A second history of one account would start from nothing.
+fn adopt_run_account<Auth, History>(
+    fetched: &mut Fetched,
+    stored: &[CapturedAccount],
+    resolve_authoritative: Auth,
+    resolve_history: History,
+) where
+    Auth: FnOnce(&str, AuthoritativeIdKind, &str) -> Result<AccountScope, AccountScopeError>,
+    History: FnOnce(
+        &str,
+        Option<(AuthoritativeIdKind, &str)>,
+    ) -> Result<HistoryScope, AccountScopeError>,
+{
+    if fetched.history_scope.is_ok() {
+        return;
+    }
+    let Some(email) = fetched.identity.as_ref().and_then(|identity| identity.email.clone()) else {
+        return;
+    };
+    if stored.iter().any(|account| account.label.trim().eq_ignore_ascii_case(&email)) {
+        return;
+    }
+    if let (Ok(account), Ok(history)) = (
+        resolve_authoritative("antigravity", AuthoritativeIdKind::Email, &email),
+        resolve_history("antigravity", Some((AuthoritativeIdKind::Email, &email))),
+    ) {
+        fetched.account_scope = Ok(account);
+        fetched.history_scope = Ok(history);
+    }
+}
+
 /// The bound account's captured OAuth result, carried to the primary: the
 /// quota for its OAuth leg (`fetch_oauth_with_bound`) when that fetch had one,
 /// else only whose account it is. No `Debug`: it is never logged.
@@ -905,6 +996,20 @@ fn agy_executable_from(
     })
 }
 
+/// What one run of agy printed, and the account its log names.
+#[cfg(any(windows, test))]
+struct AgyOutput {
+    stdout: Vec<u8>,
+    account: Option<String>,
+}
+
+#[cfg(test)]
+impl From<Vec<u8>> for AgyOutput {
+    fn from(stdout: Vec<u8>) -> Self {
+        Self { stdout, account: None }
+    }
+}
+
 /// One poll of the `agy` leg: executable -> credential -> latch -> DNS -> run.
 ///
 /// Every dependency is injected so the ordering and the latch table are
@@ -915,7 +1020,7 @@ fn agy_executable_from(
 /// - process created and anything else: latch on the credential's
 ///   `LastWritten` read AFTER the run (agy may rewrite it while failing).
 #[cfg(any(windows, test))]
-async fn fetch_agy_cli_gated<Cred, Dns, DnsFuture, Run, RunFuture>(
+async fn fetch_agy_cli_gated<Cred, Dns, DnsFuture, Run, RunFuture, Out>(
     now: DateTime<Utc>,
     executable: Option<PathBuf>,
     credential_last_written: Cred,
@@ -928,7 +1033,8 @@ where
     Dns: FnOnce() -> DnsFuture,
     DnsFuture: std::future::Future<Output = bool>,
     Run: FnOnce(PathBuf) -> RunFuture,
-    RunFuture: std::future::Future<Output = Result<Vec<u8>, AgyRunFailure>>,
+    RunFuture: std::future::Future<Output = Result<Out, AgyRunFailure>>,
+    Out: Into<AgyOutput>,
 {
     let Some(executable) = executable else {
         return Err(AgyFailure::NotFound);
@@ -952,7 +1058,14 @@ where
         Err(AgyRunFailure::Failed) => (None, false),
         Err(AgyRunFailure::TimedOut) => (None, true),
         // The raw output and the parse error are dropped here on purpose.
-        Ok(stdout) => (parse_agy_usage(&stdout, now).ok(), false),
+        Ok(output) => {
+            let AgyOutput { stdout, account } = output.into();
+            let mut parsed = parse_agy_usage(&stdout, now).ok();
+            if let Some(fetched) = &mut parsed {
+                fetched.identity = run_identity(account);
+            }
+            (parsed, false)
+        }
     };
     match parsed {
         Some(mut fetched) => {
@@ -1136,7 +1249,7 @@ const AGY_DISABLE_AUTO_UPDATE: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "t
 /// child is conhost; a job could also kill a browser agy started). The working
 /// directory is agy's own bin directory, not whatever Syrtis inherited.
 #[cfg(windows)]
-fn agy_command(executable: &Path, bin_dir: &Path) -> tokio::process::Command {
+fn agy_command(executable: &Path, bin_dir: &Path, log: Option<&Path>) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(executable);
     command
         .args([
@@ -1154,15 +1267,29 @@ fn agy_command(executable: &Path, bin_dir: &Path) -> tokio::process::Command {
         .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .kill_on_drop(true);
+    if let Some(log) = log {
+        command.arg(agy_run_log::LOG_FILE_OPTION).arg(log);
+    }
     command
 }
 
 #[cfg(windows)]
-async fn run_agy_cli(executable: PathBuf) -> Result<Vec<u8>, AgyRunFailure> {
+async fn run_agy_cli(executable: PathBuf) -> Result<AgyOutput, AgyRunFailure> {
+    let (stdout, account) = agy_run_log::run_with_log(
+        agy_run_log::RunLog::for_next_run(),
+        |log| run_agy_usage(&executable, log),
+        |failure| matches!(failure, AgyRunFailure::Failed),
+    )
+    .await?;
+    Ok(AgyOutput { stdout, account })
+}
+
+#[cfg(windows)]
+async fn run_agy_usage(executable: &Path, log: Option<PathBuf>) -> Result<Vec<u8>, AgyRunFailure> {
     use tokio::io::AsyncReadExt as _;
 
     let bin_dir = executable.parent().ok_or(AgyRunFailure::NotStarted)?;
-    let mut child = agy_command(&executable, bin_dir)
+    let mut child = agy_command(executable, bin_dir, log.as_deref())
         .spawn()
         .map_err(|_| AgyRunFailure::NotStarted)?;
     // `child` moves into the future, so a timeout or an early return drops it
@@ -5376,10 +5503,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_agy_run_disables_agys_auto_update() {
-        let command = agy_command(
-            Path::new(r"C:\agy\bin\agy.exe"),
-            Path::new(r"C:\agy\bin"),
-        );
+        let command = |log| {
+            agy_command(Path::new(r"C:\agy\bin\agy.exe"), Path::new(r"C:\agy\bin"), log)
+        };
+        let with_log = command(Some(Path::new(r"C:\temp\run.log")));
+        let command = command(None);
         let envs: Vec<_> = command.as_std().get_envs().collect();
         assert!(
             envs.contains(&(
@@ -5389,7 +5517,10 @@ mod tests {
             "agy would start its updater (and a Terminal window): {envs:?}"
         );
         let args: Vec<_> = command.as_std().get_args().collect();
-        assert_eq!(args, ["--print", "/usage", "--output-format", "json", "--print-timeout", "30s"]);
+        let quota = ["--print", "/usage", "--output-format", "json", "--print-timeout", "30s"];
+        assert_eq!(args, quota);
+        let args: Vec<_> = with_log.as_std().get_args().collect();
+        assert_eq!(args, [&quota[..], &["--log-file", r"C:\temp\run.log"]].concat());
     }
 
     /// An **absent** credential file must report the marker verbatim.
@@ -11952,6 +12083,123 @@ mod plan_e_tests {
             assert_eq!(offer.identity_without_quota().is_none(), has_quota);
             assert_eq!(offer.substitute(Some(MARKER.to_string())).is_some(), has_quota);
         }
+    }
+
+    /// The login can change between the marker and the run. The account the run
+    /// names decides, and never gets its reading into the other one's history.
+    #[tokio::test]
+    async fn a_run_under_another_login_leaves_the_bound_account_alone() {
+        let scopes = crate::agent_account_scope::test_support::TestRefreshScope::new("antigravity", "agy-run-switched");
+        let io = FakeIo::new("plan-e-run-switched");
+        let a = CapturedAccount { label: "a@example.com".to_string(), ..account("sub-a") };
+        let captured = captured_ok(&io, &a.key).await;
+        let scope_of = |kind: AuthoritativeIdKind, id: &str| scopes.resolve_history("antigravity", Some((kind, id))).unwrap();
+        let of_a = scope_of(AuthoritativeIdKind::OpaqueId, &a.key);
+        let of_b = scope_of(AuthoritativeIdKind::Email, "b@example.com");
+        // (account of the run, A's own card has its quota, label of A, history, marker kept)
+        for (run, has_quota, label, history, marker_kept) in [
+            (Some("A@example.com"), false, "a@example.com", Some(&of_a), true),
+            (Some("A@example.com"), true, "a@example.com", None, true),
+            (None, false, "a@example.com", Some(&of_a), true),
+            (Some("b@example.com"), false, "a@example.com", Some(&of_b), false),
+            (Some("b@example.com"), true, "a@example.com", Some(&of_b), false),
+            // A label that is no address cannot contradict the run.
+            (Some("b@example.com"), false, "Work", Some(&of_a), true),
+        ] {
+            let case = format!("run={run:?} has_quota={has_quota} label={label}");
+            let mut agy = captured.clone();
+            agy.identity = run_identity(run.map(str::to_string));
+            agy.agy_login_marker = Some(MARKER.to_string());
+            agy.account_scope = Err(AccountScopeError::NoTrustedEvidence);
+            agy.history_scope = Err(AccountScopeError::NoTrustedEvidence);
+            let raw = if has_quota {
+                Ok(captured.clone())
+            } else {
+                Err(ProviderFetchFailure::terminal(ANTIGRAVITY_PLACEHOLDER_QUOTA))
+            };
+            let identity = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &raw).identity_without_quota();
+            assign_history(
+                &mut agy,
+                Some(&a.key),
+                identity,
+                &[CapturedAccount { label: label.to_string(), ..a.clone() }],
+                |provider, kind, id| scopes.resolve_authoritative(provider, kind, id),
+                |provider, id| scopes.resolve_history(provider, id),
+            );
+            assert_eq!(agy.history_scope.as_ref().ok().map(|s| s.as_str()), history.map(|s| s.as_str()), "{case}");
+            assert_eq!(agy.account_scope.is_ok(), history.is_some(), "{case}");
+            assert_eq!(agy.agy_login_marker.is_some(), marker_kept, "{case}");
+        }
+        scopes.cleanup();
+    }
+
+    /// #667: the account that the log of agy's run names owns the reading, in
+    /// the history the local IDE route keeps for the same address. Not when a
+    /// stored account answers for that login, and never half of it.
+    #[tokio::test]
+    async fn the_account_of_the_run_owns_agys_reading_when_no_stored_account_does() {
+        let scopes = crate::agent_account_scope::test_support::TestRefreshScope::new("antigravity", "agy-run-account");
+        let io = FakeIo::new("plan-e-run-account");
+        let captured = captured_ok(&io, &account("sub-a").key).await;
+        let run = |email: Option<&str>| {
+            let mut fetched = captured.clone();
+            fetched.source = "agy".to_string();
+            fetched.identity = run_identity(email.map(str::to_string));
+            fetched.account_scope = Err(AccountScopeError::NoTrustedEvidence);
+            fetched.history_scope = Err(AccountScopeError::NoTrustedEvidence);
+            fetched
+        };
+        let stored = |label: &str| {
+            vec![CapturedAccount { key: account("sub-b").key, label: label.to_string() }]
+        };
+        let adopt = |mut fetched: Fetched, stored: &[CapturedAccount]| {
+            adopt_run_account(
+                &mut fetched,
+                stored,
+                |provider, kind, id| scopes.resolve_authoritative(provider, kind, id),
+                |provider, id| scopes.resolve_history(provider, id),
+            );
+            fetched
+        };
+        let ide = resolve_local_history_scope_with(
+            Some(&AgentIdentity { email: Some("user@example.com".to_string()), plan: None }),
+            |provider, id| scopes.resolve_history(provider, id),
+        )
+        .expect("a scope for the address");
+
+        for others in [Vec::new(), stored("other@example.com")] {
+            let named = adopt(run(Some("User@Example.com")), &others);
+            assert_eq!(named.history_scope.expect("recorded").as_str(), ide.as_str());
+            assert!(named.account_scope.is_ok());
+            let shown = named.identity.expect("the card shows the account");
+            assert_eq!((shown.email.as_deref(), shown.plan), (Some("User@Example.com"), None));
+        }
+
+        for (case, fetched, others) in [
+            ("no account in the log", run(None), Vec::new()),
+            ("a stored account with that address", run(Some("user@example.com")), stored(" User@Example.com ")),
+        ] {
+            let left = adopt(fetched, &others);
+            assert!(left.account_scope.is_err() && left.history_scope.is_err(), "{case}");
+        }
+
+        // The bound account's scopes, set before, stay.
+        let mut bound = run(Some("user@example.com"));
+        bound.account_scope = captured.account_scope.clone();
+        bound.history_scope = captured.history_scope.clone();
+        let bound = adopt(bound, &[]);
+        assert_eq!(bound.history_scope, captured.history_scope);
+        assert_eq!(bound.account_scope, captured.account_scope);
+
+        let mut half = run(Some("user@example.com"));
+        adopt_run_account(
+            &mut half,
+            &[],
+            |_, _, _| Err(AccountScopeError::NoTrustedEvidence),
+            |provider, id| scopes.resolve_history(provider, id),
+        );
+        assert!(half.account_scope.is_err() && half.history_scope.is_err());
+        scopes.cleanup();
     }
 
     /// agy's result gets the scopes the captured card records under, so its
