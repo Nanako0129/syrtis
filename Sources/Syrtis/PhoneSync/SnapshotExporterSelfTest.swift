@@ -472,6 +472,29 @@ enum SnapshotExporterSelfTest {
             renewed.count == 2 && Set(renewed).count == 2,
             "PHONE a card of agy that nobody can name is not taken for the account beside it")
 
+        // agy's run names its account: its card has an address before, or without, the Mac matching it to a stored login.
+        let agyNamed = agent("antigravity", [agyWindow], source: "agy", email: "A@example.com")
+        let ownA = agent("antigravity", [agyWindow], account: "login-a", email: "a@example.com")
+        let ownB = agent("antigravity", [agyWindow], account: "login-b", email: "b@example.com")
+        run = .init()
+        let matched = try ids([agyNamed, ownA, ownB], agy: "login-a", &run)
+        let notMatched = try ids([agyNamed, ownA, ownB], &run)
+        let onlyNamed = try ids([agyNamed, ownB], &run)
+        let ownDown = try ids([agyNamed, agent("antigravity", [], account: "login-a", error: "x", email: nil), ownB], &run)
+        let again = try ids([agyNamed, ownA, ownB], agy: "login-a", &run)
+        expect(
+            matched.count == 2 && onlyNamed == matched && again == matched,
+            "PHONE an Antigravity login has one id whether its card is known by the key or by the address")
+        expect(
+            notMatched.count == 3 && Set(notMatched).count == 3 && Array(notMatched[1...]) == matched && ownDown == notMatched,
+            "PHONE an Antigravity account beside agy's card of the same address keeps its own id")
+        let stranger = agent("antigravity", [agyWindow], source: "agy", email: "c@example.com")
+        let other = try ids([stranger, ownB], &run)
+        let otherBack = try ids([agyNamed, ownB], &run)
+        expect(
+            other.count == 2 && !matched.contains(other[0]) && otherBack == matched,
+            "PHONE agy signed in to an account that is not stored is another account")
+
         let (soleA, soleB) = (agent("cursor", [agyWindow], email: "a@example.com"), agent("cursor", [agyWindow], email: "B@example.com "))
         let (cursorA, cursorB) = (
             agent("cursor", [agyWindow], account: "user-a", email: "a@example.com"),

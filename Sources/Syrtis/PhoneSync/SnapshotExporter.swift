@@ -48,6 +48,8 @@ struct SnapshotExporter {
         var others: [String: [String]] = [:]
         /// Per place in the menu bar, the account last seen there. Both as ids.
         var last: [String: String]? = [:]
+        /// Per address of a Google account, the account whose key is known. Both as ids.
+        var named: [String: String]? = [:]
     }
 
     var salt: Data
@@ -120,13 +122,33 @@ struct SnapshotExporter {
     /// what the reader hides must stay with the account when another signs in
     /// there, and when Cursor names its accounts only once there are two.
     private func accounts(_ agents: [AgentUsageSnapshot], _ memory: inout Memory) -> [String] {
-        let known = agents.map { agent in Self.login(agent).map { self.id("account", agent.clientId, $0) } }
+        var named = memory.named ?? [:]
+        var known = agents.map { agent in Self.login(agent).map { self.id("account", agent.clientId, $0) } }
+        // agy and the IDE name their account by its address alone, a stored
+        // login by its key as well: they are one account.
+        let addresses = agents.map { agent in
+            agent.clientId == "antigravity" ? Self.address(agent).map { self.id("account", agent.clientId, $0) } : nil
+        }
+        for (address, account) in zip(addresses, known) {
+            if let address, let account, address != account { named[address] = account }
+        }
+        memory.named = named
+        // Two cards with the id of one: the stored login's own card has it.
+        let own = Set(zip(agents, known).compactMap { $0.clientId == "antigravity" && $0.accountKey != nil ? $1 : nil })
+        var isBeside = Set<Int>()
+        for (index, address) in addresses.enumerated() {
+            guard let address, address == known[index], let account = named[address] else { continue }
+            known[index] = account
+            if own.contains(account) { isBeside.insert(index) }
+        }
         let taken = Set(known.compactMap { $0 })
         var given = Set<String>()
         var last = memory.last ?? [:]
         defer { memory.last = last }
-        return zip(agents, known).map { agent, known in
+        return zip(agents, known).enumerated().map { index, pair in
+            let (agent, known) = pair
             let place = self.id("account", agent.clientId, agent.accountKey ?? "")
+            if isBeside.contains(index) { return place }
             // Two logins under one address are two cards still.
             if let known, given.insert(known).inserted {
                 last[place] = known
@@ -143,11 +165,16 @@ struct SnapshotExporter {
         let key = agent.accountKey ?? agent.loginAccountKey ?? agent.boundAccountKey
         // Google's account, which has cards both with and without an address.
         if agent.clientId == "antigravity", let key { return key }
-        let label = agent.clientId == "cursor" ? key.flatMap(AccountIdentity.cursorLabel) : nil
-        guard let email = agent.identity?.email ?? label else { return nil }
-        let address = "email:" + email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let address = address(agent) else { return nil }
         // Two Claude folders may have the same login and are two cards.
         return agent.clientId == "claude" ? (key ?? "") + "\u{1F}" + address : address
+    }
+
+    private static func address(_ agent: AgentUsageSnapshot) -> String? {
+        let key = agent.accountKey ?? agent.loginAccountKey ?? agent.boundAccountKey
+        let label = agent.clientId == "cursor" ? key.flatMap(AccountIdentity.cursorLabel) : nil
+        guard let email = agent.identity?.email ?? label else { return nil }
+        return "email:" + email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     /// What the menu bar calls the account.
