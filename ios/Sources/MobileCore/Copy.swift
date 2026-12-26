@@ -202,6 +202,11 @@ public enum Copy {
     public static func who(_ reading: WindowReading) -> String {
         [providerShort(reading.provider), reading.mark].compactMap(\.self).joined(separator: " ")
     }
+    /// "AGY A", for a circle on a Watch, where a long name would be cut.
+    static func whoBriefly(_ reading: WindowReading) -> String {
+        let name = ["antigravity": "AGY", "opencode": "Open"][reading.provider] ?? providerShort(reading.provider)
+        return [name, reading.mark].compactMap(\.self).joined(separator: " ")
+    }
     public static func window(kind: WindowKind, label: String?) -> String {
         switch kind {
         case .session: t("Session")

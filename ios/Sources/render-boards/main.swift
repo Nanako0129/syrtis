@@ -158,6 +158,7 @@ extension Sample {
         ThemeRenderer.write(WatchBoard(theme: theme), "watch-\(id)", options)
         ThemeRenderer.write(LettersBoard(theme: theme), "letters-\(id)", options)
         ThemeRenderer.write(FiguresBoard(theme: theme), "figures-\(id)", options)
+        ThemeRenderer.write(CirclesBoard(theme: theme), "circles-\(id)", options)
     }
 }
 main()

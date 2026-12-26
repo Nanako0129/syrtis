@@ -173,7 +173,12 @@ struct GapNote: View {
     var body: some View {
         switch size {
         // A short word in place of the figure; the app has room for the reason.
-        case .inline, .circular: Text(Copy.gapShort(gap)).font(.system(size: 13)).minimumScaleFactor(0.6).multilineTextAlignment(.center)
+        case .inline: Text(Copy.gapShort(gap)).font(.system(size: 13)).minimumScaleFactor(0.6)
+        case .circular:
+            // Several words may stand on two lines; one word gets smaller instead of breaking.
+            let word = Copy.gapShort(gap)
+            Text(word).font(.system(size: 13)).lineLimit(word.contains(" ") ? 2 : 1).minimumScaleFactor(0.6).multilineTextAlignment(.center)
+                .frame(width: min(paint.context.size.width, paint.context.size.height) * 0.78)
         default:
             let (title, hint) = Copy.gap(gap)
             VStack(alignment: .leading, spacing: 4) {
@@ -621,20 +626,38 @@ struct LoginTable: View {
 struct RoundQuota: View {
     let reading: WindowReading
     let paint: WidgetPaint
+    /// Where each row's middle stands, from the top of the circle. The system cuts
+    /// the slot to a circle, so the name stands above its narrow end.
+    private static let rows = (glyph: 0.215, figure: 0.485, name: 0.725)
+    /// How wide the circle still is where the name's letters end.
+    private static let nameWidth = 0.8
 
     var body: some View {
         let side = min(paint.context.size.width, paint.context.size.height)
-        VStack(spacing: 0) {
-            paint.glyph(reading, side * 0.44, side * 0.38)
+        ZStack {
+            paint.glyph(reading, side * 0.42, side * 0.29).position(x: side / 2, y: side * Self.rows.glyph)
             HStack(spacing: 2) {
                 paint.alert(reading, side * 0.12)
-                paint.percent(reading, side * 0.21, .semibold)
+                paint.percent(reading, side * 0.22, .semibold)
             }
-            Text(reading.isStale ? Copy.moment(reading.readAt, now: paint.context.now) : Copy.who(reading))
-                .font(.system(size: max(9, side * 0.145), weight: .medium)).foregroundStyle(paint.secondary)
+            .minimumScaleFactor(0.7).frame(width: side * 0.88).position(x: side / 2, y: side * Self.rows.figure)
+            name(max(9, side * 0.145)).foregroundStyle(paint.secondary)
+                .frame(width: side * Self.nameWidth).position(x: side / 2, y: side * Self.rows.name)
         }
-        .lineLimit(1).minimumScaleFactor(0.7).frame(width: side * 0.86, height: side)
+        .lineLimit(1).frame(width: side, height: side)
         .accessibilityElement(children: .ignore).accessibilityLabel(Copy.spoken(reading, now: paint.context.now))
+    }
+
+    /// Whole, then a little smaller, then by the service's short name.
+    private func name(_ size: CGFloat) -> some View {
+        let isOld = reading.isStale
+        let full = isOld ? Copy.moment(reading.readAt, now: paint.context.now) : Copy.who(reading)
+        return ViewThatFits(in: .horizontal) {
+            Text(full).font(.system(size: size, weight: .medium))
+            Text(full).font(.system(size: size * 0.9, weight: .medium))
+            Text(full).font(.system(size: size * 0.82, weight: .medium))
+            Text(isOld ? full : Copy.whoBriefly(reading)).font(.system(size: size, weight: .medium)).minimumScaleFactor(0.6)
+        }
     }
 }
 
