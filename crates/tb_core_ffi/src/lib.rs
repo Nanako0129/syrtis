@@ -1813,9 +1813,8 @@ pub unsafe extern "C" fn tb_set_antigravity_accounts(json: *const c_char) -> *mu
 /// clears the binding first, then fails with one fixed code
 /// (`invalid_binding_json`, `invalid_key`, `invalid_marker`); the input is
 /// never echoed. While the key is a registered captured account and agy's
-/// live marker equals the bound one before and after the fetch, the primary
-/// Antigravity card takes that account's OAuth result (source `oauth`, with
-/// `agyLoginMarker` and `boundAccountKey`) instead of running agy. Holds no
+/// live marker equals the bound one, the primary Antigravity card's agy result
+/// continues that account's history. Holds no
 /// secret.
 ///
 /// # Safety
@@ -1828,41 +1827,8 @@ pub unsafe extern "C" fn tb_set_antigravity_binding(json: *const c_char) -> *mut
     })
 }
 
-/// Allow or forbid the primary Antigravity card's OAuth internal API routes
-/// (Tier 2). `json` is `{"allowed":true|false}`; NULL turns them off. Off is
-/// the default of every process: the primary card uses only the compliant
-/// `agy` CLI `-p` route (and Local IDE RPC when separately enabled).
-/// Success data is `{"allowed":true|false}`. Any other input turns the routes
-/// off first, then fails with `invalid_remote_fallback_json`; the input is
-/// never echoed.
-///
-/// # Safety
-/// `json` must be NULL or a valid NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn tb_set_antigravity_remote_fallback(json: *const c_char) -> *mut c_char {
-    guarded("tb_set_antigravity_remote_fallback", || {
-        let raw = (!json.is_null()).then(|| unsafe { CStr::from_ptr(json) }.to_bytes());
-        envelope(agent_antigravity::set_remote_fallback(raw))
-    })
-}
-
-/// Allow or forbid the primary Antigravity card's Local IDE loopback RPC route
-/// (Tier 1). `json` is `{"allowed":true|false}`; NULL turns it off (process
-/// default). Success data is `{"allowed":true|false}`; malformed input turns it
-/// off first and returns `invalid_local_ide_rpc_json`.
-///
-/// # Safety
-/// `json` must be NULL or a valid NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn tb_set_antigravity_local_ide_rpc(json: *const c_char) -> *mut c_char {
-    guarded("tb_set_antigravity_local_ide_rpc", || {
-        let raw = (!json.is_null()).then(|| unsafe { CStr::from_ptr(json) }.to_bytes());
-        envelope(agent_antigravity::set_local_ide_rpc(raw))
-    })
-}
-
-/// Allow or forbid Antigravity multi-account capture, auto-capture, bound
-/// substitution, and captured-account polling (Tier 3). `json` is
+/// Allow or forbid Antigravity multi-account capture, auto-capture, binding and
+/// captured-account polling. `json` is
 /// `{"allowed":true|false}`; NULL turns it off (process default). Success data
 /// is `{"allowed":true|false}`; malformed input turns it off first and returns
 /// `invalid_captured_accounts_enabled_json`.
@@ -4648,35 +4614,12 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_remote_fallback_round_trips_and_fails_closed() {
-        let _guard = agent_antigravity::REMOTE_FALLBACK_TEST_LOCK
+    fn antigravity_captured_accounts_gate_round_trips_and_fails_closed() {
+        let _guard = agent_antigravity::CAPTURED_GATE_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let on = CString::new(r#"{"allowed":true}"#).unwrap();
-        let s = unsafe { take(tb_set_antigravity_remote_fallback(on.as_ptr())) };
-        assert_eq!(s, r#"{"data":{"allowed":true},"ok":true}"#);
-        assert!(agent_antigravity::remote_fallback_allowed());
         let bad = CString::new(r#"{"allowed":"CANARY"}"#).unwrap();
-        let s = unsafe { take(tb_set_antigravity_remote_fallback(bad.as_ptr())) };
-        assert_eq!(s, r#"{"err":"invalid_remote_fallback_json","ok":false}"#);
-        assert!(!agent_antigravity::remote_fallback_allowed());
-        unsafe { take(tb_set_antigravity_remote_fallback(on.as_ptr())) };
-        let off = CString::new(r#"{"allowed":false}"#).unwrap();
-        let s = unsafe { take(tb_set_antigravity_remote_fallback(off.as_ptr())) };
-        assert_eq!(s, r#"{"data":{"allowed":false},"ok":true}"#);
-        assert!(!agent_antigravity::remote_fallback_allowed());
-        unsafe { take(tb_set_antigravity_remote_fallback(on.as_ptr())) };
-        let s = unsafe { take(tb_set_antigravity_remote_fallback(std::ptr::null())) };
-        assert_eq!(s, r#"{"data":{"allowed":false},"ok":true}"#);
-        assert!(!agent_antigravity::remote_fallback_allowed());
-
-        let s = unsafe { take(tb_set_antigravity_local_ide_rpc(on.as_ptr())) };
-        assert_eq!(s, r#"{"data":{"allowed":true},"ok":true}"#);
-        assert!(agent_antigravity::local_ide_rpc_allowed());
-        let s = unsafe { take(tb_set_antigravity_local_ide_rpc(bad.as_ptr())) };
-        assert_eq!(s, r#"{"err":"invalid_local_ide_rpc_json","ok":false}"#);
-        assert!(!agent_antigravity::local_ide_rpc_allowed());
-
         let s = unsafe { take(tb_set_antigravity_captured_accounts_enabled(on.as_ptr())) };
         assert_eq!(s, r#"{"data":{"allowed":true},"ok":true}"#);
         assert!(agent_antigravity::captured_accounts_allowed());
@@ -4685,6 +4628,15 @@ mod tests {
             s,
             r#"{"err":"invalid_captured_accounts_enabled_json","ok":false}"#
         );
+        assert!(!agent_antigravity::captured_accounts_allowed());
+        unsafe { take(tb_set_antigravity_captured_accounts_enabled(on.as_ptr())) };
+        let off = CString::new(r#"{"allowed":false}"#).unwrap();
+        let s = unsafe { take(tb_set_antigravity_captured_accounts_enabled(off.as_ptr())) };
+        assert_eq!(s, r#"{"data":{"allowed":false},"ok":true}"#);
+        assert!(!agent_antigravity::captured_accounts_allowed());
+        unsafe { take(tb_set_antigravity_captured_accounts_enabled(on.as_ptr())) };
+        let s = unsafe { take(tb_set_antigravity_captured_accounts_enabled(std::ptr::null())) };
+        assert_eq!(s, r#"{"data":{"allowed":false},"ok":true}"#);
         assert!(!agent_antigravity::captured_accounts_allowed());
     }
 

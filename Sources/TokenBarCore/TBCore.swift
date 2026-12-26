@@ -143,9 +143,7 @@ package struct AntigravityBindingResult: Decodable {
     package let bound: Bool
 }
 
-/// Success data of `tb_set_antigravity_remote_fallback`,
-/// `tb_set_antigravity_local_ide_rpc`, and
-/// `tb_set_antigravity_captured_accounts_enabled`.
+/// Success data of `tb_set_antigravity_captured_accounts_enabled`.
 package struct AntigravityGateResult: Decodable {
     package let allowed: Bool
 }
@@ -585,9 +583,9 @@ public enum TBCore {
 
     /// Tell the core which captured account agy is signed into and the login
     /// marker it was confirmed under (both opaque here; no secret). Rust
-    /// validates them and, when the live marker still matches, fills the
-    /// primary Antigravity card from that account's OAuth result instead of
-    /// running agy. A nil key or marker clears the binding (NULL). Rust also
+    /// validates them and, when the live marker still matches, records the
+    /// primary card's agy result under that account. A nil key or marker clears
+    /// the binding (NULL). Rust also
     /// clears it on any invalid input and throws `bridge(<fixed code>)`.
     @discardableResult
     public static func setAntigravityBinding(key: String?, marker: String?) throws -> Bool {
@@ -601,34 +599,14 @@ public enum TBCore {
         return r.bound
     }
 
-    private static func setAntigravityGate(
-        _ allowed: Bool,
-        call: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
-    ) throws -> Bool {
-        let json = allowed ? #"{"allowed":true}"# : #"{"allowed":false}"#
-        let r: AntigravityGateResult = try unwrap(json.withCString { call($0) })
-        return r.allowed
-    }
-
-    /// Allow or forbid the primary Antigravity card's OAuth internal API routes
-    /// (Tier 2). Off in every new process. An atomic store; no I/O.
-    @discardableResult
-    public static func setAntigravityRemoteFallback(_ allowed: Bool) throws -> Bool {
-        try setAntigravityGate(allowed) { tb_set_antigravity_remote_fallback($0) }
-    }
-
-    /// Allow or forbid the primary Antigravity card's Local IDE loopback RPC
-    /// route (Tier 1). Off in every new process. An atomic store; no I/O.
-    @discardableResult
-    public static func setAntigravityLocalIdeRpc(_ allowed: Bool) throws -> Bool {
-        try setAntigravityGate(allowed) { tb_set_antigravity_local_ide_rpc($0) }
-    }
-
-    /// Allow or forbid Antigravity multi-account capture and polling (Tier 3).
-    /// Off in every new process. An atomic store; no I/O.
+    /// Allow or forbid Antigravity multi-account capture and polling. Off in
+    /// every new process. An atomic store; no I/O.
     @discardableResult
     public static func setAntigravityCapturedAccountsEnabled(_ allowed: Bool) throws -> Bool {
-        try setAntigravityGate(allowed) { tb_set_antigravity_captured_accounts_enabled($0) }
+        let json = allowed ? #"{"allowed":true}"# : #"{"allowed":false}"#
+        let r: AntigravityGateResult = try unwrap(
+            json.withCString { tb_set_antigravity_captured_accounts_enabled($0) })
+        return r.allowed
     }
 
     /// Copy agy's current Google login into a Syrtis-owned login-keychain

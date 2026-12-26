@@ -14,18 +14,31 @@ enum BetaMigration {
     private static let markerKey = "tokenbar.migratedFromBeta"
     private static let betaDomain = "com.nyanako.tokenbar.beta"
 
+    /// Keys of removed settings, which nothing writes again.
+    private static let retiredKeys: Set<String> = [
+        AntigravityRemovedSwitches.localIdeKey, AntigravityRemovedSwitches.oauthDirectKey,
+    ]
+
+    /// Copy what the stable domain lacks; the number of keys written.
+    static func copy(_ beta: [String: Any], into defaults: UserDefaults) -> Int {
+        var copied = 0
+        for (key, value) in beta
+        where key.hasPrefix("tokenbar.") && !retiredKeys.contains(key)
+            && defaults.object(forKey: key) == nil
+        {
+            defaults.set(value, forKey: key)
+            copied += 1
+        }
+        return copied
+    }
+
     static func runIfNeeded() {
         let defaults = UserDefaults.standard
         guard !defaults.bool(forKey: markerKey) else { return }
         defaults.set(true, forKey: markerKey)
 
         guard let beta = UserDefaults(suiteName: betaDomain) else { return }
-        var copied = 0
-        for (key, value) in beta.dictionaryRepresentation()
-        where key.hasPrefix("tokenbar.") && defaults.object(forKey: key) == nil {
-            defaults.set(value, forKey: key)
-            copied += 1
-        }
+        let copied = copy(beta.dictionaryRepresentation(), into: defaults)
         if copied > 0 {
             NSLog("TokenBar: imported \(copied) settings from the beta app")
         }

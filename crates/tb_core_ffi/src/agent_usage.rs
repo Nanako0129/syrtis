@@ -218,20 +218,8 @@ pub struct AgentUsageSnapshot {
     /// merges this card with a captured account only when its marker equals
     /// the one that account was confirmed under, so a card fetched before an
     /// agy sign-in change is never labelled as the account signed in after.
-    ///
-    /// Also set on the primary when the bound captured account's OAuth result
-    /// replaced the agy route (plan E, source `oauth`): then it is the marker
-    /// read before this fetch, which equalled the binding's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) agy_login_marker: Option<String>,
-    /// The Antigravity primary only, and only when the bound captured
-    /// account's OAuth result replaced the agy route (plan E): that account's
-    /// key, the same hash its own card carries as `accountKey` (not a secret).
-    /// Lets Swift merge this primary with that one captured card and no other.
-    /// Set by no other route; omitted otherwise, so every other payload is
-    /// byte-identical to one from before this field.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) bound_account_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1517,7 +1505,6 @@ fn empty_error_snapshot(
 ) -> AgentUsageSnapshot {
     AgentUsageSnapshot {
         agy_login_marker: None,
-        bound_account_key: None,
         // An error card still belongs to the account that produced it: two
         // accounts of one client are only distinguishable downstream by this
         // field, so an error attributed to the primary would replace its card.
@@ -2250,7 +2237,6 @@ fn cursor_outcome(
             cache_binding: data.cache_binding,
             snapshot: AgentUsageSnapshot {
                 agy_login_marker: None,
-                bound_account_key: None,
                 account_key,
                 client_id: ProviderId::Cursor,
                 source: "oauth".to_string(),
@@ -2304,7 +2290,6 @@ fn grokbot_outcome(
             cache_binding: data.cache_binding,
             snapshot: AgentUsageSnapshot {
                 agy_login_marker: None,
-                bound_account_key: None,
                 account_key: None,
                 client_id: ProviderId::GrokBot, // replaced by apply_provider_outcome
                 source: "oauth".to_string(),
@@ -2331,7 +2316,6 @@ async fn fetch_grok(id: ProviderId) -> PendingOutcome {
             cache_binding: data.cache_binding,
             snapshot: AgentUsageSnapshot {
                 agy_login_marker: None,
-                bound_account_key: None,
                 account_key: None,
                 client_id: id,
                 source: "oauth".to_string(),
@@ -2366,7 +2350,6 @@ async fn fetch_kiro(id: ProviderId) -> PendingOutcome {
                     cache_binding: Some(data.cache_binding),
                     snapshot: AgentUsageSnapshot {
                         agy_login_marker: None,
-                        bound_account_key: None,
                         account_key: None,
                         client_id: id,
                         source: "oauth".to_string(),
@@ -2404,7 +2387,6 @@ async fn fetch_copilot(id: ProviderId) -> PendingOutcome {
                     cache_binding: Some(data.cache_binding),
                     snapshot: AgentUsageSnapshot {
                         agy_login_marker: None,
-                        bound_account_key: None,
                         account_key: None,
                         client_id: id,
                         source: "oauth".to_string(),
@@ -2442,7 +2424,6 @@ async fn fetch_opencode_go(id: ProviderId) -> PendingOutcome {
                     cache_binding: Some(data.cache_binding),
                     snapshot: AgentUsageSnapshot {
                         agy_login_marker: None,
-                        bound_account_key: None,
                         account_key: None,
                         // The Go subscription quota attaches to the existing
                         // `opencode` client tab, mirroring how the Copilot quota
@@ -2482,7 +2463,6 @@ async fn fetch_droid(id: ProviderId) -> PendingOutcome {
                     cache_binding: Some(data.cache_binding),
                     snapshot: AgentUsageSnapshot {
                         agy_login_marker: None,
-                        bound_account_key: None,
                         account_key: None,
                         // Factory's quota attaches to the existing `droid` usage
                         // tab, the way OpenCode Go attaches to `opencode`.
@@ -2518,8 +2498,8 @@ async fn fetch_antigravity(
 }
 
 /// The primary route's result as an outcome. Only the primary carries the
-/// route's `agy_login_marker` and `bound_account_key`; a captured card
-/// (`captured_antigravity_outcome`) carries neither.
+/// route's `agy_login_marker`; a captured card
+/// (`captured_antigravity_outcome`) carries none.
 fn primary_antigravity_outcome(
     id: ProviderId,
     result: Result<agent_antigravity::Fetched, ProviderFetchFailure>,
@@ -2530,7 +2510,6 @@ fn primary_antigravity_outcome(
             cache_binding: fetched.cache_binding,
             snapshot: AgentUsageSnapshot {
                 agy_login_marker: fetched.agy_login_marker,
-                bound_account_key: fetched.bound_account_key,
                 account_key: None,
                 client_id: id,
                 source: fetched.source,
@@ -2557,7 +2536,7 @@ fn primary_antigravity_outcome(
 /// Plan E: the host's binding is read here ONCE (S3a) and passed down. When
 /// it names a registered captured account and agy's live marker equals it
 /// (conditions 1-3; the marker is read only then), that account is fetched
-/// first and its raw result is offered to the primary's agy leg.
+/// first and the primary is told whose login agy has.
 async fn fetch_antigravity_accounts(id: ProviderId) -> Vec<PendingOutcome> {
     let accounts = agent_antigravity::captured_accounts();
     fetch_antigravity_accounts_with(
@@ -2625,9 +2604,8 @@ where
         snapshots.extend(accounts.into_iter().map(disabled_card));
         return snapshots;
     }
-    // Also with the OAuth remote routes off: the primary then never takes the
-    // bound account's quota (`fetch_oauth_with_bound` checks the gate), but
-    // agy's own result still needs to know whose it is (`BoundIdentity`).
+    // The primary never takes the bound account's quota; agy's own result needs
+    // to know whose it is (`BoundIdentity`).
     let bound =
         agent_antigravity::bound_account(read_binding().as_ref(), &accounts, live_marker).await;
     antigravity_accounts_with(primary, accounts, each, bound, bound_each).await
@@ -2695,8 +2673,7 @@ async fn fetch_antigravity_captured(
 }
 
 /// The bound account: its outcome exactly as `fetch_antigravity_captured` makes
-/// it, plus the substitution offer taken from the same raw result (one Google
-/// fetch for both).
+/// it, plus what the primary is told about it, taken from the same raw result.
 async fn fetch_antigravity_bound(
     id: ProviderId,
     account: agent_antigravity::CapturedAccount,
@@ -2758,7 +2735,6 @@ fn captured_antigravity_outcome(
             cache_binding: fetched.cache_binding,
             snapshot: AgentUsageSnapshot {
                 agy_login_marker: None,
-                bound_account_key: None,
                 account_key: Some(key.to_string()),
                 client_id: id,
                 source: fetched.source,
@@ -3224,7 +3200,6 @@ async fn fetch_codex_inner() -> ProviderFetchOutcome {
     ProviderFetchOutcome::Success {
         snapshot: AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: None,
             client_id: ProviderId::Codex, // replaced by apply_provider_outcome
             source: "oauth".to_string(),
@@ -3847,7 +3822,6 @@ async fn fetch_claude_oauth_usage_request(
         ProviderFetchOutcome::Success {
             snapshot: AgentUsageSnapshot {
                 agy_login_marker: None,
-                bound_account_key: None,
                 account_key: identity.account_key.clone(),
                 client_id: ProviderId::Claude, // replaced by apply_provider_outcome
                 source: "oauth".to_string(),
@@ -4139,7 +4113,6 @@ async fn claude_header_snapshot(
     ProviderFetchOutcome::Success {
         snapshot: AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: identity.account_key.clone(),
             client_id: ProviderId::Claude, // replaced by apply_provider_outcome
             source: "setup-token".to_string(),
@@ -7519,7 +7492,6 @@ mod tests {
     ) -> AgentUsageSnapshot {
         AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: None,
             client_id,
             source: "oauth".to_string(),
@@ -7641,7 +7613,6 @@ mod tests {
             publication_generation: 1,
             agents: vec![AgentUsageSnapshot {
                 agy_login_marker: None,
-                bound_account_key: None,
                 account_key: None,
                 windows,
                 ..cache_test_snapshot(ProviderId::Claude, Ok(trusted.clone()), now)
@@ -8368,7 +8339,6 @@ mod tests {
             Ok((plan, windows)) => ProviderFetchOutcome::Success {
                 snapshot: AgentUsageSnapshot {
                     agy_login_marker: None,
-                    bound_account_key: None,
                     account_key: None,
                     client_id: ProviderId::Copilot,
                     source: "oauth".to_string(),
@@ -9980,7 +9950,6 @@ mod tests {
             .unwrap();
         let mut snapshot = AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: None,
             client_id: ProviderId::Codex,
             source: "fixture".to_string(),
@@ -11055,7 +11024,6 @@ mod tests {
         let expected_scope = account_scope.as_str().to_string();
         let mut snapshot = AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: None,
             client_id: ProviderId::Claude,
             source: "oauth".to_string(),
@@ -11179,7 +11147,6 @@ mod tests {
         );
         let mut snapshot = AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: None,
             client_id: ProviderId::Claude,
             source: "oauth".to_string(),
@@ -13311,7 +13278,6 @@ mod tests {
         };
         let mut snapshot = AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: None,
             client_id: ProviderId::Test("fixture"),
             source: "fixture".to_string(),
@@ -13372,7 +13338,6 @@ mod tests {
         };
         let mut snapshot = AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: None,
             client_id: ProviderId::Test("fixture"),
             source: "fixture".to_string(),
@@ -13449,7 +13414,6 @@ mod tests {
         let reset = Utc.timestamp_opt(now + 86_400, 0).single().unwrap();
         let mut snapshot = AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: None,
             client_id: ProviderId::Test("fixture"),
             source: "fixture".to_string(),
@@ -13540,7 +13504,6 @@ mod tests {
         let reset = Utc.timestamp_opt(now + 86_400, 0).single().unwrap();
         let mut snapshot = AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: None,
             client_id: ProviderId::Test("fixture"),
             source: "fixture".to_string(),
@@ -13598,7 +13561,6 @@ mod tests {
         let reset = Utc.timestamp_opt(now + 86_400, 0).single().unwrap();
         let mut snapshot = AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: None,
             client_id: ProviderId::Test("fixture"),
             source: "fixture".to_string(),
@@ -13724,7 +13686,6 @@ mod tests {
         let now = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
         let mut snapshot = AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: None,
             client_id: ProviderId::Test("fixture"),
             source: "fixture".to_string(),
@@ -13829,7 +13790,6 @@ mod tests {
                 .windows;
             let mut snapshot = AgentUsageSnapshot {
                 agy_login_marker: None,
-                bound_account_key: None,
                 account_key: None,
                 client_id: ProviderId::Antigravity,
                 source: "agy".to_string(),
@@ -13905,7 +13865,6 @@ mod tests {
             let sampled_at = start + index as i64 * 900;
             let mut snapshot = AgentUsageSnapshot {
                 agy_login_marker: None,
-                bound_account_key: None,
                 account_key: None,
                 client_id: ProviderId::Claude,
                 source: "oauth".to_string(),
@@ -14020,7 +13979,6 @@ mod tests {
         let start = 1_800_000_000_i64;
         let mut snapshot = AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: None,
             client_id: ProviderId::Antigravity,
             source: "cli".to_string(),
@@ -14064,7 +14022,6 @@ mod tests {
         let start = 1_800_000_000_i64;
         let mut snapshot = AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: None,
             client_id: ProviderId::Antigravity,
             source: "local".to_string(),
@@ -14102,7 +14059,6 @@ mod tests {
         let start = 1_800_000_000_i64;
         let mut snapshot = AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: Some("/tmp/extra".to_string()),
             client_id: ProviderId::Claude,
             source: "oauth".to_string(),
@@ -14621,7 +14577,6 @@ mod tests {
         );
         AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: identity.account_key.clone(),
             client_id: ProviderId::Claude,
             source: "oauth".to_string(),
@@ -14983,7 +14938,6 @@ mod tests {
         // The field is not dead: an extra account does carry it.
         let extra = AgentUsageSnapshot {
             agy_login_marker: None,
-            bound_account_key: None,
             account_key: Some(G_TEST_CONFIG_DIR.to_string()),
             ..cache_test_snapshot(ProviderId::Claude, Ok(account_scope), now)
         };
@@ -15044,7 +14998,6 @@ mod tests {
             ProviderFetchOutcome::Success {
                 snapshot: AgentUsageSnapshot {
                     agy_login_marker: None,
-                    bound_account_key: None,
                     account_key: Some(G_TEST_CONFIG_DIR.to_string()),
                     ..cache_test_snapshot(ProviderId::Claude, Ok(extra_scope.clone()), round_two)
                 },
@@ -15235,7 +15188,6 @@ mod tests {
             publication_generation: 1,
             agents: vec![AgentUsageSnapshot {
                 agy_login_marker: None,
-                bound_account_key: None,
                 account_key: None,
                 client_id: ProviderId::Test("provider-fixture.invalid"),
                 source: "fixture.invalid".to_string(),
@@ -15622,7 +15574,7 @@ mod tests {
     async fn s1b_5_three_phase_pipeline_preserves_client_id_scopes_last_good_single_save_and_errors(
     ) {
         use crate::agent_antigravity::captured_test_support::FakeIo;
-        use crate::agent_antigravity::{BoundOAuth, CapturedIo};
+        use crate::agent_antigravity::CapturedIo;
         use crate::agent_quota_history::{
             read_series_at_path, record_observation_batches_at_path_and_evaluate,
             reset_save_call_count, save_call_count,
@@ -15730,11 +15682,11 @@ mod tests {
             now_c,
         );
 
-        // (6) Antigravity `BoundOAuth::substitute` -> 0 batches, clears primary slot.
-        let io = FakeIo::new("s1b-5-bound-sub");
+        // (6) An agy-route primary (no scopes, no binding) -> 0 batches, clears primary slot.
+        let io = FakeIo::new("s1b-5-agy-primary");
         let agy_key = agent_antigravity::captured_key("sub-s1b-5");
         let (agy_acc_scope, agy_hist_scope) = io.scopes(&agy_key);
-        let agy_fetched = io
+        let mut agy_primary = io
             .quota(
                 "ya29.test".to_string(),
                 agy_acc_scope.expect("scope"),
@@ -15743,10 +15695,10 @@ mod tests {
             )
             .await
             .expect("fetched");
-        let marker = "20260923174056Z".to_string();
-        let substituted = BoundOAuth::from_raw(agy_key, marker.clone(), &Ok(agy_fetched))
-            .substitute(Some(marker))
-            .expect("substituted");
+        agy_primary.source = "agy".to_string();
+        agy_primary.cache_binding = None;
+        agy_primary.account_scope = Err(AccountScopeError::NoTrustedEvidence);
+        agy_primary.history_scope = Err(AccountScopeError::NoTrustedEvidence);
 
         // (7) Active-keys-only card (window already `Unavailable` -> 0 observations, 1 active_key):
         //     MUST still participate in Phase 2 so its active key protects history from eviction.
@@ -15820,7 +15772,7 @@ mod tests {
                 None,
                 "oauth",
                 now_c,
-                primary_antigravity_outcome(ProviderId::Antigravity, Ok(substituted), now_c),
+                primary_antigravity_outcome(ProviderId::Antigravity, Ok(agy_primary), now_c),
             ),
             PendingOutcome::with_now(
                 ProviderId::OpenCode,
@@ -15874,7 +15826,7 @@ mod tests {
         });
 
         // Only Kiro, Claude, and active-keys-only OpenCode participate in Phase 2;
-        // NoTrustedEvidence, InvalidAccountScope, BoundOAuth::substitute, Transient, Absent,
+        // NoTrustedEvidence, InvalidAccountScope, the agy primary, Transient, Absent,
         // and history_scope=NoTrustedEvidence contribute 0 keys and 0 observations.
         assert_eq!(observed_batch_count, 3);
         assert_eq!(
@@ -16281,7 +16233,7 @@ mod tests {
     }
 }
 
-/// Plan E, the agent-usage half: the substituted primary's card and wire
+/// Plan E, the agent-usage half: the agy primary's card and wire
 /// shape, the raw-result offer, and the bound-first orchestration.
 #[cfg(test)]
 mod plan_e_usage_tests {
@@ -16314,20 +16266,15 @@ mod plan_e_usage_tests {
         serde_json::to_value(snapshot).unwrap()
     }
 
-    /// T10 (engine side), T16, S7 and the wire contract: the substituted
-    /// primary is a primary card (no account key) reading `oauth`, carrying
-    /// the pre-fetch marker and `boundAccountKey`, with no history scope, and
-    /// its success clears the primary slot's last-good instead of writing
-    /// one. Controls: an agy-route primary and a captured card never carry
-    /// `boundAccountKey`.
+    /// T16 and the wire contract: an agy-route primary is a primary card (no
+    /// account key) carrying the run's marker, and its success clears the
+    /// primary slot's last-good instead of writing one. Control: the captured
+    /// card carries no marker.
     #[tokio::test]
-    async fn a_substituted_primary_reads_oauth_carries_its_key_and_clears_the_primary_last_good() {
+    async fn an_agy_primary_carries_its_marker_and_clears_the_primary_last_good() {
         let io = FakeIo::new("usage-plan-e-t16");
         let a = account("sub-a");
         let (fetched, account_scope) = captured(&io, &a.key).await;
-        let substituted = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &Ok(fetched.clone()))
-            .substitute(Some(MARKER.to_string()))
-            .expect("condition 5 holds");
 
         let id = ProviderId::Antigravity;
         let cache = Mutex::new(ProviderLastGoodCache::default());
@@ -16346,35 +16293,10 @@ mod plan_e_usage_tests {
         lock_last_good(&cache).replace(&primary_slot, ProviderCacheBinding::primary(account_scope), seeded);
         assert!(lock_last_good(&cache).entries.contains_key(&primary_slot));
 
-        let snapshot = apply_provider_outcome_with(
-            &cache,
-            id,
-            None,
-            "oauth",
-            now,
-            primary_antigravity_outcome(id, Ok(substituted), now),
-            |_| {},
-        )
-        .unwrap();
-        assert_eq!(snapshot.source, "oauth");
-        assert_eq!(snapshot.account_key, None);
-        assert!(snapshot.error.is_none());
-        assert_eq!(snapshot.windows.len(), 1);
-        assert!(matches!(snapshot.history_scope, Err(AccountScopeError::NoTrustedEvidence)), "S7");
-        assert!(matches!(snapshot.account_scope, Err(AccountScopeError::NoTrustedEvidence)), "S7");
-        let json = wire(&snapshot);
-        assert_eq!(json["boundAccountKey"], serde_json::json!(a.key));
-        assert_eq!(json["agyLoginMarker"], serde_json::json!(MARKER));
-        assert!(json.get("accountKey").is_none());
-        assert!(
-            !lock_last_good(&cache).entries.contains_key(&primary_slot),
-            "T16: the primary slot keeps no last-good after a substitution"
-        );
-
-        // Control: an agy-route primary reads `agy` and has no bound key.
         let mut agy = fetched.clone();
         agy.source = "agy".to_string();
         agy.agy_login_marker = Some(MARKER.to_string());
+        agy.cache_binding = None;
         let agy_card = apply_provider_outcome_with(
             &cache,
             id,
@@ -16386,9 +16308,15 @@ mod plan_e_usage_tests {
         )
         .unwrap();
         assert_eq!(agy_card.source, "agy");
-        assert!(wire(&agy_card).get("boundAccountKey").is_none());
-        assert!(wire(&agy_card).get("agyLoginMarker").is_some());
-        // Control: the captured card itself never carries it, nor the marker.
+        assert_eq!(agy_card.account_key, None);
+        assert!(agy_card.error.is_none());
+        assert_eq!(wire(&agy_card)["agyLoginMarker"], serde_json::json!(MARKER));
+        assert!(wire(&agy_card).get("accountKey").is_none());
+        assert!(
+            !lock_last_good(&cache).entries.contains_key(&primary_slot),
+            "T16: the primary slot keeps no last-good after an agy success"
+        );
+
         let captured_card = apply_provider_outcome_with(
             &cache,
             id,
@@ -16399,15 +16327,13 @@ mod plan_e_usage_tests {
             |_| {},
         )
         .unwrap();
-        assert!(wire(&captured_card).get("boundAccountKey").is_none());
         assert!(wire(&captured_card).get("agyLoginMarker").is_none());
     }
 
     /// T17 and T5: the RAW captured result decides. A transient failure
-    /// served from last-good still shows the account's card with windows, but
-    /// offers no quota; a terminal failure is its own error card and offers
-    /// none either; only a raw success does. Both failures still say whose
-    /// login it is.
+    /// served from last-good still shows the account's card with windows, and a
+    /// terminal failure its own error card; both tell the primary whose login
+    /// it is, so agy's reading is recorded. Only a raw success does not.
     #[tokio::test]
     async fn the_raw_captured_result_decides_not_its_last_good_card() {
         let io = FakeIo::new("usage-plan-e-t17");
@@ -16417,16 +16343,14 @@ mod plan_e_usage_tests {
         let id = ProviderId::Antigravity;
         let now = Utc::now();
         let marker = || MARKER.to_string();
-        // (offers a quota, offers only the identity)
+        // Whether the primary is to record under this account.
         let offered = |offer: Option<BoundOAuth>| {
-            let offer = offer.expect("the account is known either way");
-            let identity = offer.identity_without_quota().is_some();
-            (offer.substitute(Some(marker())).is_some(), identity)
+            offer.expect("the account is known either way").identity_without_quota().is_some()
         };
 
         let (card, offer) = captured_card_and_offer(&cache, id, &a, marker(), Ok(fetched), now, |_| {});
         assert!(card.error.is_none() && !card.windows.is_empty());
-        assert_eq!(offered(offer), (true, false), "a raw success is offered");
+        assert!(!offered(offer), "a raw success is recorded by its own card");
 
         let transient = ProviderFetchFailure::transient(
             "captured transient",
@@ -16442,7 +16366,7 @@ mod plan_e_usage_tests {
         assert_eq!(card.account_key.as_deref(), Some(a.key.as_str()));
         assert!(!card.windows.is_empty(), "served from last-good");
         assert_eq!(card.error.as_deref(), Some("captured transient"));
-        assert_eq!(offered(offer), (false, true), "T17: a last-good stand-in is never offered");
+        assert!(offered(offer), "T17: a last-good stand-in is not a recording");
 
         let (card, offer) = captured_card_and_offer(
             &cache,
@@ -16455,7 +16379,7 @@ mod plan_e_usage_tests {
         );
         assert_eq!(card.account_key.as_deref(), Some(a.key.as_str()));
         assert_eq!(card.error.as_deref(), Some("captured terminal"));
-        assert_eq!(offered(offer), (false, true), "T5: an error card is still shown, and not offered");
+        assert!(offered(offer), "T5: an error card is still shown");
     }
 
     /// Orchestration: the bound account is fetched first and once, its offer
@@ -16665,7 +16589,6 @@ mod plan_e_usage_tests {
             cache_binding: None,
             windows: Vec::new(),
             agy_login_marker: None,
-            bound_account_key: None,
             summary_fallback,
         };
         let extract = |outcome| match outcome {

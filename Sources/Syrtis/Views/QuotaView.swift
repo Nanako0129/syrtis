@@ -71,7 +71,7 @@ struct QuotaView: View {
                         title: "%@ limits".localized(
                             ClientRegistry.tabDisplayName(singleClient)),
                         note: "Session / weekly / model limits",
-                        restrict: true, curves: windowCurves)
+                        restrict: true, curves: windowCurves, showsNotices: true)
                 }
                 if windowCard == nil {
                     // No window card to list a history for: a Bot-only Grok
@@ -134,7 +134,7 @@ struct QuotaView: View {
                     AgentLimitsCard(
                     clients: clientIds, trace: trace, agentUsage: agentUsage,
                         usageAttempted: usageAttempted,
-                        reorderable: true, curves: windowCurves)
+                        reorderable: true, curves: windowCurves, showsNotices: true)
                 }
             }
         }

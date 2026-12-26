@@ -5,7 +5,7 @@ import TokenBarCore
 /// turns it on in Settings › Accounts › Cursor. The core switch
 /// (`tb_set_cursor_quota`) is in-memory and off every launch, so the stored
 /// choice is pushed before the first quota poll and on every change — the
-/// `AntigravityRemoteFallback` pattern. While the core switch is off the
+/// `AntigravityCapturedAccountsGate` pattern. While the core switch is off the
 /// provider reads no Cursor login and sends nothing (decided in Rust).
 /// Nothing here is `#if DEBUG`: the release-bundle selftest reads it.
 enum CursorQuota {

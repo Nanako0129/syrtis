@@ -205,22 +205,11 @@ char *tb_set_antigravity_accounts(const char *json);
 // Any other input clears the binding first, then fails with a fixed code
 // (invalid_binding_json, invalid_key, invalid_marker); the input is never
 // echoed. While the key is a registered captured account and agy's live
-// marker equals the bound one before and after the fetch, the primary
-// Antigravity card takes that account's OAuth result (source "oauth", with
-// agyLoginMarker and boundAccountKey) instead of running agy. No secret.
+// marker equals the bound one, the primary Antigravity card's agy result
+// continues that account's history. No secret.
 char *tb_set_antigravity_binding(const char *json);
-// Allow or forbid the primary Antigravity card's OAuth internal API routes
-// (Tier 2): {"allowed":true|false}; NULL turns them off (process default).
-// Success data: {"allowed":true|false}. Malformed input turns them off first,
-// then fails with invalid_remote_fallback_json; the input is never echoed.
-char *tb_set_antigravity_remote_fallback(const char *json);
-// Allow or forbid the primary Antigravity card's Local IDE loopback RPC route
-// (Tier 1): {"allowed":true|false}; NULL turns it off (process default).
-// Success data: {"allowed":true|false}. Malformed input turns it off first,
-// then fails with invalid_local_ide_rpc_json.
-char *tb_set_antigravity_local_ide_rpc(const char *json);
-// Allow or forbid Antigravity multi-account capture, auto-capture, bound
-// substitution, and captured-account polling (Tier 3): {"allowed":true|false};
+// Allow or forbid Antigravity multi-account capture, auto-capture, binding and
+// captured-account polling: {"allowed":true|false};
 // NULL turns it off (process default). Success data: {"allowed":true|false}.
 // Malformed input turns it off first, then fails with
 // invalid_captured_accounts_enabled_json.

@@ -18367,36 +18367,82 @@ enum SelfTest {
         expect(
             accountsCopyMissing.isEmpty,
             "ACCOUNTS-PAGE every Accounts copy key exists in zh-Hant and zh-Hans: \(accountsCopyMissing)")
-        // #596: the tier-gate copy is in the translated list (so the loop above
-        // checks zh-Hant and zh-Hans), each gate reads back what is stored,
-        // and the three Rust FFI setters round-trip true/false cleanly (ending off).
-        let remoteSuite = "com.tokenbar.selftest.antigravity-remote-fallback"
-        if let defaults = UserDefaults(suiteName: remoteSuite) {
-            defaults.removePersistentDomain(forName: remoteSuite)
-            defer { defaults.removePersistentDomain(forName: remoteSuite) }
-            let initiallyOff = !AntigravityLocalIdeRpc.isOn(defaults: defaults)
-                && !AntigravityRemoteFallback.isOn(defaults: defaults)
-                && !AntigravityCapturedAccountsGate.isOn(defaults: defaults)
-            defaults.set(true, forKey: AntigravityLocalIdeRpc.storageKey)
-            defaults.set(true, forKey: AntigravityRemoteFallback.storageKey)
+        // #596: the gate copy is in the translated list (so the loop above
+        // checks zh-Hant and zh-Hans), the gate reads back what is stored, and
+        // its Rust FFI setter round-trips true/false cleanly (ending off).
+        let gateSuite = "com.tokenbar.selftest.antigravity-captured-gate"
+        if let defaults = UserDefaults(suiteName: gateSuite) {
+            defaults.removePersistentDomain(forName: gateSuite)
+            defer { defaults.removePersistentDomain(forName: gateSuite) }
+            let initiallyOff = !AntigravityCapturedAccountsGate.isOn(defaults: defaults)
             defaults.set(true, forKey: AntigravityCapturedAccountsGate.storageKey)
-            let turnedOn = AntigravityLocalIdeRpc.isOn(defaults: defaults)
-                && AntigravityRemoteFallback.isOn(defaults: defaults)
-                && AntigravityCapturedAccountsGate.isOn(defaults: defaults)
-            let ffiRoundTrip = (try? TBCore.setAntigravityLocalIdeRpc(true)) == true
-                && (try? TBCore.setAntigravityLocalIdeRpc(false)) == false
-                && (try? TBCore.setAntigravityRemoteFallback(true)) == true
-                && (try? TBCore.setAntigravityRemoteFallback(false)) == false
-                && (try? TBCore.setAntigravityCapturedAccountsEnabled(true)) == true
+            let turnedOn = AntigravityCapturedAccountsGate.isOn(defaults: defaults)
+            let ffiRoundTrip = (try? TBCore.setAntigravityCapturedAccountsEnabled(true)) == true
                 && (try? TBCore.setAntigravityCapturedAccountsEnabled(false)) == false
             expect(
-                AccountsCopy.antigravityRemote.allSatisfy(AccountsCopy.translated.contains)
-                    && AccountsCopy.antigravityRemote.count == 12
+                AccountsCopy.antigravityCaptured.allSatisfy(AccountsCopy.translated.contains)
+                    && AccountsCopy.antigravityCaptured.count == 6
                     && initiallyOff && turnedOn && ffiRoundTrip,
-                "AGY-REMOTE every tier gate copy is translated, storage keys toggle cleanly, and FFI setters round-trip")
+                "AGY-GATE every gate copy is translated, the storage key toggles cleanly, and the FFI setter round-trips")
         } else {
-            expect(false, "AGY-REMOTE could not open its UserDefaults suite")
+            expect(false, "AGY-GATE could not open its UserDefaults suite")
         }
+        // The one-time notice about the two removed switches.
+        for (localIde, oauthDirect) in [(false, false), (true, false), (false, true), (true, true)] {
+            expect(
+                AntigravityRemovedSwitches.visible(localIde: localIde, oauthDirect: oauthDirect)
+                    == (localIde || oauthDirect),
+                "AGY-NOTICE shown for localIde=\(localIde) oauthDirect=\(oauthDirect) only if either is on")
+        }
+        let noticeSuite = "com.tokenbar.selftest.antigravity-removed-switches"
+        if let defaults = UserDefaults(suiteName: noticeSuite) {
+            defaults.removePersistentDomain(forName: noticeSuite)
+            defer { defaults.removePersistentDomain(forName: noticeSuite) }
+            defaults.set(true, forKey: AntigravityRemovedSwitches.localIdeKey)
+            defaults.set(true, forKey: AntigravityRemovedSwitches.oauthDirectKey)
+            AntigravityRemovedSwitches.dismiss(defaults: defaults)
+            let left = [AntigravityRemovedSwitches.localIdeKey, AntigravityRemovedSwitches.oauthDirectKey]
+                .filter { defaults.object(forKey: $0) != nil }
+            expect(
+                left.isEmpty && !AntigravityRemovedSwitches.visible(
+                    localIde: defaults.bool(forKey: AntigravityRemovedSwitches.localIdeKey),
+                    oauthDirect: defaults.bool(forKey: AntigravityRemovedSwitches.oauthDirectKey)),
+                "AGY-NOTICE the button removes both stored keys, so the notice stays away: \(left)")
+            let copied = BetaMigration.copy(
+                [AntigravityRemovedSwitches.localIdeKey: true,
+                 AntigravityRemovedSwitches.oauthDirectKey: true,
+                 AntigravityCapturedAccountsGate.storageKey: true],
+                into: defaults)
+            expect(
+                copied == 1 && defaults.object(forKey: AntigravityRemovedSwitches.localIdeKey) == nil
+                    && defaults.object(forKey: AntigravityRemovedSwitches.oauthDirectKey) == nil,
+                "AGY-NOTICE the beta import never writes the removed keys: \(copied)")
+        } else {
+            expect(false, "AGY-NOTICE could not open its UserDefaults suite")
+        }
+        // The keys are the ones the removed switches stored under.
+        expect(
+            AntigravityRemovedSwitches.localIdeKey == "tokenbar.antigravity.localIdeRpc"
+                && AntigravityRemovedSwitches.oauthDirectKey == "tokenbar.antigravity.remoteFallback",
+            "AGY-NOTICE reads the keys 3.1 wrote")
+        // The switch names the notice quotes are the ones 3.1 shipped, in each
+        // language (the names without their bracketed part).
+        let noticeNames: [(String, [String])] = [
+            ("zh-Hant", ["「從執行中的 Antigravity IDE 讀取」", "「使用 OAuth 直連內部 API」"]),
+            ("zh-Hans", ["“从运行中的 Antigravity IDE 读取”", "“使用 OAuth 直连内部 API”"]),
+        ]
+        for (locale, names) in noticeNames {
+            let value = AppLanguage.localizedString(
+                AntigravityRemovedSwitches.notice, locale: locale, bundle: .tokenBarResources)
+            expect(
+                names.allSatisfy { value?.contains($0) == true },
+                "AGY-NOTICE the \(locale) text names both removed switches")
+        }
+        expect(
+            [AntigravityRemovedSwitches.notice, AntigravityRemovedSwitches.dismissLabel,
+             AccountsCopy.antigravitySummary]
+                .allSatisfy(AccountsCopy.translated.contains),
+            "AGY-NOTICE the notice, its button and the summary are checked for translations")
         let agyDetails = AccountsCopy.antigravityDetails.joined(separator: "\n")
         expect(
             ["login keychain", "refresh token to Google's token service", "Cloud Code quota service",
@@ -21340,14 +21386,6 @@ enum SelfTest {
             agBindCode = c
         } catch {}
         expect(agBindCode == "invalid_marker", "AG-E2 the binding setter refuses a non-mdat marker")
-        let agBoundJSON = #"{"clientId":"antigravity","source":"oauth","updatedAt":"t","windows":[]"#
-        let agBoundDecoded = try? JSONDecoder().decode(AgentUsageSnapshot.self, from: Data(
-            (agBoundJSON + #","boundAccountKey":"\#(agKey)"}"#).utf8))
-        let agBoundAbsent = try? JSONDecoder().decode(AgentUsageSnapshot.self, from: Data(
-            (agBoundJSON + "}").utf8))
-        expect(agBoundDecoded?.boundAccountKey == agKey && agBoundAbsent != nil
-                   && agBoundAbsent?.boundAccountKey == nil,
-               "AG-E2 boundAccountKey decodes when present and is nil when absent")
         for bad in ["not-a-key", String(repeating: "AB", count: 32), agKey + "0"] {
             var code: String?
             do { try TBCore.antigravityRemove(key: bad) } catch let TBCoreError.bridge(c) {
@@ -23344,34 +23382,18 @@ enum SelfTest {
                    && wcpPrimary(wcpMerge(wcpMerged))?.historyAccountKey == wcpAgyKey,
                "WCP2-merge the dedup stays idempotent")
 
-        // E2: the substituted primary (source "oauth", marker, boundAccountKey).
-        func wcpOAuthPayload(marker: String?, bound: String?, error: String? = nil) -> AgentUsagePayload {
-            let m = marker.map { #""agyLoginMarker":"\#($0)","# } ?? ""
-            let b = bound.map { #""boundAccountKey":"\#($0)","# } ?? ""
-            let e = error.map { #","error":"\#($0)""# } ?? ""
-            return try! JSONDecoder().decode(AgentUsagePayload.self, from: Data("""
-                {"generatedAt":"t","publicationGeneration":9,"agents":[
-                {"clientId":"antigravity",\(m)\(b)"source":"oauth","updatedAt":"t",
-                 "identity":{"email":"k@example.com","plan":"Google AI Pro"},
-                 "windows":[\(wcpAgyUnscoped)]\(e)},
-                {"clientId":"antigravity","accountKey":"\(wcpAgyKey)","source":"oauth","updatedAt":"t",
-                 "identity":{"email":"k@example.com","plan":"Google AI Pro"},
-                 "windows":[\(wcpAgyKAvailable)]}]}
-                """.utf8))
-        }
-        let wcpT8 = wcpMerge(wcpOAuthPayload(marker: "m1", bound: wcpAgyKey))
-        expect(wcpT8.agents.count == 1 && wcpPrimary(wcpT8)?.historyAccountKey == wcpAgyKey
-                   && wcpPrimary(wcpT8)?.source == "oauth"
-                   && wcpPrimary(wcpT8)?.windows.first?.paceStatus.state == .available,
-               "WCP2-oauth T8 a substituted primary with the matching marker and boundAccountKey merges into one card, history under the captured key")
-        expect(wcpMerge(wcpOAuthPayload(marker: "m0", bound: wcpAgyKey)).agents.count == 2,
-               "WCP2-oauth T9 a substituted primary under another marker is not merged")
-        expect(wcpMerge(wcpOAuthPayload(marker: nil, bound: nil)).agents.count == 2,
-               "WCP2-oauth T12 an oauth_creds.json primary (no marker, no boundAccountKey) is not merged")
-        expect(wcpMerge(wcpOAuthPayload(marker: "m1", bound: String(repeating: "ab", count: 32))).agents.count == 2,
-               "WCP2-oauth T15 a boundAccountKey other than the current key is not merged")
-        expect(wcpMerge(wcpOAuthPayload(marker: "m1", bound: wcpAgyKey, error: "boom")).agents.count == 2,
-               "WCP2-oauth an errored substituted primary is not merged")
+        // Only an agy reading is agy's account: an `oauth` primary under the
+        // matching marker stays its own card.
+        let wcpOAuthPrimary = try! JSONDecoder().decode(AgentUsagePayload.self, from: Data("""
+            {"generatedAt":"t","publicationGeneration":9,"agents":[
+            {"clientId":"antigravity","agyLoginMarker":"m1","source":"oauth","updatedAt":"t",
+             "windows":[\(wcpAgyUnscoped)]},
+            {"clientId":"antigravity","accountKey":"\(wcpAgyKey)","source":"oauth","updatedAt":"t",
+             "identity":{"email":"k@example.com","plan":"Google AI Pro"},
+             "windows":[\(wcpAgyKAvailable)]}]}
+            """.utf8))
+        expect(wcpMerge(wcpOAuthPrimary).agents.count == 2,
+               "WCP2-merge a primary that agy did not read is not merged")
         for (name, raw, reason) in [
             ("K errored", wcpAgyPayload(primary: [wcpAgyUnscoped], captured: [wcpAgyKAvailable],
                                         capturedError: "boom"), UsagePaceUnavailableReason.accountFetchFailed),
