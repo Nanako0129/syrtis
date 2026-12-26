@@ -239,10 +239,17 @@ final class Store {
     /// The Watch does as the phone does. Sample data stays here.
     private func tellWatch() {
         guard !isDemo, let summary else { return }
-        watch.send(
-            WatchSettings(
-                theme: theme, shown: summary.shown?.source.id, computers: summary.macs.map(\.id),
-                erasedAt: UserDefaults.standard.object(forKey: Self.erasedKey) as? Date, PhoneSync.defaults))
+        watch.send(settingsForWatch(summary))
+    }
+    /// Also right after a start in the background, when nothing is loaded yet.
+    func settingsForWatch() async -> WatchSettings? {
+        if let summary { return settingsForWatch(summary) }
+        return await PhoneSync.shared?.held().map(settingsForWatch)
+    }
+    private func settingsForWatch(_ summary: CacheSummary) -> WatchSettings {
+        WatchSettings(
+            theme: theme, shown: summary.shown?.source.id, computers: summary.macs.map(\.id),
+            erasedAt: UserDefaults.standard.object(forKey: Self.erasedKey) as? Date, PhoneSync.defaults)
     }
 
     @ObservationIgnored private var isOwed = false

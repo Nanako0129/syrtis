@@ -12,7 +12,9 @@ struct SyrtisWatchApp: App {
     var body: some Scene {
         WindowGroup { WatchRoot().environment(WatchStore.shared) }
             .onChange(of: phase, initial: true) {
-                if phase == .active { Task { await WatchStore.shared.refresh() } }
+                guard phase == .active else { return }
+                PhoneLink.shared.ask()
+                Task { await WatchStore.shared.refresh() }
             }
     }
 }

@@ -91,4 +91,12 @@ struct WatchTests {
         #expect(WidgetSource.reload([], now: now, every: WidgetSource.watchRefresh) == now.addingTimeInterval(1500))
         #expect(86_400 / WidgetSource.watchRefresh <= 60)
     }
+
+    @Test func aQuestionIsToldFromSettings() {
+        let settings = WatchSettings(theme: .sky, shown: "mac", choices: ["mac": QuotaChoice(focus: "a|w")], marks: [:])
+        #expect(WatchSettings.isQuestion(WatchSettings.question) && WatchSettings(WatchSettings.question) == nil)
+        #expect(!WatchSettings.isQuestion(settings.message) && WatchSettings(settings.message) == settings)
+        // The phone has nothing yet: that must not wipe what the Watch holds.
+        #expect(WatchSettings([:]) == nil)
+    }
 }

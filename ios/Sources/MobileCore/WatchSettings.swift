@@ -38,6 +38,10 @@ public struct WatchSettings: Codable, Equatable, Sendable {
     // MARK: On the way
 
     private static let key = "settings"
+    /// The Watch asks for them. That starts the phone's app, which sends nothing by
+    /// itself while it is not running: not even when the Watch app was just installed.
+    public static var question: [String: Any] { ["ask": key] }
+    public static func isQuestion(_ message: [String: Any]) -> Bool { message["ask"] as? String == key }
     public var message: [String: Any] { (try? JSONEncoder().encode(self)).map { [Self.key: $0] } ?? [:] }
     /// Nil for what a later version sends in another form.
     public init?(_ message: [String: Any]) {
