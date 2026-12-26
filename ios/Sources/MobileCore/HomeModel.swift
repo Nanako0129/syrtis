@@ -18,6 +18,8 @@ public enum QuotaState: String, CaseIterable, Sendable {
     case reset
     /// No windows at all.
     case empty
+    /// There are some, and the reader hid every one.
+    case hidden
 
     public var isUrgent: Bool { self == .critical || self == .likelyEmpty }
     public var warns: Bool { self == .runsOutEarly || isUrgent }
@@ -25,7 +27,8 @@ public enum QuotaState: String, CaseIterable, Sendable {
 
 /// One quota window as it stands at a given moment.
 public struct WindowReading: Equatable, Sendable, Identifiable {
-    public var id: String { cardID + "\u{1F}" + windowID }
+    static let separator = "\u{1F}"
+    public var id: String { cardID + Self.separator + windowID }
     public var cardID: String
     public var windowID: String
     public var provider: String
@@ -137,10 +140,12 @@ public struct HomeModel: Equatable, Sendable {
     public var sourceName: String
 
     /// `assumingStale` treats every reading as old, whatever its age, for a
-    /// view that will stay up after `now` with nothing to redraw it.
-    public init(_ snapshot: QuotaSnapshot, now: Date, assumingStale: Bool = false) {
+    /// view that will stay up after `now` with nothing to redraw it. `focus` is
+    /// the window the reader wants first, whatever the others do.
+    public init(_ snapshot: QuotaSnapshot, now: Date, focus: String? = nil, assumingStale: Bool = false) {
         let readings = snapshot.readings(now: now, assumingStale: assumingStale)
-        let (hero, state) = Self.pickHero(readings)
+        let wanted = readings.filter { $0.id == focus }
+        let (hero, state) = Self.pickHero(wanted.isEmpty ? readings : wanted)
         let others = readings.filter { $0.id != hero?.id }
         let card = snapshot.cards.first { $0.id == hero?.cardID }
         self.now = now
@@ -149,7 +154,7 @@ public struct HomeModel: Equatable, Sendable {
         self.hero = hero?.settled
         self.actual = hero?.settled
         self.plan = card?.plan
-        self.accountLabel = card?.accountNumber.map(Copy.account)
+        self.accountLabel = hero?.account
         self.others = others.map(\.settled)
         self.othersSummary = Self.summarise(others)
         self.today = snapshot.usage.figure(now: now)
@@ -233,13 +238,26 @@ extension WindowReading {
         return remaining - average * resetsAt.timeIntervalSince(now) >= 0 ? average : nil
     }
 
-    /// Whether there is a pace and a reset to look ahead to.
+    /// What looking ahead goes by. The reader may put any quota first and expects
+    /// to be able to move it, so without a pace it is the average so far, though
+    /// never more than lasts: that it runs out is for the computer to say.
+    private func lookAheadRate(from now: Date) -> Double? {
+        if let rate = rate(from: now) { return rate }
+        guard let remaining, !isStale, !hasReset, runsOutAt == nil, let startsAt, now > startsAt, let resetsAt,
+            resetsAt > now
+        else { return nil }
+        // Short of nothing by one, or the figure would say what no sentence does.
+        return min(
+            (100 - remaining) / now.timeIntervalSince(startsAt), max(0, remaining - 1) / resetsAt.timeIntervalSince(now))
+    }
+
+    /// Whether there is a reset to look ahead to, and something to go by.
     public func canLookAhead(from now: Date) -> Bool {
-        rate(from: now) != nil && resetsAt.map { $0 > now } == true
+        lookAheadRate(from: now) != nil && resetsAt.map { $0 > now } == true
     }
 
     func projected(_ fraction: Double, from now: Date) -> (WindowReading, Date)? {
-        guard let remaining, let resetsAt, resetsAt > now, let rate = rate(from: now) else { return nil }
+        guard let remaining, let resetsAt, resetsAt > now, let rate = lookAheadRate(from: now) else { return nil }
         // Stops a minute short, so that the reset itself never reads as 0%.
         let span = max(0, resetsAt.timeIntervalSince(now) - 60) * min(max(fraction, 0), 1)
         var reading = self
@@ -297,7 +315,7 @@ extension QuotaSnapshot {
                 let known = !stale && !reset
                 var reading = WindowReading(
                     cardID: card.id, windowID: window.id, provider: card.provider,
-                    account: cardsPerProvider[card.provider]! > 1 ? card.accountNumber.map(Copy.account) ?? card.plan : nil,
+                    account: cardsPerProvider[card.provider]! > 1 ? card.accountName ?? card.plan : nil,
                     kind: window.kind, label: window.label,
                     remaining: reset ? nil : window.remaining, resetsAt: window.resetsAt,
                     durationSeconds: window.durationSeconds,

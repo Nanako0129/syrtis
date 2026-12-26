@@ -27,8 +27,8 @@
 - In-app updates over a signed Sparkle (EdDSA) feed; release notes are summarized from the actual commits. Beta builds are a Settings toggle, not a separate install.
 
 ## Privacy
-- Usage history is read locally from disk. No telemetry, no analytics, no cloud sync, no account.
-- Network access is limited to the signed updater feed, public model-pricing data, and optional Codex/Claude quota lookups that reuse the OAuth credentials already on the machine.
+- Usage history is read locally from disk. No telemetry, no analytics, no account. Sync for the iPhone app is off by default; when the user turns it on, a summary is kept in their own iCloud.
+- Apart from features the user turns on, network access is limited to the signed updater feed, public model-pricing data, and optional Codex/Claude quota lookups that reuse the OAuth credentials already on the machine.
 
 ## Install
 - Homebrew: `brew install --cask nanako0129/tap/syrtis` (macOS 14+, Apple Silicon)

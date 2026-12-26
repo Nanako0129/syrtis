@@ -24,6 +24,9 @@ struct QuotaEntry: TimelineEntry {
     var date: Date
     var snapshot: QuotaSnapshot
     var theme: ThemeID
+    var focus: String?
+    /// The reader hid everything, which is not the same as waiting for data.
+    var isAllHidden = false
     var isDemo = false
 }
 
@@ -43,7 +46,7 @@ struct QuotaProvider: AppIntentTimelineProvider {
         let first = entry(configuration.theme.id, await PhoneSync.shared?.refresh(timeout: 10))
         let dates = QuotaTimeline.dates(first.snapshot, now: first.date)
         return Timeline(
-            entries: dates.map { QuotaEntry(date: $0, snapshot: first.snapshot, theme: first.theme, isDemo: first.isDemo) },
+            entries: dates.map { QuotaEntry(date: $0, snapshot: first.snapshot, theme: first.theme, focus: first.focus, isAllHidden: first.isAllHidden, isDemo: first.isDemo) },
             policy: .after(QuotaTimeline.reload(dates, now: first.date)))
     }
 
@@ -59,7 +62,14 @@ struct QuotaProvider: AppIntentTimelineProvider {
             return sample(theme)
         }
         // No summary: the phone was not unlocked yet since it started.
-        return QuotaEntry(date: .now, snapshot: summary?.shown ?? .waiting(now: .now), theme: theme)
+        guard let everything = summary?.shown else {
+            return QuotaEntry(date: .now, snapshot: .waiting(now: .now), theme: theme)
+        }
+        let choice = QuotaChoice(PhoneSync.defaults, source: everything.source.id)
+        let shown = everything.showing(choice).withoutAccountNames
+        return QuotaEntry(
+            date: .now, snapshot: shown, theme: theme, focus: choice.focus,
+            isAllHidden: shown.cards.isEmpty && !everything.cards.isEmpty)
     }
 }
 
@@ -72,7 +82,7 @@ struct QuotaWidgetView: View {
 
     var body: some View {
         let theme = ThemeRegistry.theme(entry.theme)
-        let model = HomeModel(entry.snapshot, now: entry.date)
+        let model = HomeModel(entry.snapshot, now: entry.date, focus: entry.focus)
         GeometryReader { proxy in
             content(theme, model, context(proxy.size))
                 .frame(width: proxy.size.width, height: proxy.size.height)
@@ -96,14 +106,17 @@ struct QuotaWidgetView: View {
     @ViewBuilder private func content(
         _ theme: any MobileTheme, _ model: HomeModel, _ context: ThemeContext
     ) -> some View {
-        switch family {
+        if entry.isAllHidden {
+            Text(Copy.allHiddenShort).font(.system(size: 13)).multilineTextAlignment(.center)
+                .minimumScaleFactor(0.6).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else { switch family {
         case .accessoryCircular:
             if let hero = model.hero { theme.accessoryCircular(hero, context) } else { waiting(model) }
         case .accessoryRectangular:
             if let hero = model.hero { theme.accessoryRectangular(hero, context) } else { waiting(model) }
         case .systemMedium: theme.widgetMedium(model, context)
         default: theme.widgetSmall(model, context)
-        }
+        } }
     }
 
     private func waiting(_ model: HomeModel) -> some View {

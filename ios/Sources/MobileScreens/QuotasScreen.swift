@@ -1,0 +1,136 @@
+import MobileCore
+import SwiftUI
+
+/// Which quota comes first on the home page, and which are shown at all.
+public struct QuotasScreen: View {
+    let snapshot: QuotaSnapshot
+    let palette: ThemePalette
+    let context: ThemeContext
+    @Binding var choice: QuotaChoice
+
+    public init(_ snapshot: QuotaSnapshot, _ palette: ThemePalette, _ context: ThemeContext, choice: Binding<QuotaChoice>) {
+        self.snapshot = snapshot
+        self.palette = palette
+        self.context = context
+        self._choice = choice
+    }
+
+    private var readings: [WindowReading] { snapshot.readings(now: context.now) }
+
+    public var body: some View {
+        let readings = readings
+        ScreenPage(context: context, palette: palette, top: 14, bottom: 14) {
+            first(readings)
+            VStack(alignment: .leading, spacing: 26) {
+                ForEach(snapshot.cards) { card in group(card, readings.filter { $0.cardID == card.id }) }
+            }
+            .padding(.top, 26)
+            Text(Copy.quotasShownNote).font(context.font(13)).foregroundStyle(palette.secondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 26)
+        }
+    }
+
+    // MARK: The main one
+
+    private func first(_ readings: [WindowReading]) -> some View {
+        let chosen = readings.filter(choice.shows).first { $0.id == choice.focus }
+        let card = snapshot.cards.first { $0.id == chosen?.cardID }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(Copy.comesFirst).font(context.font(13)).foregroundStyle(palette.secondary)
+            HStack(spacing: 10) {
+                if let chosen { ProviderIcon(chosen.provider, size: 28, edge: palette.hairline) }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(chosen.map(Copy.title) ?? Copy.mostPressing).font(context.font(17, .medium)).lineLimit(2)
+                    if let card { account(card) } else {
+                        Text(Copy.starHint).font(context.font(13)).foregroundStyle(palette.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if chosen != nil {
+                    Button { withAnimation(.change) { choice.focus = nil } } label: {
+                        Text(Copy.backToAutomatic).font(context.font(15)).foregroundStyle(palette.accent)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .frame(minHeight: 44)
+        }
+    }
+
+    /// Under the account's icon.
+    private func star(_ reading: WindowReading) -> some View {
+        let isFirst = choice.focus == reading.id
+        return Button { withAnimation(.change) { choice.star(reading) } } label: {
+            Image(systemName: isFirst ? "star.fill" : "star")
+                .font(context.font(15)).foregroundStyle(isFirst ? palette.accent : palette.dim)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 28, height: 44).padding(.trailing, 10)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Copy.comesFirst + ", " + Copy.title(reading))
+        .accessibilityAddTraits(isFirst ? .isSelected : [])
+    }
+
+    // MARK: What is shown
+
+    private func group(_ card: QuotaCard, _ readings: [WindowReading]) -> some View {
+        let isOn = !choice.hidden.contains(card.id)
+        return VStack(alignment: .leading, spacing: 0) {
+            row(isOn, Copy.provider(card.provider) + (card.accountName.map { ", " + $0 } ?? "")) { choice.toggle(card.id) } label: {
+                ProviderIcon(card.provider, size: 28, edge: palette.hairline).grayscale(isOn ? 0 : 1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(Copy.provider(card.provider)).font(context.font(17, .medium))
+                    account(card)
+                }
+            }
+            if isOn {
+                ForEach(readings) { reading in
+                    Rectangle().fill(palette.hairline).frame(height: 0.5).padding(.leading, 38)
+                    HStack(spacing: 0) {
+                        star(reading)
+                        row(!choice.hidden.contains(reading.id), Copy.title(reading)) { choice.toggle(reading, of: card) } label: {
+                            Text(Copy.window(reading)).font(context.font(15)).lineLimit(1).minimumScaleFactor(0.8)
+                            Spacer(minLength: 0)
+                            Text(Copy.percent(reading)).font(context.font(15)).monospacedDigit()
+                                .foregroundStyle(palette.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The address and the folder both: the folder is what tells two logins
+    /// with one address apart. Without room the plan is cut off first.
+    @ViewBuilder private func account(_ card: QuotaCard) -> some View {
+        let more = [card.account == nil ? nil : card.folder, card.plan].compactMap(\.self)
+        if card.accountName != nil || !more.isEmpty { HStack(spacing: 0) {
+            if let name = card.accountName {
+                Text(name + (more.isEmpty ? "" : " \u{B7} ")).layoutPriority(1)
+            }
+            Text(more.joined(separator: " \u{B7} "))
+        }
+        .font(context.font(13)).foregroundStyle(palette.secondary).lineLimit(1) }
+    }
+
+    private func row(
+        _ isOn: Bool, _ name: String, _ toggle: @escaping () -> Void, @ViewBuilder label: () -> some View
+    ) -> some View {
+        Button { withAnimation(.change) { toggle() } } label: {
+            HStack(spacing: 10) {
+                HStack(spacing: 10) { label() }.frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                    .font(context.font(20)).foregroundStyle(isOn ? palette.accent : palette.dim)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .foregroundStyle(isOn ? palette.ink : palette.secondary)
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name).accessibilityValue(isOn ? Copy.show : "")
+        .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
+    }
+}

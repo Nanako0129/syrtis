@@ -43,7 +43,7 @@ struct WaterTones {
 
     static func of(_ state: QuotaState, _ context: ThemeContext) -> WaterTones {
         if context.rendering == .tintedWidget { return tinted }
-        let grey = state == .stale || state == .reset || state == .empty
+        let grey = state == .stale || state == .reset || state == .empty || state == .hidden
         var tones = switch (context.isDark, grey) {
         case (false, false): light
         case (false, true): lightGrey

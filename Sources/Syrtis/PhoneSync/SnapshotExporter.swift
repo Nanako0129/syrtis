@@ -46,6 +46,10 @@ struct SnapshotExporter {
         /// Per provider, the accounts besides the primary, in the order they
         /// were first read. None is ever taken out, so no number moves.
         var others: [String: [String]] = [:]
+        /// Per place in the menu bar, the account last seen there. Both as ids.
+        var last: [String: String]? = [:]
+        /// Per address of a Google account, the account whose key is known. Both as ids.
+        var named: [String: String]? = [:]
     }
 
     var salt: Data
@@ -53,6 +57,8 @@ struct SnapshotExporter {
     var sourceID: String
     /// Chosen by the user; nil sends no name.
     var computerName: String?
+    /// Email addresses and folder names, which are sent only when asked for.
+    var includesAccounts = false
 
     private var id: PublishedID { PublishedID(salt: salt) }
 
@@ -83,12 +89,12 @@ struct SnapshotExporter {
         // are two. Where none is the unnamed first, the first one read is.
         // A first account that could not be read still is the first.
         let withPrimary = Set(quota.payload.agents.filter { $0.accountKey == nil }.map(\.clientId))
-        for agent in quota.payload.agents where !quota.excluded.contains(agent.clientId) {
+        let accounts = accounts(quota.payload.agents, &memory)
+        for (agent, id) in zip(quota.payload.agents, accounts) where !quota.excluded.contains(agent.clientId) {
             guard let readAt = Self.moment(parseRFC3339(agent.updatedAt)), let provider = PublishedText.name(agent.clientId)
             else { continue }
-            let id = id("account", agent.clientId, agent.accountKey ?? "")
             guard seen.insert(id).inserted else { continue }
-            let windows = windows(agent, readAt: readAt, mode: quota.mode)
+            let windows = windows(agent, of: id, readAt: readAt, mode: quota.mode)
             // A login that never gave a reading is a service the user does not
             // use, not one they were signed out of.
             guard !windows.isEmpty || memory.read.contains(id) else { continue }
@@ -106,9 +112,87 @@ struct SnapshotExporter {
             cards.append(
                 QuotaCard(
                     id: id, provider: provider, plan: PublishedText.name(agent.identity?.plan),
-                    accountNumber: number, readAt: readAt, windows: windows, problem: problem))
+                    account: includesAccounts ? Self.account(agent) : nil,
+                    folder: includesAccounts ? Self.folder(agent) : nil, accountNumber: number, readAt: readAt, windows: windows, problem: problem))
         }
         return cards
+    }
+
+    /// The id of each card. The menu bar knows most cards by their place, but
+    /// what the reader hides must stay with the account when another signs in
+    /// there, and when Cursor names its accounts only once there are two.
+    private func accounts(_ agents: [AgentUsageSnapshot], _ memory: inout Memory) -> [String] {
+        var named = memory.named ?? [:]
+        var known = agents.map { agent in Self.login(agent).map { self.id("account", agent.clientId, $0) } }
+        // agy and the IDE name their account by its address alone, a stored
+        // login by its key as well: they are one account.
+        let addresses = agents.map { agent in
+            agent.clientId == "antigravity" ? Self.address(agent).map { self.id("account", agent.clientId, $0) } : nil
+        }
+        for (address, account) in zip(addresses, known) {
+            if let address, let account, address != account { named[address] = account }
+        }
+        memory.named = named
+        // Two cards with the id of one: the stored login's own card has it.
+        let own = Set(zip(agents, known).compactMap { $0.clientId == "antigravity" && $0.accountKey != nil ? $1 : nil })
+        var isBeside = Set<Int>()
+        for (index, address) in addresses.enumerated() {
+            guard let address, address == known[index], let account = named[address] else { continue }
+            known[index] = account
+            if own.contains(account) { isBeside.insert(index) }
+        }
+        let taken = Set(known.compactMap { $0 })
+        var given = Set<String>()
+        var last = memory.last ?? [:]
+        defer { memory.last = last }
+        return zip(agents, known).enumerated().map { index, pair in
+            let (agent, known) = pair
+            let place = self.id("account", agent.clientId, agent.accountKey ?? "")
+            if isBeside.contains(index) { return place }
+            // Two logins under one address are two cards still.
+            if let known, given.insert(known).inserted {
+                last[place] = known
+                return known
+            }
+            // One failed answer does not make it another account, unless that
+            // account has a card of its own now.
+            return known != nil ? place : last[place].flatMap { taken.contains($0) ? nil : $0 } ?? place
+        }
+    }
+
+    /// Who is signed in, as far as this answer says.
+    private static func login(_ agent: AgentUsageSnapshot) -> String? {
+        let key = agent.accountKey ?? agent.loginAccountKey ?? agent.boundAccountKey
+        // Google's account, which has cards both with and without an address.
+        if agent.clientId == "antigravity", let key { return key }
+        guard let address = address(agent) else { return nil }
+        // Two Claude folders may have the same login and are two cards.
+        return agent.clientId == "claude" ? (key ?? "") + "\u{1F}" + address : address
+    }
+
+    private static func address(_ agent: AgentUsageSnapshot) -> String? {
+        let key = agent.accountKey ?? agent.loginAccountKey ?? agent.boundAccountKey
+        let label = agent.clientId == "cursor" ? key.flatMap(AccountIdentity.cursorLabel) : nil
+        guard let email = agent.identity?.email ?? label else { return nil }
+        return "email:" + email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// What the menu bar calls the account.
+    private static func account(_ agent: AgentUsageSnapshot) -> String? {
+        if let email = PublishedText.account(agent.identity?.email) { return email }
+        // For these the app keeps a name.
+        guard let key = agent.accountKey else { return nil }
+        switch agent.clientId {
+        case "cursor": return PublishedText.account(AccountIdentity.cursorLabel(key))
+        case "antigravity": return PublishedText.account(AccountIdentity.antigravityLabel(key))
+        default: return nil
+        }
+    }
+
+    /// Only a further Claude login has a folder for its key.
+    private static func folder(_ agent: AgentUsageSnapshot) -> String? {
+        guard agent.clientId == "claude", let path = agent.accountKey else { return nil }
+        return PublishedText.folder(path)
     }
 
     /// Error text is never read, only what the core tells apart by itself. An
@@ -120,7 +204,7 @@ struct SnapshotExporter {
         return agent.isSetupPlaceholder || agent.error != nil ? .other : nil
     }
 
-    private func windows(_ agent: AgentUsageSnapshot, readAt: Date, mode: PaceMode) -> [QuotaWindow] {
+    private func windows(_ agent: AgentUsageSnapshot, of account: String, readAt: Date, mode: PaceMode) -> [QuotaWindow] {
         var kinds = Set<WindowKind>()
         return agent.uniqueCardWindows.prefix(QuotaSnapshot.Limit.windows).map { window in
             let label = PublishedText.name(window.label)
@@ -131,7 +215,7 @@ struct SnapshotExporter {
             }
             let isNamed = kind == .model || kind == .other
             return QuotaWindow(
-                id: id("window", agent.clientId, agent.accountKey ?? "", window.cardId), kind: kind,
+                id: id("window", account, window.cardId), kind: kind,
                 label: isNamed ? label : nil, remaining: min(max(window.remainingPercent, 0), 100),
                 resetsAt: Self.moment(window.resetsAt.flatMap(parseRFC3339)),
                 durationSeconds: window.durationSeconds.map(Double.init),
@@ -191,7 +275,12 @@ struct SnapshotExporter {
         // 00:02, it is still about the day before.
         let today = DayKey(usage.readAt, in: usage.zone)
         var isExact = true
-        let days = Self.days(usage.graph, upTo: today, hidden: usage.hidden, isExact: &isExact)
+        // The others answer for this many days and no more. Before that, the sum
+        // would be of this Mac alone.
+        let most = usage.computers.isEmpty ? QuotaSnapshot.Limit.days : 370
+        let days = Array(
+            Self.days(usage.graph, upTo: today, hidden: usage.hidden, isExact: &isExact)
+                .drop { $0.day < today.adding(days: 1 - most).text })
         let entry = usage.graph.contributions.last { $0.date == today.text }
         var devices = [
             UsageSummary.Device(

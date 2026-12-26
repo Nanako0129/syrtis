@@ -19,11 +19,13 @@ public struct DetailModel: Equatable, Sendable {
     public var sourceName: String
     public var others: [WindowReading]
 
-    /// Nil when the card is not in the snapshot or has no windows.
-    public init?(_ snapshot: QuotaSnapshot, cardID: String, now: Date) {
+    /// Nil when the card is not in the snapshot or has no windows. `focus` is the
+    /// window the reader wants first, when it is one of this card's.
+    public init?(_ snapshot: QuotaSnapshot, cardID: String, now: Date, focus: String? = nil) {
         guard let card = snapshot.cards.first(where: { $0.id == cardID }) else { return nil }
         let readings = snapshot.readings(now: now).filter { $0.cardID == cardID }
-        let (hero, state) = HomeModel.pickHero(readings)
+        let wanted = readings.filter { $0.id == focus }
+        let (hero, state) = HomeModel.pickHero(wanted.isEmpty ? readings : wanted)
         guard let hero else { return nil }
         self.now = now
         self.clock = now
@@ -32,7 +34,7 @@ public struct DetailModel: Equatable, Sendable {
         self.present = hero.settled
         self.state = state
         self.plan = card.plan
-        self.accountLabel = card.accountNumber.map(Copy.account)
+        self.accountLabel = card.accountName
         self.sourceName = Copy.computer(snapshot.source.name)
         self.others = readings.filter { $0.id != hero.id }.map(\.settled)
     }
@@ -360,4 +362,19 @@ public struct DevicesModel: Equatable, Sendable {
         }
         self.today = snapshot.usage.figure(now: now)
     }
+}
+
+extension StatsModel {
+    /// What the lightest square stands for: the highest day, unless it towers
+    /// over the rest. One such day left all others in the same dark shade.
+    public var brightest: Double {
+        let amounts = daily.values.filter { $0 > 0 }.sorted()
+        guard let most = amounts.last else { return 1 }
+        // Among a handful of days none can be told to be the exception.
+        guard amounts.count >= 10 else { return most }
+        let usual = amounts[(amounts.count - 1) * 98 / 100]
+        return most > usual * 2 ? usual : most
+    }
+    /// Whether some day is above what the lightest square stands for.
+    public var isCapped: Bool { (daily.values.max() ?? 0) > brightest }
 }

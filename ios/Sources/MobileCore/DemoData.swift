@@ -110,7 +110,7 @@ public enum DemoData {
 
         var cards = [
             QuotaCard(
-                id: "c1", provider: "claude", plan: "Max 5x", readAt: readAt,
+                id: "c1", provider: "claude", plan: "Max 5x", account: "me@example.com", readAt: readAt,
                 windows: [
                     hero,
                     long("weekly", .weekly, rest[0], days: 4.375, of: 7, now: now),
@@ -132,19 +132,26 @@ public enum DemoData {
         if scenario == .crowded {
             cards.append(
                 QuotaCard(
-                    id: "c5", provider: "claude", plan: "Pro", accountNumber: 2,
+                    id: "c5", provider: "claude", plan: "Pro", account: "work@example.com", folder: ".claude-work",
+                    accountNumber: 2,
                     readAt: readAt,
                     windows: [
                         session(77, resets: 260, now: now),
                         long("weekly", .weekly, 55, days: 2, of: 7, now: now),
                     ]))
-            cards.append(
-                QuotaCard(
-                    id: "c6", provider: "antigravity", readAt: readAt,
-                    windows: [
-                        long("a", .other, 90, days: 1, of: 7, label: "Gemini 4 Argon Preview", now: now),
-                        long("b", .other, 83, days: 1, of: 7, label: "Third-party models", now: now),
-                    ]))
+            // As they really are: several accounts, each with four long names.
+            for (index, account) in ["someone.long@example.com", "another.person@example.com", "third@example.com"].enumerated() {
+                cards.append(
+                    QuotaCard(
+                        id: "c6" + (index == 0 ? "" : "\(index)"), provider: "antigravity", plan: "Google AI Pro",
+                        account: account, accountNumber: index == 0 ? nil : index + 1, readAt: readAt,
+                        windows: [
+                            long("a", .model, 69, days: 4, of: 7, label: "Gemini Models \u{B7} Weekly Limit Remaining", now: now),
+                            long("b", .model, 95, days: 0.1, of: 0.21, label: "Gemini Models \u{B7} Five Hour Limit Remaining", now: now),
+                            long("c", .model, 80, days: 4, of: 7, label: "Claude and GPT models \u{B7} Weekly Limit Remaining", now: now),
+                            long("d", .model, 100, days: 0.1, of: 0.21, label: "Claude and GPT models \u{B7} Five Hour Limit Remaining", now: now),
+                        ]))
+            }
             cards.append(
                 QuotaCard(
                     id: "c7", provider: "brand-new-tool", readAt: readAt,

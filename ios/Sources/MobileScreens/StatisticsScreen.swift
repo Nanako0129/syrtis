@@ -9,8 +9,8 @@ public struct StatisticsScreen: View {
     let model: StatsModel?
     let theme: any MobileTheme
     let context: ThemeContext
-    /// The day under the finger, and the month chosen with a tap.
-    @State private var day: DayKey?
+    @State private var reading = DayReading()
+    /// Chosen with a tap.
     @State private var month: DayKey?
 
     public init(_ model: StatsModel?, _ theme: any MobileTheme, _ context: ThemeContext) {
@@ -25,13 +25,11 @@ public struct StatisticsScreen: View {
     public var body: some View {
         ScreenPage(context: context, palette: palette, top: 20, bottom: 14) {
             if let model {
-                total(model)
+                StatsTotal(model: model, context: context, palette: palette, month: month, reading: reading)
                 figures(model).padding(.top, 34)
                 HeatMap(
-                    model: model, context: context, palette: palette, width: width, day: day, month: month
-                ) { new in
-                    if new != day { withAnimation(.snappy(duration: 0.18)) { day = new } }
-                }
+                    model: model, context: context, palette: palette, width: width, month: month, reading: reading
+                )
                     .padding(.top, context.prefersList ? 34 : 24)
                 Text(Copy.byMonth(model.unit)).font(context.font(13)).foregroundStyle(palette.secondary)
                     .accessibilityAddTraits(.isHeader).padding(.top, 32).padding(.bottom, 14)
@@ -47,27 +45,7 @@ public struct StatisticsScreen: View {
                 empty
             }
         }
-        .followsFinger(day != nil)
-        .sensoryFeedback(.selection, trigger: day) { $1 != nil }
         .sensoryFeedback(.selection, trigger: month)
-    }
-
-    private func total(_ model: StatsModel) -> some View {
-        let chosen = month.flatMap { key in model.months.first { $0.key == key } }
-        let amount = day.map { model.daily[$0] ?? 0 } ?? chosen?.value ?? model.total
-        let title = day.map(Copy.date_) ?? chosen.map { Copy.month($0.key) }
-            ?? Copy.since(model.firstDay, to: model.lastDay)
-        return VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 8) {
-                Text(title).font(context.font(15, .medium)).lineLimit(1).minimumScaleFactor(0.8)
-                Spacer(minLength: 0)
-                UnitPicker(context, palette)
-            }
-            Text(model.text(amount)).font(context.font(44, .light)).tracking(-1.2)
-                .lineLimit(1).minimumScaleFactor(0.6).rolling(amount)
-            Text(model.unit == .cost ? Copy.listPrice : Copy.unitName(.tokens)).font(context.font(13))
-                .foregroundStyle(palette.secondary)
-        }
     }
 
     @ViewBuilder private func figures(_ model: StatsModel) -> some View {
@@ -159,5 +137,71 @@ public struct StatisticsScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .fillsPage(240...2000)
+    }
+}
+
+/// The day under the finger. Only the few views that show it read it, so that
+/// moving on by a day does not build the page again.
+@Observable @MainActor final class DayReading {
+    private(set) var day: DayKey?
+
+    func read(_ new: DayKey?) {
+        if new != day { withAnimation(.snappy(duration: 0.25)) { day = new } }
+    }
+}
+
+private struct StatsTotal: View {
+    let model: StatsModel
+    let context: ThemeContext
+    let palette: ThemePalette
+    let month: DayKey?
+    let reading: DayReading
+
+    /// The control beside the title is the system's, and costly to build: it
+    /// stays out of the parts that change with the day.
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 8) {
+                StatsTitle(model: model, context: context, month: month, reading: reading)
+                Spacer(minLength: 0)
+                UnitPicker(context, palette)
+            }
+            StatsAmount(model: model, context: context, month: month, reading: reading)
+            Text(model.unit == .cost ? Copy.listPrice : Copy.unitName(.tokens)).font(context.font(13))
+                .foregroundStyle(palette.secondary)
+        }
+    }
+}
+
+private struct StatsTitle: View {
+    let model: StatsModel
+    let context: ThemeContext
+    let month: DayKey?
+    let reading: DayReading
+
+    var body: some View {
+        let title = reading.day.map(Copy.date_) ?? month.map(Copy.month) ?? Copy.since(model.firstDay, to: model.lastDay)
+        Text(title).font(context.font(15, .medium)).lineLimit(1)
+            .minimumScaleFactor(reading.day == nil ? 0.8 : 1).contentTransition(.numericText())
+    }
+}
+
+private struct StatsAmount: View {
+    let model: StatsModel
+    let context: ThemeContext
+    let month: DayKey?
+    let reading: DayReading
+
+    var body: some View {
+        let day = reading.day
+        let chosen = month.flatMap { key in model.months.first { $0.key == key } }
+        let amount = day.map { model.daily[$0] ?? 0 } ?? chosen?.value ?? model.total
+        let text = model.text(amount)
+        Text(text).font(context.font(44, .light)).tracking(-1.2)
+            // Shrinking to fit means setting the text several times over, so
+            // only where it may be needed.
+            .lineLimit(1).minimumScaleFactor(text.count > 9 || context.prefersList ? 0.6 : 1).rolling(amount)
+            .countsFrames(while: day != nil, "statistics")
+            .sensoryFeedback(.selection, trigger: day) { $1 != nil }
     }
 }

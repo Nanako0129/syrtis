@@ -139,3 +139,13 @@
 "Delete" = "删除";
 "Only the copies in iCloud and on this iPhone are deleted. Nothing on your Macs is touched, except that syncing turns itself off there." = "只删除 iCloud 和这台 iPhone 上的副本。Mac 上的记录不受影响，只是同步会自动关闭。";
 "Could not confirm that it is deleted. Try again" = "无法确认已经删除，请再试一次";
+"Main quota on Home" = "首页主要额度";
+"Automatic, the first to run out" = "自动，最快用完的那个";
+"Quotas shown" = "显示的额度";
+"Edit" = "编辑";
+"Widgets follow this too. New accounts appear by themselves." = "小组件也会照这里显示，新账号会自动出现。";
+"Every quota is hidden. Tap Edit to show one" = "额度全部隐藏了，点“编辑”可以打开";
+"Show" = "显示";
+"Use automatic" = "改回自动";
+"Tap a star to keep one quota there" = "点星号可以固定其中一个";
+"Every quota is hidden" = "额度全部隐藏了";

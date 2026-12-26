@@ -51,7 +51,7 @@ const en = {
     brand: 'Syrtis',
     gloss: 'From σύρω, to drag: sand carried along until it settles into shoals.',
     h1: 'Where your tokens settle.',
-    lede: 'Syrtis (formerly TokenBar) is a free, open-source macOS menu-bar app, with a tray version for Windows, that reads the session logs already on your computer to show what your AI coding tools cost. It tallies tokens and spend across 25+ agents on-device, with no account, no telemetry, and no cloud sync.',
+    lede: 'Syrtis (formerly TokenBar) is a free, open-source macOS menu-bar app, with a tray version for Windows, that reads the session logs already on your computer to show what your AI coding tools cost. It tallies tokens and spend across 25+ agents on-device, with no account and no telemetry. Nothing is uploaded unless you turn on iPhone sync, which uses your own iCloud.',
     works: 'Reads session logs from 25+ tools, including Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot, Kiro, and Antigravity.',
     canvasLabel: 'Sand settling into strata and rising above the waterline, reshaped by the current',
   },
@@ -106,11 +106,11 @@ const en = {
   privacy: {
     h2: 'Contained on your machine',
     p1t: 'On-device parsing',
-    p1b: 'The bundled tokscale-core library parses the session logs your coding tools already write to disk. Nothing gets uploaded.',
+    p1b: 'The bundled tokscale-core library parses the session logs your coding tools already write to disk. The logs themselves are never uploaded.',
     p2t: 'No account, no telemetry',
-    p2b: 'No sign-in, no cloud backend, no tracking IDs, and no sync.',
+    p2b: 'No sign-in, no cloud backend, and no tracking IDs. Sync for the iPhone app is off until you turn it on, and keeps a summary in your own iCloud.',
     p3t: 'Explicit network boundaries',
-    p3b: 'Syrtis only reaches the network for three things: signed update checks, public model pricing tables, and provider quota endpoints (such as Claude, Codex, Copilot, or Grok) when your own local credentials for that provider are already on the machine. Each endpoint sees only its own credentials.',
+    p3b: 'Syrtis only reaches the network for signed update checks, public model pricing tables, features you turn on yourself such as iPhone sync, and provider quota endpoints (such as Claude, Codex, Copilot, or Grok) when your own local credentials for that provider are already on the machine. Each endpoint sees only its own credentials.',
   },
   name: {
     h2: 'Previously TokenBar',
@@ -175,7 +175,7 @@ const zhTw: typeof en = {
   meta: {
     title: '積沙成洲｜Syrtis（原名 TokenBar）',
     description:
-      'Syrtis（原名 TokenBar）是免費開源的 macOS 選單列軟體（另有 Windows 系統匣版），直接讀本機既有的 AI 寫程式工具紀錄，算累積 token 與花費。支援 25 個以上 agent，不用帳號、零遙測，也不上傳雲端。',
+      'Syrtis（原名 TokenBar）是免費開源的 macOS 選單列軟體（另有 Windows 系統匣版），直接讀本機既有的 AI 寫程式工具紀錄，算累積 token 與花費。支援 25 個以上 agent，不用帳號、零遙測。只有你開啟 iPhone 同步時，才會把摘要存進你自己的 iCloud。',
     ogLocale: 'zh_TW',
     htmlLang: 'zh-Hant-TW',
   },
@@ -194,7 +194,7 @@ const zhTw: typeof en = {
     brand: 'Syrtis',
     gloss: '源自古希臘文 σύρω（拖曳）：水流帶著細沙走，水緩的地方就沉成沙洲。',
     h1: '積沙成洲',
-    lede: 'Syrtis（原名 TokenBar）是免費開源的 macOS 選單列軟體，也有 Windows 系統匣版。它直接讀電腦裡既有的 AI 寫程式工具紀錄，算出累積的 token 與花費，支援 25 個以上 agent；不用帳號、沒遙測，資料不上雲端。',
+    lede: 'Syrtis（原名 TokenBar）是免費開源的 macOS 選單列軟體，也有 Windows 系統匣版。它直接讀電腦裡既有的 AI 寫程式工具紀錄，算出累積的 token 與花費，支援 25 個以上 agent；不用帳號、沒遙測。只有你開啟 iPhone 同步時，才會把摘要存進你自己的 iCloud。',
     works: '支援 25 款以上工具的本機紀錄，包含 Claude Code、Codex、Cursor、Gemini CLI、OpenCode、Copilot、Kiro 與 Antigravity。',
     canvasLabel: '細沙層層沉積，隨水流改變形狀並漸漸浮出水面',
   },
@@ -251,9 +251,9 @@ const zhTw: typeof en = {
     p1t: '本機直接解析',
     p1b: '內嵌 tokscale-core 程式庫，直接讀電腦上原本就有的對話紀錄來算 token 與花費；歷史檔不離開這台電腦。',
     p2t: '無帳號、零遙測',
-    p2b: '不用登入、沒有雲端後端，也不做追蹤或同步。',
+    p2b: '不用登入、沒有雲端後端，也不追蹤。iPhone App 的同步預設關閉，開啟後只把摘要存進你自己的 iCloud。',
     p3t: '連線邊界講清楚',
-    p3b: '對外只連三種請求：有簽章的更新檢查、公開模型定價表，以及電腦上已經放了你自己的服務商憑證時（例如 Claude、Codex、Copilot、Grok），查詢該家的配額端點。各端點只收到它自己的憑證，不會送到別的地方。',
+    p3b: '對外只有這些連線：有簽章的更新檢查、公開模型定價表、你自己開啟的功能（例如 iPhone 同步），以及電腦上已經放了你自己的服務商憑證時（例如 Claude、Codex、Copilot、Grok），查詢該家的配額端點。各端點只收到它自己的憑證，不會送到別的地方。',
   },
   name: {
     h2: '原名 TokenBar',

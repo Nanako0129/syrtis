@@ -276,9 +276,10 @@ jobs:
           NOTARY_KEY_ID: ${{ vars.NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ vars.NOTARY_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          SYNC_PROFILE_BASE64: ${{ vars.SYNC_PROFILE_BASE64 }}
         run: |
           missing=0
-          for name in DEVELOPER_ID_P12_BASE64 DEVELOPER_ID_P12_PASSWORD NOTARY_KEY_P8 SPARKLE_PRIVATE_KEY HOMEBREW_TAP_SYRTIS_DEPLOY_KEY NOTARY_KEY_ID NOTARY_ISSUER_ID APPLE_TEAM_ID; do
+          for name in DEVELOPER_ID_P12_BASE64 DEVELOPER_ID_P12_PASSWORD NOTARY_KEY_P8 SPARKLE_PRIVATE_KEY HOMEBREW_TAP_SYRTIS_DEPLOY_KEY NOTARY_KEY_ID NOTARY_ISSUER_ID APPLE_TEAM_ID SYNC_PROFILE_BASE64; do
             if [ -z "${!name}" ]; then echo "error: $name is empty in the release Environment" >&2; missing=1; fi
           done
           exit "$missing"
@@ -292,12 +293,16 @@ jobs:
           NOTARY_KEY_ID: ${{ vars.NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ vars.NOTARY_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          SYNC_PROFILE_BASE64: ${{ vars.SYNC_PROFILE_BASE64 }}
         run: |
           set -euo pipefail
           umask 077
           KC="$RUNNER_TEMP/signing.keychain-db"
           P12="$RUNNER_TEMP/developer-id.p12"
           P8="$RUNNER_TEMP/notary.p8"
+          # Not a secret: every copy of the app contains it.
+          export SYNC_PROFILE="$RUNNER_TEMP/sync.provisionprofile"
+          printf '%s' "$SYNC_PROFILE_BASE64" | base64 -D > "$SYNC_PROFILE"
           trap 'rm -f "$P12" "$P8"' EXIT
 
           printf '%s' "$DEVELOPER_ID_P12_BASE64" | base64 -D > "$P12"

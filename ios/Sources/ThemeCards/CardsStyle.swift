@@ -33,7 +33,7 @@ enum DeckTone {
         self =
             switch state {
             case .critical, .likelyEmpty: .critical
-            case .stale, .reset, .empty: .old
+            case .stale, .reset, .empty, .hidden: .old
             case .normal, .plenty, .runsOutEarly: .calm
             }
     }

@@ -445,7 +445,8 @@ enum DiscordPresence {
         return out
     }
 
-    /// One reader for both switches, so their strictness cannot drift apart.
+    /// One reader for every switch that lets something leave this Mac (the
+    /// iPhone sync's as well), so their strictness cannot drift apart.
     ///
     /// `as? Bool` alone is not enough: `NSNumber` bridges, so an integer 1 or a
     /// double 1.0 sitting in one of these keys would read as "on". Nothing this
@@ -457,7 +458,7 @@ enum DiscordPresence {
     /// `"true"`, and it returns false for a missing key through the same path
     /// it returns false for an explicit off, so it cannot tell absent from
     /// switched-off.
-    private static func strictBool(_ key: String, defaults: UserDefaults) -> Bool {
+    static func strictBool(_ key: String, defaults: UserDefaults) -> Bool {
         guard let stored = defaults.object(forKey: key) as? NSNumber,
               CFGetTypeID(stored) == CFBooleanGetTypeID()
         else { return false }

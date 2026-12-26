@@ -13,7 +13,7 @@ struct DialUsage: View {
             MonthDial(model: model, context: context)
             // Larger text does not fit inside the ring.
             if context.prefersList {
-                Text(model.figureNote).font(context.font(13))
+                Text(model.figureNote).contentTransition(.numericText()).font(context.font(13))
                     .foregroundStyle(palette.secondary).padding(.horizontal, ThemeContext.margin)
                     .padding(.bottom, 8)
             }
@@ -51,7 +51,7 @@ struct MonthDial: View {
                     Text(model.figureText).font(.system(size: side * 0.095, weight: .thin))
                         .tracking(-0.8).foregroundStyle(palette.ink).rolling(model.figure)
                     if !context.prefersList {
-                        Text(model.averageNote).font(context.font(13))
+                        Text(model.averageNote).contentTransition(.numericText()).font(context.font(13))
                         if model.unit == .cost, model.selectedDay == nil {
                             Text(Copy.listPrice).font(context.font(11))
                         }

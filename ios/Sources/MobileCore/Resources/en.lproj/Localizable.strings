@@ -139,3 +139,13 @@
 "Delete" = "Delete";
 "Only the copies in iCloud and on this iPhone are deleted. Nothing on your Macs is touched, except that syncing turns itself off there." = "Only the copies in iCloud and on this iPhone are deleted. Nothing on your Macs is touched, except that syncing turns itself off there.";
 "Could not confirm that it is deleted. Try again" = "Could not confirm that it is deleted. Try again";
+"Main quota on Home" = "Main quota on Home";
+"Automatic, the first to run out" = "Automatic, the first to run out";
+"Quotas shown" = "Quotas shown";
+"Edit" = "Edit";
+"Widgets follow this too. New accounts appear by themselves." = "Widgets follow this too. New accounts appear by themselves.";
+"Every quota is hidden. Tap Edit to show one" = "Every quota is hidden. Tap Edit to show one";
+"Show" = "Show";
+"Use automatic" = "Use automatic";
+"Tap a star to keep one quota there" = "Tap a star to keep one quota there";
+"Every quota is hidden" = "Every quota is hidden";

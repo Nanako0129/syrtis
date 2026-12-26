@@ -23,8 +23,8 @@ final class LiveActivities {
         }
     }
 
-    func start(_ snapshot: QuotaSnapshot, cardID: String, theme: ThemeID, isDemo: Bool, now: Date) {
-        guard !cards.contains(cardID), let state = LiveQuota(snapshot, cardID: cardID, now: now) else {
+    func start(_ snapshot: QuotaSnapshot, cardID: String, focus: String?, theme: ThemeID, isDemo: Bool, now: Date) {
+        guard !cards.contains(cardID), let state = LiveQuota(snapshot, cardID: cardID, focus: focus, now: now) else {
             return
         }
         do {
@@ -49,10 +49,11 @@ final class LiveActivities {
         cards = []
     }
 
-    /// Ends the activity of a card the snapshot no longer has.
-    func update(_ snapshot: QuotaSnapshot, now: Date) async {
+    /// `snapshot` holds what the reader wants to see. Ends the activity of a card
+    /// it no longer has.
+    func update(_ snapshot: QuotaSnapshot, focus: String?, now: Date) async {
         for activity in QuotaActivity.activities {
-            if let state = LiveQuota(snapshot, cardID: activity.attributes.cardID, now: now) {
+            if let state = LiveQuota(snapshot, cardID: activity.attributes.cardID, focus: focus, now: now) {
                 await activity.update(ActivityContent(state: state, staleDate: state.staleDate))
             } else {
                 await stop(cardID: activity.attributes.cardID)

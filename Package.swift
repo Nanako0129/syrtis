@@ -25,6 +25,7 @@ let package = Package(
             name: "Syrtis",
             dependencies: [
                 "TokenBarCore",
+                "PhoneSyncCore",
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "SyrtisSnapshot", package: "SyrtisSnapshot"),
             ],
@@ -53,6 +54,20 @@ let package = Package(
                 .copy("Resources/Localizations/zh-Hant.lproj"),
             ],
             linkerSettings: rustLinkerSettings
+        ),
+        // What the app and its iCloud helper say to each other, and what the
+        // helper decides. Without CloudKit, so the app can test it.
+        .target(
+            name: "PhoneSyncCore",
+            dependencies: [.product(name: "SyrtisSnapshot", package: "SyrtisSnapshot")],
+            path: "Sources/PhoneSyncCore"
+        ),
+        // The one program that talks to iCloud. The app starts it and never
+        // links it: the entitlement it needs may not be on the app itself.
+        .executableTarget(
+            name: "SyrtisSync",
+            dependencies: ["PhoneSyncCore", .product(name: "SyrtisSnapshot", package: "SyrtisSnapshot")],
+            path: "Sources/SyrtisSync"
         ),
         // Swift↔C# fixture cross-check harness. Depends on TokenBarCore (which
         // links the Rust staticlib), so it needs the same rustLinkerSettings.
