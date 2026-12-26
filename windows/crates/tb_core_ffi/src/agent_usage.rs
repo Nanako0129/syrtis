@@ -129,9 +129,8 @@ pub struct AgentUsageSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     summary_fallback: Option<SafeQuotaSummaryFallback>,
     /// agy's login marker (`agent_antigravity::agy_login_marker`) read BEFORE
-    /// the fetch; set only on the primary Antigravity card, and only when the
-    /// agy route served it (source `agy`) or the bound captured account's OAuth
-    /// result replaced that route (source `oauth`, plan E). Lets C# merge it
+    /// the fetch; set only on the primary Antigravity card, and only when agy
+    /// served it (source `agy`). Lets C# merge it
     /// only with a captured card fetched under the same agy login. Omitted
     /// otherwise, so every other card's payload is byte-identical to one
     /// produced before this field.
@@ -2641,7 +2640,7 @@ fn clear_client_last_good(cache: &Mutex<ProviderLastGoodCache>, client_id: &str)
 }
 
 async fn fetch_antigravity_pending(
-    bound: Option<agent_antigravity::BoundOAuth>,
+    bound: Option<agent_antigravity::BoundCapture>,
 ) -> PendingOutcome {
     let now = Utc::now();
     let outcome = match agent_antigravity::fetch(now, bound).await {
@@ -2652,8 +2651,7 @@ async fn fetch_antigravity_pending(
     PendingOutcome::new("antigravity", None, source, outcome)
 }
 
-/// The primary card carries the route's `agy_login_marker` (set by the agy
-/// route and by the bound substitution); a captured card
+/// The primary card carries agy's `agy_login_marker`; a captured card
 /// (`captured_antigravity_outcome`) never does.
 fn primary_antigravity_success(
     fetched: agent_antigravity::Fetched,
@@ -2688,14 +2686,14 @@ fn primary_antigravity_success(
 /// Plan E: the host's binding is read once here, and only while Tier 3 is on.
 /// When it names a registered captured account and agy's live
 /// marker equals it (conditions 1-3; the marker is read only then), that
-/// account is fetched first and its raw result is offered to the primary's
-/// OAuth leg (`BoundOAuth`).
+/// account is fetched first and whether it gave a quota is told to the
+/// primary (`BoundCapture`).
 async fn fetch_antigravity_accounts_pending() -> Vec<PendingOutcome> {
     fetch_antigravity_accounts_with(
         agent_antigravity::captured_accounts(),
         agent_antigravity::antigravity_binding,
         agent_antigravity::login_marker,
-        |oauth| Box::pin(fetch_antigravity_pending(oauth)),
+        |bound| Box::pin(fetch_antigravity_pending(bound)),
         |account| Box::pin(fetch_antigravity_captured_pending(account)),
         |account, marker_pre| Box::pin(fetch_antigravity_bound_pending(account, marker_pre)),
         paused_captured_pending,
@@ -2703,14 +2701,12 @@ async fn fetch_antigravity_accounts_pending() -> Vec<PendingOutcome> {
     .await
 }
 
-/// `fetch_antigravity_accounts` with its seams injected; the two gates are
-/// read here, never passed in (macOS `fetch_antigravity_accounts_with`, #605).
+/// `fetch_antigravity_accounts` with its seams injected; the gate is read
+/// here, never passed in (macOS `fetch_antigravity_accounts_with`, #605).
 /// Tier 3 off: the primary, then one paused card per registered account
 /// (`paused`), with no binding read, no marker read and no per-account fetch.
-/// Tier 3 on: the binding is read, also with Tier 2 off. The primary then
-/// never takes the bound account's quota (`fetch_oauth_with_bound` checks both
-/// gates), but agy's own result still needs to know whose it is
-/// (`BoundIdentity`).
+/// Tier 3 on: the binding is read, because agy's result needs to know whose
+/// it is (`BoundIdentity`).
 async fn fetch_antigravity_accounts_with<'a, Card, Binding, Marker, Primary, Each, Bound, Paused>(
     accounts: Vec<agent_antigravity::CapturedAccount>,
     read_binding: Binding,
@@ -2723,7 +2719,7 @@ async fn fetch_antigravity_accounts_with<'a, Card, Binding, Marker, Primary, Eac
 where
     Binding: FnOnce() -> Option<agent_antigravity::AntigravityBinding>,
     Marker: FnOnce() -> Option<String>,
-    Primary: FnOnce(Option<agent_antigravity::BoundOAuth>) -> CardFuture<'a, Card>,
+    Primary: FnOnce(Option<agent_antigravity::BoundCapture>) -> CardFuture<'a, Card>,
     Each: Fn(agent_antigravity::CapturedAccount) -> CardFuture<'a, Card>,
     Bound: FnOnce(agent_antigravity::CapturedAccount, String) -> BoundCardFuture<'a, Card>,
     Paused: Fn(agent_antigravity::CapturedAccount) -> Card,
@@ -2775,7 +2771,7 @@ fn paused_captured_card(account: agent_antigravity::CapturedAccount) -> AgentUsa
 
 type CardFuture<'a, Card> = Pin<Box<dyn Future<Output = Card> + 'a>>;
 type BoundCardFuture<'a, Card> =
-    Pin<Box<dyn Future<Output = (Card, Option<agent_antigravity::BoundOAuth>)> + 'a>>;
+    Pin<Box<dyn Future<Output = (Card, Option<agent_antigravity::BoundCapture>)> + 'a>>;
 
 async fn antigravity_accounts_with<'a, Card, Primary, Each, Bound>(
     accounts: Vec<agent_antigravity::CapturedAccount>,
@@ -2785,7 +2781,7 @@ async fn antigravity_accounts_with<'a, Card, Primary, Each, Bound>(
     bound_each: Bound,
 ) -> Vec<Card>
 where
-    Primary: FnOnce(Option<agent_antigravity::BoundOAuth>) -> CardFuture<'a, Card>,
+    Primary: FnOnce(Option<agent_antigravity::BoundCapture>) -> CardFuture<'a, Card>,
     Each: Fn(agent_antigravity::CapturedAccount) -> CardFuture<'a, Card>,
     Bound: FnOnce(agent_antigravity::CapturedAccount, String) -> BoundCardFuture<'a, Card>,
 {
@@ -2797,8 +2793,8 @@ where
         work.extend(accounts.into_iter().map(each));
         return join_bounded_ordered(work, MAX_ACCOUNT_FETCHES_IN_FLIGHT).await;
     };
-    // Only the primary waits for the bound account (its decision needs that
-    // raw result); the other captured accounts run alongside the chain, so a
+    // Only the primary waits for the bound account (it needs that raw
+    // result); the other captured accounts run alongside the chain, so a
     // slow bound fetch delays the primary alone. The chain holds one of the
     // in-flight slots. The bound card is still its own, in its registry
     // position.
@@ -2810,8 +2806,8 @@ where
         .collect();
     let position = 1 + index.unwrap_or(others.len());
     let chain = async move {
-        let (bound_card, oauth) = bound_each(bound_account, marker_pre).await;
-        (bound_card, primary(oauth).await)
+        let (bound_card, offer) = bound_each(bound_account, marker_pre).await;
+        (bound_card, primary(offer).await)
     };
     let rest: Vec<_> = others.into_iter().map(each).collect();
     let ((bound_card, primary_card), rest) = tokio::join!(
@@ -2839,15 +2835,15 @@ async fn fetch_antigravity_captured_pending(
     )
 }
 
-/// The bound account: its raw result decides `BoundOAuth::from_raw`
+/// The bound account: its raw result decides `BoundCapture::from_raw`
 /// strictly before Phase 3 last-good substitution (`W3-SEC-3`).
 async fn fetch_antigravity_bound_pending(
     account: agent_antigravity::CapturedAccount,
     marker_pre: String,
-) -> (PendingOutcome, Option<agent_antigravity::BoundOAuth>) {
+) -> (PendingOutcome, Option<agent_antigravity::BoundCapture>) {
     let result = agent_antigravity::fetch_captured(&account.key, &account.label, Utc::now()).await;
     let now = Utc::now();
-    let oauth = Some(agent_antigravity::BoundOAuth::from_raw(account.key.clone(), marker_pre, &result));
+    let bound = Some(agent_antigravity::BoundCapture::from_raw(account.key.clone(), marker_pre, &result));
     let pending = PendingOutcome::with_captured_now(
         "antigravity",
         Some(account.key),
@@ -2855,25 +2851,25 @@ async fn fetch_antigravity_bound_pending(
         now,
         captured_antigravity_outcome(result, now),
     );
-    (pending, oauth)
+    (pending, bound)
 }
 
-/// Condition 4: the RAW result decides whether the primary may use it, before
+/// The RAW result decides what the primary is told, before
 /// `apply_account_outcome_with` can turn a failure into a last-good stand-in.
 #[cfg(test)]
-fn captured_card_and_substitute<F>(
+fn captured_card_and_binding<F>(
     cache: &Mutex<ProviderLastGoodCache>,
     account: &agent_antigravity::CapturedAccount,
     marker_pre: String,
     result: Result<agent_antigravity::Fetched, ProviderFetchFailure>,
     now: DateTime<Utc>,
     enrich: F,
-) -> (AgentUsageSnapshot, Option<agent_antigravity::BoundOAuth>)
+) -> (AgentUsageSnapshot, Option<agent_antigravity::BoundCapture>)
 where
     F: FnMut(&mut AgentUsageSnapshot),
 {
-    let oauth = Some(agent_antigravity::BoundOAuth::from_raw(account.key.clone(), marker_pre, &result));
-    (captured_card_with(cache, account, result, now, enrich), oauth)
+    let bound = Some(agent_antigravity::BoundCapture::from_raw(account.key.clone(), marker_pre, &result));
+    (captured_card_with(cache, account, result, now, enrich), bound)
 }
 
 #[cfg(test)]
@@ -18755,70 +18751,10 @@ mod kiro_tests {
         }
     }
 
-    /// Plan E T10 (engine side) and T16: the substituted primary is a primary
-    /// card (no account key) reading `oauth`, carrying the pre-fetch marker on
-    /// the wire, and its success clears the primary slot's last-good instead
-    /// of writing one. Control: an agy-route primary still reads `agy`.
-    #[tokio::test]
-    async fn plan_e_a_substituted_primary_reads_oauth_and_clears_the_primary_last_good() {
-        let io = crate::agent_antigravity::captured_test_support::FakeIo::new("usage-plan-e-t16");
-        let a = plan_e_account("sub-a");
-        let (fetched, account_scope) = plan_e_captured(&io, &a.key).await;
-        let substituted =
-            agent_antigravity::BoundOAuth::from_raw(a.key.clone(), PLAN_E_MARKER.to_string(), &Ok(fetched))
-                .substitute(Some(PLAN_E_MARKER.to_string()))
-                .expect("condition 5 holds");
-
-        let cache = Mutex::new(ProviderLastGoodCache::default());
-        let primary_slot = account_slot("antigravity", None);
-        lock_last_good(&cache).replace(
-            &primary_slot,
-            ProviderCacheBinding::primary(account_scope),
-            stub("antigravity"),
-        );
-        let now = Utc::now();
-        let snapshot = apply_provider_outcome_with(
-            &cache,
-            "antigravity",
-            "oauth",
-            now,
-            primary_antigravity_success(substituted, now),
-            |_| {},
-        )
-        .unwrap();
-        assert_eq!(snapshot.source, "oauth");
-        assert_eq!(snapshot.account_key, None);
-        assert!(snapshot.error.is_none());
-        assert_eq!(snapshot.windows.len(), 1);
-        assert_eq!(snapshot.agy_login_marker.as_deref(), Some(PLAN_E_MARKER));
-        assert!(serde_json::to_string(&snapshot)
-            .unwrap()
-            .contains(&format!(r#""agyLoginMarker":"{PLAN_E_MARKER}""#)));
-        assert!(
-            !lock_last_good(&cache).entries.contains_key(&primary_slot),
-            "T16: the primary slot keeps no last-good after a substitution"
-        );
-
-        let agy = agent_antigravity::Fetched {
-            source: "agy".to_string(),
-            identity: None,
-            account_scope: Err(AccountScopeError::NoTrustedEvidence),
-            history_scope: Err(AccountScopeError::NoTrustedEvidence),
-            cache_binding: None,
-            windows: Vec::new(),
-            agy_login_marker: Some(PLAN_E_MARKER.to_string()),
-            summary_fallback: None,
-        };
-        match primary_antigravity_success(agy, now) {
-            ProviderFetchOutcome::Success { snapshot, .. } => assert_eq!(snapshot.source, "agy"),
-            _ => panic!("a fetched card is a success"),
-        }
-    }
-
     /// Plan E T17 and T5: the RAW captured result decides. A transient failure
     /// served from last-good still shows the account's card with windows, but
-    /// offers no substitution; a terminal failure is its own error card and
-    /// offers none either; only a raw success does. Both failures still say
+    /// the primary is told it has no quota; a terminal failure is its own error
+    /// card and the same; only a raw success counts. Both failures still say
     /// whose login it is.
     #[tokio::test]
     async fn plan_e_the_raw_captured_result_decides_not_its_last_good_card() {
@@ -18828,31 +18764,32 @@ mod kiro_tests {
         let cache = Mutex::new(ProviderLastGoodCache::default());
         let now = Utc::now();
         let marker = || PLAN_E_MARKER.to_string();
-        // (offers a quota, offers only the identity)
-        let offered = |oauth: Option<agent_antigravity::BoundOAuth>| {
-            let oauth = oauth.expect("the account is known either way");
-            let identity = oauth.identity_without_quota().is_some();
-            (oauth.substitute(Some(marker())).is_some(), identity)
+        // Whether agy's result takes the account's identity.
+        let takes_identity = |bound: Option<agent_antigravity::BoundCapture>| {
+            bound
+                .expect("the account is known either way")
+                .identity_without_quota()
+                .is_some()
         };
 
-        let (card, oauth) =
-            captured_card_and_substitute(&cache, &a, marker(), Ok(fetched), now, |_| {});
+        let (card, bound) =
+            captured_card_and_binding(&cache, &a, marker(), Ok(fetched), now, |_| {});
         assert!(card.error.is_none() && !card.windows.is_empty());
-        assert_eq!(offered(oauth), (true, false), "a raw success is offered");
+        assert!(!takes_identity(bound), "a raw success is recorded by its own card");
 
         let transient = ProviderFetchFailure::transient(
             "captured transient",
             Some(ProviderCacheBinding::primary(account_scope)),
             SafeTransportDiagnostic::server_error(503),
         );
-        let (card, oauth) =
-            captured_card_and_substitute(&cache, &a, marker(), Err(transient), now, |_| {});
+        let (card, bound) =
+            captured_card_and_binding(&cache, &a, marker(), Err(transient), now, |_| {});
         assert_eq!(card.account_key.as_deref(), Some(a.key.as_str()));
         assert!(!card.windows.is_empty(), "served from last-good");
         assert_eq!(card.error.as_deref(), Some("captured transient"));
-        assert_eq!(offered(oauth), (false, true), "T17: a last-good stand-in is never substituted");
+        assert!(takes_identity(bound), "T17: a last-good stand-in is not a quota");
 
-        let (card, oauth) = captured_card_and_substitute(
+        let (card, bound) = captured_card_and_binding(
             &cache,
             &a,
             marker(),
@@ -18862,7 +18799,7 @@ mod kiro_tests {
         );
         assert_eq!(card.account_key.as_deref(), Some(a.key.as_str()));
         assert_eq!(card.error.as_deref(), Some("captured terminal"));
-        assert_eq!(offered(oauth), (false, true), "T5: an error card is still shown, and not offered");
+        assert!(takes_identity(bound), "T5: an error card is still shown");
     }
 
     /// Plan E orchestration: the bound account is fetched first, its offer
@@ -18909,7 +18846,7 @@ mod kiro_tests {
                         bound_events.borrow_mut().push(format!("bound {marker_pre}"));
                         let snapshot = card(&account.key);
                         let oauth = offer.map(|fetched| {
-                            agent_antigravity::BoundOAuth::from_raw(account.key.clone(), marker_pre, &Ok(fetched))
+                            agent_antigravity::BoundCapture::from_raw(account.key.clone(), marker_pre, &Ok(fetched))
                         });
                         Box::pin(async move { (snapshot, oauth) })
                     },
@@ -18943,7 +18880,7 @@ mod kiro_tests {
     }
 
     /// W7b wire contract: the primary card serializes `agyLoginMarker` only
-    /// when the agy route set it, and the key is the payload's only change;
+    /// when agy set it, and the key is the payload's only change;
     /// a captured card never carries it.
     #[test]
     fn agy_login_marker_is_on_the_wire_only_when_the_agy_route_set_it() {
@@ -19089,9 +19026,8 @@ mod kiro_tests {
     ///   card per account (key, `CAPTURED_ACCOUNTS_DISABLED_ERROR`, no label,
     ///   no windows), with no binding read, no marker read, no per-account
     ///   fetch, and no bound offer to the primary;
-    /// - Tier 3 on, Tier 2 off: the accounts are polled, with no binding or
-    ///   marker read;
-    /// - both on: the binding is read and the matching account is bound.
+    /// - Tier 3 on: the binding is read, the matching account is bound and the
+    ///   accounts are polled.
     // The std lock is held across awaits on purpose: it serialises the
     // process-wide gates.
     #[allow(clippy::await_holding_lock)]
@@ -19103,10 +19039,9 @@ mod kiro_tests {
         let _guard = agent_antigravity::GATES_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let set = |remote: bool, captured: bool| {
-            let json = |on: bool| if on { &br#"{"allowed":true}"#[..] } else { &br#"{"allowed":false}"#[..] };
-            agent_antigravity::set_remote_fallback(Some(json(remote))).unwrap();
-            agent_antigravity::set_captured_accounts_enabled(Some(json(captured))).unwrap();
+        let set = |captured: bool| {
+            let json = if captured { &br#"{"allowed":true}"#[..] } else { &br#"{"allowed":false}"#[..] };
+            agent_antigravity::set_captured_accounts_enabled(Some(json)).unwrap();
         };
         let (a, b) = (plan_e_account("paused-sub-a"), plan_e_account("paused-sub-b"));
         let binding = agent_antigravity::AntigravityBinding {
@@ -19162,8 +19097,8 @@ mod kiro_tests {
             panic!("Tier 3 is on: no account is paused")
         }
 
-        // Tier 3 off (Tier 2 on, so only the captured gate stops the binding).
-        set(true, false);
+        // Tier 3 off.
+        set(false);
         let (counts, snapshots) = run(paused_captured_card).await;
         assert_eq!(counts, (0, 0, 0, 0));
         let keys: Vec<Option<&str>> = snapshots.iter().map(|s| s.account_key.as_deref()).collect();
@@ -19178,19 +19113,12 @@ mod kiro_tests {
             assert_eq!(paused.source, "oauth");
         }
 
-        // Tier 3 on, Tier 2 off: `a` is bound all the same.
-        set(false, true);
+        // Tier 3 on: the binding is read and `a` is bound.
+        set(true);
         let (counts, snapshots) = run(unexpected_pause).await;
         assert_eq!(counts, (1, 1, 1, 1));
         assert_eq!(snapshots.len(), 3);
 
-        // Both on: the binding is read and `a` is bound.
-        set(true, true);
-        let (counts, snapshots) = run(unexpected_pause).await;
-        assert_eq!(counts, (1, 1, 1, 1));
-        assert_eq!(snapshots.len(), 3);
-
-        agent_antigravity::set_remote_fallback(None).unwrap();
         agent_antigravity::set_captured_accounts_enabled(None).unwrap();
     }
 
