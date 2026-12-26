@@ -16,7 +16,7 @@ struct IconGalleryView: View {
         "antigravity", "antigravity-cli", "antigravity-extension", "grok-bot",
         "hermes", "roocode", "mux", "crush", "goose", "zed", "trae", "openclaw",
         "zcode", "augment", "hindsight", "muse", "reasonix",
-        "kimchi", "senpi", "omp", "dsh",
+        "kimchi", "senpi", "omp", "dsh", "perplexity",
     ]
 
     private let columns = [GridItem(.adaptive(minimum: 110), spacing: 16)]

@@ -90,6 +90,16 @@ public class ClientRegistryTests : IDisposable
         // Control: an empty list must not pass vacuously.
         Assert.True(ids.Count >= 38, $"engine client list has {ids.Count} ids");
         Assert.Empty(ids.Except(ClientRegistry.AllIds));
+        // A client that only has a quota is registered and never an engine one.
+        Assert.Empty(ids.Intersect(ClientRegistry.QuotaOnlyIds));
+        Assert.Empty(ClientRegistry.QuotaOnlyIds.Except(ClientRegistry.AllIds));
+    }
+
+    [Fact]
+    public void PerplexityOnlyHasAQuota()
+    {
+        Assert.Equal(new ClientStyle("perplexity", "Perplexity", "#20808d"), ClientRegistry.Style("perplexity"));
+        Assert.Equal(["perplexity"], ClientRegistry.QuotaOnlyIds);
     }
 
     // Each carries its own brand color, unlike the grey the unregistered

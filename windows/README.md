@@ -88,6 +88,7 @@ needs an API key you paste:
 | Antigravity | The signed-in `agy` CLI. Multi-account capture is a separate switch under Settings → Accounts → Antigravity |
 | Cursor | Off until you turn on "Cursor quota" under Settings → Accounts → Cursor. Uses the Cursor desktop app's sign-in (`state.vscdb`, read-only); an encrypted sign-in is opened only while Cursor sync is on and you have allowed it. Sent only to `cursor.com` |
 | Droid (Factory) | A Factory API key you create at `app.factory.ai/settings/api-keys` and paste under Settings → Accounts → Factory. Syrtis keeps it in Windows Credential Manager as `com.nyanako.tokenbar.factory-api-key`, on this PC only, and sends it only to `api.factory.ai`; elsewhere it keeps only a one-way fingerprint of the key to tell accounts apart. No card without a key. Being signed in to the Droid CLI is not enough: Syrtis does not read that sign-in, or `FACTORY_API_KEY` |
+| Perplexity | The signed-in [Perplexity CLI](https://github.com/perplexityai/perplexity) (`perplexity computer usage` and `perplexity account status`), run from its own install folder, `%LOCALAPPDATA%\perplexity\cli`. Shows the weekly allowance and the credit balance. Syrtis does not read the CLI's sign-in file or a browser cookie. The CLI needs a Pro, Max or Enterprise plan. No card when it is not installed |
 
 ## Claude Code usage in WSL
 

@@ -203,6 +203,9 @@ public static class UsageAttributionSettings
             // this it would be admitted here and a usage row could be "assigned"
             // to opencode.
             .Where(snapshot => snapshot.ClientId != "opencode")
+            // Nor is a client that only has a quota: its credits pay for its own
+            // service, and no usage Syrtis reads is spent there.
+            .Where(snapshot => !ClientRegistry.QuotaOnlyIds.Contains(snapshot.ClientId))
             .Select(snapshot => snapshot.ClientId);
         var viaOpencode = (payload?.OpencodeSubscriptions ?? [])
             .Select(SubscriptionClientForLabel)

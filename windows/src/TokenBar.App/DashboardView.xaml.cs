@@ -2287,6 +2287,7 @@ public sealed partial class DashboardView : UserControl
                     AddPlaceholderRows(section, id, classic, placeholderValue);
                 }
 
+                AddCreditRow(section, agent);
                 continue;
             }
 
@@ -2308,9 +2309,23 @@ public sealed partial class DashboardView : UserControl
                     window, row, classic, metric,
                     layout == LimitsLayout.Chart ? samples : null, trend));
             }
+
+            AddCreditRow(section, agent);
         }
 
         return panel;
+    }
+
+    /// <summary>A balance has no total, so it is a line of text and never a
+    /// bar (macOS <c>creditRow</c>).</summary>
+    private static void AddCreditRow(StackPanel section, AgentUsageSnapshot agent)
+    {
+        if (AgentLimitsText.CreditBalance(agent) is { } balance)
+        {
+            section.Children.Add(Ui.Row(
+                Ui.Text("Credits".Localized(), 11, bold: true),
+                Ui.Text(AgentLimitsText.CreditsLeft(balance), 10, 0.75)));
+        }
     }
 
     /// <summary>macOS <c>placeholderRow</c> :1277-1296: the window label, an

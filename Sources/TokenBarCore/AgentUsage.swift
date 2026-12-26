@@ -676,6 +676,17 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
         return .providerMessage(error.localized)
     }
 
+    /// The credit balance this card shows beside its windows, or `nil`.
+    ///
+    /// Perplexity only. It reports a balance without a total, so there is no
+    /// percentage to draw. Other providers send `credits` too (Codex a balance,
+    /// Claude dollars of extra usage), and no card has shown those.
+    public var shownCreditBalance: Double? {
+        guard clientId == "perplexity", let remaining = credits?.remaining, remaining >= 0
+        else { return nil }
+        return remaining
+    }
+
     /// Order-preserving card view shared by quota resolvers and consumers.
     /// A duplicate card ID is fail-closed after the first occurrence; labels
     /// never repair or disambiguate a card collision.

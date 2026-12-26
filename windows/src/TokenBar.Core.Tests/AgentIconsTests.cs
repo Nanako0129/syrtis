@@ -29,6 +29,7 @@ public class AgentIconsTests
     [InlineData("opencode", AgentIconKind.Mono)]
     [InlineData("copilot", AgentIconKind.Mono)]
     [InlineData("qwen", AgentIconKind.Mono)]
+    [InlineData("perplexity", AgentIconKind.Mono)]
     [InlineData("codex", AgentIconKind.Full)]
     [InlineData("cline", AgentIconKind.Full)]
     [InlineData("grok", AgentIconKind.Full)]
@@ -125,10 +126,11 @@ public class AgentIconsTests
     }
 
     [Fact]
-    public void AssetIdsCoverThirtyNineRegisteredIcons()
+    public void AssetIdsCoverFortyRegisteredIcons()
     {
         // 5 mono + 25 full ported 1:1 from AgentIconView.swift's tables, plus
-        // the 8 full marks of the 2026-10-02 engine sync and engine #66's dsh.
-        Assert.Equal(39, AgentIcons.AssetIds.Count);
+        // the 8 full marks of the 2026-10-02 engine sync, engine #66's dsh and
+        // Perplexity's mono mark.
+        Assert.Equal(40, AgentIcons.AssetIds.Count);
     }
 }

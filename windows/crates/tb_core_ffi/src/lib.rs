@@ -23,6 +23,9 @@ mod agent_grok;
 mod agent_grokbot;
 mod agent_kiro;
 mod agent_opencode_go;
+// The same file as in the macOS crate.
+#[path = "../../../../crates/tb_core_ffi/src/agent_perplexity.rs"]
+mod agent_perplexity;
 mod agent_quota_duration;
 mod agent_quota_history;
 #[cfg(target_os = "windows")]

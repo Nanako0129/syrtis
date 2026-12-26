@@ -225,6 +225,9 @@ public enum UsageAttributionSettings {
             // own OpenCode Go quota snapshot, so without this it would be admitted
             // here as a target and a usage row could be "assigned" to opencode.
             guard snapshot.clientId != "opencode" else { return nil }
+            // Nor is a client that only has a quota: its credits pay for its own
+            // service, and no usage Syrtis reads is spent there.
+            guard !ClientRegistry.quotaOnlyIds.contains(snapshot.clientId) else { return nil }
             return snapshot.clientId
         }
         let viaOpencode = (payload?.opencodeSubscriptions ?? [])

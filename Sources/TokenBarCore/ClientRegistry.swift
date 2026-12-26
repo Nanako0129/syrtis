@@ -87,10 +87,21 @@ public enum ClientRegistry {
         // color). Antigravity family, so blue; sky-700 measures 23.7 ΔE76 from
         // the nearest registered color, above the 22 floor.
         "antigravity-extension": ("Antigravity Extension", "#0369a1"),
+        // Quota only (`quotaOnlyIds`). Perplexity's own turquoise, although it
+        // measures 13.3 ΔE76 from Hindsight: the floor of 22 keeps clients
+        // apart in usage legends, and this one has no usage to draw there.
+        "perplexity": ("Perplexity", "#20808d"),
     ]
 
-    /// Every registered client id, sorted. Demo fixtures use this canonical
-    /// universe so every usage surface renders the same client set.
+    /// Clients with a quota card and no usage: nothing on this computer says
+    /// what they spent.
+    static let quotaOnlyIds: Set<String> = ["perplexity"]
+
+    /// `allIds` without the clients that only have a quota. Demo fixtures use
+    /// it so every usage surface renders the same client set.
+    public static var usageIds: [String] { allIds.filter { !quotaOnlyIds.contains($0) } }
+
+    /// Every registered client id, sorted.
     public static var allIds: [String] { entries.keys.sorted() }
 
     public static func style(_ id: String) -> ClientStyle {

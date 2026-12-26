@@ -254,6 +254,16 @@ impl SafeTransportDiagnostic {
         }
     }
 
+    /// For a request made by another program, which reports only the kind of
+    /// failure.
+    pub(crate) fn of(category: TransportCategory) -> Self {
+        Self {
+            category,
+            status: None,
+            os_code: None,
+        }
+    }
+
     pub(crate) fn rate_limited(status: u16) -> Self {
         Self {
             category: TransportCategory::RateLimited,
@@ -1465,6 +1475,8 @@ fn usable_success(snapshot: &AgentUsageSnapshot) -> bool {
         // quota and "droid" the Factory quota; each success is a non-empty window set, so a later transient
         // keeps the last-good card instead of a bare error (macOS `usable_success`).
         "claude" | "copilot" | "antigravity" | "kiro" | "opencode" | "droid" => !snapshot.windows.is_empty(),
+        // The balance alone is a card: an account can have no weekly allowance.
+        "perplexity" => !snapshot.windows.is_empty() || snapshot.credits.is_some(),
         // Cursor's card is its weekly or billing-cycle window (macOS
         // `usable_success`).
         "cursor" => snapshot.windows.iter().any(|window| {
@@ -1889,6 +1901,43 @@ where
     snapshots
 }
 
+async fn fetch_perplexity_pending() -> PendingOutcome {
+    perplexity_pending(crate::agent_perplexity::load().await)
+}
+
+fn perplexity_pending(load: crate::agent_perplexity::PerplexityLoad) -> PendingOutcome {
+    use crate::agent_perplexity::PerplexityLoad;
+    let now = Utc::now();
+    let outcome = match load {
+        PerplexityLoad::Absent => ProviderFetchOutcome::Absent,
+        PerplexityLoad::Failed(failure) => ProviderFetchOutcome::Failure(failure),
+        PerplexityLoad::Ready(data) => ProviderFetchOutcome::Success {
+            cache_binding: data.cache_binding,
+            snapshot: AgentUsageSnapshot {
+                account_key: None,
+                merge_scope: None,
+                agy_login_marker: None,
+                client_id: "perplexity".to_string(),
+                source: "cli".to_string(),
+                updated_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+                identity: data.identity,
+                account_scope: data.account_scope,
+                history_scope: data.history_scope,
+                windows: data.windows,
+                credits: data.credits.map(|remaining| CreditsSnapshot {
+                    remaining: Some(remaining),
+                    unlimited: false,
+                }),
+                error: None,
+                transport_diagnostic: None,
+                summary_fallback: None,
+            },
+        },
+    };
+    let source = crate::agent_perplexity::failure_source(&outcome);
+    PendingOutcome::with_captured_now("perplexity", None, source, now, outcome)
+}
+
 /// The Droid card, in its own file: `agent_usage_droid.rs`.
 #[path = "agent_usage_droid.rs"]
 mod droid;
@@ -1912,6 +1961,7 @@ struct Fetchers {
     kiro: fn() -> BoxedFetch<PendingOutcome>,
     opencode_go: fn() -> BoxedFetch<PendingOutcome>,
     droid: fn() -> BoxedFetch<PendingOutcome>,
+    perplexity: fn() -> BoxedFetch<PendingOutcome>,
     grok_bot: fn() -> BoxedFetch<PendingOutcome>,
     subscriptions: fn() -> Vec<String>,
 }
@@ -1927,6 +1977,7 @@ const PRODUCTION_FETCHERS: Fetchers = Fetchers {
     kiro: || Box::pin(fetch_kiro_pending()),
     opencode_go: || Box::pin(fetch_opencode_go_pending()),
     droid: || Box::pin(droid::fetch_droid_pending()),
+    perplexity: || Box::pin(fetch_perplexity_pending()),
     grok_bot: || Box::pin(fetch_grokbot_pending()),
     subscriptions: crate::opencode_integrations::detect_subscriptions,
 };
@@ -1975,6 +2026,7 @@ where
         kiro,
         opencode_go,
         droid,
+        perplexity,
         grok_bot,
     ) = tokio::join!(
         (fetchers.codex)(),
@@ -1986,6 +2038,7 @@ where
         (fetchers.kiro)(),
         (fetchers.opencode_go)(),
         (fetchers.droid)(),
+        (fetchers.perplexity)(),
         (fetchers.grok_bot)()
     );
 
@@ -2024,6 +2077,8 @@ where
     pending.push(opencode_go);
     // Droid only appears when a Factory API key is stored in Credential Manager.
     pending.push(droid);
+    // Perplexity only appears when its CLI is installed.
+    pending.push(perplexity);
 
     let agents = finalize_pending_outcomes_with(
         claude_caches.last_good,
@@ -19355,6 +19410,7 @@ mod kiro_tests {
             kiro: || Box::pin(async { pending_stub("kiro", None) }),
             opencode_go: || Box::pin(async { pending_stub("opencode", None) }),
             droid: || Box::pin(async { pending_stub("droid", None) }),
+            perplexity: || Box::pin(async { pending_stub("perplexity", None) }),
             grok_bot: || Box::pin(async { pending_stub("grok-bot", None) }),
             subscriptions: || vec!["StubSubscription".to_string()],
         };
@@ -19387,11 +19443,87 @@ mod kiro_tests {
                 "grok-bot",
                 "kiro",
                 "opencode",
-                "droid"
+                "droid",
+                "perplexity"
             ]
         );
         assert_eq!(payload.opencode_subscriptions, ["StubSubscription"]);
         assert_eq!(payload.publication_generation, 7);
+    }
+
+    // ---- Perplexity: what its CLI said, as a card ----
+
+    fn perplexity_ready(credits: Option<f64>) -> PendingOutcome {
+        let scope = AccountScope::for_test("perplexity-one");
+        perplexity_pending(crate::agent_perplexity::PerplexityLoad::Ready(
+            crate::agent_perplexity::PerplexityData {
+                identity: None,
+                account_scope: Ok(scope.clone()),
+                history_scope: Err(AccountScopeError::NoTrustedEvidence),
+                cache_binding: Some(ProviderCacheBinding::primary(scope)),
+                windows: Vec::new(),
+                credits,
+            },
+        ))
+    }
+
+    fn perplexity_failed(failure: ProviderFetchFailure) -> PendingOutcome {
+        perplexity_pending(crate::agent_perplexity::PerplexityLoad::Failed(failure))
+    }
+
+    /// A balance without a weekly allowance is a whole card, and it stays when
+    /// the next poll cannot reach Perplexity.
+    #[test]
+    fn a_perplexity_balance_alone_survives_a_failed_poll() {
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+        let publish = |pending| {
+            finalize_pending_outcomes_with(
+                &cache,
+                vec![pending],
+                Err(AccountScopeError::NoTrustedEvidence),
+                |_| Ok(Vec::new()),
+            )
+        };
+        let first = publish(perplexity_ready(Some(4000.0)));
+        assert_eq!(first[0].client_id, "perplexity");
+        assert_eq!(first[0].source, "cli");
+        assert!(first[0].error.is_none());
+        let failed = publish(perplexity_failed(ProviderFetchFailure::transient(
+            "later",
+            Some(ProviderCacheBinding::primary(AccountScope::for_test("perplexity-one"))),
+            SafeTransportDiagnostic::of(TransportCategory::Timeout),
+        )));
+        assert_eq!(failed[0].error.as_deref(), Some("later"));
+        assert_eq!(
+            failed[0].credits.as_ref().and_then(|credits| credits.remaining),
+            Some(4000.0)
+        );
+        // Another account's failure never shows this account's balance.
+        let other = publish(perplexity_failed(ProviderFetchFailure::transient(
+            "later",
+            Some(ProviderCacheBinding::primary(AccountScope::for_test("perplexity-two"))),
+            SafeTransportDiagnostic::of(TransportCategory::Timeout),
+        )));
+        assert!(other[0].credits.is_none());
+    }
+
+    #[test]
+    fn a_signed_out_perplexity_cli_is_a_setup_card_and_a_missing_one_is_no_card() {
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+        let publish = |pending| {
+            finalize_pending_outcomes_with(
+                &cache,
+                vec![pending],
+                Err(AccountScopeError::NoTrustedEvidence),
+                |_| Ok(Vec::new()),
+            )
+        };
+        let card = publish(perplexity_failed(ProviderFetchFailure::terminal(
+            crate::agent_perplexity::SIGNED_OUT,
+        )));
+        assert_eq!(card[0].source, "unconfigured");
+        assert_eq!(card[0].error.as_deref(), Some(crate::agent_perplexity::SIGNED_OUT));
+        assert!(publish(perplexity_pending(crate::agent_perplexity::PerplexityLoad::Absent)).is_empty());
     }
 
     /// The Cursor switch is read again where the Cursor rows are appended: a
@@ -19425,6 +19557,7 @@ mod kiro_tests {
             kiro: || Box::pin(async { pending_stub("kiro", None) }),
             opencode_go: || Box::pin(async { pending_stub("opencode", None) }),
             droid: || Box::pin(async { pending_stub("droid", None) }),
+            perplexity: || Box::pin(async { pending_stub("perplexity", None) }),
             grok_bot: || Box::pin(async { pending_stub("grok-bot", None) }),
             subscriptions: Vec::new,
         };
@@ -19453,7 +19586,8 @@ mod kiro_tests {
                 "grok-bot",
                 "kiro",
                 "opencode",
-                "droid"
+                "droid",
+                "perplexity"
             ]
         );
     }
@@ -21128,6 +21262,7 @@ mod w3_batch_finalization_tests {
             kiro: || Box::pin(async { absent_pending("kiro") }),
             opencode_go: || Box::pin(async { absent_pending("opencode") }),
             droid: || Box::pin(async { absent_pending("droid") }),
+            perplexity: || Box::pin(async { absent_pending("perplexity") }),
             grok_bot: || Box::pin(async { absent_pending("grok-bot") }),
             subscriptions: Vec::new,
         };
@@ -21247,6 +21382,7 @@ mod w3_batch_finalization_tests {
             kiro: || Box::pin(async { absent_pending("kiro") }),
             opencode_go: || Box::pin(async { absent_pending("opencode") }),
             droid: || Box::pin(async { absent_pending("droid") }),
+            perplexity: || Box::pin(async { absent_pending("perplexity") }),
             grok_bot: || Box::pin(async { absent_pending("grok-bot") }),
             subscriptions: Vec::new,
         };
@@ -21441,6 +21577,7 @@ mod w3_batch_finalization_tests {
             kiro: || Box::pin(async { absent_pending("kiro") }),
             opencode_go: || Box::pin(async { absent_pending("opencode") }),
             droid: || Box::pin(async { absent_pending("droid") }),
+            perplexity: || Box::pin(async { absent_pending("perplexity") }),
             grok_bot: || Box::pin(async { absent_pending("grok-bot") }),
             subscriptions: Vec::new,
         };
@@ -21588,6 +21725,7 @@ mod w3_batch_finalization_tests {
             kiro: || Box::pin(async { absent_pending("kiro") }),
             opencode_go: || Box::pin(async { absent_pending("opencode") }),
             droid: || Box::pin(async { absent_pending("droid") }),
+            perplexity: || Box::pin(async { absent_pending("perplexity") }),
             grok_bot: || Box::pin(async { absent_pending("grok-bot") }),
             subscriptions: Vec::new,
         };
