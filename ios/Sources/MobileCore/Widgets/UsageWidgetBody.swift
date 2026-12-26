@@ -159,6 +159,19 @@ public struct UsageWidgetBody: View {
     }
 }
 
+/// The month's bars on a page that is no widget.
+public struct UsageBars: View {
+    let model: UsageModel
+    let theme: any MobileTheme
+    let context: ThemeContext
+    public init(_ model: UsageModel, _ theme: any MobileTheme, _ context: ThemeContext) {
+        self.model = model
+        self.theme = theme
+        self.context = context
+    }
+    public var body: some View { MonthBars(model: model, paint: WidgetPaint(theme, context), labels: false) }
+}
+
 /// A bar for every day of the month: the last one bright, days to come a dot.
 struct MonthBars: View {
     let model: UsageModel

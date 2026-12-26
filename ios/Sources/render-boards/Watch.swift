@@ -1,247 +1,91 @@
 import MobileCore
+import MobileWatch
 import SwiftUI
 
-/// The Watch at the size of a 42 mm case, 187 by 223 points.
+/// The Watch app and its complications as they ship, at the size of a 42 mm case:
+/// 187 by 223 points. The frame, the clock and the title are the system's.
 struct WatchBoard: View {
-    static let size = CGSize(width: 1000, height: 440)
+    static let size = CGSize(width: 1160, height: 470)
     let theme: any MobileTheme
-    var look: Look { Look(theme: theme, scheme: .dark) }
     typealias S = Sample
+    private var look: WatchLook { WatchLook(theme, isStatic: true) }
 
     var body: some View {
-        let p = look.palette
+        let home = HomeModel(S.snapshot, now: S.now, focus: S.id("a", "s"))
+        let ink = theme.palette(.dark).ink
+        let first = S.source(.login("a")).content(at: S.now)
         VStack(alignment: .leading, spacing: 26) {
-            HStack(spacing: 24) {
-                Screen { WatchHome(reading: S.reading("a", "s"), look: look) }
-                Screen { WatchAll(look: look) }
-                Screen { WatchAhead(reading: S.reading("a", "s"), look: look, at: nil) }
-                Screen { WatchAhead(reading: S.reading("a", "s"), look: look, at: 0.52) }
-            }
-            HStack(alignment: .top, spacing: 24) {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(Copy.themeName(theme.id)).font(.system(size: 34, weight: .light)).foregroundStyle(p.ink)
-                    HStack(spacing: 14) {
-                        ForEach([S.reading("a", "s"), S.reading("b", "s"), S.reading("c", "s")]) {
-                            WatchCircle(reading: $0, look: look)
+            HStack(spacing: 22) {
+                Screen("Claude A", theme) { WatchHome(first.home.hero!, now: S.now, look) }
+                Screen(Copy.usageTab, theme) { WatchUsage(S.snapshot, now: S.now, look) }
+                Screen(Copy.quotasShown, theme, inset: 5) {
+                    VStack(spacing: 5) {
+                        ForEach(S.source(.automatic).content(at: S.now).readings.prefix(4)) { reading in
+                            WatchRow(reading, now: S.now, look).padding(.horizontal, 10).frame(height: 44)
+                                .background(.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                         }
                     }
+                    .frame(maxHeight: .infinity, alignment: .top).clipped()
                 }
-                .frame(width: 187, alignment: .leading)
-                HStack(alignment: .top, spacing: 24) {
-                    WatchCard(reading: S.reading("a", "s"), look: look)
-                    WatchRows(look: look)
+                Screen("Claude A", theme, isBack: true) { WatchAhead(home, look, ahead: .constant(nil)) }
+                Screen("Claude A", theme, isBack: true) { WatchAhead(home, look, ahead: .constant(0.52)) }
+            }
+            HStack(alignment: .top, spacing: 20) {
+                Text(Copy.themeName(theme.id)).font(.system(size: 34, weight: .light)).foregroundStyle(ink).frame(width: 110, alignment: .leading)
+                ForEach(["a", "b", "c"], id: \.self) { card in circle(card) }
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 16) {
+                        slab { WatchCard(S.source(.picked([S.id("a", "s")])).content(at: S.now), theme, $0) }
+                        slab { WatchCard(S.source(.logins(provider: "claude")).content(at: S.now), theme, $0) }
+                        slab { UsageWidgetBody(S.snapshot, unit: .tokens, theme, .rectangular, $0) }
+                    }
                 }
-                .padding(.top, 4)
             }
         }
-        .padding(30).frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
-        .background(Color(hex: 0x24282C)).environment(\.colorScheme, .dark)
+        .padding(26).frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
+        .background(Color(hex: 0x24282C)).environment(\.colorScheme, .dark).foregroundStyle(.white)
+    }
+
+    private func circle(_ card: String) -> some View {
+        let size = CGSize(width: 42, height: 42)
+        let context = ThemeContext(size: size, scheme: .dark, now: S.now, rendering: .widget, isStatic: true)
+        return WatchCircle(S.source(.login(card)).content(at: S.now), theme, context).frame(width: 42, height: 42)
+            .background(Circle().fill(Color(white: 0.12))).scaleEffect(1.4).frame(width: 60, height: 60)
+    }
+    private func slab(@ViewBuilder _ content: (ThemeContext) -> some View) -> some View {
+        let size = CGSize(width: 164, height: 66)
+        return content(ThemeContext(size: size, scheme: .dark, now: S.now, rendering: .widget, isStatic: true))
+            .frame(width: size.width, height: size.height).frame(width: 176, height: 72.5)
+            .background(theme.palette(.dark).surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 
 struct Screen<Content: View>: View {
-    @ViewBuilder var content: Content
-    var body: some View {
-        content.frame(width: 187, height: 223).background(.black)
-            .clipShape(RoundedRectangle(cornerRadius: 42, style: .continuous))
-            .padding(7).background(Color(hex: 0x0A0A0B), in: RoundedRectangle(cornerRadius: 49, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 49, style: .continuous).strokeBorder(Color(white: 0.35), lineWidth: 1.5))
-    }
-}
-
-struct WatchTitle: View {
     let title: String
-    let look: Look
+    let theme: any MobileTheme
     var isBack = false
+    var inset: CGFloat = 14
+    let content: Content
+    init(_ title: String, _ theme: any MobileTheme, isBack: Bool = false, inset: CGFloat = 14, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.theme = theme
+        self.isBack = isBack
+        self.inset = inset
+        self.content = content()
+    }
     var body: some View {
-        HStack(spacing: 5) {
-            if isBack { Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold)) }
-            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(look.palette.accent)
-            Spacer()
-            Text("15:20").font(.system(size: 15, weight: .medium))
-        }
-        .foregroundStyle(.white).padding(.horizontal, 18).padding(.top, 15)
-    }
-}
-
-struct WatchHome: View {
-    let reading: WindowReading
-    let look: Look
-    var body: some View {
-        let p = look.palette
-        VStack(alignment: .leading, spacing: 0) {
-            WatchTitle(title: Sample.who(reading), look: look)
-            HStack(alignment: .bottom, spacing: 0) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(Copy.window(reading)).font(.system(size: 13)).foregroundStyle(p.secondary)
-                    Text(Copy.percent(reading)).font(.system(size: 40, weight: .light)).monospacedDigit().foregroundStyle(.white).fixedSize()
-                }
-                Spacer(minLength: 0)
-                look.glyph(reading, 76, 72)
+        VStack(spacing: 6) {
+            HStack(spacing: 5) {
+                if isBack { Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold)) }
+                Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(theme.palette(.dark).accent)
+                Spacer()
+                Text("15:20").font(.system(size: 15, weight: .medium))
             }
-            .padding(.horizontal, 14).padding(.top, 8)
-            Spacer(minLength: 0)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(Sample.sentence(reading)).font(.system(size: 20, weight: .semibold)).foregroundStyle(look.tone(reading))
-                HStack {
-                    Text(Sample.reset(reading)).foregroundStyle(.white)
-                    Spacer()
-                    Text("15:19 更新").foregroundStyle(p.secondary)
-                }
-                .font(.system(size: 13))
-            }
-            .padding(.horizontal, 14).padding(.bottom, 22)
+            .padding(.horizontal, 18).padding(.top, 15)
+            content.padding(.horizontal, inset).padding(.bottom, inset > 10 ? 20 : 0)
         }
-        .lineLimit(1)
-    }
-}
-
-struct WatchAll: View {
-    let look: Look
-    var body: some View {
-        let p = look.palette
-        VStack(alignment: .leading, spacing: 5) {
-            WatchTitle(title: "所有額度", look: look).padding(.bottom, 3)
-            ForEach([Sample.reading("c", "s"), Sample.reading("a", "s"), Sample.reading("a", "w"), Sample.reading("b", "s")]) { reading in
-                HStack(spacing: 7) {
-                    look.glyph(reading, 28, 26)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("\(Sample.who(reading))").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-                        Text(reading.gapSeconds != nil ? Sample.gap(reading) : Copy.window(reading)).font(.system(size: 12))
-                            .foregroundStyle(reading.gapSeconds != nil ? look.tone(reading) : p.secondary)
-                    }
-                    Spacer(minLength: 0)
-                    Text(Copy.percent(reading)).font(.system(size: 17, weight: .medium)).monospacedDigit().foregroundStyle(look.tone(reading))
-                }
-                .padding(.horizontal, 10).frame(height: 44)
-                .background(Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .padding(.horizontal, 5)
-            }
-        }
-        .lineLimit(1).frame(height: 223, alignment: .top).clipped()
-    }
-}
-
-/// One quota moved through time with the crown.
-struct WatchAhead: View {
-    let reading: WindowReading
-    let look: Look
-    let at: Double?
-    var body: some View {
-        let p = look.palette
-        let model = Sample.model(reading).lookingAhead(at)
-        let shown = model.hero!
-        VStack(spacing: 0) {
-            WatchTitle(title: Sample.who(reading), look: look, isBack: true)
-            HStack(alignment: .center, spacing: 0) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(at == nil ? "剩餘" : "\(Sample.clock(shown.projectedAt)) 剩餘").font(.system(size: 13))
-                        .foregroundStyle(at == nil ? p.secondary : p.accent)
-                    Text(Copy.percent(shown)).font(.system(size: 40, weight: .light)).monospacedDigit().foregroundStyle(.white).fixedSize()
-                }
-                Spacer(minLength: 0)
-                look.glyph(shown, 76, 72)
-            }
-            .padding(.horizontal, 14).padding(.top, 8)
-            Spacer(minLength: 0)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(Sample.sentence(reading)).font(.system(size: 17, weight: .semibold)).foregroundStyle(look.tone(reading))
-                strip
-                HStack {
-                    Text("現在")
-                    Spacer()
-                    Text("17:54 重置")
-                }
-                .font(.system(size: 12)).foregroundStyle(p.secondary)
-            }
-            .padding(.horizontal, 14).padding(.bottom, 20)
-        }
-        .lineLimit(1)
-        .overlay(alignment: .trailing) {
-            Capsule().fill(.white.opacity(0.25)).frame(width: 4, height: 40)
-                .overlay(alignment: .top) { Capsule().fill(p.accent).frame(width: 4, height: 13).offset(y: 27 * (at ?? 0)) }
-                .padding(.trailing, 4).offset(y: -30)
-        }
-    }
-
-    private var strip: some View {
-        let p = look.palette
-        let end = 135.0 / 154
-        return GeometryReader { proxy in
-            let width = proxy.size.width
-            ZStack(alignment: .leading) {
-                Capsule().fill(p.dim).frame(height: 3)
-                Capsule().fill(p.line).frame(width: width * end, height: 3)
-                Circle().strokeBorder(p.ink, lineWidth: 2).background(Circle().fill(.black)).frame(width: 9, height: 9).offset(x: width - 9)
-                Image(systemName: "triangle.fill").font(.system(size: 8)).foregroundStyle(look.tone(reading)).offset(x: width * end - 5, y: -1)
-                Circle().fill(.white).frame(width: 13, height: 13).offset(x: (width - 13) * (at ?? 0))
-            }
-            .frame(height: 14)
-        }
-        .frame(height: 14)
-    }
-}
-
-/// A face's round slot, 42 points.
-struct WatchCircle: View {
-    let reading: WindowReading
-    let look: Look
-    var body: some View {
-        VStack(spacing: 5) {
-            slot.frame(width: 42, height: 42).scaleEffect(1.2).frame(width: 51, height: 51)
-            Text(Sample.who(reading)).font(.system(size: 11)).foregroundStyle(look.palette.secondary)
-        }
-    }
-
-    @ViewBuilder private var slot: some View {
-        let size = CGSize(width: 42, height: 42)
-        ZStack {
-            Circle().fill(Color(white: 0.11))
-            look.theme.accessoryCircular(reading, look.context(size)).frame(width: 42, height: 42)
-        }
-    }
-}
-
-struct WatchCard: View {
-    let reading: WindowReading
-    let look: Look
-    var body: some View {
-        let p = look.palette
-        HStack(spacing: 8) {
-            VStack(spacing: 1) {
-                look.glyph(reading, 46, 42)
-                Text(Copy.percent(reading)).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text("\(Sample.who(reading)) \(Copy.window(reading))").font(.system(size: 12)).foregroundStyle(p.ink)
-                Text(Sample.sentence(reading)).font(.system(size: 15, weight: .semibold)).foregroundStyle(look.tone(reading))
-                Text(Sample.reset(reading)).font(.system(size: 12)).foregroundStyle(p.ink)
-                Text("15:19 更新").font(.system(size: 11)).foregroundStyle(p.secondary)
-            }
-        }
-        .lineLimit(1).frame(width: 176, height: 72.5)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    }
-}
-
-struct WatchRows: View {
-    let look: Look
-    var body: some View {
-        let p = look.palette
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach([Sample.reading("a", "s"), Sample.reading("b", "s"), Sample.reading("c", "s")]) { reading in
-                HStack(spacing: 5) {
-                    Text(Sample.mark(reading)!).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                    Text(Copy.percent(reading)).font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                        .foregroundStyle(look.tone(reading)).frame(width: 34, alignment: .leading)
-                    Spacer(minLength: 0)
-                    Text(Sample.gap(reading)).font(.system(size: 12)).foregroundStyle(reading.gapSeconds != nil ? look.tone(reading) : p.secondary)
-                }
-                .frame(height: 16.5)
-            }
-            Text("Claude 工作階段 · 15:19").font(.system(size: 11)).foregroundStyle(p.secondary)
-        }
-        .lineLimit(1).padding(.horizontal, 12).frame(width: 176, height: 72.5)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .frame(width: 187, height: 223).background(.black).clipShape(RoundedRectangle(cornerRadius: 42, style: .continuous))
+        .padding(7).background(Color(hex: 0x0A0A0B), in: RoundedRectangle(cornerRadius: 49, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 49, style: .continuous).strokeBorder(Color(white: 0.35), lineWidth: 1.5))
     }
 }

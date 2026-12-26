@@ -13,6 +13,13 @@
 		5A0000000000000000000043 /* MobileCore in Frameworks */ = {isa = PBXBuildFile; productRef = 5A0000000000000000000033 /* MobileCore */; };
 		5A0000000000000000000044 /* MobileThemes in Frameworks */ = {isa = PBXBuildFile; productRef = 5A0000000000000000000034 /* MobileThemes */; };
 		5A0000000000000000000050 /* SyrtisWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5A0000000000000000000021 /* SyrtisWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		5B0000000000000000000040 /* MobileCore in Frameworks */ = {isa = PBXBuildFile; productRef = 5B0000000000000000000030 /* MobileCore */; };
+		5B0000000000000000000041 /* MobileThemes in Frameworks */ = {isa = PBXBuildFile; productRef = 5B0000000000000000000031 /* MobileThemes */; };
+		5B0000000000000000000042 /* MobileWatch in Frameworks */ = {isa = PBXBuildFile; productRef = 5B0000000000000000000032 /* MobileWatch */; };
+		5B0000000000000000000043 /* MobileCore in Frameworks */ = {isa = PBXBuildFile; productRef = 5B0000000000000000000033 /* MobileCore */; };
+		5B0000000000000000000044 /* MobileThemes in Frameworks */ = {isa = PBXBuildFile; productRef = 5B0000000000000000000034 /* MobileThemes */; };
+		5B0000000000000000000050 /* SyrtisWatchWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5B0000000000000000000021 /* SyrtisWatchWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		5B0000000000000000000056 /* SyrtisWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 5B0000000000000000000011 /* SyrtisWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -30,6 +37,20 @@
 			remoteGlobalIDString = 5A0000000000000000000010;
 			remoteInfo = Syrtis;
 		};
+		5B0000000000000000000051 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5A0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5B0000000000000000000020;
+			remoteInfo = SyrtisWatchWidgets;
+		};
+		5B0000000000000000000057 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5A0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5B0000000000000000000010;
+			remoteInfo = SyrtisWatch;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -44,12 +65,36 @@
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		5B0000000000000000000052 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				5B0000000000000000000050 /* SyrtisWatchWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5B0000000000000000000058 /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				5B0000000000000000000056 /* SyrtisWatch.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		5A0000000000000000000011 /* Syrtis.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Syrtis.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5A0000000000000000000021 /* SyrtisWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SyrtisWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		5A0000000000000000000091 /* SyrtisUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SyrtisUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5B0000000000000000000011 /* SyrtisWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SyrtisWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5B0000000000000000000021 /* SyrtisWatchWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SyrtisWatchWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -59,6 +104,29 @@
 				Info.plist,
 			);
 			target = 5A0000000000000000000020 /* SyrtisWidgets */;
+		};
+		5B0000000000000000000053 /* Exceptions for "SyrtisWatchWidgets" folder in "SyrtisWatchWidgets" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 5B0000000000000000000020 /* SyrtisWatchWidgets */;
+		};
+		5B0000000000000000000054 /* Exceptions for "Shared" folder in "SyrtisWatch" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				LiveQuota.swift,
+				QuotaActivity.swift,
+			);
+			target = 5B0000000000000000000010 /* SyrtisWatch */;
+		};
+		5B0000000000000000000055 /* Exceptions for "Shared" folder in "SyrtisWatchWidgets" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				LiveQuota.swift,
+				QuotaActivity.swift,
+			);
+			target = 5B0000000000000000000020 /* SyrtisWatchWidgets */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -78,12 +146,34 @@
 		};
 		5A0000000000000000000062 /* Shared */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				5B0000000000000000000054 /* Exceptions for "Shared" folder in "SyrtisWatch" target */,
+				5B0000000000000000000055 /* Exceptions for "Shared" folder in "SyrtisWatchWidgets" target */,
+			);
 			path = Shared;
 			sourceTree = "<group>";
 		};
 		5A0000000000000000000063 /* SyrtisUITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = SyrtisUITests;
+			sourceTree = "<group>";
+		};
+		5B0000000000000000000060 /* SyrtisWatch */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SyrtisWatch;
+			sourceTree = "<group>";
+		};
+		5B0000000000000000000061 /* SyrtisWatchWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				5B0000000000000000000053 /* Exceptions for "SyrtisWatchWidgets" folder in "SyrtisWatchWidgets" target */,
+			);
+			path = SyrtisWatchWidgets;
+			sourceTree = "<group>";
+		};
+		5B0000000000000000000062 /* WidgetShared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = WidgetShared;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -115,6 +205,25 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		5B0000000000000000000012 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5B0000000000000000000040 /* MobileCore in Frameworks */,
+				5B0000000000000000000041 /* MobileThemes in Frameworks */,
+				5B0000000000000000000042 /* MobileWatch in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5B0000000000000000000022 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5B0000000000000000000043 /* MobileCore in Frameworks */,
+				5B0000000000000000000044 /* MobileThemes in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -125,6 +234,9 @@
 				5A0000000000000000000061 /* SyrtisWidgets */,
 				5A0000000000000000000062 /* Shared */,
 				5A0000000000000000000063 /* SyrtisUITests */,
+				5B0000000000000000000062 /* WidgetShared */,
+				5B0000000000000000000060 /* SyrtisWatch */,
+				5B0000000000000000000061 /* SyrtisWatchWidgets */,
 				5A0000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -135,6 +247,8 @@
 				5A0000000000000000000011 /* Syrtis.app */,
 				5A0000000000000000000021 /* SyrtisWidgets.appex */,
 				5A0000000000000000000091 /* SyrtisUITests.xctest */,
+				5B0000000000000000000011 /* SyrtisWatch.app */,
+				5B0000000000000000000021 /* SyrtisWatchWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -150,11 +264,13 @@
 				5A0000000000000000000012 /* Frameworks */,
 				5A0000000000000000000014 /* Resources */,
 				5A0000000000000000000052 /* Embed Foundation Extensions */,
+				5B0000000000000000000058 /* Embed Watch Content */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				5A0000000000000000000054 /* PBXTargetDependency */,
+				5B000000000000000000005A /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				5A0000000000000000000060 /* Syrtis */,
@@ -184,6 +300,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				5A0000000000000000000061 /* SyrtisWidgets */,
+				5B0000000000000000000062 /* WidgetShared */,
 				5A0000000000000000000062 /* Shared */,
 			);
 			name = SyrtisWidgets;
@@ -215,6 +332,60 @@
 			productName = SyrtisUITests;
 			productReference = 5A0000000000000000000091 /* SyrtisUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		5B0000000000000000000010 /* SyrtisWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5B0000000000000000000072 /* Build configuration list for PBXNativeTarget "SyrtisWatch" */;
+			buildPhases = (
+				5B0000000000000000000013 /* Sources */,
+				5B0000000000000000000012 /* Frameworks */,
+				5B0000000000000000000014 /* Resources */,
+				5B0000000000000000000052 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5B0000000000000000000059 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				5B0000000000000000000060 /* SyrtisWatch */,
+				5A0000000000000000000062 /* Shared */,
+			);
+			name = SyrtisWatch;
+			packageProductDependencies = (
+				5B0000000000000000000030 /* MobileCore */,
+				5B0000000000000000000031 /* MobileThemes */,
+				5B0000000000000000000032 /* MobileWatch */,
+			);
+			productName = SyrtisWatch;
+			productReference = 5B0000000000000000000011 /* SyrtisWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
+		5B0000000000000000000020 /* SyrtisWatchWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5B0000000000000000000073 /* Build configuration list for PBXNativeTarget "SyrtisWatchWidgets" */;
+			buildPhases = (
+				5B0000000000000000000023 /* Sources */,
+				5B0000000000000000000022 /* Frameworks */,
+				5B0000000000000000000024 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				5B0000000000000000000061 /* SyrtisWatchWidgets */,
+				5B0000000000000000000062 /* WidgetShared */,
+				5A0000000000000000000062 /* Shared */,
+			);
+			name = SyrtisWatchWidgets;
+			packageProductDependencies = (
+				5B0000000000000000000033 /* MobileCore */,
+				5B0000000000000000000034 /* MobileThemes */,
+			);
+			productName = SyrtisWatchWidgets;
+			productReference = 5B0000000000000000000021 /* SyrtisWatchWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -253,6 +424,8 @@
 				5A0000000000000000000010 /* Syrtis */,
 				5A0000000000000000000020 /* SyrtisWidgets */,
 				5A0000000000000000000090 /* SyrtisUITests */,
+				5B0000000000000000000010 /* SyrtisWatch */,
+				5B0000000000000000000020 /* SyrtisWatchWidgets */,
 			);
 		};
 /* End PBXProject section */
@@ -273,6 +446,20 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		5A0000000000000000000094 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5B0000000000000000000014 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5B0000000000000000000024 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -303,6 +490,20 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		5B0000000000000000000013 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5B0000000000000000000023 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -315,6 +516,16 @@
 			isa = PBXTargetDependency;
 			target = 5A0000000000000000000010 /* Syrtis */;
 			targetProxy = 5A0000000000000000000095 /* PBXContainerItemProxy */;
+		};
+		5B0000000000000000000059 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5B0000000000000000000020 /* SyrtisWatchWidgets */;
+			targetProxy = 5B0000000000000000000051 /* PBXContainerItemProxy */;
+		};
+		5B000000000000000000005A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5B0000000000000000000010 /* SyrtisWatch */;
+			targetProxy = 5B0000000000000000000057 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -501,6 +712,108 @@
 			};
 			name = Release;
 		};
+		5B0000000000000000000082 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = SyrtisWatch.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = WatchInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Syrtis;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.nyanako.syrtis.mobile;
+				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.nyanako.syrtis.mobile.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		5B0000000000000000000083 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = SyrtisWatch.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = WatchInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Syrtis;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.nyanako.syrtis.mobile;
+				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.nyanako.syrtis.mobile.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		5B0000000000000000000084 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = SyrtisWatchWidgets.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SyrtisWatchWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Syrtis;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.nyanako.syrtis.mobile.watchkitapp.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		5B0000000000000000000085 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = SyrtisWatchWidgets.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SyrtisWatchWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Syrtis;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.nyanako.syrtis.mobile.watchkitapp.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -540,6 +853,24 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		5B0000000000000000000072 /* Build configuration list for PBXNativeTarget "SyrtisWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5B0000000000000000000082 /* Debug */,
+				5B0000000000000000000083 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5B0000000000000000000073 /* Build configuration list for PBXNativeTarget "SyrtisWatchWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5B0000000000000000000084 /* Debug */,
+				5B0000000000000000000085 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -567,6 +898,26 @@
 			productName = MobileCore;
 		};
 		5A0000000000000000000034 /* MobileThemes */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MobileThemes;
+		};
+		5B0000000000000000000030 /* MobileCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MobileCore;
+		};
+		5B0000000000000000000031 /* MobileThemes */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MobileThemes;
+		};
+		5B0000000000000000000032 /* MobileWatch */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MobileWatch;
+		};
+		5B0000000000000000000033 /* MobileCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MobileCore;
+		};
+		5B0000000000000000000034 /* MobileThemes */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = MobileThemes;
 		};

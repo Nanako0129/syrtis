@@ -17,10 +17,7 @@ public struct QuotaWidgetBody: View {
     }
 
     /// The quota a widget with room for one shows.
-    private var lead: WindowReading? {
-        if case .logins = content.scope { return WidgetContent.pressing(content.readings) }
-        return content.home.hero
-    }
+    private var lead: WindowReading? { content.pressing }
 
     /// Where a tap that hits no part of its own leads.
     public var link: URL? { content.gap == nil && !context.isDemo ? lead.map { AppLink.quota($0).url } : nil }
@@ -82,6 +79,86 @@ public struct QuotaWidgetBody: View {
             let worst = WidgetContent.pressing(readings.filter(\.needsAttention)), !shown.contains(where: { $0.id == worst.id })
         else { return shown }
         return shown.dropLast() + [worst]
+    }
+}
+
+/// One quota on a watch face or in its Smart Stack. Whether it lasts comes first
+/// there: the figure is second to it on a glance at the wrist.
+public struct WatchCard: View {
+    let content: WidgetContent
+    let theme: any MobileTheme
+    let context: ThemeContext
+
+    public init(_ content: WidgetContent, _ theme: any MobileTheme, _ context: ThemeContext) {
+        self.content = content
+        self.theme = theme
+        self.context = context
+    }
+
+    public var body: some View {
+        let paint = WidgetPaint(theme, context)
+        if content.gap == nil, let reading = content.home.hero, content.logins.count < 2, content.scope == .automatic || content.readings.count == 1 {
+            HStack(spacing: 8) {
+                VStack(spacing: 1) {
+                    paint.glyph(reading, 44, 40)
+                    paint.percent(reading, 13, .semibold)
+                }
+                .fixedSize()
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\(Copy.who(reading)) \(Copy.windowName(reading))").font(.system(size: 12)).foregroundStyle(paint.ink)
+                        .truncationMode(.middle)
+                    Text(Copy.verdict(reading, now: content.now)).font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(paint.tone(reading)).widgetAccentable()
+                    if let reset = Copy.resetLine(reading, now: content.now) {
+                        Text(reset).font(.system(size: 12)).foregroundStyle(paint.ink)
+                    }
+                    paint.stamp(content)
+                }
+            }
+            .lineLimit(1).minimumScaleFactor(0.75).frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore).accessibilityLabel(Copy.spoken(reading, now: content.now))
+        } else {
+            QuotaWidgetBody(content, theme, .rectangular, context)
+        }
+    }
+}
+
+/// The round slot of a face. Smaller than a phone's, so all themes share one
+/// layout around their own graphic.
+public struct WatchCircle: View {
+    let content: WidgetContent
+    let theme: any MobileTheme
+    let context: ThemeContext
+    /// A face with a label of its own beside the slot says the name there.
+    let hasLabel: Bool
+
+    public init(_ content: WidgetContent, _ theme: any MobileTheme, _ context: ThemeContext, hasLabel: Bool = false) {
+        self.content = content
+        self.theme = theme
+        self.context = context
+        self.hasLabel = hasLabel
+    }
+
+    public var body: some View {
+        let paint = WidgetPaint(theme, context)
+        if content.gap == nil, let reading = lead {
+            if hasLabel {
+                paint.glyph(reading, context.size.width * 0.8, context.size.height * 0.7)
+            } else {
+                RoundQuota(reading: reading, paint: paint)
+            }
+        } else {
+            GapNote(gap: content.gap ?? .waiting, size: .circular, paint: paint)
+        }
+    }
+    private var lead: WindowReading? { content.pressing }
+}
+
+extension WidgetContent {
+    /// The quota a place with room for one shows.
+    public var pressing: WindowReading? {
+        if case .logins = scope { return Self.pressing(readings) }
+        return home.hero
     }
 }
 

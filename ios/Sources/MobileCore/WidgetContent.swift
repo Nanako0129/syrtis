@@ -151,9 +151,12 @@ public struct WidgetSource: Equatable, Sendable {
 
     /// How soon a widget asks by itself. The app usually has it drawn before
     /// that, and each of these requests counts against the same daily number.
-    private static let refresh: TimeInterval = 40 * 60
-    public static func reload(_ dates: [Date], now: Date) -> Date {
-        min(dates.last ?? .distantFuture, now.addingTimeInterval(refresh))
+    public static let refresh: TimeInterval = 40 * 60
+    /// On the Watch no app has them drawn, so they ask more often. Together with
+    /// the Mac's fifteen minutes it stays below `Freshness.widgetLimit`.
+    public static let watchRefresh: TimeInterval = 25 * 60
+    public static func reload(_ dates: [Date], now: Date, every wait: TimeInterval = refresh) -> Date {
+        min(dates.last ?? .distantFuture, now.addingTimeInterval(wait))
     }
 
     public func content(at now: Date) -> WidgetContent {

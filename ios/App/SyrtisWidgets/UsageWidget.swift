@@ -15,12 +15,6 @@ struct UsageWidgetIntent: WidgetConfigurationIntent {
     var theme: WidgetTheme
 }
 
-enum WidgetUnit: String, AppEnum {
-    case tokens, cost
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Count in"
-    static let caseDisplayRepresentations: [WidgetUnit: DisplayRepresentation] = [.tokens: "Tokens", .cost: "Cost"]
-}
-
 struct UsageWidget: Widget {
     /// Built as a String for the reason given in QuotaWidget.
     private static var about: String { Copy.demoNotice + " · " + Copy.widgetThemeNote }
@@ -77,10 +71,6 @@ struct UsageProvider: AppIntentTimelineProvider {
         if PhoneSync.shared == nil || summary?.state == .nothing && summary?.problems.isEmpty == true { return sample(unit, theme) }
         return UsageEntry(date: .now, snapshot: summary?.shown, unit: unit, theme: theme)
     }
-}
-
-extension WidgetUnit {
-    fileprivate var unit: UsageUnit { self == .cost ? .cost : .tokens }
 }
 
 struct UsageWidgetView: View {

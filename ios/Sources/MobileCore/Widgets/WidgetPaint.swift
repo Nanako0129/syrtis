@@ -27,9 +27,7 @@ struct WidgetPaint {
 
     /// Never the only sign: the words or a triangle say it too.
     func tone(_ reading: WindowReading) -> Color {
-        if reading.isStale || reading.hasReset { return secondary }
-        if isTinted { return ink }
-        return reading.isLow || reading.isPastRunOut ? palette.critical : reading.runsOutEarly ? palette.warn : ink
+        isTinted ? (reading.isStale || reading.hasReset ? secondary : ink) : palette.tone(reading)
     }
 
     func glyph(_ reading: WindowReading, _ width: CGFloat, _ height: CGFloat) -> some View {
@@ -73,13 +71,21 @@ struct WidgetPaint {
     }
 }
 
+extension ThemePalette {
+    /// The colour of a reading's figure and sentence.
+    public func tone(_ reading: WindowReading) -> Color {
+        if reading.isStale || reading.hasReset { return secondary }
+        return reading.isLow || reading.isPastRunOut ? critical : reading.runsOutEarly ? warn : ink
+    }
+}
+
 /// A page of the app, as widgets and complications ask for it.
 public enum AppLink: Equatable, Sendable {
     case quota(cardID: String, windowID: String)
     case usage
 
     public static let scheme = "syrtis"
-    static func quota(_ reading: WindowReading) -> AppLink { .quota(cardID: reading.cardID, windowID: reading.windowID) }
+    public static func quota(_ reading: WindowReading) -> AppLink { .quota(cardID: reading.cardID, windowID: reading.windowID) }
 
     public var url: URL {
         var parts = URLComponents()

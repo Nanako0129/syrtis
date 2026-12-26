@@ -408,6 +408,7 @@ public enum Copy {
         ].compactMap(\.self).joined(separator: t(", "))
     }
     public static func gapText(_ reason: WidgetContent.Gap) -> (title: String, hint: String?) { gap(reason) }
+    public static var nextMoment: String { t("Next moment") }
     static func gapShort(_ gap: WidgetContent.Gap) -> String {
         switch gap {
         case .hidden, .allHidden: t("Hidden")

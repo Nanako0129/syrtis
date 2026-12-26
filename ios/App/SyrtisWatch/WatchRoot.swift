@@ -1,0 +1,161 @@
+import MobileCore
+import MobileThemes
+import MobileWatch
+import SwiftUI
+import WatchKit
+
+struct WatchRoot: View {
+    private enum Page: Hashable { case home, usage, quotas }
+    private enum Route: Hashable {
+        /// A reading, moved through time.
+        case ahead(String)
+        case models
+    }
+    @Environment(WatchStore.self) private var store
+    @Environment(\.isLuminanceReduced) private var isDimmed
+    @State private var page = Page.home
+    @State private var path: [Route] = []
+
+    private var look: WatchLook { WatchLook(ThemeRegistry.theme(store.theme), isDimmed: isDimmed) }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            // Every minute, also with the wrist down: a clock time that has
+            // passed must not stay.
+            TimelineView(.everyMinute) { time in
+                if let source = store.source { pages(source.content(at: time.date), source) } else { empty }
+            }
+            .navigationDestination(for: Route.self) { route in
+                TimelineView(.everyMinute) { time in
+                    if let source = store.source { destination(route, source, time.date) } else { empty }
+                }
+            }
+        }
+        .tint(look.palette.accent)
+        .onOpenURL { url in
+            switch AppLink(url) {
+            case .usage: (page, path) = (.usage, [])
+            case .some(let link): path = link.readingID.map { [.ahead($0)] } ?? []
+            case nil: break
+            }
+        }
+    }
+
+    private func pages(_ content: WidgetContent, _ source: WidgetSource) -> some View {
+        TabView(selection: $page) {
+            Group {
+                if let gap = content.gap {
+                    WatchNote(Copy.gapText(gap).title, Copy.gapText(gap).hint, look)
+                } else if let first = content.home.hero {
+                    Button { path = [.ahead(first.id)] } label: { WatchHome(first, now: content.now, look).contentShape(Rectangle()) }
+                        .buttonStyle(.plain).padding(.horizontal, 6)
+                }
+            }
+            .navigationTitle(content.home.hero.map(Copy.who) ?? "Syrtis").tag(Page.home)
+            Button { path = [.models] } label: { WatchUsage(source.everything, now: content.now, look).contentShape(Rectangle()) }
+                .buttonStyle(.plain).padding(.horizontal, 6)
+                .navigationTitle(Copy.usageTab).tag(Page.usage)
+            // Last, for it is longer than the screen.
+            List(content.readings) { reading in
+                NavigationLink(value: Route.ahead(reading.id)) { WatchRow(reading, now: content.now, look) }
+            }
+            .navigationTitle(Copy.quotaTab).tag(Page.quotas)
+        }
+        .tabViewStyle(.verticalPage)
+    }
+
+    @ViewBuilder private func destination(_ route: Route, _ source: WidgetSource, _ now: Date) -> some View {
+        switch route {
+        case .ahead(let id):
+            var chosen = source
+            let _ = chosen.choice.focus = id
+            let content = chosen.content(at: now)
+            // Hidden on the phone since, or gone.
+            if content.home.hero?.id == id { AheadPage(model: content.home, card: source.everything.cards.first { $0.id == content.home.hero?.cardID }, look: look) } else {
+                WatchNote(Copy.gapText(.gone(name: nil)).title, nil, look)
+            }
+        case .models:
+            List { WatchModels(source.everything, now: now, look) }.navigationTitle("Tokens")
+        }
+    }
+
+    private var empty: some View {
+        let reason = store.reason
+        return WatchNote(
+            store.summary == nil ? "" : reason.title,
+            store.summary == nil ? nil : reason.steps.first?.title, look)
+    }
+}
+
+/// One quota and the crown: turning it moves time.
+struct AheadPage: View {
+    let model: HomeModel
+    let card: QuotaCard?
+    let look: WatchLook
+    /// The way the crown is turned to scroll down is later, as further down is in
+    /// any list. SwiftUI counts that as negative.
+    private static let later = -1.0
+    /// A figure of the future must never be read by accident.
+    private static let returns = Duration.seconds(5)
+
+    @Environment(\.isLuminanceReduced) private var isDimmed
+    @State private var turn = 0.0
+    @State private var ahead: Double?
+    @State private var leaving: Task<Void, Never>?
+    @State private var showsFacts = false
+    @FocusState private var hasCrown: Bool
+
+    var body: some View {
+        let moments = model.actual.flatMap { WatchMoments($0, now: model.clock) }
+        WatchAhead(model, look, ahead: $ahead)
+            .padding(.horizontal, 6).contentShape(Rectangle())
+            .onTapGesture { showsFacts = true }
+            .focusable(moments != nil).focused($hasCrown)
+            .digitalCrownRotation(
+                detent: $turn, from: min(0, Self.later), through: max(0, Self.later), by: moments?.step ?? 1, sensitivity: .medium,
+                isContinuous: false, isHapticFeedbackEnabled: true, onIdle: { comeBackSoon() })
+            .onChange(of: turn) {
+                leaving?.cancel()
+                let new = turn == 0 || moments == nil ? nil : min(1, turn / Self.later)
+                // A firmer touch where it runs out.
+                if let end = moments?.runsOut, ((ahead ?? 0) < end) != ((new ?? 0) < end) { WKInterfaceDevice.current().play(.directionDown) }
+                withAnimation(.snappy(duration: 0.18)) { ahead = new }
+            }
+            .onChange(of: ahead) {
+                // Dragged on the strip.
+                guard let ahead, abs(ahead * Self.later - turn) > 0.02 else { return }
+                turn = ahead * Self.later
+                comeBackSoon()
+            }
+            .onChange(of: isDimmed) { if isDimmed { comeBack() } }
+            .onAppear { hasCrown = true }
+            .onDisappear { leaving?.cancel() }
+            .toolbar {
+                if let moments {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(Copy.nextMoment, systemImage: "forward.end.fill") {
+                            // Through the crown's own value, or its next step would jump.
+                            turn = (moments.next(after: ahead) ?? 0) * Self.later
+                            comeBackSoon()
+                        }
+                        .handGestureShortcut(.primaryAction)
+                    }
+                }
+            }
+            .sheet(isPresented: $showsFacts) { if let actual = model.actual { WatchFacts(actual, card, now: model.clock, look) } }
+            .navigationTitle(model.actual.map(Copy.who) ?? "")
+    }
+
+    private func comeBackSoon() {
+        leaving?.cancel()
+        leaving = Task {
+            try? await Task.sleep(for: Self.returns)
+            if !Task.isCancelled { comeBack() }
+        }
+    }
+    private func comeBack() {
+        leaving?.cancel()
+        turn = 0
+        withAnimation(.snappy) { ahead = nil }
+    }
+}

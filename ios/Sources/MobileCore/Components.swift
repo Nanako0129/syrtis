@@ -556,7 +556,10 @@ public struct UnitPicker: View {
             Picker(Copy.usageTab, selection: context.actions.unit) {
                 ForEach(UsageUnit.allCases, id: \.self) { Text(Copy.unitName($0)).tag($0) }
             }
-            .pickerStyle(.segmented).fixedSize()
+            #if !os(watchOS)
+                .pickerStyle(.segmented)
+            #endif
+            .fixedSize()
         }
     }
 }
@@ -708,18 +711,22 @@ public struct DetailTitle: View {
 
 extension View {
     /// The system's menu on a window that has no graphic of its own to hold.
-    public func windowMenu(_ reading: WindowReading, _ context: ThemeContext) -> some View {
-        contextMenu {
-            Button(Copy.openDetails, systemImage: "chart.xyaxis.line") { context.actions.openCard(reading) }
-            if let isFirst = context.actions.comesFirst(reading) {
-                Toggle(Copy.comesFirst, systemImage: "star", isOn: isFirst)
+    @ViewBuilder public func windowMenu(_ reading: WindowReading, _ context: ThemeContext) -> some View {
+        #if os(watchOS)
+            self
+        #else
+            contextMenu {
+                Button(Copy.openDetails, systemImage: "chart.xyaxis.line") { context.actions.openCard(reading) }
+                if let isFirst = context.actions.comesFirst(reading) {
+                    Toggle(Copy.comesFirst, systemImage: "star", isOn: isFirst)
+                }
+                if let isShown = context.actions.lockScreen(reading.cardID) {
+                    Toggle(Copy.showOnLockScreen, systemImage: "platter.filled.bottom.iphone", isOn: isShown)
+                }
+                if let isAsked = context.actions.remind(reading) {
+                    Toggle(Copy.remindReset, systemImage: "bell", isOn: isAsked)
+                }
             }
-            if let isShown = context.actions.lockScreen(reading.cardID) {
-                Toggle(Copy.showOnLockScreen, systemImage: "platter.filled.bottom.iphone", isOn: isShown)
-            }
-            if let isAsked = context.actions.remind(reading) {
-                Toggle(Copy.remindReset, systemImage: "bell", isOn: isAsked)
-            }
-        }
+        #endif
     }
 }

@@ -1,0 +1,69 @@
+import Foundation
+import MobileWatch
+import Testing
+
+@testable import MobileCore
+
+struct WatchTests {
+    private let now = Date(timeIntervalSince1970: 1_798_183_200)
+    private func hero(_ scenario: DemoScenario) throws -> WindowReading {
+        try #require(HomeModel(DemoData.snapshot(scenario, now: now, zone: .gmt), now: now).actual)
+    }
+
+    @Test func theCrownMovesInRoundStepsAndTheButtonStopsWhereSomethingHappens() throws {
+        // 154 minutes to the reset, runs out after 135.
+        let early = try #require(WatchMoments(try hero(.runsOutEarly), now: now))
+        #expect(abs(early.step * 154 - 5) < 0.001 && abs((early.runsOut ?? 0) - 135.0 / 154) < 0.001)
+        #expect(early.next(after: nil) == early.runsOut && early.next(after: early.runsOut) == 1 && early.next(after: 1) == nil)
+        #expect(early.next(after: 0.3) == early.runsOut)
+        // It lasts: now and the reset are all there is.
+        let calm = try #require(WatchMoments(try hero(.plenty), now: now))
+        #expect(calm.runsOut == nil && calm.next(after: nil) == 1 && calm.next(after: 1) == nil)
+        // An old reading gives nothing to go by.
+        let (old, over) = (try hero(.stale), try hero(.reset))
+        #expect(WatchMoments(old, now: now) == nil && WatchMoments(over, now: now) == nil)
+    }
+
+    @Test func everyStepIsShortEnoughForAnyWindow() throws {
+        for minutes in [1.0, 7, 60, 300, 1440, 10_080, 43_200] {
+            var reading = try hero(.plenty)
+            reading.resetsAt = now.addingTimeInterval(minutes * 60)
+            reading.durationSeconds = minutes * 120
+            reading.remaining = 80
+            let step = try #require(WatchMoments(reading, now: now)).step
+            #expect(step > 0 && step <= 1 && (minutes < 60 || (20...61).contains((1 / step).rounded())), "\(minutes): \(1 / step)")
+        }
+    }
+
+    @Test func settingsArriveWholeAndWithoutAnAddress() throws {
+        let names = ["test.phone", "test.watch"].map { $0 + UUID().uuidString }
+        let (phone, watch) = (try #require(UserDefaults(suiteName: names[0])), try #require(UserDefaults(suiteName: names[1])))
+        defer { for name in names { UserDefaults().removePersistentDomain(forName: name) } }
+        QuotaChoice(hidden: ["c3"], focus: "c1").save(phone, source: "mac")
+        AccountMarks.save(["c1": "工"], phone, source: "mac")
+        let sent = WatchSettings(theme: .tide, shown: "mac", computers: ["mac", "mac", "other"], erasedAt: now, phone)
+        let got = try #require(WatchSettings(sent.message))
+        #expect(got == sent)
+        got.save(watch)
+        #expect(QuotaChoice(watch, source: "mac") == QuotaChoice(hidden: ["c3"], focus: "c1"))
+        #expect(AccountMarks.own(watch, source: "mac") == ["c1": "工"] && WatchSettings.theme(watch) == .tide)
+        #expect(WatchSettings.erasedAt(watch) == now && WatchSettings.erasedAt(phone) == nil)
+        // What is shown again on the phone is shown again on the wrist.
+        QuotaChoice().save(phone, source: "mac")
+        WatchSettings(theme: .sky, shown: nil, computers: ["mac"], erasedAt: nil, phone).save(watch)
+        #expect(QuotaChoice(watch, source: "mac") == QuotaChoice() && WatchSettings.theme(watch) == .sky)
+    }
+
+    @Test func whatALaterVersionSendsIsLeftAlone() throws {
+        var later = WatchSettings(theme: .dial, shown: nil, choices: [:], marks: [:])
+        later.version = 2
+        #expect(WatchSettings(later.message) == nil && WatchSettings([:]) == nil && WatchSettings(["settings": Data("x".utf8)]) == nil)
+    }
+
+    @Test func aFaceAsksBeforeItsReadingIsOld() {
+        // The Mac writes at least every fifteen minutes.
+        #expect(WidgetSource.watchRefresh + 15 * 60 < Freshness.widgetLimit)
+        #expect(WidgetSource.reload([], now: now, every: WidgetSource.watchRefresh) == now.addingTimeInterval(1500))
+        #expect(86_400 / WidgetSource.watchRefresh <= 60)
+    }
+}

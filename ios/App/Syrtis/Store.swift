@@ -27,6 +27,7 @@ final class Store {
             WidgetCenter.shared.reloadAllTimelines()
             if let snapshot { Task { await activities.update(snapshot, focus: chosen.focus, now: now) } }
             reminders.update(everything, chosen, marks(everything))
+            tellWatch()
         }
     }
     private var chosen = QuotaChoice()
@@ -37,6 +38,7 @@ final class Store {
             AccountMarks.save(ownMarks, PhoneSync.defaults, source: everything.source.id)
             WidgetCenter.shared.reloadAllTimelines()
             reminders.update(everything, choice, marks(everything))
+            tellWatch()
         }
     }
     /// The computer they belong to, set after them: reading them is no change.
@@ -59,6 +61,7 @@ final class Store {
     var theme: ThemeID {
         didSet {
             save(theme.rawValue, .theme)
+            tellWatch()
             settling?.cancel()
             settling = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(700))
@@ -196,6 +199,7 @@ final class Store {
     func erase() async {
         guard let answer = await PhoneSync.shared?.erase() else { return }
         couldNotErase = !answer.isGone
+        if answer.isGone { UserDefaults.standard.set(Date.now, forKey: Self.erasedKey) }
         await take(answer.summary)
     }
 
@@ -227,6 +231,18 @@ final class Store {
         if let snapshot { await activities.update(snapshot, focus: chosen.focus, now: now) }
         drawWidgets(new.shown, isNew: old != new.shown, isCleared: !cleared.isEmpty)
         if !cleared.isEmpty { summary = await PhoneSync.shared?.acknowledge(cleared) ?? summary }
+        tellWatch()
+    }
+
+    private static let erasedKey = "settings.erasedAt"
+    let watch = WatchLink()
+    /// The Watch does as the phone does. Sample data stays here.
+    private func tellWatch() {
+        guard !isDemo, let summary else { return }
+        watch.send(
+            WatchSettings(
+                theme: theme, shown: summary.shown?.source.id, computers: summary.macs.map(\.id),
+                erasedAt: UserDefaults.standard.object(forKey: Self.erasedKey) as? Date, PhoneSync.defaults))
     }
 
     @ObservationIgnored private var isOwed = false
