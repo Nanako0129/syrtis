@@ -31,6 +31,7 @@ pub(crate) const LOG_FILE_OPTION: &str = "--log-file";
 
 const ACCOUNT_LINE: &str = "] OAuth: authenticated successfully as ";
 const FOLDER_PREFIX: &str = "syrtis-agy-";
+const LOG_NAME: &str = "run.log";
 /// A quota run writes about 16 KB, with the line in the first few.
 const READ_CAP: u64 = 1 << 20;
 /// Longest address RFC 5321 allows in a path.
@@ -52,9 +53,10 @@ pub(crate) struct RunLog {
 /// Runs agy with a log and returns its output with the account of that run.
 ///
 /// An agy that does not know the option stops at once, before it writes any log.
-/// It is then run again without the option, which also stays out for the rest of
-/// the process. `ended` says whether a failure is a run that ended by itself:
-/// one that never started or ran out of time says nothing about the option.
+/// It is then run again without the option, and when that works the option stays
+/// out for the rest of the process. `ended` says whether a failure is a run that
+/// ended by itself: one that never started, was killed or ran out of time says
+/// nothing about the option.
 pub(crate) async fn run_with_log<T, E, Run, RunFuture>(
     log: Option<RunLog>,
     run: Run,
@@ -70,8 +72,9 @@ where
     match run(Some(log.path())).await {
         Ok(output) => Ok((output, log.account())),
         Err(failure) if ended(&failure) && !log.path().exists() => {
+            let output = run(None).await?;
             log.refused.store(true, Ordering::Relaxed);
-            run(None).await.map(|output| (output, None))
+            Ok((output, None))
         }
         Err(failure) => Err(failure),
     }
@@ -94,12 +97,14 @@ impl RunLog {
         (0..8).find_map(|_| {
             let number = COUNTER.fetch_add(1, Ordering::Relaxed);
             let folder = parent.join(format!("{FOLDER_PREFIX}{}-{number}", std::process::id()));
-            private_folder(&folder).then_some(Self { folder, refused })
+            // Not `then_some`: that would make a `RunLog` of a folder that is not
+            // ours, and dropping it deletes the folder.
+            private_folder(&folder).then(|| Self { folder, refused })
         })
     }
 
     fn path(&self) -> PathBuf {
-        self.folder.join("run.log")
+        self.folder.join(LOG_NAME)
     }
 
     /// The account agy authenticated as in this run.
@@ -135,7 +140,9 @@ fn private_folder(folder: &Path) -> bool {
     }
 }
 
-/// Folders of runs that a crash or a locked file left behind.
+/// Folders of runs that a crash or a locked file left behind. The name alone does
+/// not make a folder ours, so nothing but a log goes with it: one that holds
+/// anything else stays.
 fn remove_leftovers(parent: &Path) {
     let Ok(entries) = fs::read_dir(parent) else {
         return;
@@ -154,7 +161,8 @@ fn remove_leftovers(parent: &Path) {
                         .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LEFTOVER_AGE))
             });
         if old {
-            let _ = fs::remove_dir_all(entry.path());
+            let _ = fs::remove_file(entry.path().join(LOG_NAME));
+            let _ = fs::remove_dir(entry.path());
         }
     }
 }
@@ -353,6 +361,16 @@ I1226 20:45:14.403658 53 server_oauth.go:408] OAuth: authenticated successfully 
     }
 
     #[tokio::test]
+    async fn the_option_stays_when_agy_fails_without_it_too() {
+        let parent = Parent::new("both-fail");
+        let broken = |_: Option<&Path>| Err(Failure::Ended);
+        assert_eq!(
+            fake_agy(&parent, broken).await,
+            (Err(Failure::Ended), (1, 1), false)
+        );
+    }
+
+    #[tokio::test]
     async fn a_failure_that_is_not_about_the_option_is_not_repeated() {
         let parent = Parent::new("failed");
         // It wrote its log, so it knows the option: a second run could open
@@ -392,13 +410,39 @@ I1226 20:45:14.403658 53 server_oauth.go:408] OAuth: authenticated successfully 
     }
 
     #[test]
+    fn a_folder_that_exists_is_neither_used_nor_deleted() {
+        let parent = Parent::new("taken");
+        let next = COUNTER.load(Ordering::Relaxed);
+        let taken: Vec<PathBuf> = (next..next + 4)
+            .map(|number| {
+                let folder = format!("{FOLDER_PREFIX}{}-{number}", std::process::id());
+                parent.0.join(folder)
+            })
+            .collect();
+        for folder in &taken {
+            fs::create_dir(folder).unwrap();
+        }
+        let log = RunLog::create_in(&parent.0, flag()).expect("another name");
+        assert!(!taken.contains(&log.folder));
+        drop(log);
+        assert!(taken.iter().all(|folder| folder.exists()));
+    }
+
+    #[test]
     fn only_old_folders_of_ours_are_cleared() {
         let parent = Parent::new("leftovers");
         let old = std::time::SystemTime::now() - LEFTOVER_AGE - Duration::from_secs(60);
-        for name in ["syrtis-agy-1-1", "syrtis-agy-1-2", "someone-else"] {
+        for name in [
+            "syrtis-agy-1-1",
+            "syrtis-agy-1-2",
+            "syrtis-agy-notes",
+            "someone-else",
+        ] {
             fs::create_dir(parent.0.join(name)).unwrap();
+            fs::write(parent.0.join(name).join(LOG_NAME), RUN).unwrap();
         }
-        for name in ["syrtis-agy-1-1", "someone-else"] {
+        fs::write(parent.0.join("syrtis-agy-notes/notes.txt"), "mine").unwrap();
+        for name in ["syrtis-agy-1-1", "syrtis-agy-notes", "someone-else"] {
             let folder = open_folder(&parent.0.join(name));
             folder.set_modified(old).unwrap();
         }
@@ -406,7 +450,8 @@ I1226 20:45:14.403658 53 server_oauth.go:408] OAuth: authenticated successfully 
         let left = |name: &str| parent.0.join(name).exists();
         assert!(!left("syrtis-agy-1-1"), "old and ours");
         assert!(left("syrtis-agy-1-2"), "a run may still be using it");
-        assert!(left("someone-else"));
+        assert!(left("syrtis-agy-notes/notes.txt"), "not a run's folder");
+        assert!(left("someone-else/run.log"));
     }
 
     /// A folder handle that may change its times.

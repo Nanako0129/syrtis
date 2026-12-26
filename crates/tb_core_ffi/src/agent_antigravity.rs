@@ -1093,6 +1093,8 @@ async fn fetch_agy_cli(_now: DateTime<Utc>) -> Result<Fetched, ProviderFetchFail
 enum AgyExit {
     NotStarted,
     Failed,
+    /// Ended by a signal.
+    Killed,
     TimedOut,
 }
 
@@ -1110,7 +1112,9 @@ async fn fetch_agy_cli_from(
     .map_err(|exit| {
         ProviderFetchFailure::terminal(match exit {
             AgyExit::TimedOut => AGY_TIMED_OUT,
-            AgyExit::NotStarted | AgyExit::Failed => "Antigravity CLI usage failed.",
+            AgyExit::NotStarted | AgyExit::Failed | AgyExit::Killed => {
+                "Antigravity CLI usage failed."
+            }
         })
     })?;
     let mut fetched = parse_agy_usage(&stdout, now)
@@ -1141,10 +1145,11 @@ async fn run_agy_usage(executable: &Path, log: Option<PathBuf>) -> Result<Vec<u8
         .await
         .map_err(|_| AgyExit::TimedOut)?
         .map_err(|_| AgyExit::NotStarted)?;
-    if !output.status.success() {
-        return Err(AgyExit::Failed);
+    match output.status.code() {
+        Some(0) => Ok(output.stdout),
+        Some(_) => Err(AgyExit::Failed),
+        None => Err(AgyExit::Killed),
     }
-    Ok(output.stdout)
 }
 
 // ── Local IDE API ───────────────────────────────────────────────────────────
