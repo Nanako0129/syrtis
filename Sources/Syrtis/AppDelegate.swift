@@ -63,6 +63,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `lastGraph` never do. All decisions live in `DiscordPresence.DeviceMerge`.
     private var discordMerge = DiscordPresence.DeviceMerge.State()
     private var peersObserver: NSObjectProtocol?
+    /// Sends to the iPhone app through the user's iCloud: off unless turned on,
+    /// and nil in a demo or test run.
+    private var phoneSync: PhoneSyncCoordinator?
 
     private static func readIntervalMin() -> Int {
         max(1, UserDefaults.standard.object(forKey: intervalKey).flatMap { $0 as? Int } ?? 30)
@@ -233,6 +236,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         applyDiscordPresence()
+        phoneSync = PhoneSyncCoordinator.make(source: usageSource) { [weak self] in
+            self?.statusController?.isPopoverShown ?? false
+        }
+        phoneSync?.start()
     }
 
     /// The one place a Discord connection can come into existence, and
@@ -485,7 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Runs `body` on a `Thread` of its own (copy of `DeviceOverlayState`'s
     /// private helper): a device call can block for a fetch deadline.
-    nonisolated private static func onOwnThread<T: Sendable>(
+    nonisolated static func onOwnThread<T: Sendable>(
         _ body: @escaping @Sendable () throws -> T
     ) async -> Result<T, Error> {
         await withCheckedContinuation { continuation in
@@ -504,6 +511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.defaultsApplyScheduled = false
             self.applyMenuBarState()
+            self.phoneSync?.settingsChanged()
 
             let next = AppDelegate.readIntervalMin()
             if next != self.refreshIntervalMin {
