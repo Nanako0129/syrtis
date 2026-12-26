@@ -7063,7 +7063,7 @@ enum SelfTest {
           {"clientId":"codex","source":"unconfigured","updatedAt":"now",
            "windows":[],"error":"Codex auth.json not found. Run `codex` to log in."},
           {"clientId":"antigravity","source":"unconfigured","updatedAt":"now",
-           "windows":[],"error":"Antigravity is not logged in. Re-login in Antigravity."}
+           "windows":[],"error":"Antigravity is not set up. Install agy and sign in to it to see your quota."}
         ]}
         """
         let unconfiguredRequired = try! JSONDecoder().decode(
@@ -7108,7 +7108,7 @@ enum SelfTest {
         expect(
             unconfiguredRequired.agents.map(\.setupInstructions) == [
                 .providerMessage("Codex auth.json not found. Run `codex` to log in."),
-                .providerMessage("Antigravity is not logged in. Re-login in Antigravity."),
+                .providerMessage("Antigravity is not set up. Install agy and sign in to it to see your quota."),
             ],
             "every other unconfigured card states its own instruction, not Claude's")
         // Controls. A card that is not unconfigured offers no setup copy at all:

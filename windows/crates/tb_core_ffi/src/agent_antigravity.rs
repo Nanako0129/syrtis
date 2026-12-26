@@ -83,7 +83,7 @@ const CODE_ASSIST_USER_AGENT: &str = "antigravity/hub/2.23.0 windows/arm64";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 
 pub(crate) const ANTIGRAVITY_UNCONFIGURED_ERROR: &str =
-    "Antigravity is not logged in. Re-login in Antigravity.";
+    "Antigravity is not set up. Install agy and sign in to it to see your quota.";
 /// A Code Assist 401. A captured account rewrites it (`fetch_captured_with`):
 /// re-login in Antigravity would sign in the wrong account.
 const ANTIGRAVITY_AUTH_EXPIRED: &str = "Antigravity Google auth expired. Re-login in Antigravity.";
@@ -5315,7 +5315,11 @@ mod tests {
             include_str!("../../../src/TokenBar.App/Assets/strings-zh-Hant.json"),
             include_str!("../../../src/TokenBar.App/Assets/strings-zh-Hans.json"),
         ] {
-            for text in [ANTIGRAVITY_CLI_REQUIRED_ERROR, ANTIGRAVITY_CLI_NOT_SIGNED_IN_ERROR] {
+            for text in [
+                ANTIGRAVITY_CLI_REQUIRED_ERROR,
+                ANTIGRAVITY_CLI_NOT_SIGNED_IN_ERROR,
+                ANTIGRAVITY_UNCONFIGURED_ERROR,
+            ] {
                 assert!(table.contains(&format!("\n  \"{text}\": \"")), "{text}");
             }
         }

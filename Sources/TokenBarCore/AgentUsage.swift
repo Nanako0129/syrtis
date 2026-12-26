@@ -667,13 +667,13 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
     /// Keychain instructions with no test to notice.
     ///
     /// Every other provider already states its own one-line instruction in
-    /// `error` ("Run `codex` to log in", "Re-login in Antigravity"), so it says
-    /// that instead of borrowing Claude's.
+    /// `error` ("Run `codex` to log in", "Install agy"), so it says that instead of
+    /// borrowing Claude's, translated when the string tables have it.
     public var setupInstructions: SetupInstructions {
         guard source == "unconfigured" else { return .none }
         if clientId == "claude" { return .claudeSetupToken }
         guard let error, !error.isEmpty else { return .none }
-        return .providerMessage(error)
+        return .providerMessage(error.localized)
     }
 
     /// Order-preserving card view shared by quota resolvers and consumers.
@@ -920,7 +920,7 @@ package func agentUsageErrorLine(_ text: String, diagnostic: AgentUsageTransport
 extension AgentUsageSnapshot {
     /// The error as every surface shows it (the core's text, as before), coded.
     /// Core texts are English; one with an entry in the string tables is shown
-    /// translated: the two that ask to install agy or to sign in to it.
+    /// translated: those that ask to install agy or to sign in to it.
     package var errorLine: String? {
         error.map { agentUsageErrorLine($0, diagnostic: transportDiagnostic).localized }
     }

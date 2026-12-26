@@ -1385,12 +1385,12 @@ public class AntigravityAccountsTests
         }
     }
 
-    /// <summary>The card's red line about agy is translated; another provider's
+    /// <summary>What the card says about agy is translated, in red or as setup; another provider's
     /// message has no entry and stays as the core sent it.</summary>
     [Theory]
-    [InlineData("zh-Hant", "找不到 Antigravity CLI", "Antigravity CLI 尚未登入")]
-    [InlineData("zh-Hans", "找不到 Antigravity CLI", "Antigravity CLI 尚未登录")]
-    public void TheCardTranslatesWhatItSaysAboutAgy(string language, string notFound, string notSignedIn)
+    [InlineData("zh-Hant", "找不到 Antigravity CLI", "Antigravity CLI 尚未登入", "尚未設定 Antigravity")]
+    [InlineData("zh-Hans", "找不到 Antigravity CLI", "Antigravity CLI 尚未登录", "尚未设置 Antigravity")]
+    public void TheCardTranslatesWhatItSaysAboutAgy(string language, string notFound, string notSignedIn, string notSetUp)
     {
         static LimitsDetail? Line(string error) => AgentLimitsText.Detail(
             new AgentUsageSnapshot("antigravity", "oauth", "2026-12-27T00:00:00Z", [], Error: error));
@@ -1399,6 +1399,8 @@ public class AntigravityAccountsTests
         {
             Assert.StartsWith(notFound, Line("Antigravity CLI (agy) was not found. Install agy and sign in to it to see your quota.")!.Text);
             Assert.StartsWith(notSignedIn, Line("Antigravity CLI is not signed in. Sign in to agy to see your quota.")!.Text);
+            Assert.StartsWith(notSetUp, Assert.Single(AgentLimitsText.Setup(new AgentUsageSnapshot("antigravity", "unconfigured", "2026-12-27T00:00:00Z", [],
+                Error: "Antigravity is not set up. Install agy and sign in to it to see your quota."))!.Parts).Text);
             Assert.Equal(new LimitsDetail("HTTP 500", IsError: true), Line("HTTP 500"));
         }
         finally

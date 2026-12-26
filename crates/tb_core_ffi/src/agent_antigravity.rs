@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 /// whose `agy` run failed. `agent_usage::fetch_antigravity` pairs it with
 /// `source == "unconfigured"` — see `required_card_source` there.
 pub(crate) const ANTIGRAVITY_UNCONFIGURED_ERROR: &str =
-    "Antigravity is not logged in. Re-login in Antigravity.";
+    "Antigravity is not set up. Install agy and sign in to it to see your quota.";
 
 /// A Code Assist 401. `fetch_captured_with` replaces it with
 /// `CAPTURED_AUTH_EXPIRED`, which names what the user can do.
@@ -4893,7 +4893,7 @@ mod tests {
             include_str!("../../../Sources/Syrtis/Resources/Localizations/zh-Hant.lproj/Localizable.strings"),
             include_str!("../../../Sources/Syrtis/Resources/Localizations/zh-Hans.lproj/Localizable.strings"),
         ] {
-            for text in [AGY_NOT_FOUND, AGY_NOT_SIGNED_IN] {
+            for text in [AGY_NOT_FOUND, AGY_NOT_SIGNED_IN, ANTIGRAVITY_UNCONFIGURED_ERROR] {
                 assert!(table.contains(&format!("\n\"{text}\" = \"")), "{text}");
             }
         }

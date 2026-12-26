@@ -613,6 +613,7 @@
 "Reads quota with the agy CLI." = "透過 agy CLI 查詢額度。";
 "Syrtis now reads this card with agy only. “Read from running Antigravity IDE” and “Use OAuth direct internal API” were removed. If you see no quota here, install agy and sign in to it." = "Syrtis 現在只用 agy 讀取這張卡片。「從執行中的 Antigravity IDE 讀取」和「使用 OAuth 直連內部 API」已移除。如果這裡看不到額度，請安裝 agy 並登入。";
 "Got it" = "知道了";
+"Antigravity is not set up. Install agy and sign in to it to see your quota." = "尚未設定 Antigravity。請安裝 agy 並登入，才能看到額度。";
 "Antigravity CLI (agy) was not found. Install agy and sign in to it to see your quota." = "找不到 Antigravity CLI（agy）。請安裝 agy 並登入，才能看到額度。";
 "Antigravity CLI is not signed in. Sign in to agy to see your quota." = "Antigravity CLI 尚未登入。請登入 agy，才能看到額度。";
 "Syrtis checks the agy keychain item and queries quota via the agy CLI, without opening the Antigravity IDE." = "Syrtis 會檢查 agy 的鑰匙圈項目，並用 agy CLI 查詢額度，不需要開啟 Antigravity IDE。";
