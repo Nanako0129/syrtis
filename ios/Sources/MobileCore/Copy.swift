@@ -189,8 +189,18 @@ public enum Copy {
     public static func credits(_ left: Int64) -> String { t("%@ credits left", left.formatted(.number.locale(Locale(identifier: "en_US")))) }
 
     /// "Session", "Weekly", or the provider's own label.
-    public static func window(_ reading: WindowReading) -> String {
+    /// The window alone, where the login stands somewhere else.
+    public static func windowName(_ reading: WindowReading) -> String {
         window(kind: reading.kind, label: reading.label)
+    }
+    /// "B Weekly" where several logins would look the same.
+    public static func window(_ reading: WindowReading) -> String {
+        let name = windowName(reading)
+        return reading.mark.map { $0 + " " + name } ?? name
+    }
+    /// "Claude B".
+    public static func who(_ reading: WindowReading) -> String {
+        [providerShort(reading.provider), reading.mark].compactMap(\.self).joined(separator: " ")
     }
     public static func window(kind: WindowKind, label: String?) -> String {
         switch kind {
@@ -234,7 +244,8 @@ public enum Copy {
         case .normal, .plenty:
             if let risk = hero?.runOutRisk { return t("%lld%% chance of running out", risk) }
             return hero?.paceDelta == nil ? t("%@ left", percentText(hero)) : t("Lasts to the reset")
-        case .stale: return t("%@ is offline", source)
+        // A widget does not know that: the reading may only be late.
+        case .stale: return source.isEmpty ? noNewerReading : t("%@ is offline", source)
         case .reset: return t("Quota has reset")
         case .empty: return t("Waiting for your Mac")
         case .hidden: return allHiddenShort
@@ -338,6 +349,86 @@ public enum Copy {
         }
     }
 
+    // MARK: Widgets
+
+    /// How one quota stands, for a place that shows several. The same words as
+    /// `headline` where both apply.
+    public static func verdict(_ reading: WindowReading, now: Date) -> String {
+        if reading.hasReset { return t("Quota has reset") }
+        if reading.isStale { return noNewerReading }
+        if reading.shownPercent == 0 { return t("Used up") }
+        if reading.isPastRunOut { return t("Probably used up") }
+        if let end = reading.runsOutAt, reading.runsOutEarly { return t("Runs out about %@", moment(end, now: now)) }
+        if reading.isLow { return t("Nearly used up") }
+        if let risk = reading.runOutRisk { return t("%lld%% chance of running out", risk) }
+        return reading.paceDelta == nil ? t("%@ left", percent(reading)) : lasts
+    }
+    /// "17:35 out" while it will not last, else "17:54 reset".
+    public static func shortTime(_ reading: WindowReading, now: Date) -> String {
+        if reading.hasReset { return t("Has reset") }
+        if let end = reading.runsOutAt, reading.runsOutEarly, end > now { return t("Out %@", moment(end, now: now)) }
+        return resetLine(reading, now: now) ?? ""
+    }
+    /// The moment alone, under a heading that says what it is.
+    static func resetMoment(_ reading: WindowReading, now: Date) -> String {
+        reading.resetsAt.map { $0 > now ? moment($0, now: now) : t("Has reset") } ?? ""
+    }
+    /// What did not fit, or no longer exists. Nil when that is nothing.
+    static func more(_ count: Int, missing: Int) -> String? {
+        if missing > 0 { return t("%lld chosen are gone", missing) }
+        return count > 0 ? t("%lld more", count) : nil
+    }
+    /// "9 more, today $480.41" under a large widget.
+    static func foot(_ content: WidgetContent, hidden: Int) -> String {
+        let figure = content.home.today
+        let rest = more(hidden, missing: content.missing)
+        return [rest, "\(today(figure)) \(usd(figure.usd))", rest == nil ? tokens(figure.tokens) : nil]
+            .compactMap(\.self).joined(separator: " \u{B7} ")
+    }
+    /// One line above the clock.
+    public static func inline(_ reading: WindowReading, now: Date) -> String {
+        let name = who(reading) + " " + percent(reading)
+        if reading.hasReset { return who(reading) + " \u{B7} " + t("Has reset") }
+        if reading.isStale { return name + " \u{B7} " + moment(reading.readAt, now: now) }
+        return reading.needsAttention ? name + " \u{B7} " + shortTime(reading, now: now) : name + " " + left
+    }
+    /// The whole of it, for a reader who hears it.
+    public static func spoken(_ reading: WindowReading, now: Date) -> String {
+        [
+            who(reading) + " " + windowName(reading), percent(reading) + " " + remainingLabel(reading, now: now),
+            verdict(reading, now: now), resetLine(reading, now: now), updatedAt(reading.readAt, now: now),
+        ].compactMap(\.self).joined(separator: t(", "))
+    }
+    static func gapShort(_ gap: WidgetContent.Gap) -> String {
+        switch gap {
+        case .hidden, .allHidden: t("Hidden")
+        case .gone: t("Not found")
+        case .waiting, .unread: "\u{2014}"
+        }
+    }
+    static func gap(_ gap: WidgetContent.Gap) -> (title: String, hint: String?) {
+        switch gap {
+        case .waiting: (t("Waiting for your Mac"), nil)
+        case .allHidden: (allHiddenShort, t("Turn some on under Edit in the app"))
+        case .hidden(let name):
+            (name.map { t("%@ is hidden", $0) } ?? t("What you chose is hidden"), t("Turn it on under Edit in the app"))
+        case .gone(let name):
+            (name.map { t("%@ is no longer on your Mac", $0) } ?? t("What you chose is no longer on your Mac"), t("Touch and hold to choose again"))
+        case .unread(let name, .signedOut): (t("%@ is signed out", name), t("Sign in again on your Mac"))
+        case .unread(let name, _): (t("%@ could not be read", name), nil)
+        }
+    }
+    public static func allAccounts(_ provider: String) -> String { t("All %@ accounts", providerShort(provider)) }
+    public static var wholeService: String { t("Every account of a service") }
+    public static var singleAccount: String { t("One account") }
+    public static var ownMark: String { t("Mark on widgets") }
+    public static var ownMarkNote: String { t("One or two characters. Widgets never show the address.") }
+
+    /// Without the hour, which the time of the reading says as well.
+    static func todayShort(_ figure: TodayFigure) -> String {
+        if case .day(let day) = figure.label { date_(day) } else { t("Today") }
+    }
+
     // MARK: Fixed labels
 
     public static var left: String { t("Left") }
@@ -386,13 +477,20 @@ public enum Copy {
     public static var endDemo: String { t("Stop showing sample data") }
     public static var showOnLockScreen: String { t("Show on the Lock Screen") }
     public static var lockScreenDetail: String { t("And in the Dynamic Island") }
+    public static var remindReset: String { t("Tell me when it resets") }
+    public static func remindDetail(_ date: Date, now: Date) -> String { t("Once, %@", moment(date, now: now)) }
+    public static var remindRefused: String { t("Notifications are off for Syrtis") }
+    public static var remindRefusedDetail: String { t("Turn them on in Settings to be told when a quota resets.") }
+    public static var openSettings: String { t("Open Settings") }
+    public static var cancel: String { t("Cancel") }
+    public static var done: String { t("Done") }
     public static var comesFirst: String { t("Main quota on Home") }
     public static var mostPressing: String { t("Automatic, the first to run out") }
     public static var backToAutomatic: String { t("Use automatic") }
     public static var starHint: String { t("Tap a star to keep one quota there") }
     public static var quotasShown: String { t("Quotas shown") }
     public static var edit: String { t("Edit") }
-    public static var quotasShownNote: String { t("Widgets follow this too. New accounts appear by themselves.") }
+    public static var quotasShownNote: String { t("Widgets follow this too, and what is hidden here is hidden there. New accounts appear by themselves.") }
     public static var allHidden: String { t("Every quota is hidden. Tap Edit to show one") }
     /// For a widget, which has no such button.
     public static var allHiddenShort: String { t("Every quota is hidden") }

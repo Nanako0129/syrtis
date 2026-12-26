@@ -81,19 +81,34 @@ public struct CacheSummary: Equatable, Sendable {
     /// In an order that does not change as they take turns writing.
     public var macs: [KnownMac]
     public var shown: QuotaSnapshot?
+    /// Of every Mac, for a widget that was set to an account of another one.
+    public var snapshots: [QuotaSnapshot]
+    /// When the last fetch that answered began.
+    public var checkedAt: Date?
     /// Includes Macs that are not shown, which `state` says nothing about.
     public var problems: [RecordProblem]
     public var notices: [CacheNotice]
     /// False when this could not be stored, so the other process does not see it.
     public var isSaved = true
     public init(
-        state: State, macs: [KnownMac], shown: QuotaSnapshot?, problems: [RecordProblem], notices: [CacheNotice]
+        state: State, macs: [KnownMac], shown: QuotaSnapshot?, problems: [RecordProblem], notices: [CacheNotice],
+        snapshots: [QuotaSnapshot] = [], checkedAt: Date? = nil
     ) {
         self.state = state
         self.macs = macs
         self.shown = shown
         self.problems = problems
         self.notices = notices
+        self.snapshots = snapshots
+        self.checkedAt = checkedAt
+    }
+
+    /// Whether iCloud was asked so short a time ago that the answer would be the
+    /// same. The app has just stored what a push told it of when it has the
+    /// widgets drawn, and each of them would fetch that again.
+    public func isRecent(_ now: Date) -> Bool {
+        guard state == .showing, let checkedAt else { return false }
+        return (0..<5 * 60).contains(now.timeIntervalSince(checkedAt))
     }
 }
 
@@ -272,6 +287,7 @@ struct CacheState: Codable, Equatable {
             state: state,
             macs: macs.map { KnownMac(id: $0.id, name: $0.name, writtenAt: $0.writtenAt) }
                 .sorted { ($0.name, $0.id) < ($1.name, $1.id) },
-            shown: shown, problems: problems, notices: notices)
+            shown: shown, problems: problems, notices: notices, snapshots: macs.compactMap { $0.content?.snapshot },
+            checkedAt: asOf == .distantPast ? nil : asOf)
     }
 }

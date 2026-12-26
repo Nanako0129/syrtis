@@ -5,6 +5,8 @@ import SwiftUI
 
 struct DetailPage: View {
     let cardID: String
+    /// The reading to lead with, when a widget that shows it was tapped.
+    var leading: String?
     @Environment(Store.self) private var store
     @Environment(\.colorScheme) private var scheme
     @State private var ahead: Double?
@@ -14,14 +16,14 @@ struct DetailPage: View {
     var body: some View {
         let theme = ThemeRegistry.theme(store.pageTheme)
         if let snapshot = store.snapshot,
-            let model = DetailModel(snapshot, cardID: cardID, now: store.now, focus: store.choice.focus)
+            let model = DetailModel(snapshot, cardID: cardID, now: store.now, focus: leading ?? store.choice.focus)
         {
             let palette = theme.palette(scheme)
             Page(
                 palette, now: model.now,
                 actions: ThemeActions(
                     lookAhead: $ahead.following(), slowdown: $slowdown.animation(.snappy(duration: 0.2)),
-                    lockScreen: store.lockScreen),
+                    lockScreen: store.lockScreen, remind: store.remind),
                 bannerHeight: PageLabel.height(store.label), revealDelay: .milliseconds(260),
                 moves: [ahead, slowdown]
             ) {
@@ -83,7 +85,7 @@ struct QuotasPage: View {
         Group {
             if let everything = store.everything {
                 Page(palette, now: store.now, moves: store.choice) {
-                    QuotasScreen(everything, palette, $0, choice: $store.choice)
+                    QuotasScreen(everything, palette, $0, choice: $store.choice, marks: $store.ownMarks)
                 }
             } else {
                 palette.background.ignoresSafeArea()

@@ -71,7 +71,7 @@ struct ContourSmallWidget: View {
                     }
                     Spacer(minLength: 8)
                     if let hero = model.hero {
-                        ProviderIcon(hero.provider, size: 18).grayscale(hero.isStale ? 1 : 0)
+                        LoginIcon(hero, size: 18, color: ink.primary)
                     }
                 }
                 if model.hero?.remaining != nil {

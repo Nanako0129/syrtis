@@ -120,6 +120,12 @@ struct SkyGlyph: View {
         let state = SkyMood.state(of: reading)
         let mood = SkyMood.mood(state, dark: context.isDark)
         let side = min(size.width, size.height)
+        // Recoloured by the system, a filled scene is a white square.
+        if context.rendering == .tintedWidget {
+            Canvas { ctx, size in drawArc(ctx, size, reading, sun: max(2.5, side * 0.09), line: max(1.2, side * 0.03)) }
+                .frame(width: size.width, height: min(size.height, size.width * 0.6)).frame(height: size.height)
+                .accessibilityHidden(true)
+        } else {
         Canvas { ctx, size in
             let horizon = size.height * 0.72
             let radius = max(2, side * 0.1)
@@ -137,5 +143,6 @@ struct SkyGlyph: View {
         .frame(width: size.width, height: size.height)
         .clipShape(RoundedRectangle(cornerRadius: side * 0.22, style: .continuous))
         .accessibilityHidden(true)
+        }
     }
 }

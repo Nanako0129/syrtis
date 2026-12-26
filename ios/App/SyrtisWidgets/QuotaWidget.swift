@@ -14,7 +14,11 @@ struct QuotaWidget: Widget {
         ) { QuotaWidgetView(entry: $0) }
             .configurationDisplayName(Copy.quotaTab)
             .description(Self.about)
-            .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular])
+            .supportedFamilies([
+                .systemSmall, .systemMedium, .systemLarge, .accessoryCircular, .accessoryRectangular, .accessoryInline,
+            ])
+            // A tap there cannot open the app.
+            .disfavoredLocations([.carPlay], for: [.systemSmall])
             // Themes lay out the whole widget, margins included.
             .contentMarginsDisabled()
     }
@@ -22,12 +26,14 @@ struct QuotaWidget: Widget {
 
 struct QuotaEntry: TimelineEntry {
     var date: Date
-    var snapshot: QuotaSnapshot
+    var source: WidgetSource
     var theme: ThemeID
-    var focus: String?
-    /// The reader hid everything, which is not the same as waiting for data.
-    var isAllHidden = false
     var isDemo = false
+    /// Rises in a stack only while something will not last.
+    var relevance: TimelineEntryRelevance? {
+        let trouble = source.content(at: date).trouble
+        return TimelineEntryRelevance(score: trouble == nil ? 0 : 100)
+    }
 }
 
 struct QuotaProvider: AppIntentTimelineProvider {
@@ -35,7 +41,7 @@ struct QuotaProvider: AppIntentTimelineProvider {
 
     func snapshot(for configuration: QuotaWidgetIntent, in context: Context) async -> QuotaEntry {
         let theme = configuration.theme.id
-        return context.isPreview ? sample(theme) : entry(theme, await PhoneSync.shared?.held())
+        return context.isPreview ? sample(theme) : entry(configuration, await PhoneSync.shared?.held())
     }
 
     func timeline(
@@ -43,33 +49,34 @@ struct QuotaProvider: AppIntentTimelineProvider {
     ) async -> Timeline<QuotaEntry> {
         // The app may not have run for days, so the widget asks for itself. It
         // has little time, and falls back on what is held.
-        let first = entry(configuration.theme.id, await PhoneSync.shared?.refresh(timeout: 10))
-        let dates = QuotaTimeline.dates(first.snapshot, now: first.date)
+        let first = entry(configuration, await PhoneSync.shared?.recent(timeout: 10))
+        if !first.isDemo { first.source.remember(PhoneSync.defaults) }
+        let dates = first.source.dates(from: first.date)
         return Timeline(
-            entries: dates.map { QuotaEntry(date: $0, snapshot: first.snapshot, theme: first.theme, focus: first.focus, isAllHidden: first.isAllHidden, isDemo: first.isDemo) },
-            policy: .after(QuotaTimeline.reload(dates, now: first.date)))
+            entries: dates.map { QuotaEntry(date: $0, source: first.source, theme: first.theme, isDemo: first.isDemo) },
+            policy: .after(WidgetSource.reload(dates, now: first.date)))
     }
 
     private func sample(_ theme: ThemeID) -> QuotaEntry {
         let now = Date.now
-        return QuotaEntry(date: now, snapshot: DemoData.snapshot(now: now), theme: theme, isDemo: true)
+        return QuotaEntry(date: now, source: WidgetSource(.automatic, shown: DemoData.snapshot(now: now)), theme: theme, isDemo: true)
     }
 
     /// Until a Mac has ever written, sample data labelled as such. After that
     /// an empty widget says that it is waiting.
-    private func entry(_ theme: ThemeID, _ summary: CacheSummary?) -> QuotaEntry {
+    private func entry(_ configuration: QuotaWidgetIntent, _ summary: CacheSummary?) -> QuotaEntry {
+        let theme = configuration.theme.id
         if PhoneSync.shared == nil || summary?.state == .nothing && summary?.problems.isEmpty == true {
             return sample(theme)
         }
         // No summary: the phone was not unlocked yet since it started.
-        guard let everything = summary?.shown else {
-            return QuotaEntry(date: .now, snapshot: .waiting(now: .now), theme: theme)
+        guard let summary, let shown = summary.shown else {
+            return QuotaEntry(date: .now, source: WidgetSource(.automatic, shown: .waiting(now: .now)), theme: theme)
         }
-        let choice = QuotaChoice(PhoneSync.defaults, source: everything.source.id)
-        let shown = everything.showing(choice).withoutAccountNames
         return QuotaEntry(
-            date: .now, snapshot: shown, theme: theme, focus: choice.focus,
-            isAllHidden: shown.cards.isEmpty && !everything.cards.isEmpty)
+            date: .now,
+            source: WidgetSource(configuration.chosen, shown: shown, snapshots: summary.snapshots, defaults: PhoneSync.defaults),
+            theme: theme)
     }
 }
 
@@ -82,17 +89,31 @@ struct QuotaWidgetView: View {
 
     var body: some View {
         let theme = ThemeRegistry.theme(entry.theme)
-        let model = HomeModel(entry.snapshot, now: entry.date, focus: entry.focus)
-        GeometryReader { proxy in
-            content(theme, model, context(proxy.size))
-                .frame(width: proxy.size.width, height: proxy.size.height)
+        let content = entry.source.content(at: entry.date)
+        Group {
+            if family == .accessoryInline {
+                // One line of the system's own.
+                QuotaWidgetBody(content, theme, .inline, context(.zero))
+            } else {
+                GeometryReader { proxy in
+                    let quota = QuotaWidgetBody(content, theme, size, context(proxy.size))
+                    quota.frame(width: proxy.size.width, height: proxy.size.height).widgetURL(quota.link)
+                }
+            }
         }
         .environment(\.colorScheme, scheme)
         .containerBackground(for: .widget) {
-            GeometryReader { proxy in theme.widgetBackground(model, context(proxy.size)) }
+            GeometryReader { proxy in
+                if content.drawsOwnBackground(size) {
+                    theme.widgetBackground(content.home, context(proxy.size))
+                } else {
+                    theme.palette(scheme).surface
+                }
+            }
         }
     }
 
+    private var size: WidgetSize { WidgetSize(family) }
     private var tinted: Bool { mode != .fullColor }
     /// Without its own background (tinted, Lock Screen, StandBy) a widget sits
     /// on something dark.
@@ -102,25 +123,17 @@ struct QuotaWidgetView: View {
         ThemeContext(size: size, scheme: scheme, now: entry.date, rendering: tinted ? .tintedWidget : .widget,
             isDemo: entry.isDemo)
     }
+}
 
-    @ViewBuilder private func content(
-        _ theme: any MobileTheme, _ model: HomeModel, _ context: ThemeContext
-    ) -> some View {
-        if entry.isAllHidden {
-            Text(Copy.allHiddenShort).font(.system(size: 13)).multilineTextAlignment(.center)
-                .minimumScaleFactor(0.6).frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else { switch family {
-        case .accessoryCircular:
-            if let hero = model.hero { theme.accessoryCircular(hero, context) } else { waiting(model) }
-        case .accessoryRectangular:
-            if let hero = model.hero { theme.accessoryRectangular(hero, context) } else { waiting(model) }
-        case .systemMedium: theme.widgetMedium(model, context)
-        default: theme.widgetSmall(model, context)
-        } }
-    }
-
-    private func waiting(_ model: HomeModel) -> some View {
-        Text(Copy.headline(model.state, nil, source: model.sourceName, now: model.now))
-            .font(.caption2).multilineTextAlignment(.center)
+extension WidgetSize {
+    init(_ family: WidgetFamily) {
+        self = switch family {
+        case .systemMedium: .medium
+        case .systemLarge: .large
+        case .accessoryCircular: .circular
+        case .accessoryRectangular: .rectangular
+        case .accessoryInline: .inline
+        default: .small
+        }
     }
 }

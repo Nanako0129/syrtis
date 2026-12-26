@@ -28,6 +28,8 @@ let package = Package(
         .target(
             name: "MobileThemes",
             dependencies: ["MobileCore"] + themes.map { .target(name: "Theme\($0)") }),
+        .executableTarget(
+            name: "render-boards", dependencies: ["MobileCore", "MobileRender", "MobileThemes"]),
         .testTarget(name: "MobileCoreTests", dependencies: ["MobileCore"]),
     ]
         // One library and one renderer per theme, so a theme that does not

@@ -26,9 +26,25 @@ final class Store {
             guard !isDemo else { return }
             WidgetCenter.shared.reloadAllTimelines()
             if let snapshot { Task { await activities.update(snapshot, focus: chosen.focus, now: now) } }
+            reminders.update(everything, chosen, marks(everything))
         }
     }
     private var chosen = QuotaChoice()
+    /// What the reader calls their accounts on widgets, by account.
+    var ownMarks: [String: String] = [:] {
+        didSet {
+            guard ownMarks != oldValue, !isDemo, let everything, marksOf == everything.source.id else { return }
+            AccountMarks.save(ownMarks, PhoneSync.defaults, source: everything.source.id)
+            WidgetCenter.shared.reloadAllTimelines()
+            reminders.update(everything, choice, marks(everything))
+        }
+    }
+    /// The computer they belong to, set after them: reading them is no change.
+    @ObservationIgnored private var marksOf: String?
+    private func marks(_ snapshot: QuotaSnapshot) -> AccountMarks { AccountMarks(snapshot, own: ownMarks) }
+    let reminders = Reminders()
+    /// The reading of a notice that was tapped.
+    var tapped: String?
     /// Counts snapshots, so the redraw schedule restarts with each one.
     private(set) var loads = 0
     /// The moment every screen is drawn for. A view that reads this, or `home`,
@@ -180,10 +196,28 @@ final class Store {
             }
         #endif
         let cleared = new.notices.filter { if case .cleared = $0 { true } else { false } }
-        if !cleared.isEmpty { await activities.stopAll() }
+        if !cleared.isEmpty {
+            await activities.stopAll()
+            // Of data that is no longer here.
+            reminders.removeAll()
+            WidgetNames.forget(PhoneSync.defaults)
+        }
+        if let shown = new.shown { reminders.update(shown, choice, marks(shown)) }
         if let snapshot { await activities.update(snapshot, focus: chosen.focus, now: now) }
-        if old != new.shown || !cleared.isEmpty { WidgetCenter.shared.reloadAllTimelines() }
+        drawWidgets(new.shown, isNew: old != new.shown, isCleared: !cleared.isEmpty)
         if !cleared.isEmpty { summary = await PhoneSync.shared?.acknowledge(cleared) ?? summary }
+    }
+
+    private func drawWidgets(_ shown: QuotaSnapshot?, isNew: Bool, isCleared: Bool) {
+        let next = WidgetDrawing(shown, at: .now)
+        let isInFront = UIApplication.shared.applicationState == .active
+        let isDue = isNew && WidgetDrawing.last(PhoneSync.defaults)?.isOutdated(by: next, isFree: isInFront) ?? true
+        #if DEBUG
+            CloudLog.add("widgets drawn=\(isDue || isCleared) front=\(isInFront)")
+        #endif
+        guard isDue || isCleared else { return }
+        next.save(PhoneSync.defaults)
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     /// Runs while the app is in front: redraws every minute and at each moment
@@ -202,6 +236,9 @@ final class Store {
     private func show(_ new: QuotaSnapshot?, at date: Date) {
         if let new, new.source.id != everything?.source.id || isDemo != wasDemo {
             chosen = isDemo ? QuotaChoice() : QuotaChoice(PhoneSync.defaults, source: new.source.id)
+            marksOf = nil
+            ownMarks = isDemo ? [:] : AccountMarks.own(PhoneSync.defaults, source: new.source.id)
+            marksOf = new.source.id
             wasDemo = isDemo
         }
         everything = new
@@ -234,6 +271,18 @@ final class Store {
     func comesFirst(_ reading: WindowReading) -> Binding<Bool>? {
         Binding { self.choice.focus == reading.id } set: { isOn in
             withAnimation(.change) { self.choice.focus = isOn ? reading.id : nil }
+        }
+    }
+
+    /// Whether a notice was asked for, and the way to ask. Sample data has no
+    /// reset to wait for.
+    func remind(_ reading: WindowReading) -> Binding<Bool>? {
+        guard !isDemo, let at = reading.resetsAt, at > now else { return nil }
+        return Binding { self.reminders.contains(reading.id) } set: { isOn in
+            guard isOn else { return self.reminders.remove(reading.id) }
+            guard let everything = self.everything else { return }
+            let named = everything.named(self.choice, self.marks(everything), now: .now).first { $0.id == reading.id }
+            Task { await self.reminders.add(named ?? reading) }
         }
     }
 

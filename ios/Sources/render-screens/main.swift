@@ -68,7 +68,7 @@ enum ScreenRenderer {
                     })
             let crowded = DemoData.snapshot(.crowded, now: now, zone: ThemeRenderer.zone)
             var choice = QuotaChoice()
-            draw("quotas", QuotasScreen(crowded, palette, context(top: 103, bottom: 34), choice: .constant(choice)))
+            draw("quotas", QuotasScreen(crowded, palette, context(top: 103, bottom: 34), choice: .constant(choice), marks: .constant(["c5": "工"])))
             var balance = crowded
             balance.cards.removeAll { !["c1", "c8"].contains($0.id) }
             balance.cards.append(QuotaCard(id: "p", provider: "perplexity", plan: "Pro", accountNumber: 2, readAt: now, windows: [], credits: 250))

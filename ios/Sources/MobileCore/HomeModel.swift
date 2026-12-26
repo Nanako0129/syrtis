@@ -35,6 +35,8 @@ public struct WindowReading: Equatable, Sendable, Identifiable {
     /// Set only when another card in the snapshot is the same provider, so a
     /// view can tell the two apart and otherwise says nothing.
     public var account: String?
+    /// Set for widgets only: the letter of the login, when there are several.
+    public var mark: String?
     public var kind: WindowKind
     public var label: String?
     /// Nil once the window has reset: the old figure says nothing about now.
@@ -88,10 +90,13 @@ public struct WindowReading: Equatable, Sendable, Identifiable {
 public enum Freshness {
     /// Past this a reading is history, not status.
     public static let limit: TimeInterval = 30 * 60
+    /// The same for a widget, which the system draws when it likes: with the
+    /// app's limit it would call a reading old that is simply not drawn yet.
+    public static let widgetLimit: TimeInterval = 45 * 60
     /// How far ahead of the phone a computer's clock may run.
     public static let clockSkew: TimeInterval = 5 * 60
 
-    public static func isStale(readAt: Date, now: Date) -> Bool {
+    public static func isStale(readAt: Date, now: Date, limit: TimeInterval = limit) -> Bool {
         let age = now.timeIntervalSince(readAt)
         return age > limit || age < -clockSkew
     }
@@ -142,8 +147,8 @@ public struct HomeModel: Equatable, Sendable {
     /// `assumingStale` treats every reading as old, whatever its age, for a
     /// view that will stay up after `now` with nothing to redraw it. `focus` is
     /// the window the reader wants first, whatever the others do.
-    public init(_ snapshot: QuotaSnapshot, now: Date, focus: String? = nil, assumingStale: Bool = false) {
-        let readings = snapshot.readings(now: now, assumingStale: assumingStale)
+    public init(_ snapshot: QuotaSnapshot, now: Date, focus: String? = nil, assumingStale: Bool = false, freshFor: TimeInterval = Freshness.limit) {
+        let readings = snapshot.readings(now: now, assumingStale: assumingStale, freshFor: freshFor)
         let wanted = readings.filter { $0.id == focus }
         let (hero, state) = Self.pickHero(wanted.isEmpty ? readings : wanted)
         let others = readings.filter { $0.id != hero?.id }
@@ -157,7 +162,7 @@ public struct HomeModel: Equatable, Sendable {
         self.accountLabel = hero?.account
         self.others = others.map(\.settled)
         self.othersSummary = Self.summarise(others)
-        self.today = snapshot.usage.figure(now: now)
+        self.today = snapshot.usage.figure(now: now, freshFor: freshFor)
         self.sourceName = Copy.computer(snapshot.source.name)
     }
 
@@ -306,10 +311,12 @@ extension Array {
 }
 
 extension QuotaSnapshot {
-    public func readings(now: Date, assumingStale: Bool = false) -> [WindowReading] {
+    public func readings(
+        now: Date, assumingStale: Bool = false, freshFor: TimeInterval = Freshness.limit
+    ) -> [WindowReading] {
         let cardsPerProvider = Dictionary(grouping: cards, by: \.provider).mapValues(\.count)
         return cards.flatMap { card -> [WindowReading] in
-            let stale = assumingStale || Freshness.isStale(readAt: card.readAt, now: now)
+            let stale = assumingStale || Freshness.isStale(readAt: card.readAt, now: now, limit: freshFor)
             return card.windows.map { window in
                 let reset = window.resetsAt.map { card.readAt < $0 && $0 <= now } ?? false
                 let known = !stale && !reset
@@ -332,7 +339,7 @@ extension QuotaSnapshot {
     /// Every later moment at which some view would read differently for a
     /// reason other than a countdown. Widgets get one timeline entry for each,
     /// so none keeps a prediction after the facts behind it expire.
-    public func transitionDates(after now: Date) -> [Date] {
+    public func transitionDates(after now: Date, freshFor: TimeInterval = Freshness.limit) -> [Date] {
         var dates: Set<Date> = []
         for card in cards {
             let times = card.windows.flatMap { [$0.pace?.runsOutAt, $0.resetsAt] }.compactMap(\.self)
@@ -340,7 +347,7 @@ extension QuotaSnapshot {
             for time in times + [card.readAt] { dates.formUnion(Copy.rewordings(of: time)) }
         }
         for readAt in cards.map(\.readAt) + [usage.readAt] {
-            dates.insert(readAt.addingTimeInterval(Freshness.limit + 1))
+            dates.insert(readAt.addingTimeInterval(freshFor + 1))
             // A computer's fast clock is believed from here on.
             dates.insert(readAt.addingTimeInterval(-Freshness.clockSkew))
         }
@@ -359,11 +366,11 @@ extension QuotaSnapshot {
 extension UsageSummary {
     public var zone: TimeZone { TimeZone(identifier: timeZone) ?? .current }
 
-    public func figure(now: Date) -> TodayFigure {
+    public func figure(now: Date, freshFor: TimeInterval = Freshness.limit) -> TodayFigure {
         let label: TodayFigure.Label
         if DayKey(now, in: zone).text != day {
             label = .day(DayKey(day)!)
-        } else if Freshness.isStale(readAt: readAt, now: now) {
+        } else if Freshness.isStale(readAt: readAt, now: now, limit: freshFor) {
             label = .todayUntil(readAt)
         } else {
             label = .today

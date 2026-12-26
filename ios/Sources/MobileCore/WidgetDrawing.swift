@@ -1,0 +1,83 @@
+import Foundation
+
+/// What the placed widgets were last asked to draw.
+///
+/// The system draws each of them some 40 to 70 times a day while the app is not
+/// in front, and then stops for the day. A Mac writes 96 to 288 times, mostly
+/// to say that nothing changed, so not every write is worth one.
+public struct WidgetDrawing: Codable, Equatable, Sendable {
+    private struct Window: Codable, Equatable {
+        var percent: Int
+        var resetsAt: Date?
+        var runsOutEarly: Bool
+        var isLow: Bool
+    }
+    /// By reading id, and the accounts that could not be read.
+    private var windows: [String: Window] = [:]
+    private var problems: [String: ReadProblem] = [:]
+    private var source: String?
+    private var usd: Int?
+    public var at: Date
+
+    /// Never sooner than this, however urgent.
+    static let least: TimeInterval = 5 * 60
+    /// For another figure.
+    static let changed: TimeInterval = 20 * 60
+    /// For the same figures read again. Well before they would pass for old.
+    static let same: TimeInterval = 28 * 60
+
+    public init(_ snapshot: QuotaSnapshot?, at date: Date) {
+        at = date
+        guard let snapshot else { return }
+        source = snapshot.source.id
+        usd = Int(snapshot.usage.usd.rounded())
+        for card in snapshot.cards {
+            problems[card.id] = card.problem
+            for window in card.windows {
+                let early = window.pace?.runsOutAt.map { end in window.resetsAt.map { end < $0 } ?? true } ?? false
+                let percent = Int(window.remaining.rounded())
+                windows[card.id + WindowReading.separator + window.id] = Window(
+                    percent: percent, resetsAt: window.resetsAt, runsOutEarly: early, isLow: percent <= 10)
+            }
+        }
+    }
+
+    /// Whether `new` is worth a drawing. In front of the reader they are free.
+    public func isOutdated(by new: WidgetDrawing, isFree: Bool) -> Bool {
+        let wait = new.at.timeIntervalSince(at)
+        // A clock that was set back says nothing about how long it has been.
+        if isFree || wait < 0 || isAnotherStory(than: new) && wait >= Self.least { return true }
+        return wait >= (hasOtherFigures(than: new) ? Self.changed : Self.same)
+    }
+
+    /// Something appeared, went away, or now needs attention or no longer does.
+    private func isAnotherStory(than new: WidgetDrawing) -> Bool {
+        guard source == new.source, problems == new.problems, windows.keys == new.windows.keys else { return true }
+        return windows.contains { id, old in
+            let now = new.windows[id]!
+            return old.runsOutEarly != now.runsOutEarly || old.isLow != now.isLow
+        }
+    }
+
+    private func hasOtherFigures(than new: WidgetDrawing) -> Bool {
+        usd != new.usd || windows.contains { id, old in
+            let now = new.windows[id]!
+            let moved = switch (old.resetsAt, now.resetsAt) {
+            case (let a?, let b?): abs(a.timeIntervalSince(b)) > 60
+            case (nil, nil): false
+            default: true
+            }
+            return old.percent != now.percent || moved
+        }
+    }
+
+    // MARK: Kept where the app and the widgets can read it
+
+    private static let key = "widgets.drawn"
+    public static func last(_ defaults: UserDefaults?) -> WidgetDrawing? {
+        defaults?.data(forKey: key).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+    }
+    public func save(_ defaults: UserDefaults?) {
+        defaults?.set(try? JSONEncoder().encode(self), forKey: Self.key)
+    }
+}

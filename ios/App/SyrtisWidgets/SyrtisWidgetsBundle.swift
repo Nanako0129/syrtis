@@ -8,6 +8,7 @@ struct SyrtisWidgetsBundle: WidgetBundle {
 
     var body: some Widget {
         QuotaWidget()
+        UsageWidget()
         QuotaActivityWidget()
     }
 }

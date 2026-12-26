@@ -1,4 +1,6 @@
+import ImageIO
 import SwiftUI
+import WidgetKit
 
 /// A provider's mark on a disc, or its first letter when this build has no art.
 public struct ProviderIcon: View {
@@ -16,7 +18,8 @@ public struct ProviderIcon: View {
     public var body: some View {
         Group {
             if let image = Self.image(provider) {
-                Image(decorative: image, scale: 1).resizable().interpolation(.high)
+                // Recoloured as it is, an opaque disc would be plain white.
+                Image(decorative: image, scale: 1).resizable().interpolation(.high).widgetAccentedRenderingMode(.desaturated)
             } else {
                 Circle().fill(Color(hex: 0x6B7280)).overlay {
                     Text(Copy.provider(provider).prefix(1).uppercased())
@@ -33,13 +36,39 @@ public struct ProviderIcon: View {
     private static let cache = Dictionary(
         uniqueKeysWithValues: ["claude", "codex", "cursor", "grok", "antigravity", "perplexity", "mark"].compactMap {
             name -> (String, CGImage)? in
-            guard let url = Bundle.module.url(forResource: name, withExtension: "png"),
+            guard let url = file(name),
                 let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                 let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
             else { return nil }
             return (name, image)
         })
     static func image(_ name: String) -> CGImage? { cache[name] }
+    /// Nil for a service without a picture.
+    public nonisolated static func file(_ name: String) -> URL? { Bundle.module.url(forResource: name, withExtension: "png") }
+}
+
+/// The icon, with the letter of the login when a widget has several to tell apart.
+public struct LoginIcon: View {
+    let reading: WindowReading
+    let size: CGFloat
+    let edge: Color?
+    let color: Color
+
+    public init(_ reading: WindowReading, size: CGFloat, edge: Color? = nil, color: Color) {
+        self.reading = reading
+        self.size = size
+        self.edge = edge
+        self.color = color
+    }
+
+    public var body: some View {
+        HStack(spacing: size * 0.2) {
+            if let mark = reading.mark {
+                Text(mark).font(.system(size: size * 0.78, weight: .semibold)).foregroundStyle(color).fixedSize()
+            }
+            ProviderIcon(reading.provider, size: size, edge: edge).grayscale(reading.isStale ? 1 : 0)
+        }
+    }
 }
 
 /// Provider icon, "Claude Code Session" and how old the reading is.
@@ -362,8 +391,8 @@ public struct DetailWindows: View {
     }
 }
 
-/// What the reader can do with a quota: try a slower pace, and keep it on the
-/// Lock Screen.
+/// What the reader can do with a quota: try a slower pace, keep it on the Lock
+/// Screen, and be told when it is back.
 public struct DetailControls: View {
     let model: DetailModel
     let context: ThemeContext
@@ -379,16 +408,23 @@ public struct DetailControls: View {
         VStack(alignment: .leading, spacing: 10) {
             if let needed = model.slowdownNeeded { pace(needed) }
             if let isShown = context.actions.lockScreen(model.actual.cardID) {
-                Toggle(isOn: isShown) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(Copy.showOnLockScreen).font(context.font(17)).foregroundStyle(palette.ink)
-                        Text(Copy.lockScreenDetail).font(context.font(13)).foregroundStyle(palette.secondary)
-                    }
-                }
-                .toggleStyle(PaletteSwitch(palette: palette, isStatic: context.isStatic))
-                .frame(minHeight: 48)
+                toggle(Copy.showOnLockScreen, Copy.lockScreenDetail, isShown)
+            }
+            if let isAsked = context.actions.remind(model.actual), let reset = model.actual.resetsAt {
+                toggle(Copy.remindReset, Copy.remindDetail(reset, now: model.clock), isAsked)
             }
         }
+    }
+
+    private func toggle(_ title: String, _ detail: String, _ isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(context.font(17)).foregroundStyle(palette.ink)
+                Text(detail).font(context.font(13)).foregroundStyle(palette.secondary)
+            }
+        }
+        .toggleStyle(PaletteSwitch(palette: palette, isStatic: context.isStatic))
+        .frame(minHeight: 48)
     }
 
     private func pace(_ needed: Double) -> some View {
@@ -680,6 +716,9 @@ extension View {
             }
             if let isShown = context.actions.lockScreen(reading.cardID) {
                 Toggle(Copy.showOnLockScreen, systemImage: "platter.filled.bottom.iphone", isOn: isShown)
+            }
+            if let isAsked = context.actions.remind(reading) {
+                Toggle(Copy.remindReset, systemImage: "bell", isOn: isAsked)
             }
         }
     }

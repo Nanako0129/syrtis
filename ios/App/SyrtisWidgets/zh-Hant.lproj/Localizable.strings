@@ -7,3 +7,14 @@
 "Dial" = "錶盤";
 "Hours" = "時刻";
 "Cards" = "色卡";
+"Show" = "顯示";
+"Automatic" = "自動";
+"One account" = "一個帳號";
+"Chosen quotas" = "自選額度";
+"Account" = "帳號";
+"Quotas" = "額度";
+"In the order you tick them. Small shows the first, medium 4, large 7, and the Lock Screen up to 3." = "依勾選的順序。小號顯示第一個，中號 4 個，大號 7 個，鎖定畫面最多 3 個。";
+"Usage" = "用量";
+"Count in" = "計算單位";
+"Cost" = "費用";
+"Tokens" = "Token";

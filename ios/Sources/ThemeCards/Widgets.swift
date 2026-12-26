@@ -121,8 +121,7 @@ struct SmallWidget: View {
                         .foregroundStyle(look.headline(model.state)).accessibilityHidden(true)
                 }
                 if let hero = model.hero {
-                    ProviderIcon(hero.provider, size: 18, edge: look.hairline)
-                        .grayscale(hero.isStale ? 1 : 0)
+                    LoginIcon(hero, size: 18, edge: look.hairline, color: look.ink)
                 }
             }
             Spacer(minLength: 0).frame(minHeight: 6, maxHeight: 10)
