@@ -7,8 +7,10 @@ public struct WatchFacts: View {
     let card: QuotaCard?
     let now: Date
     let look: WatchLook
+    @Binding var isPinned: Bool
 
-    public init(_ reading: WindowReading, _ card: QuotaCard?, now: Date, _ look: WatchLook) {
+    public init(_ reading: WindowReading, _ card: QuotaCard?, now: Date, _ look: WatchLook, isPinned: Binding<Bool>) {
+        _isPinned = isPinned
         self.reading = reading
         self.card = card
         self.now = now
@@ -19,6 +21,11 @@ public struct WatchFacts: View {
         List {
             Text("\(Copy.who(reading)) \(Copy.windowName(reading))").font(.headline)
             Text("\(Copy.percent(reading)) \(Copy.remainingLabel(reading, now: now))")
+            Toggle(isOn: $isPinned) {
+                Text(Copy.pinOnWatch)
+                Text(isPinned ? Copy.pinnedOnWatch : Copy.followsPhone).font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            .tint(look.palette.switchOn)
             Text(Copy.verdict(reading, now: now)).foregroundStyle(look.tone(reading))
             ForEach([Copy.resetLine(reading, now: now), Copy.gap(reading), Copy.pace(reading), card?.plan].compactMap(\.self), id: \.self) {
                 Text($0)

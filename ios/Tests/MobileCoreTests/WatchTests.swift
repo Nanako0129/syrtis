@@ -99,4 +99,29 @@ struct WatchTests {
         // The phone has nothing yet: that must not wipe what the Watch holds.
         #expect(WatchSettings([:]) == nil)
     }
+
+    @Test func theWatchsOwnPinGoesBeforeThePhones() throws {
+        let name = "test.watchpin.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let now = Date(timeIntervalSince1970: 1_798_183_200)
+        let shown = DemoData.snapshot(now: now, zone: .gmt)
+        func id(_ card: String, _ window: String) -> String { card + WindowReading.separator + window }
+        func hero(_ scope: WidgetScope = .automatic) -> String? {
+            WidgetSource(scope, shown: shown, defaults: defaults).pinnedOnWatch(defaults).content(at: now).home.hero?.id
+        }
+        WatchSettings(theme: .sky, shown: shown.source.id, choices: [shown.source.id: QuotaChoice(focus: id("c2", "weekly"))], marks: [:]).save(defaults)
+        #expect(hero() == id("c2", "weekly"))
+        WatchPin.set(id("c4", "monthly"), defaults)
+        #expect(hero() == id("c4", "monthly"))
+        // What a complication was set to stays.
+        #expect(hero(.login("c3")) == id("c3", "weekly"))
+        // New settings from the phone do not take it away, but hiding it there does.
+        WatchSettings(theme: .sky, shown: shown.source.id, choices: [shown.source.id: QuotaChoice(hidden: ["c4"], focus: id("c2", "weekly"))], marks: [:]).save(defaults)
+        #expect(hero() == id("c2", "weekly"))
+        WatchPin.set(nil, defaults)
+        #expect(hero() == id("c2", "weekly"))
+        WatchPin.set("gone|window", defaults)
+        #expect(hero() == id("c2", "weekly"))
+    }
 }

@@ -128,7 +128,7 @@ struct WatchQuotaProvider: AppIntentTimelineProvider {
     /// and at no other time.
     func relevance() async -> WidgetRelevance<WatchQuotaIntent> {
         guard let shown = await PhoneSync.shared?.held()?.shown else { return WidgetRelevance([]) }
-        let content = WidgetSource(.automatic, shown: shown, defaults: PhoneSync.defaults).content(at: .now)
+        let content = WidgetSource(.automatic, shown: shown, defaults: PhoneSync.defaults).pinnedOnWatch(PhoneSync.defaults).content(at: .now)
         guard let trouble = content.trouble, let end = trouble.runsOutAt ?? trouble.resetsAt, end > .now else { return WidgetRelevance([]) }
         return WidgetRelevance([
             WidgetRelevanceAttribute(
@@ -150,7 +150,8 @@ struct WatchQuotaProvider: AppIntentTimelineProvider {
         return WatchQuotaEntry(
             date: .now,
             source: WidgetSource(
-                configuration.target?.scope ?? .automatic, shown: shown, snapshots: summary.snapshots, defaults: PhoneSync.defaults),
+                configuration.target?.scope ?? .automatic, shown: shown, snapshots: summary.snapshots, defaults: PhoneSync.defaults
+            ).pinnedOnWatch(PhoneSync.defaults),
             theme: theme)
     }
 }

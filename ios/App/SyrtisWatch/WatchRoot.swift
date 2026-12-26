@@ -48,7 +48,7 @@ struct WatchRoot: View {
                     WatchNote(Copy.gapText(gap).title, Copy.gapText(gap).hint, look)
                 } else if let first = content.home.hero {
                     Button { path = [.ahead(first.id)] } label: {
-                        WatchHome(first, next: content.next, now: content.now, look).contentShape(Rectangle())
+                        WatchHome(first, next: content.next, isPinned: store.pinned == first.id, now: content.now, look).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).ignoresSafeArea()
                 }
@@ -102,6 +102,7 @@ struct AheadPage: View {
     /// A figure of the future must never be read by accident.
     private static let returns = Duration.seconds(5)
 
+    @Environment(WatchStore.self) private var store
     @Environment(\.isLuminanceReduced) private var isDimmed
     @State private var turn = 0.0
     @State private var ahead: Double?
@@ -151,8 +152,12 @@ struct AheadPage: View {
                     }
                 }
             }
-            .sheet(isPresented: $showsFacts) { if let actual = model.actual { WatchFacts(actual, card, now: model.clock, look) } }
+            .sheet(isPresented: $showsFacts) { if let actual = model.actual { WatchFacts(actual, card, now: model.clock, look, isPinned: isPinned(actual)) } }
             .navigationTitle(model.actual.map(Copy.who) ?? "")
+    }
+
+    private func isPinned(_ reading: WindowReading) -> Binding<Bool> {
+        Binding { store.pinned == reading.id } set: { store.pin($0 ? reading.id : nil) }
     }
 
     private func comeBackSoon() {

@@ -184,3 +184,6 @@
 "Check this Apple Watch's connection" = "检查 Apple Watch 的网络连接";
 "%@ of a usual day" = "平常一天的 %@";
 "Quota and usage" = "额度与用量";
+"Keep first on the Watch" = "固定在手表首页";
+"Only on this Watch" = "只影响这块手表";
+"Now as on the iPhone" = "当前跟随 iPhone";

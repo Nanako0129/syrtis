@@ -15,6 +15,13 @@ final class WatchStore {
     /// when there is nothing.
     private(set) var source: WidgetSource?
     private(set) var theme = WatchSettings.theme(PhoneSync.defaults)
+    /// The quota that this Watch puts first by itself.
+    private(set) var pinned: String?
+    func pin(_ reading: String?) {
+        WatchPin.set(reading, PhoneSync.defaults)
+        apply()
+        WidgetCenter.shared.reloadAllTimelines()
+    }
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var isSubscribed = false
 
@@ -77,7 +84,8 @@ final class WatchStore {
 
     private func apply() {
         theme = WatchSettings.theme(PhoneSync.defaults)
-        source = summary?.shown.map { WidgetSource(.automatic, shown: $0, defaults: PhoneSync.defaults) }
+        source = summary?.shown.map { WidgetSource(.automatic, shown: $0, defaults: PhoneSync.defaults).pinnedOnWatch(PhoneSync.defaults) }
+        pinned = WatchPin.held(PhoneSync.defaults)
     }
 
     /// The phone's settings are already stored. The system hands them over at

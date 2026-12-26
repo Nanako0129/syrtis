@@ -52,10 +52,13 @@ public struct WatchLook {
 public struct WatchHome: View {
     let reading: WindowReading
     let next: WindowReading?
+    /// By the wearer, on this Watch.
+    let isPinned: Bool
     let now: Date
     let look: WatchLook
 
-    public init(_ reading: WindowReading, next: WindowReading? = nil, now: Date, _ look: WatchLook) {
+    public init(_ reading: WindowReading, next: WindowReading? = nil, isPinned: Bool = false, now: Date, _ look: WatchLook) {
+        self.isPinned = isPinned
         self.reading = reading
         self.next = next
         self.now = now
@@ -69,7 +72,7 @@ public struct WatchHome: View {
             ZStack(alignment: .topLeading) {
                 look.scene(reading, floor: floor, proxy.size, now)
                 VStack(alignment: .leading, spacing: 0) {
-                    WatchTitle(Copy.who(reading), look)
+                    WatchTitle(Copy.who(reading), look, isPinned: isPinned)
                     Figure(reading: reading, label: Copy.windowName(reading), now: now, look: look, width: proxy.size.width - 28)
                         .frame(height: floor - WatchTitle.height)
                     Text(Copy.verdict(reading, now: now)).font(.system(size: 19, weight: .semibold)).foregroundStyle(ink.tone(reading)).padding(.top, 5)
@@ -105,12 +108,18 @@ struct WatchTitle: View {
     static let height: CGFloat = 40
     let text: String
     let look: WatchLook
-    init(_ text: String, _ look: WatchLook) {
+    let isPinned: Bool
+    init(_ text: String, _ look: WatchLook, isPinned: Bool = false) {
         self.text = text
         self.look = look
+        self.isPinned = isPinned
     }
     var body: some View {
-        Text(text).font(.system(size: 15, weight: .semibold)).foregroundStyle(look.palette.accent)
+        HStack(spacing: 4) {
+            Text(text)
+            if isPinned { Image(systemName: "pin.fill").font(.system(size: 9)) }
+        }
+            .font(.system(size: 15, weight: .semibold)).foregroundStyle(look.palette.accent)
             .frame(maxWidth: 104, alignment: .leading).padding(.leading, 3).padding(.top, 14).frame(height: Self.height)
     }
 }

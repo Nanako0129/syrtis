@@ -501,6 +501,9 @@ public enum Copy {
     public static var comesFirst: String { t("Main quota on Home") }
     public static var mostPressing: String { t("Automatic, the first to run out") }
     public static var backToAutomatic: String { t("Use automatic") }
+    public static var pinOnWatch: String { t("Keep first on the Watch") }
+    public static var pinnedOnWatch: String { t("Only on this Watch") }
+    public static var followsPhone: String { t("Now as on the iPhone") }
     public static var starHint: String { t("Tap a star to keep one quota there") }
     public static var quotasShown: String { t("Quotas shown") }
     public static var edit: String { t("Edit") }
