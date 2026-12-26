@@ -10,8 +10,8 @@ app consumer advances its reviewed pin.
 |---|---|
 | Path | `vendor/tokscale-core` |
 | Repository | `https://github.com/Nanako0129/tokscale-core.git` |
-| Reviewed pin | `d8892692a72b1b89d6f2eaf48d12163fcf4735ce` |
-| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/d8892692a72b1b89d6f2eaf48d12163fcf4735ce/UPSTREAM.md) |
+| Reviewed pin | `6c4f9f221a735c1d7cfa8d07580dd235abe6ada7` |
+| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/6c4f9f221a735c1d7cfa8d07580dd235abe6ada7/UPSTREAM.md) |
 
 > **Warning:** Do not edit shared source on a consumer branch. Engine changes
 > must pass review in `tokscale-core`; this repository then advances only the
@@ -22,7 +22,12 @@ What each pin advance changed in the engine is recorded once, for both apps, in
 This file keeps only what was measured or observed on Windows, under the pin it
 was measured with. The longer text it held before 2026-12-23 is in git history.
 
-## Current pin: `d8892692`, engine PRs #124 and #125 (an empty `-wal` counts as absent)
+## Current pin: `6c4f9f22`, engine PR #126 (the saved scan is kept across an update)
+
+No consumer change. `held-sources.bin` is still used after an update, unless the
+messages of a database change. Not measured on Windows.
+
+## Historical: `d8892692`, engine PRs #124 and #125 (an empty `-wal` counts as absent)
 
 No consumer change. SQLite deletes the `-wal` file when the last read-write
 connection closes, and a read-only reader makes a new, empty one. The engine
