@@ -72,11 +72,14 @@ struct UsageProvider: AppIntentTimelineProvider {
     private func entry(_ configuration: UsageWidgetIntent, _ summary: CacheSummary?, _ family: WidgetFamily) -> UsageEntry {
         let isLockScreen = [.accessoryCircular, .accessoryRectangular, .accessoryInline].contains(family)
         let (unit, theme) = (configuration.unit.unit, configuration.theme.id)
-        if PhoneSync.shared == nil || summary?.state == .nothing && summary?.problems.isEmpty == true { return sample(unit, theme) }
         // The Lock Screen has no room for a button, so it keeps to its setting.
-        return UsageEntry(
-            date: .now, snapshot: summary?.shown, unit: unit, shownUnit: isLockScreen ? unit : UnitSwap.shown(unit, kind: UsageWidget.kind, PhoneSync.defaults),
-            theme: theme)
+        let shownUnit = isLockScreen ? unit : UnitSwap.shown(unit, kind: UsageWidget.kind, PhoneSync.defaults)
+        if PhoneSync.shared == nil || summary?.state == .nothing && summary?.problems.isEmpty == true {
+            var entry = sample(unit, theme)
+            entry.shownUnit = shownUnit
+            return entry
+        }
+        return UsageEntry(date: .now, snapshot: summary?.shown, unit: unit, shownUnit: shownUnit, theme: theme)
     }
 }
 

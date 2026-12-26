@@ -731,6 +731,36 @@ extension View {
     }
 }
 
+/// A name that is never cut: the end of "Claude/GPT · Weekly" is what tells it
+/// from "Claude/GPT · Session". Each name whole and a little smaller, the
+/// longest first, and then the last one on two lines.
+public struct WholeName: View {
+    private let names: [String]
+    private let size: CGFloat
+    private let font: (CGFloat) -> Font
+
+    public init(_ names: [String], _ size: CGFloat, font: @escaping (CGFloat) -> Font = { .system(size: $0) }) {
+        self.names = names
+        self.size = size
+        self.font = font
+    }
+
+    public var body: some View {
+        let last = names.last ?? ""
+        ViewThatFits(in: .horizontal) {
+            // One flat range: `ViewThatFits` traps on repeated ids.
+            ForEach(0..<names.count * 2, id: \.self) { index in
+                Text(names[index / 2]).font(font(index.isMultiple(of: 2) ? size : size * 0.9)).lineLimit(1)
+            }
+            // At its own height: a row that is lower would cut the second line.
+            ForEach([0.85, 0.75], id: \.self) { scale in
+                Text(last.replacingOccurrences(of: " \u{B7} ", with: "\n")).font(font(size * scale)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(last).font(font(size * 0.75)).lineLimit(2).minimumScaleFactor(0.6)
+        }
+    }
+}
+
 extension View {
     /// A figure cut short is a wrong figure. It takes the room it needs before the
     /// words around it do, and gets smaller only when it is alone too wide.

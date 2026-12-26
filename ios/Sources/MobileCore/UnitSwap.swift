@@ -1,7 +1,8 @@
 import Foundation
 
 /// A tap on a widget's figure counts it in the other unit. What the widget was
-/// set to stays as it is, and setting it anew shows what was set.
+/// set to stays as it is. The system does not tell widgets apart, so a tap
+/// counts for all of a kind that are set to the same unit, until the next tap.
 public enum UnitSwap {
     private static func key(_ kind: String, _ unit: UsageUnit) -> String { "widgets.swapped.\(kind).\(unit.rawValue)" }
 

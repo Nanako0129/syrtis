@@ -51,6 +51,9 @@ struct OverviewEntry: TimelineEntry {
     /// As it was set, before any tap.
     var unit: UsageUnit
     var shownUnit: UsageUnit
+    /// Of the computer the app shows, as in the usage widget. The quotas may be
+    /// of another one.
+    var usage: QuotaSnapshot?
     var date: Date { quota.date }
     var relevance: TimelineEntryRelevance? { quota.relevance }
 }
@@ -67,7 +70,10 @@ struct OverviewProvider: AppIntentTimelineProvider {
     func timeline(for configuration: OverviewWidgetIntent, in context: Context) async -> Timeline<OverviewEntry> {
         let first = entry(configuration, await PhoneSync.shared?.recent(timeout: 10))
         if !first.quota.isDemo { first.quota.source.remember(PhoneSync.defaults) }
-        let dates = first.quota.source.dates(from: first.date)
+        var alone = first.usage
+        alone?.cards = []
+        let ofUsage = alone?.transitionDates(after: first.date, freshFor: Freshness.widgetLimit) ?? []
+        let dates = Set(first.quota.source.dates(from: first.date) + ofUsage).sorted()
         return Timeline(
             entries: dates.map { date in
                 var entry = first
@@ -81,7 +87,8 @@ struct OverviewProvider: AppIntentTimelineProvider {
         let unit = configuration.unit.unit
         return OverviewEntry(
             quota: .current(configuration.chosen, configuration.theme.id, summary), unit: unit,
-            shownUnit: UnitSwap.shown(unit, kind: OverviewWidget.kind, PhoneSync.defaults))
+            shownUnit: UnitSwap.shown(unit, kind: OverviewWidget.kind, PhoneSync.defaults),
+            usage: summary?.shown)
     }
 }
 
@@ -97,13 +104,10 @@ struct OverviewWidgetView: View {
         let content = entry.quota.source.content(at: entry.date)
         GeometryReader { proxy in
             OverviewWidgetBody(
-                content, entry.quota.source.everything, unit: entry.shownUnit, theme, WidgetSize(family), context(proxy.size),
+                content, entry.usage ?? entry.quota.source.everything, unit: entry.shownUnit, theme, WidgetSize(family), context(proxy.size),
                 swap: SwapUnitIntent.button(OverviewWidget.kind, entry.unit))
         }
         .environment(\.colorScheme, scheme)
-        // Money is in it. Not on a phone that is locked, where the reader has
-        // asked for that.
-        .privacySensitive(entry.shownUnit == .cost)
         .widgetURL(entry.quota.isDemo ? nil : AppLink.usage.url)
         .containerBackground(for: .widget) {
             GeometryReader { proxy in OverviewWidgetBackground(content, theme, context(proxy.size)) }

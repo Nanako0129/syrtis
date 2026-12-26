@@ -34,7 +34,19 @@ public struct OverviewWidgetBody: View {
 
     public var body: some View {
         if let gap = content.gap {
-            GapNote(gap: gap, size: size, paint: WidgetPaint(theme, context))
+            let paint = WidgetPaint(theme, context)
+            let note = GapNote(gap: gap, size: size, paint: paint)
+            // Nothing from a computer yet: then there is no usage either.
+            if gap == .waiting {
+                note
+            } else {
+                VStack(spacing: 0) {
+                    note.padding(.horizontal, -16)
+                    paint.rule.padding(.vertical, isTall ? 13 : 5)
+                    usage(paint)
+                }
+                .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 16).padding(.vertical, isTall ? 14 : 9)
+            }
         } else if let scenic, let plan = ScenePlan(overview: content) {
             let band = plan.bands(context.size)[0]
             ZStack(alignment: .topLeading) {
@@ -118,7 +130,12 @@ public struct OverviewWidgetBody: View {
         }
         .contentShape(Rectangle())
         let button = Group { if let swap { swap(AnyView(number)) } else { number } }
-        let day = [isTall ? Copy.today(figure) : Copy.todayShort(figure), Copy.ofUsual(model)].compactMap(\.self).joined(separator: " \u{B7} ")
+        let today = Copy.today(figure)
+        // The medium size has no line of its own for sample data or an old reading.
+        let isPlain = isTall || !context.isDemo && today == Copy.todayShort(figure)
+        let day = isPlain ? [today, Copy.ofUsual(model)].compactMap(\.self).joined(separator: " \u{B7} ") : context.isDemo ? Copy.demoNotice : today
+        // Money and use, also in tokens. Not on a phone that is locked, where the
+        // reader has asked for that.
         return Group {
             if isTall {
                 VStack(alignment: .leading, spacing: 0) {
@@ -146,9 +163,10 @@ public struct OverviewWidgetBody: View {
                     Spacer(minLength: 0)
                     MonthBars(model: model, paint: paint, labels: false).frame(width: context.size.width * 0.34, height: 30)
                 }
-                .frame(height: 38).frame(maxHeight: scenic == nil ? 38 : .infinity)
+                .frame(height: 38).frame(maxHeight: scenic == nil || content.gap != nil ? 38 : .infinity)
             }
         }
+        .privacySensitive()
     }
 }
 

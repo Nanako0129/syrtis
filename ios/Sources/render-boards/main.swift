@@ -159,6 +159,7 @@ extension Sample {
         ThemeRenderer.write(LettersBoard(theme: theme), "letters-\(id)", options)
         ThemeRenderer.write(FiguresBoard(theme: theme), "figures-\(id)", options)
         ThemeRenderer.write(CirclesBoard(theme: theme), "circles-\(id)", options)
+        ThemeRenderer.write(NamesBoard(theme: theme), "names-\(id)", options)
     }
 }
 main()

@@ -69,11 +69,7 @@ struct HoursBanner: View {
                 HStack(spacing: 8) {
                     ProviderIcon(hero.provider, size: 18, edge: ink.hairline)
                         .grayscale(model.state == .stale ? 1 : 0)
-                    ViewThatFits(in: .horizontal) {
-                        Text(Copy.title(hero))
-                        Text("\(Copy.providerShort(hero.provider)) \(Copy.window(hero))")
-                    }
-                    .font(context.font(13)).foregroundStyle(ink.ink)
+                    WholeName([Copy.title(hero), Copy.who(hero) + " " + Copy.windowName(hero), Copy.window(hero)], 13) { context.font($0) }.foregroundStyle(ink.ink)
                     Spacer(minLength: 8)
                     // "Left at 13:05" already says when an old reading is from.
                     let isOld = hero.isStale && !hero.hasReset

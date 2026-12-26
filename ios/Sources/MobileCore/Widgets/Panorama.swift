@@ -292,11 +292,24 @@ struct SceneBody: View {
                 }
                 .padding(.top, 20)
             } else {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(Copy.verdict(reading, now: content.now)).font(.system(size: 14, weight: .medium)).foregroundStyle(paint.tone(reading))
-                    if let reset { Text(reset).font(.system(size: 12)).foregroundStyle(paint.ink) }
-                    Spacer(minLength: 4)
-                    stamp(reading)
+                let verdict = Text(Copy.verdict(reading, now: content.now)).font(.system(size: 14, weight: .medium)).foregroundStyle(paint.tone(reading))
+                let back = reset.map { Text($0).font(.system(size: 12)).foregroundStyle(paint.ink) }
+                // Two lines where one would cut the moment it runs out.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        verdict
+                        back
+                        Spacer(minLength: 4)
+                        stamp(reading)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        verdict
+                        HStack(alignment: .firstTextBaseline) {
+                            back
+                            Spacer(minLength: 4)
+                            stamp(reading)
+                        }
+                    }
                 }
                 .frame(maxHeight: .infinity)
             }

@@ -84,7 +84,8 @@ struct SkyWidgetSmall: View {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(big).font(context.font(44, .thin)).tracking(-1.8).foregroundStyle(colour.ink)
                         .padding(.leading, -2)
-                    if let unit = words.unit {
+                    // Under a long name the word after the figure says what it is.
+                    if let unit = words.unit ?? (namesFirst(words) && words.isShare ? words.label : nil) {
                         Text(unit).font(context.font(13))
                             .foregroundStyle(words.warns ? colour.status : colour.ink)
                     }
@@ -96,8 +97,12 @@ struct SkyWidgetSmall: View {
                     .lineLimit(2).minimumScaleFactor(0.8).padding(.top, 12)
             }
             if let line = under(words) {
-                Text(line).font(context.font(13)).foregroundStyle(colour.ink)
-                    .lineLimit(1).minimumScaleFactor(0.75)
+                Group {
+                    if namesBelow(words) { WholeName([line], 13) { context.font($0) } } else {
+                        Text(line).font(context.font(13)).lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                }
+                .foregroundStyle(colour.ink)
                     .padding(.trailing, WidgetLayout.sun(model, context.size) == nil ? 0 : 22)
             }
             Spacer(minLength: 0)
@@ -109,11 +114,21 @@ struct SkyWidgetSmall: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// The window's name gives way first, then the words before the time wrap.
+    /// Whether the name takes the heading for itself. A name that does not fit
+    /// beside the label must not be what goes: two widgets would look the same.
+    private func namesFirst(_ words: SkyStatement.Content) -> Bool {
+        guard let hero = model.hero, let label = words.label, words.isShare || words.unit != nil else { return false }
+        // In widths of a Latin letter, as nothing can be measured here.
+        let width = (Copy.window(hero) + " " + label).reduce(0) { $0 + ($1.isASCII ? 1 : 1.9) }
+        return width > (model.state.isUrgent ? 14 : 18)
+    }
+
+    /// The words before the time wrap where they stand alone; the line below the
+    /// figure has the name then.
     @ViewBuilder private func heading(_ words: SkyStatement.Content) -> some View {
         if let hero = model.hero {
             let window = Copy.window(hero)
-            if let label = words.label, !hero.isStale {
+            if let label = words.label, !hero.isStale, !namesFirst(words) {
                 // A language that puts every word before the time needs the room.
                 let full = words.isShare || words.unit != nil ? "\(window) \(label)" : label
                 let sizes: [CGFloat] = [13, 12, 11, 10.5]
@@ -126,10 +141,13 @@ struct SkyWidgetSmall: View {
                     Text(label).font(context.font(11)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                Text(window).font(context.font(13)).lineLimit(1).minimumScaleFactor(0.8)
+                WholeName([window], 13) { context.font($0) }
             }
         }
     }
+
+    /// No word after the time: the heading is all label, so the name goes below.
+    private func namesBelow(_ words: SkyStatement.Content) -> Bool { !words.isShare && words.big != nil && words.unit == nil }
 
     private func under(_ words: SkyStatement.Content) -> String? {
         guard let hero = model.hero else { return nil }
@@ -139,7 +157,7 @@ struct SkyWidgetSmall: View {
             if words.isAlert || (hero.paceDelta == nil && model.state != .stale) { return nil }
             return Copy.headline(model.state, hero, source: model.sourceName, now: model.clock)
         }
-        return "\(Copy.remainingLabel(hero, now: model.now)) \(Copy.percent(hero))"
+        return "\(namesBelow(words) ? Copy.window(hero) : Copy.remainingLabel(hero, now: model.now)) \(Copy.percent(hero))"
     }
 
     @ViewBuilder private func footer(_ colour: WidgetInk) -> some View {

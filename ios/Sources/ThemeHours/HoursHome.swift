@@ -103,7 +103,8 @@ struct HoursTimeline: View {
     }
 
     private func caption(_ other: WindowReading, beside hero: WindowReading) -> String {
-        other.provider == hero.provider ? other.account ?? Copy.title(other) : Copy.title(other)
+        // Of the same login, the account says nothing that tells the two apart.
+        other.provider == hero.provider && other.cardID != hero.cardID ? other.account ?? Copy.title(other) : Copy.title(other)
     }
 
     private func figure(_ reading: WindowReading, _ size: CGFloat, _ caption: String, _ color: Color) -> some View {

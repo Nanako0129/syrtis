@@ -132,7 +132,7 @@ struct WidgetTitle: View {
     var body: some View {
         if let hero = model.hero {
             VStack(alignment: .leading, spacing: 1) {
-                Text(Copy.window(hero)).font(context.font(size, .medium)).foregroundStyle(ink.palette.ink)
+                WholeName([Copy.window(hero)], size) { context.font($0, .medium) }.foregroundStyle(ink.palette.ink)
                 Text(context.readingNote(hero.readAt)).font(context.font(11)).foregroundStyle(ink.palette.secondary)
             }
             .lineLimit(1).minimumScaleFactor(0.8)

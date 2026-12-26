@@ -197,6 +197,9 @@ struct OneQuota: View {
     let reading: WindowReading
     let content: WidgetContent
     let paint: WidgetPaint
+    /// A long name has a line of its own: beside the figure only its beginning
+    /// would be left, which is the same for the week and the session.
+    private var isLong: Bool { Copy.windowName(reading).count > 10 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -204,11 +207,12 @@ struct OneQuota: View {
                 paint.icon(reading, 16)
                 Text(Copy.who(reading)).font(.system(size: 14, weight: .semibold)).foregroundStyle(paint.ink)
             }
+            if isLong { WholeName([Copy.windowName(reading)], 12).foregroundStyle(paint.ink) }
             HStack(spacing: 6) {
                 Text(Copy.percent(reading)).font(.system(size: 34, weight: .light)).monospacedDigit()
                     .foregroundStyle(reading.isStale ? paint.secondary : paint.ink).fixedSize().widgetAccentable()
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(Copy.windowName(reading))
+                    if !isLong { Text(Copy.windowName(reading)) }
                     Text(Copy.left)
                 }
                 .font(.system(size: 11)).foregroundStyle(paint.secondary)
@@ -223,7 +227,10 @@ struct OneQuota: View {
         }
         .lineLimit(1).minimumScaleFactor(0.75).padding(15)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .overlay(alignment: .bottomTrailing) { paint.glyph(reading, 52, 46).padding(.trailing, 13).padding(.bottom, 13) }
+        .overlay(alignment: .bottomTrailing) {
+            // Smaller under a long name, where the lines beside it stand lower.
+            paint.glyph(reading, isLong ? 32 : 52, isLong ? 27 : 46).padding(.trailing, 13).padding(.bottom, 13)
+        }
         .accessibilityElement(children: .combine)
     }
 }

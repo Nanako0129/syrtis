@@ -76,9 +76,16 @@ public struct UsageWidgetBody: View {
     private func small(_ value: String, _ size: CGFloat = 12) -> some View {
         Text(value).font(.system(size: size)).foregroundStyle(paint.secondary)
     }
-    /// "Today · 192% of a usual day"
-    private func day(_ model: UsageModel, _ figure: TodayFigure) -> String {
-        [Copy.today(figure), Copy.ofUsual(model)].compactMap(\.self).joined(separator: " \u{B7} ")
+    /// "Today · 192% of a usual day". Of an old reading the time goes first, which
+    /// the stamp says as well, and then the comparison: no figure is cut.
+    private func day(_ model: UsageModel, _ figure: TodayFigure, _ size: CGFloat = 12) -> some View {
+        let usual = Copy.ofUsual(model)
+        let names = [Copy.today(figure), Copy.todayShort(figure)].map { [$0, usual].compactMap(\.self).joined(separator: " \u{B7} ") }
+        return ViewThatFits(in: .horizontal) {
+            ForEach(0..<6, id: \.self) { index in small(names[index / 3], size - CGFloat(index % 3)) }
+            small(Copy.today(figure), size)
+            small(Copy.todayShort(figure), size)
+        }
     }
     private func other(_ figure: TodayFigure) -> String { isCost ? Copy.tokens(figure.tokens) : Copy.usd(figure.usd) }
     private func main(_ figure: TodayFigure) -> Double { isCost ? figure.usd : Double(figure.tokens) }
@@ -92,7 +99,7 @@ public struct UsageWidgetBody: View {
         return ZStack(alignment: .topLeading) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 1) {
-                    small(day(model, figure), size == .large ? 13 : 12)
+                    day(model, figure, size == .large ? 13 : 12)
                     amount(main(figure), size == .large ? 42 : 30)
                     small(other(figure), size == .large ? 14 : 13)
                 }
@@ -152,7 +159,7 @@ public struct UsageWidgetBody: View {
 
     private func small(_ model: UsageModel, _ figure: TodayFigure) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            small(day(model, figure))
+            day(model, figure)
             amount(main(figure), 29)
             small(other(figure), 13)
             Spacer(minLength: 6)
@@ -168,7 +175,7 @@ public struct UsageWidgetBody: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 1) {
-                    small(day(model, figure), 13)
+                    day(model, figure, 13)
                     amount(main(figure), 36)
                     small(other(figure), 14)
                 }
@@ -235,7 +242,7 @@ public struct UsageWidgetBody: View {
     private func medium(_ model: UsageModel, _ figure: TodayFigure) -> some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 1) {
-                small(day(model, figure))
+                day(model, figure)
                 amount(main(figure), 29)
                 small(other(figure), 13)
                 Spacer(minLength: 4)

@@ -79,9 +79,8 @@ private struct FigureDeck: View {
                     if namesWindow {
                         ProviderIcon(hero.provider, size: 13).grayscale(hero.isStale ? 1 : 0)
                     }
-                    Text(namesWindow ? Copy.windowOrReset(hero) : Copy.remainingLabel(hero, now: model.now))
-                        .font(look.font(11)).foregroundStyle(look.secondary)
-                        .lineLimit(1).minimumScaleFactor(0.8)
+                    WholeName([namesWindow ? Copy.windowOrReset(hero) : Copy.remainingLabel(hero, now: model.now)], 11) { look.font($0) }
+                        .foregroundStyle(look.secondary)
                 }
                 Figure(reading: hero, size: 30, color: look.ink, signScale: 0.58)
             }
@@ -247,8 +246,8 @@ private struct WidgetTitle: View {
         HStack(spacing: 8) {
             ProviderIcon(reading.provider, size: 20, edge: look.hairline)
                 .grayscale(reading.isStale ? 1 : 0)
-            Text(Copy.title(reading)).font(look.font(13)).foregroundStyle(look.ink)
-                .lineLimit(1).minimumScaleFactor(0.8)
+            WholeName([Copy.title(reading), Copy.who(reading) + " " + Copy.windowName(reading), Copy.window(reading)], 13) { look.font($0) }
+                .foregroundStyle(look.ink)
         }
     }
 }
