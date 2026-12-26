@@ -9803,9 +9803,9 @@ enum SelfTest {
                 && !agentsReport.entries.isEmpty && !trace.isEmpty,
             "demo reports and trace are non-empty")
         expect(
-            modelClients == registryClients && hourlyClients == registryClients
-                && agentClients == registryClients && traceClients == registryClients,
-            "demo report and trace ids are registered clients")
+            modelClients == usageClients && hourlyClients == usageClients
+                && agentClients == usageClients && traceClients == usageClients,
+            "demo report and trace ids are the registered clients that have usage")
 
         let selectedClient = ClientRegistry.allIds.first ?? ""
         var graphInput: Int64 = 0

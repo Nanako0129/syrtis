@@ -744,7 +744,7 @@ mod tests {
     #[cfg(unix)]
     mod unix {
         use super::*;
-        use std::os::unix::fs::{symlink, PermissionsExt as _};
+        use std::os::unix::fs::symlink;
 
         struct Home(PathBuf);
 
@@ -757,11 +757,10 @@ mod tests {
                 Self(path.canonicalize().unwrap())
             }
 
-            fn program(&self, path: &str, script: &str) -> PathBuf {
+            fn program(&self, path: &str) -> PathBuf {
                 let file = self.0.join(path);
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-                std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+                std::fs::write(&file, "").unwrap();
                 file
             }
 
@@ -783,7 +782,7 @@ mod tests {
         fn finds_the_active_version_of_the_official_install() {
             let home = Home::new("official");
             assert_eq!(unix_cli(&home.0, None), None);
-            let version = home.program("data/perplexity/cli/versions/1/perplexity", "");
+            let version = home.program("data/perplexity/cli/versions/1/perplexity");
             home.link(version.parent().unwrap(), "data/perplexity/cli/current");
             let data = home.0.join("data");
             assert_eq!(
@@ -799,31 +798,36 @@ mod tests {
         #[test]
         fn another_tool_with_the_same_name_is_not_run() {
             let home = Home::new("other");
-            home.program(".local/bin/perplexity", "");
+            home.program(".local/bin/perplexity");
             assert_eq!(unix_cli(&home.0, None), None);
             std::fs::remove_file(home.0.join(".local/bin/perplexity")).unwrap();
-            let other = home.program("pipx/venvs/perplexity/bin/perplexity", "");
+            let other = home.program("pipx/venvs/perplexity/bin/perplexity");
             home.link(&other, ".local/bin/perplexity");
             assert_eq!(unix_cli(&home.0, None), None);
         }
 
+        // System programs only: on Linux a program that was just written cannot
+        // always be started while other tests start theirs ("text file busy").
         #[tokio::test]
         async fn a_run_reports_its_status_and_its_output() {
-            let home = Home::new("run");
-            let program = home.program("perplexity", r#"printf '%s|%s' "$*" "$PERPLEXITY_CLI_LOG"; exit 7"#);
-            let answer = run(&program, USAGE).await.unwrap();
+            let answer = run(Path::new("/bin/echo"), USAGE).await.unwrap();
+            assert_eq!(answer.status, Some(0));
+            assert_eq!(answer.stdout, b"computer usage --json\n");
+            let mut failing = tokio::process::Command::new("/bin/sh");
+            failing.args(["-c", "printf later; exit 7"]);
+            let answer = run_within(failing, RUN_TIMEOUT).await.unwrap();
             assert_eq!(answer.status, Some(7));
-            assert_eq!(answer.stdout, b"computer usage --json|off");
-            let missing = run(&home.0.join("missing"), USAGE).await;
+            assert_eq!(answer.stdout, b"later");
+            let missing = run(Path::new("/nonexistent/perplexity"), USAGE).await;
             assert_eq!(missing.unwrap_err(), NoAnswer::NotStarted);
         }
 
         #[tokio::test]
         async fn a_run_that_hangs_is_given_up() {
-            let home = Home::new("hang");
-            let program = home.program("perplexity", "exec sleep 30");
+            let mut hanging = tokio::process::Command::new("/bin/sleep");
+            hanging.arg("30").kill_on_drop(true);
             let started = std::time::Instant::now();
-            let answer = run_within(command(&program, USAGE), Duration::from_millis(200)).await;
+            let answer = run_within(hanging, Duration::from_millis(200)).await;
             assert_eq!(answer.unwrap_err(), NoAnswer::TimedOut);
             assert!(started.elapsed() < Duration::from_secs(10));
         }
