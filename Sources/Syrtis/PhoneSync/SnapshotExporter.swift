@@ -191,7 +191,12 @@ struct SnapshotExporter {
         // 00:02, it is still about the day before.
         let today = DayKey(usage.readAt, in: usage.zone)
         var isExact = true
-        let days = Self.days(usage.graph, upTo: today, hidden: usage.hidden, isExact: &isExact)
+        // The others answer for this many days and no more. Before that, the sum
+        // would be of this Mac alone.
+        let most = usage.computers.isEmpty ? QuotaSnapshot.Limit.days : 370
+        let days = Array(
+            Self.days(usage.graph, upTo: today, hidden: usage.hidden, isExact: &isExact)
+                .drop { $0.day < today.adding(days: 1 - most).text })
         let entry = usage.graph.contributions.last { $0.date == today.text }
         var devices = [
             UsageSummary.Device(
