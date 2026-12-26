@@ -333,6 +333,12 @@ struct WidgetTests {
         // Whichever theme draws it takes the first ones it finds.
         #expect(content.homePerService.others.first?.id == id("e", "s"))
         #expect(content.homePerService.others.count == content.home.others.count)
+        // With nothing else in trouble the next one is the emptiest, not the next in the list.
+        let calm = snapshot([
+            card("a", windows: [window("s", .session, 48, resets: 154, out: 135), window("w", .weekly, 93)]),
+            card("d", "codex", windows: [window("s", .session, 81), window("w", .weekly, 60)]),
+        ])
+        #expect(WidgetSource(.automatic, shown: calm).content(at: now).next?.id == id("d", "w"))
     }
 
     @Test func onePlaceForAllLoginsShowsTheOneInTrouble() {

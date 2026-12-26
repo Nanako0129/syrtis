@@ -63,6 +63,9 @@ public struct WidgetContent: Equatable, Sendable {
     /// The first quota that will not last.
     public var trouble: WindowReading? { Self.pressing(readings.filter(\.needsAttention)) }
 
+    /// What to look at after the first one.
+    public var next: WindowReading? { Self.pressing(readings.filter { $0.id != home.hero?.id }) }
+
     /// The one to worry about: the first to run out, else the emptiest.
     static func pressing(_ readings: [WindowReading]) -> WindowReading? {
         readings.min { urgency($0) < urgency($1) }

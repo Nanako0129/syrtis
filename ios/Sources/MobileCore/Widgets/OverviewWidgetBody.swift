@@ -92,6 +92,8 @@ public struct OverviewWidgetBody: View {
                         .foregroundStyle(scenic == nil ? paint.tone(reading) : paint.ink).widgetAccentable()
                 }
                 Text(isOneLogin ? Copy.windowName(reading) : Copy.window(reading)).font(.system(size: 11)).foregroundStyle(paint.ink).truncationMode(.middle)
+                    // A long name gets smaller, and the lines around it stay in line.
+                    .frame(height: 14)
                 Text(reading.needsAttention ? Copy.shortTime(reading, now: content.now) : Copy.resetMoment(reading, now: content.now))
                     .font(.system(size: 11, weight: reading.needsAttention ? .semibold : .regular))
                     .foregroundStyle(reading.needsAttention ? paint.tone(reading) : paint.secondary)

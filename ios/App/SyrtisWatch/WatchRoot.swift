@@ -48,7 +48,7 @@ struct WatchRoot: View {
                     WatchNote(Copy.gapText(gap).title, Copy.gapText(gap).hint, look)
                 } else if let first = content.home.hero {
                     Button { path = [.ahead(first.id)] } label: {
-                        WatchHome(first, next: content.readings.first { $0.id != first.id }, now: content.now, look).contentShape(Rectangle())
+                        WatchHome(first, next: content.next, now: content.now, look).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).ignoresSafeArea()
                 }

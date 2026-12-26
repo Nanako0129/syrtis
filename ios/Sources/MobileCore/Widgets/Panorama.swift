@@ -354,6 +354,8 @@ struct SceneBody: View {
                             .foregroundStyle(paint.ink).widgetAccentable()
                     }
                     Text(Copy.windowName(reading)).font(.system(size: isTall ? 14 : 11)).foregroundStyle(paint.ink).truncationMode(.middle)
+                        // A long name gets smaller, and the lines around it stay in line.
+                        .frame(height: isTall ? 17 : 14)
                     if isTall {
                         Text(Copy.verdict(reading, now: content.now)).font(.system(size: 16, weight: .medium)).foregroundStyle(paint.tone(reading)).padding(.top, 6)
                         Text(Copy.resetLine(reading, now: content.now) ?? " ").font(.system(size: 13)).foregroundStyle(paint.ink)
