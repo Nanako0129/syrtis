@@ -179,7 +179,7 @@ struct WatchQuotaView: View {
                 GeometryReader { WatchCard(content, theme, context($0.size)).frame(width: $0.size.width, height: $0.size.height) }
             }
         }
-        .widgetURL(content.gap == nil ? content.pressing.map { AppLink.quota($0).url } : nil)
+        .widgetURL(content.gap == nil && !entry.isDemo ? content.pressing.map { AppLink.quota($0).url } : nil)
         .containerBackground(theme.palette(.dark).surface, for: .widget)
     }
 

@@ -49,19 +49,30 @@ public struct WatchSettings: Codable, Equatable, Sendable {
 
     // MARK: On the Watch
 
+    private static let heldKey = "settings.phone"
     private static let themeKey = "settings.theme"
-    private static let erasedKey = "settings.erasedAt"
 
     /// Where the app and its complications look for them, under the names that
-    /// the phone uses.
+    /// the phone uses, and once whole to apply them again.
     public func save(_ defaults: UserDefaults?) {
+        defaults?.set(try? JSONEncoder().encode(self), forKey: Self.heldKey)
         defaults?.set(theme.rawValue, forKey: Self.themeKey)
-        defaults?.set(erasedAt, forKey: Self.erasedKey)
+        // Marks the phone no longer has are gone here too.
+        AccountMarks.forget(defaults)
         for (source, choice) in choices { choice.save(defaults, source: source) }
         for (source, own) in marks { AccountMarks.save(own, defaults, source: source) }
     }
     public static func theme(_ defaults: UserDefaults?) -> ThemeID {
         defaults?.string(forKey: themeKey).flatMap(ThemeID.init) ?? .contour
     }
-    public static func erasedAt(_ defaults: UserDefaults?) -> Date? { defaults?.object(forKey: erasedKey) as? Date }
+    /// The last ones received.
+    public static func held(_ defaults: UserDefaults?) -> WatchSettings? {
+        defaults?.data(forKey: heldKey).flatMap { WatchSettings([key: $0]) }
+    }
+    /// The computer the phone shows, while the Watch shows another one and could
+    /// show it. It may arrive before that computer's snapshot does.
+    public func missing(in summary: CacheSummary?) -> String? {
+        guard let shown, let summary, summary.shown?.source.id != shown, summary.macs.contains(where: { $0.id == shown }) else { return nil }
+        return shown
+    }
 }

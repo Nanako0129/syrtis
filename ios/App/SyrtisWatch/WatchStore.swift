@@ -21,21 +21,35 @@ final class WatchStore {
     /// Why there is nothing to show.
     var reason: SetupReason { summary.map(SetupReason.init) ?? .notStarted }
 
-    func refresh() async {
-        if let refreshing { return await refreshing.value }
-        let work = Task { await load() }
+    /// `isTold` when something has changed for certain: then the answer of a
+    /// minute ago is no reason not to ask.
+    func refresh(isTold: Bool = false) async {
+        while let refreshing {
+            await refreshing.value
+            if !isTold { return }
+        }
+        let work = Task {
+            await load(isTold)
+            refreshing = nil
+        }
         refreshing = work
         await work.value
-        refreshing = nil
     }
 
-    private func load() async {
+    private func load(_ isTold: Bool) async {
         guard let sync = PhoneSync.shared else { return }
         if summary == nil { take(await sync.held()) }
-        if summary?.isRecent(.now) != true { take(await sync.refresh()) }
+        if isTold || summary?.isRecent(.now) != true { take(await sync.refresh()) }
+        await follow()
         guard !isSubscribed, summary?.state == .showing || summary?.state == .nothing else { return }
         isSubscribed = (try? await sync.subscribe()) != nil
         if isSubscribed { WKApplication.shared().registerForRemoteNotifications() }
+    }
+
+    /// The computer that the phone shows.
+    private func follow() async {
+        guard let wanted = WatchSettings.held(PhoneSync.defaults)?.missing(in: summary) else { return }
+        take(await PhoneSync.shared?.show(wanted))
     }
 
     private func take(_ new: CacheSummary?) {
@@ -43,9 +57,14 @@ final class WatchStore {
         let cleared = new.notices.filter { if case .cleared = $0 { true } else { false } }
         let isNew = summary?.shown != new.shown
         summary = new
-        apply()
         if !cleared.isEmpty {
             WidgetNames.forget(PhoneSync.defaults)
+            // The very first answer clears as well, and what the phone sent before
+            // it must outlast that.
+            WatchSettings.held(PhoneSync.defaults)?.save(PhoneSync.defaults)
+        }
+        apply()
+        if !cleared.isEmpty {
             Task { _ = await PhoneSync.shared?.acknowledge(cleared) }
         }
         let next = WidgetDrawing(new.shown, at: .now)
@@ -61,12 +80,20 @@ final class WatchStore {
         source = summary?.shown.map { WidgetSource(.automatic, shown: $0, defaults: PhoneSync.defaults) }
     }
 
-    /// The phone's settings are already stored.
-    func settingsChanged(_ new: WatchSettings, wasErased: Bool) async {
-        if let shown = new.shown, let sync = PhoneSync.shared, let answer = await sync.show(shown) { take(answer) }
+    /// The phone's settings are already stored. The system hands them over at
+    /// every start, mostly unchanged.
+    func settingsArrived(areNew: Bool, wasErased: Bool) async {
+        await follow()
         apply()
-        WidgetCenter.shared.reloadAllTimelines()
+        if areNew { WidgetCenter.shared.reloadAllTimelines() }
         // Only iCloud can say that nothing is there any more.
-        if wasErased, let sync = PhoneSync.shared { take(await sync.refresh()) }
+        if wasErased { await refresh(isTold: true) }
+    }
+
+    /// One reading, of whichever computer it is on.
+    func source(for reading: String) -> WidgetSource? {
+        summary.flatMap { summary in
+            summary.shown.map { WidgetSource(.picked([reading]), shown: $0, snapshots: summary.snapshots, defaults: PhoneSync.defaults) }
+        }
     }
 }

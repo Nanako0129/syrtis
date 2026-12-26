@@ -179,3 +179,6 @@
 "Cancel" = "取消";
 "Done" = "完成";
 "Next moment" = "下一个时刻";
+"This Apple Watch is not signed in to iCloud" = "Apple Watch 还没登录 iCloud";
+"Update Syrtis on this Apple Watch" = "更新 Apple Watch 上的 Syrtis";
+"Check this Apple Watch's connection" = "检查 Apple Watch 的网络连接";

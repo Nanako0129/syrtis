@@ -26,7 +26,7 @@ final class WatchDelegate: NSObject, WKApplicationDelegate {
             CloudLog.add("push")
         #endif
         let old = WatchStore.shared.source
-        await WatchStore.shared.refresh()
+        await WatchStore.shared.refresh(isTold: true)
         return WatchStore.shared.source == old ? .noData : .newData
     }
 }

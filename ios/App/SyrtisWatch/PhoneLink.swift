@@ -20,9 +20,9 @@ final class PhoneLink: NSObject, WCSessionDelegate {
 
     private func take(_ context: [String: Any]) {
         guard let new = WatchSettings(context) else { return }
-        let old = WatchSettings.erasedAt(PhoneSync.defaults)
-        new.save(PhoneSync.defaults)
-        let wasErased = new.erasedAt.map { $0 > old ?? .distantPast } ?? false
-        Task { await WatchStore.shared.settingsChanged(new, wasErased: wasErased) }
+        let old = WatchSettings.held(PhoneSync.defaults)
+        if new != old { new.save(PhoneSync.defaults) }
+        let wasErased = new.erasedAt.map { $0 > old?.erasedAt ?? .distantPast } ?? false
+        Task { await WatchStore.shared.settingsArrived(areNew: new != old, wasErased: wasErased) }
     }
 }

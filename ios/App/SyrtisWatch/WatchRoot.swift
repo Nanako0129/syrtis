@@ -67,12 +67,14 @@ struct WatchRoot: View {
     @ViewBuilder private func destination(_ route: Route, _ source: WidgetSource, _ now: Date) -> some View {
         switch route {
         case .ahead(let id):
-            var chosen = source
-            let _ = chosen.choice.focus = id
+            let chosen = store.source(for: id) ?? source
             let content = chosen.content(at: now)
             // Hidden on the phone since, or gone.
-            if content.home.hero?.id == id { AheadPage(model: content.home, card: source.everything.cards.first { $0.id == content.home.hero?.cardID }, look: look) } else {
-                WatchNote(Copy.gapText(.gone(name: nil)).title, nil, look)
+            if content.gap == nil, let reading = content.home.hero, reading.id == id {
+                AheadPage(model: content.home, card: chosen.everything.cards.first { $0.id == reading.cardID }, look: look)
+            } else {
+                let reason = Copy.gapText(content.gap ?? .gone(name: nil))
+                WatchNote(reason.title, reason.hint, look)
             }
         case .models:
             List { WatchModels(source.everything, now: now, look) }.navigationTitle("Tokens")
@@ -115,17 +117,18 @@ struct AheadPage: View {
                 detent: $turn, from: min(0, Self.later), through: max(0, Self.later), by: moments?.step ?? 1, sensitivity: .medium,
                 isContinuous: false, isHapticFeedbackEnabled: true, onIdle: { comeBackSoon() })
             .onChange(of: turn) {
-                leaving?.cancel()
                 let new = turn == 0 || moments == nil ? nil : min(1, turn / Self.later)
                 // A firmer touch where it runs out.
                 if let end = moments?.runsOut, ((ahead ?? 0) < end) != ((new ?? 0) < end) { WKInterfaceDevice.current().play(.directionDown) }
                 withAnimation(.snappy(duration: 0.18)) { ahead = new }
             }
             .onChange(of: ahead) {
-                // Dragged on the strip.
-                guard let ahead, abs(ahead * Self.later - turn) > 0.02 else { return }
-                turn = ahead * Self.later
+                // Whatever moved it, it does not stay there.
+                leaving?.cancel()
+                guard let ahead else { return }
                 comeBackSoon()
+                // Dragged on the strip.
+                if abs(ahead * Self.later - turn) > 0.02 { turn = ahead * Self.later }
             }
             .onChange(of: isDimmed) { if isDimmed { comeBack() } }
             .onAppear { hasCrown = true }
@@ -136,7 +139,6 @@ struct AheadPage: View {
                         Button(Copy.nextMoment, systemImage: "forward.end.fill") {
                             // Through the crown's own value, or its next step would jump.
                             turn = (moments.next(after: ahead) ?? 0) * Self.later
-                            comeBackSoon()
                         }
                         .handGestureShortcut(.primaryAction)
                     }

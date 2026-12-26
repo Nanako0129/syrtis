@@ -47,11 +47,36 @@ struct WatchTests {
         got.save(watch)
         #expect(QuotaChoice(watch, source: "mac") == QuotaChoice(hidden: ["c3"], focus: "c1"))
         #expect(AccountMarks.own(watch, source: "mac") == ["c1": "工"] && WatchSettings.theme(watch) == .tide)
-        #expect(WatchSettings.erasedAt(watch) == now && WatchSettings.erasedAt(phone) == nil)
+        #expect(WatchSettings.held(watch) == got && WatchSettings.held(phone) == nil)
+        // The first answer of iCloud clears what was there, not what was just sent.
+        WidgetNames.forget(watch)
+        #expect(AccountMarks.own(watch, source: "mac").isEmpty)
+        WatchSettings.held(watch)?.save(watch)
+        #expect(AccountMarks.own(watch, source: "mac") == ["c1": "工"])
+        // Everything was deleted on the phone.
+        WatchSettings(theme: .tide, shown: nil, choices: [:], marks: [:], erasedAt: now).save(watch)
+        #expect(AccountMarks.own(watch, source: "mac").isEmpty)
         // What is shown again on the phone is shown again on the wrist.
         QuotaChoice().save(phone, source: "mac")
         WatchSettings(theme: .sky, shown: nil, computers: ["mac"], erasedAt: nil, phone).save(watch)
         #expect(QuotaChoice(watch, source: "mac") == QuotaChoice() && WatchSettings.theme(watch) == .sky)
+    }
+
+    @Test func theWatchFollowsToTheComputerThePhoneShows() {
+        let (one, two) = (DemoData.snapshot(now: now), DemoData.snapshot(now: now))
+        var other = two
+        other.source.id = "other"
+        let settings = WatchSettings(theme: .tide, shown: "other", choices: [:], marks: [:])
+        func summary(_ macs: [QuotaSnapshot]) -> CacheSummary {
+            CacheSummary(
+                state: .showing,
+                macs: macs.map { KnownMac(id: $0.source.id, name: $0.source.name, writtenAt: now) }, shown: one, problems: [], notices: [])
+        }
+        #expect(settings.missing(in: nil) == nil && settings.missing(in: summary([one])) == nil)
+        #expect(settings.missing(in: summary([one, other])) == "other")
+        var there = summary([one, other])
+        there.shown = other
+        #expect(settings.missing(in: there) == nil)
     }
 
     @Test func whatALaterVersionSendsIsLeftAlone() throws {
