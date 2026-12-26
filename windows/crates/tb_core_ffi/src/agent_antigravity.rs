@@ -36,8 +36,6 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
 use std::collections::{BTreeMap, HashMap};
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 
 /// Cloud Code's answer to a sign-in it has no plan for: HTTP 200 and a full
