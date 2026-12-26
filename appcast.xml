@@ -3,6 +3,23 @@
     <channel>
         <title>TokenBar updates</title>
         <item>
+            <title>3.1.2</title>
+            <pubDate>Sat, 26 Dec 2026 19:20:21 +0000</pubDate>
+            <link>https://github.com/Nanako0129/syrtis/releases/tag/v3.1.2</link>
+            <sparkle:version>3860</sparkle:version>
+            <sparkle:shortVersionString>3.1.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<b>Fixes:</b>
+<ul>
+<li>Antigravity: the quota read through agy had no pace unless multi-account capture &amp; polling was on. The pace no longer needs that switch, and the card shows the address of the account the quota belongs to (#685, thanks @theodore039 for reporting #667).</li>
+<li>The first refresh after an update of Syrtis started over. It now keeps what was read before the update. On a Mac with about 847,000 messages, it took 3.2 and 4.9 seconds in two runs, and 24.6 and 25.9 before (#686).</li>
+<li>Claude's Max plan was shown as Max 5x. It now has the name Anthropic sells it under, Max (#684).</li>
+</ul>
+]]></description>
+            <enclosure url="https://github.com/Nanako0129/syrtis/releases/download/v3.1.2/Syrtis.app.tar.gz" length="21230437" type="application/octet-stream" sparkle:edSignature="+/opUOlqQzvbh4f6y9wxLs6S4SPixKOCMCX0sjVxYJbac4hx2hKL8ZHz7+bAt1jqAZ5nD4CR8VWZHHydwz5CCA=="/>
+        </item>
+        <item>
             <title>3.1.1</title>
             <pubDate>Fri, 25 Dec 2026 17:43:16 +0000</pubDate>
             <link>https://github.com/Nanako0129/syrtis/releases/tag/v3.1.1</link>
@@ -93,26 +110,6 @@
 </ul>
 ]]></description>
             <enclosure url="https://github.com/Nanako0129/syrtis/releases/download/v2.13.2/Syrtis.app.tar.gz" length="21181299" type="application/octet-stream" sparkle:edSignature="OQO71VkfzpfFCVeG17qCY3QWGRgiT3C8J/SfdZrpwWSoEimhBYwe8svCpd/sR1htb059IdoVyTBHJVX0d2LNAA=="/>
-        </item>
-        <item>
-            <title>2.13.1</title>
-            <pubDate>Fri, 11 Dec 2026 08:33:32 +0000</pubDate>
-            <link>https://github.com/Nanako0129/syrtis/releases/tag/v2.13.1</link>
-            <sparkle:version>2116</sparkle:version>
-            <sparkle:shortVersionString>2.13.1</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description><![CDATA[<b>Fixes:</b>
-<ul>
-<li>Lower macOS memory footprint: agent SVG icons (including codex.svg) are rasterized with explicit pixel bounds to eliminate a reproducible 221.1 MB CG Image allocation, and local scans call malloc_zone_pressure_relief on macOS to return empty malloc magazines. Thanks @sin6626 for reporting #614.</li>
-<li>Faster quota-pace history with fewer disk writes: quota-pace-history-v3.json is cached in memory behind its verified file fingerprint and written as compact JSON (40.38% smaller and under 5 ms for ten warm reads on an isolated 8.6 MB file), multi-provider polls commit in one locked transaction instead of 6 to 10 writes per minute, and quota_curve reads no longer clone the sample vector.</li>
-<li>Smaller FFI report caches and shared runtime: graph and window-usage caches store pre-serialized JSON strings instead of Value DOM trees (~7.1 MiB vs ~39 MB for a 35,000-message window), window-usage evicts idle or stale entries on subsequent cache access or publication (not on a timer; graph cache does not evict by age), and local reports reuse the shared Tokio runtime.</li>
-<li>Lower idle CPU and Swift cache cleanup: unchanged menu bar titles skip layout passes, tray icons rasterize once at display scale, tray animations pause when the display sleeps or the session is inactive, inactive tray frame sets are dropped, and DashboardModel releases lastUnionScans 30 seconds after the popover closes (deferred and rescheduled if a refresh is still active, or restarted on a late write while closed).</li>
-<li>On-demand embedded syrtis-agent: Syrtis skips spawning syrtis-agent at launch (still reaping stale SSH tunnels) only when a read-only preflight reads and decodes cleanly with sharing, listen address, grants, offers, pending requests, terminal records, peers, and SSH machines all absent (otherwise it starts fail-safe), and starts it automatically when opening Settings &gt; Devices. Idle menu bar and lazy agent startup were verified by automated self-tests rather than a live desktop idle run.</li>
-<li>Engine memory and CPU optimizations (tokscale-core ed38cd99 to 3a293a98, no cache format change or re-parse): streaming model-report aggregation (-31.27% median warm peak RSS and -9.34% warm time in isolated engine benchmarks), releasing clean Claude cache entries plus lazy checkpoint decoding and Arc shard memo (-13.68% further median warm peak RSS and -6.86% warm time), earlier streaming filters, cached date/pricing lookups, single-pass OpenCode SQLite parsing, and fewer redundant cache shard fsyncs. Whole-app live vmmap numbers have not been measured yet.</li>
-</ul>
-]]></description>
-            <enclosure url="https://github.com/Nanako0129/syrtis/releases/download/v2.13.1/Syrtis.app.tar.gz" length="21146531" type="application/octet-stream" sparkle:edSignature="uAVb9Tf1/upo3A1nw2UDOWXDHo56zTVP4dF7v2QIFAzEnItqE/mrdxD4vKEK2jd8w4aa67VG9bdx/hJI97moBg=="/>
         </item>
         <item>
             <title>1.1.1</title>
