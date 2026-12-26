@@ -413,7 +413,8 @@ I1226 20:45:14.403658 53 server_oauth.go:408] OAuth: authenticated successfully 
     fn a_folder_that_exists_is_neither_used_nor_deleted() {
         let parent = Parent::new("taken");
         let next = COUNTER.load(Ordering::Relaxed);
-        let taken: Vec<PathBuf> = (next..next + 4)
+        // More than the tests that run beside this one can use up.
+        let taken: Vec<PathBuf> = (next..next + 500)
             .map(|number| {
                 let folder = format!("{FOLDER_PREFIX}{}-{number}", std::process::id());
                 parent.0.join(folder)
@@ -422,9 +423,7 @@ I1226 20:45:14.403658 53 server_oauth.go:408] OAuth: authenticated successfully 
         for folder in &taken {
             fs::create_dir(folder).unwrap();
         }
-        let log = RunLog::create_in(&parent.0, flag()).expect("another name");
-        assert!(!taken.contains(&log.folder));
-        drop(log);
+        assert!(RunLog::create_in(&parent.0, flag()).is_none());
         assert!(taken.iter().all(|folder| folder.exists()));
     }
 
