@@ -573,7 +573,7 @@
   "Syrtis can't save its Antigravity settings on this PC right now, so Capture, automatic capture and Remove are off until Syrtis restarts.": "Syrtis 目前无法在这台电脑上保存 Antigravity 设置，在 Syrtis 重新启动前，捕获、自动捕获和移除都会停用。",
   "Syrtis couldn't update its account list, so nothing was removed. Try again.": "Syrtis 无法更新账号列表，所以没有移除任何内容。请再试一次。",
   "Turn on multi-account capture & polling first.": "请先开启多账户捕获与轮询。",
-  "Syrtis checks agy's Credential Manager entry and queries quota via agy usage, without opening the Antigravity IDE.": "Syrtis 会检查 agy 的凭据管理器项目，并用 agy usage 查询额度，不需要打开 Antigravity IDE。",
+  "Syrtis checks agy's Credential Manager entry and queries quota via the agy CLI, without opening the Antigravity IDE.": "Syrtis 会检查 agy 的凭据管理器项目，并用 agy CLI 查询额度，不需要打开 Antigravity IDE。",
   "Multi-account capture & polling (Account Pooling)": "多账户捕获与轮询",
   "Off by default. Turning this on enables Capture, automatic capture, and polling of saved accounts via Google OAuth and Cloud Code internal APIs (using OAuth client secrets scanned from local binaries); agy's login in Credential Manager is only copied when you press Capture or while automatic capture is on (the default agy route also reads that entry before each agy run, to see that agy is signed in). Google's Antigravity terms say that using third-party software to access the service can lead to account suspension.": "默认关闭。开启后才能使用“捕获”与自动捕获，Syrtis 也会通过 Google OAuth 与 Cloud Code 内部 API，定期查询已保存账户的额度（使用从本机程序文件中找出的 OAuth 客户端密钥）。只有在你点按“捕获”或自动捕获开启时，才会复制 agy 保存在凭据管理器里的登录（默认的 agy 路线每次运行 agy 前也会读取该项目，以确认 agy 已登录）。Google 的 Antigravity 条款写明，用第三方软件访问服务可能导致账户被停用。",
   "Enable multi-account capture and polling?": "要开启多账户捕获与轮询吗？",

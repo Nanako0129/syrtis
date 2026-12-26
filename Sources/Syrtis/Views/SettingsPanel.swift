@@ -2246,7 +2246,7 @@ enum AccountsCopy {
     static let cursorSummary = "Sync usage from the Cursor app."
     static let antigravity = "Antigravity"
     static let antigravitySummary = "Reads quota with the agy CLI."
-    static let compliantNote = "Syrtis checks the agy keychain item and queries quota via agy usage, without opening the Antigravity IDE."
+    static let compliantNote = "Syrtis checks the agy keychain item and queries quota via the agy CLI, without opening the Antigravity IDE."
     static let autoToggle = "Capture accounts agy signs into automatically"
     static let recipe = "To add another Google account:\n1. Sign agy in to that account.\n2. Press Capture current agy login.\n3. Sign agy back in to your main account."
     static let captureReads = "Capture reads agy's saved Google sign-in once when you press the button and, while automatic capture is on, again each time agy rewrites its saved sign-in (including its routine refresh). macOS may ask you to allow this. The copy is kept in this Mac's login keychain. Syrtis sends its refresh token to Google's token service and the access token it gets back to Google's Cloud Code quota service, where its requests identify as Antigravity."

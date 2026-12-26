@@ -29,7 +29,7 @@ internal static class AntigravityAccountsCopy
     /// only <c>TrayFeed</c>'s 300 s tick polls.</summary>
     // The macOS #605 wording mentioned ACP; this app does not use agy acp (every ACP session leaves a conversation database in agy's data folder).
     internal const string CompliantNote =
-        "Syrtis checks agy's Credential Manager entry and queries quota via agy usage, without opening the Antigravity IDE.";
+        "Syrtis checks agy's Credential Manager entry and queries quota via the agy CLI, without opening the Antigravity IDE.";
 
     internal const string Capture = "Capture current agy login";
 
