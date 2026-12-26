@@ -24,8 +24,11 @@ was measured with. The longer text it held before 2026-12-23 is in git history.
 
 ## Current pin: `6c4f9f22`, engine PR #126 (the saved scan is kept across an update)
 
-No consumer change. `held-sources.bin` is still used after an update, unless the
-messages of a database change. Not measured on Windows.
+No consumer change. `held-sources.bin` is still used after an update. All saved
+databases are dropped only when the engine parses a database differently
+(`DATABASES` in `held_file.rs`); the Claude and Codex sources stay even then. A
+database whose own content changed is parsed again, as before. Not measured on
+Windows.
 
 ## Historical: `d8892692`, engine PRs #124 and #125 (an empty `-wal` counts as absent)
 
