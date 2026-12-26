@@ -3976,10 +3976,11 @@ async fn claude_profile_request(
     Some(profile.organization.as_ref().and_then(claude_profile_plan))
 }
 
-/// `claude_max` + `default_claude_max_5x` -> `Max 5x`; `claude_pro` -> `Pro`.
+/// `claude_max` + `default_claude_max_5x` -> `Max`; `claude_pro` -> `Pro`.
 /// The multiplier only exists on the rate-limit tier, so it is appended when the
-/// tier ends in one. Anthropic renamed the Max 20x plan to Ultra but the profile
-/// still reports `claude_max` + `..._20x`, so that exact pair is shown as `Ultra`.
+/// tier ends in one. Anthropic sells the two Max plans as Max and Ultra now, but
+/// the profile still reports `claude_max` + `..._5x` and `..._20x`, so those exact
+/// pairs are shown under the names of the plans.
 fn claude_profile_plan(org: &ClaudeProfileOrganization) -> Option<String> {
     let kind = org
         .organization_type
@@ -3998,6 +3999,7 @@ fn claude_profile_plan(org: &ClaudeProfileOrganization) -> Option<String> {
         });
     Some(match multiplier {
         Some("20x") if kind == "claude_max" => "Ultra".to_string(),
+        Some("5x") if kind == "claude_max" => base,
         Some(multiplier) => format!("{base} {multiplier}"),
         None => base,
     })
@@ -10016,14 +10018,14 @@ mod tests {
 
     #[test]
     fn claude_plan_keeps_the_last_known_only_when_the_lookup_did_not_answer() {
-        let known = || Some("Max 5x".to_string());
+        let known = || Some("Max".to_string());
 
         // Timed out or failed -> keep the last known live plan.
         assert_eq!(claude_plan_or_last_known(None, known()), known());
         // Answered with a plan -> use it, even when it differs from the cache.
         assert_eq!(
-            claude_plan_or_last_known(Some(Some("Max 20x".into())), known()),
-            Some("Max 20x".into())
+            claude_plan_or_last_known(Some(Some("Ultra".into())), known()),
+            Some("Ultra".into())
         );
         // Answered with no plan -> a live empty answer is not a failure; the
         // caller falls back to the credential snapshot rather than re-stamping
@@ -10045,7 +10047,7 @@ mod tests {
                 r#"{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_5x"}}"#
             )
             .as_deref(),
-            Some("Max 5x")
+            Some("Max")
         );
         assert_eq!(
             profile(
@@ -10054,7 +10056,8 @@ mod tests {
             .as_deref(),
             Some("Pro")
         );
-        // Max 20x is now sold as Ultra; the API identifiers did not change.
+        // Max 5x and Max 20x are sold as Max and Ultra now; the API identifiers
+        // did not change.
         assert_eq!(
             profile(
                 r#"{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x"}}"#
@@ -10062,7 +10065,14 @@ mod tests {
             .as_deref(),
             Some("Ultra")
         );
-        // Only that exact pair is renamed: another type with a 20x tier keeps its multiplier.
+        // Only those exact pairs are renamed: another type with such a tier keeps its multiplier.
+        assert_eq!(
+            profile(
+                r#"{"organization":{"organization_type":"claude_team","rate_limit_tier":"default_claude_max_5x"}}"#
+            )
+            .as_deref(),
+            Some("Team 5x")
+        );
         assert_eq!(
             profile(
                 r#"{"organization":{"organization_type":"claude_team","rate_limit_tier":"default_claude_team_20x"}}"#
@@ -10097,10 +10107,10 @@ mod tests {
         };
 
         // Fresh: serve it without spending a request on the 60s/300s poll.
-        set(vec![("scope-a", (now, Some("Max 5x".to_string())))]);
+        set(vec![("scope-a", (now, Some("Max".to_string())))]);
         assert_eq!(
             claude_cached_plan(now, &AccountScope::for_test("scope-a")),
-            Ok(Some("Max 5x".into()))
+            Ok(Some("Max".into()))
         );
 
         // Expired: not a hit, but still the value a failed request falls back on
@@ -10108,14 +10118,14 @@ mod tests {
         // account scope, so this survives the token refresh that happens far more
         // often than a plan change.
         let old = now - chrono::Duration::seconds(CLAUDE_PROFILE_TTL_SECS + 1);
-        set(vec![("scope-a", (old, Some("Max 5x".to_string())))]);
+        set(vec![("scope-a", (old, Some("Max".to_string())))]);
         assert_eq!(
             claude_cached_plan(now, &AccountScope::for_test("scope-a")),
-            Err(Some("Max 5x".into()))
+            Err(Some("Max".into()))
         );
 
         // Another account's entry is never served or fallen back on.
-        set(vec![("scope-b", (now, Some("Max 5x".to_string())))]);
+        set(vec![("scope-b", (now, Some("Max".to_string())))]);
         assert_eq!(
             claude_cached_plan(now, &AccountScope::for_test("scope-a")),
             Err(None)
@@ -10131,12 +10141,12 @@ mod tests {
         // instead of inserting into it would not turn this red. The writer sits
         // inside an HTTP request with no seam to drive it hermetically.
         set(vec![
-            ("scope-a", (now, Some("Max 5x".to_string()))),
+            ("scope-a", (now, Some("Max".to_string()))),
             ("scope-b", (now, Some("Pro".to_string()))),
         ]);
         assert_eq!(
             claude_cached_plan(now, &AccountScope::for_test("scope-a")),
-            Ok(Some("Max 5x".into())),
+            Ok(Some("Max".into())),
             "the second account's entry displaced the first"
         );
         assert_eq!(
@@ -10181,7 +10191,7 @@ mod tests {
         *CLAUDE_PROFILE_CACHE
             .lock()
             .unwrap_or_else(|e| e.into_inner()) =
-            HashMap::from([("scope-a".to_string(), (expired, Some("Max 5x".to_string())))]);
+            HashMap::from([("scope-a".to_string(), (expired, Some("Max".to_string())))]);
 
         let client = provider_http_client_builder()
             .no_proxy()
@@ -10201,11 +10211,11 @@ mod tests {
         );
         // The last known live plan survives both the failed request and the token
         // rotation; only a cold cache drops to the Keychain snapshot.
-        assert_eq!(plan.as_deref(), Some("Max 5x"));
+        assert_eq!(plan.as_deref(), Some("Max"));
         // Cached despite failing, so the next poll does not pay for it again.
         assert_eq!(
             claude_cached_plan(Utc::now(), &AccountScope::for_test("scope-a")),
-            Ok(Some("Max 5x".into()))
+            Ok(Some("Max".into()))
         );
 
         // A different account with the cache still warm: it must neither serve nor

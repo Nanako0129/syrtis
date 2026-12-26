@@ -43,7 +43,7 @@ public static class AnimationPaces
     };
 
     /// <summary>macOS <c>multiplier</c>: Light is Claude Pro's fifth of
-    /// Max 5x, Heavy is Max 20x's 16.67/5 of it.</summary>
+    /// Max, Heavy is the 16.67/5 of it that Ultra had as Max 20x.</summary>
     public static double Multiplier(this AnimationPace pace) => pace switch
     {
         AnimationPace.Light => 0.2,
@@ -68,9 +68,9 @@ public static class AnimationPaces
     {
         AnimationPace.Light => "Occasional use, or a plan like Claude Pro".Localized(),
         AnimationPace.Heavy =>
-            "Lots of agents at once, such as Claude Code's ultracode, or a plan like Claude Max 20x"
+            "Lots of agents at once, such as Claude Code's ultracode, or a plan like Claude Ultra"
                 .Localized(),
-        _ => "A few agents at once, or a plan like Claude Max 5x".Localized(),
+        _ => "A few agents at once, or a plan like Claude Max".Localized(),
     };
 }
 

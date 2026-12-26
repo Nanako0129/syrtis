@@ -5,12 +5,12 @@ import Foundation
 /// speed curve and the sand levels, so one curve serves a light user and a
 /// user running many agents at once.
 ///
-/// Calibrated on one Claude Max 5x user's last 30 days (hourly averages,
+/// Calibrated on one Claude Max user's last 30 days (hourly averages,
 /// cache reads included): median about 190k tok/min, p95 about 3M, which is
 /// where `.moderate` reaches the top speed. The other two scale that by the
 /// allowance ratio of the plans named in their descriptions: Pro is a fifth of
-/// Max 5x, and Max 20x's weekly allowance is 16.67x Pro, 3.33x Max 5x. The
-/// plans are examples only; the setting does not read any subscription.
+/// Max, and Ultra's weekly allowance was 16.67x Pro, 3.33x Max, when it was sold
+/// as Max 20x. The plans are examples only; the setting does not read any subscription.
 enum AnimationPace: String, CaseIterable {
     case light
     case moderate
@@ -41,8 +41,8 @@ enum AnimationPace: String, CaseIterable {
     var detail: String {
         switch self {
         case .light: "Occasional use, or a plan like Claude Pro"
-        case .moderate: "A few agents at once, or a plan like Claude Max 5x"
-        case .heavy: "Lots of agents at once, such as Claude Code's ultracode, or a plan like Claude Max 20x"
+        case .moderate: "A few agents at once, or a plan like Claude Max"
+        case .heavy: "Lots of agents at once, such as Claude Code's ultracode, or a plan like Claude Ultra"
         }
     }
 
