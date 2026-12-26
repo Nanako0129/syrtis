@@ -18,6 +18,12 @@ struct WidgetPaint {
         self.context = context
         palette = theme.palette(context.scheme)
     }
+    /// On a picture, whose colours the words have to go with.
+    init(_ theme: any MobileTheme, _ context: ThemeContext, palette: ThemePalette) {
+        self.theme = theme
+        self.context = context
+        self.palette = palette
+    }
 
     /// The system recolours these: only opacity tells things apart.
     var isTinted: Bool { context.rendering == .tintedWidget }
@@ -33,7 +39,9 @@ struct WidgetPaint {
     func glyph(_ reading: WindowReading, _ width: CGFloat, _ height: CGFloat) -> some View {
         var context = context
         context.size = CGSize(width: width, height: height)
-        return theme.glyph(reading, size: context.size, context).frame(width: width, height: height)
+        // A place has no frame, however small.
+        let glyph = if let scenic = theme as? any ScenicTheme { scenic.mark(reading, tone(reading), size: context.size) } else { theme.glyph(reading, size: context.size, context) }
+        return glyph.frame(width: width, height: height)
             .opacity(reading.isStale ? 0.6 : 1).widgetAccentable().accessibilityHidden(true)
     }
 

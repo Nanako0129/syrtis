@@ -21,42 +21,97 @@ public struct WatchLook {
     func context(_ size: CGSize, _ now: Date) -> ThemeContext {
         ThemeContext(size: size, scheme: .dark, now: now, rendering: isDimmed ? .tintedWidget : .widget, isStatic: isStatic)
     }
+    /// Of the screen's height, where the words below the figure begin.
+    static let floor: CGFloat = 0.55
+    var scenic: (any ScenicTheme)? { theme as? any ScenicTheme }
+
+    /// The colours of words on the picture.
+    func words(_ reading: WindowReading) -> ThemePalette {
+        guard let scenic, !isDimmed else { return palette }
+        return scenic.words(reading, context(.zero, reading.readAt))
+    }
+    /// The whole screen as one picture, in the themes that have one.
+    @ViewBuilder func scene(_ reading: WindowReading, floor: CGFloat, _ size: CGSize, _ now: Date) -> some View {
+        if let scenic {
+            scenic.scene([SceneBand(reading, x: size.width * 0.76, crest: 60, floor: floor, bottom: size.height, radius: 13)], context(size, now))
+                .frame(width: size.width, height: size.height).opacity(isDimmed ? 0.7 : 1)
+        }
+    }
+
     func glyph(_ reading: WindowReading, _ side: CGFloat, _ now: Date) -> some View {
         let size = CGSize(width: side * 1.06, height: side)
-        return theme.glyph(reading, size: size, context(size, now)).frame(width: size.width, height: size.height)
+        let glyph = if let scenic { scenic.mark(reading, tone(reading), size: size) } else { theme.glyph(reading, size: size, context(size, now)) }
+        return glyph.frame(width: size.width, height: size.height)
             .opacity(isDimmed ? 0.75 : 1).accessibilityHidden(true)
     }
     func tone(_ reading: WindowReading) -> Color { palette.tone(reading) }
 }
 
-/// The first quota: whether it lasts, how much is left, when it is back.
+/// The first quota: whether it lasts, how much is left, when it is back. Below,
+/// the next one to look at. Fills the whole screen, for the picture does.
 public struct WatchHome: View {
     let reading: WindowReading
+    let next: WindowReading?
     let now: Date
     let look: WatchLook
 
-    public init(_ reading: WindowReading, now: Date, _ look: WatchLook) {
+    public init(_ reading: WindowReading, next: WindowReading? = nil, now: Date, _ look: WatchLook) {
         self.reading = reading
+        self.next = next
         self.now = now
         self.look = look
     }
 
     public var body: some View {
         GeometryReader { proxy in
-            VStack(alignment: .leading, spacing: 0) {
-                Figure(reading: reading, label: Copy.windowName(reading), now: now, look: look, width: proxy.size.width)
-                Spacer(minLength: 2)
-                Text(Copy.verdict(reading, now: now)).font(.system(size: 20, weight: .semibold)).foregroundStyle(look.tone(reading))
-                HStack {
-                    Text(Copy.resetLine(reading, now: now) ?? "").foregroundStyle(look.palette.ink)
-                    Spacer(minLength: 4)
-                    Text(Copy.updatedAt(reading.readAt, now: now)).foregroundStyle(look.palette.secondary)
+            let floor = proxy.size.height * WatchLook.floor
+            let ink = look.words(reading)
+            ZStack(alignment: .topLeading) {
+                look.scene(reading, floor: floor, proxy.size, now)
+                VStack(alignment: .leading, spacing: 0) {
+                    WatchTitle(Copy.who(reading), look)
+                    Figure(reading: reading, label: Copy.windowName(reading), now: now, look: look, width: proxy.size.width - 28)
+                        .frame(height: floor - WatchTitle.height)
+                    Text(Copy.verdict(reading, now: now)).font(.system(size: 19, weight: .semibold)).foregroundStyle(ink.tone(reading)).padding(.top, 5)
+                    HStack {
+                        Text(Copy.resetLine(reading, now: now) ?? "").foregroundStyle(ink.ink)
+                        Spacer(minLength: 4)
+                        Text(Copy.updatedAt(reading.readAt, now: now)).foregroundStyle(ink.secondary)
+                    }
+                    .font(.system(size: 13))
+                    if let next {
+                        Rectangle().fill(ink.hairline).frame(height: 0.5).padding(.top, 6).padding(.bottom, 4)
+                        let own = look.words(next)
+                        HStack(spacing: 6) {
+                            Text(Copy.who(next)).font(.system(size: 14, weight: .medium)).foregroundStyle(ink.ink).layoutPriority(1)
+                            Text(next.needsAttention ? Copy.shortTime(next, now: now) : Copy.windowName(next)).font(.system(size: 12))
+                                .foregroundStyle(next.needsAttention ? own.tone(next) : ink.secondary)
+                            Spacer(minLength: 0)
+                            Text(Copy.percent(next)).font(.system(size: 15, weight: .medium)).monospacedDigit()
+                                .foregroundStyle(next.needsAttention ? own.tone(next) : ink.ink).fixedSize()
+                        }
+                    }
                 }
-                .font(.system(size: 13))
+                .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 14)
             }
-            .lineLimit(1).minimumScaleFactor(0.7)
         }
-        .accessibilityElement(children: .ignore).accessibilityLabel(Copy.spoken(reading, now: now))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(([reading] + [next].compactMap(\.self)).map { Copy.spoken($0, now: now) }.joined(separator: ". "))
+    }
+}
+
+/// Beside the system's clock, which leaves the left half of its line free.
+struct WatchTitle: View {
+    static let height: CGFloat = 40
+    let text: String
+    let look: WatchLook
+    init(_ text: String, _ look: WatchLook) {
+        self.text = text
+        self.look = look
+    }
+    var body: some View {
+        Text(text).font(.system(size: 15, weight: .semibold)).foregroundStyle(look.palette.accent)
+            .frame(maxWidth: 104, alignment: .leading).padding(.leading, 3).padding(.top, 14).frame(height: Self.height)
     }
 }
 
@@ -72,12 +127,13 @@ struct Figure: View {
     var body: some View {
         HStack(alignment: .center, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(label).font(.system(size: 13)).foregroundStyle(isAhead ? look.palette.accent : look.palette.secondary)
-                Text(Copy.percent(reading)).font(.system(size: 40, weight: .light)).monospacedDigit().foregroundStyle(look.palette.ink)
+                Text(label).font(.system(size: 13)).foregroundStyle(isAhead ? look.palette.accent : look.scenic == nil ? look.palette.secondary : look.words(reading).ink)
+                Text(Copy.percent(reading)).font(.system(size: 40, weight: .light)).monospacedDigit().foregroundStyle(look.words(reading).ink)
                     .contentTransition(.numericText(value: reading.remaining ?? 0)).fixedSize()
             }
             Spacer(minLength: 0)
-            look.glyph(reading, min(96, width * 0.42), now)
+            // In a picture of the whole screen it has its place already.
+            if look.scenic == nil { look.glyph(reading, min(76, width * 0.44), now) }
         }
         .lineLimit(1).minimumScaleFactor(0.75)
     }
@@ -124,22 +180,39 @@ public struct WatchUsage: View {
     }
 
     public var body: some View {
-        let palette = look.palette
+        let palette = look.scenic.map { $0.plain(look.context(.zero, model.now)) } ?? look.palette
         GeometryReader { proxy in
-            VStack(alignment: .leading, spacing: 0) {
-                Text(Copy.today(model.today)).font(.system(size: 13)).foregroundStyle(palette.secondary)
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(Copy.compact(model.today.tokens)).font(.system(size: 38, weight: .light)).monospacedDigit().foregroundStyle(palette.ink)
-                    Text("tokens").font(.system(size: 13)).foregroundStyle(palette.secondary)
+            let size = proxy.size
+            let floor = size.height * 0.79
+            ZStack(alignment: .topLeading) {
+                if let scenic = look.scenic {
+                    scenic.usageScene(MonthBand(model, left: 14, right: size.width - 14, crest: size.height * 0.55, floor: floor), look.context(size, model.now))
+                        .frame(width: size.width, height: size.height).opacity(look.isDimmed ? 0.7 : 1)
                 }
-                Text(Copy.usd(model.today.usd)).font(.system(size: 13)).foregroundStyle(palette.secondary).privacySensitive()
-                UsageBars(model, look.theme, look.context(proxy.size, model.now)).padding(.vertical, 6)
+                VStack(alignment: .leading, spacing: 0) {
+                    WatchTitle(Copy.usageTab, look)
+                    Text([Copy.today(model.today), Copy.ofUsual(model)].compactMap(\.self).joined(separator: " \u{B7} ")).font(.system(size: 13))
+                        .foregroundStyle(palette.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(Copy.compact(model.today.tokens)).font(.system(size: 36, weight: .light)).monospacedDigit().foregroundStyle(palette.ink)
+                        Text("tokens").font(.system(size: 13)).foregroundStyle(palette.secondary)
+                        Spacer(minLength: 4)
+                        Text(Copy.usd(model.today.usd)).font(.system(size: 13)).foregroundStyle(palette.secondary).privacySensitive()
+                    }
+                    if look.scenic == nil {
+                        UsageBars(model, look.theme, look.context(size, model.now)).padding(.top, 8)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                }
+                .frame(height: floor)
+                .padding(.horizontal, 14)
                 HStack {
                     Text("\(Copy.month(model.month)) \(Copy.count(model.total))").foregroundStyle(palette.ink)
                     Spacer(minLength: 4)
                     Text(Copy.average(Copy.count(model.average))).foregroundStyle(palette.secondary)
                 }
-                .font(.system(size: 13))
+                .font(.system(size: 13)).padding(.horizontal, 16).offset(y: floor + 6)
             }
             .lineLimit(1).minimumScaleFactor(0.7)
         }

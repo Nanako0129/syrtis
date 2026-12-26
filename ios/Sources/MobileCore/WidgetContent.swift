@@ -180,6 +180,11 @@ public struct WidgetSource: Equatable, Sendable {
             content.readings = all
         case .logins:
             fill(&content, snapshot, all)
+            // A place with room for one shows the login in trouble.
+            home = HomeModel(snapshot, now: now, focus: WidgetContent.pressing(content.readings)?.id, freshFor: Freshness.widgetLimit)
+                .marked(marks)
+            home.sourceName = ""
+            content.home = home
         case .picked(let ids):
             content.readings = ids.compactMap { id in all.first { $0.id == id } }
             content.missing = ids.filter { !exists($0) }.count

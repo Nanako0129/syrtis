@@ -38,7 +38,7 @@ struct TideSmallWidget: View {
                             .accessibilityHidden(true)
                     }
                 }
-                .padding(.top, 8).padding(.bottom, 7)
+                .padding(.top, 8)
             ViewThatFits(in: .horizontal) {
                 sentence(ink, 15)
                 sentence(ink, 13)
@@ -46,9 +46,16 @@ struct TideSmallWidget: View {
                 sentence(ink, 11)
                 sentence(ink, 13, lines: 2)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 16).padding(.top, 7).padding(.bottom, 14)
+            .background {
+                if context.rendering != .tintedWidget {
+                    LinearGradient(
+                        colors: [ink.tones.fill.opacity(context.isDark ? 0.15 : 0.42), ink.tones.fill.opacity(context.isDark ? 0.06 : 0.2)],
+                        startPoint: .top, endPoint: .bottom)
+                }
+            }
         }
-        .padding(.vertical, 14)
+        .padding(.top, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -58,8 +65,7 @@ struct TideSmallWidget: View {
     }
 }
 
-/// The wide layout for the Live Activity, and for a medium widget with only
-/// one window to show.
+/// The wide layout for the Live Activity.
 struct TideWideWidget: View {
     let model: HomeModel
     let context: ThemeContext
@@ -194,72 +200,6 @@ struct WidgetTank: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(model.hero.map { "\(Copy.percent($0)) \(Copy.remainingLabel($0, now: model.now))" } ?? "")
-    }
-}
-
-/// Up to four windows as vessels: the main one, then one for each other
-/// provider, then whatever is left.
-struct TideMediumWidget: View {
-    let model: HomeModel
-    let context: ThemeContext
-
-    private var readings: [WindowReading] {
-        guard let hero = model.hero else { return [] }
-        var picked = [hero]
-        for reading in model.others where !picked.contains(where: { $0.provider == reading.provider }) {
-            picked.append(reading)
-        }
-        picked += model.others.filter { !picked.contains($0) }
-        return Array(picked.prefix(4))
-    }
-
-    var body: some View {
-        if readings.count < 2 {
-            TideWideWidget(model: model, context: context)
-        } else {
-            let ink = WidgetInk(model.state, context)
-            VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    // Four fill the width; fewer keep the same places.
-                    ForEach(0..<4) { index in
-                        if index < readings.count {
-                            column(readings[index], ink)
-                        } else {
-                            Color.clear.frame(width: 72, height: 1)
-                        }
-                        if index < 3 { Spacer(minLength: 0) }
-                    }
-                }
-                Spacer(minLength: 0)
-                HStack(spacing: 8) {
-                    WidgetHeadline(model: model, context: context, ink: ink, size: 12)
-                    if let hero = model.hero {
-                        Text(context.readingNote(hero.readAt)).font(context.font(11))
-                            .foregroundStyle(ink.palette.secondary).fixedSize()
-                    }
-                }
-            }
-            .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private func column(_ reading: WindowReading, _ ink: WidgetInk) -> some View {
-        VStack(spacing: 0) {
-            Vessel(
-                reading: reading, tones: .of(vesselState(reading), context), edge: ink.palette.hairline,
-                radius: 18, gap: 14)
-                .overlay(alignment: .bottom) {
-                    ProviderIcon(reading.provider, size: 22, edge: ink.palette.hairline)
-                        .grayscale(reading.isStale ? 1 : 0).padding(.bottom, 8)
-                }
-                .frame(width: 66, height: 62)
-            Text(Copy.percent(reading)).font(context.font(17)).foregroundStyle(ink.palette.ink)
-                .padding(.top, 5)
-            Text(Copy.windowOrReset(reading)).font(context.font(11)).foregroundStyle(ink.palette.secondary)
-        }
-        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8).frame(width: 72)
-        .accessibilityElement(children: .combine)
     }
 }
 

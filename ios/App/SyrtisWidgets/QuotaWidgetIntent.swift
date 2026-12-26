@@ -32,18 +32,20 @@ struct QuotaWidgetIntent: WidgetConfigurationIntent {
         }
     }
 
+    var chosen: WidgetScope { WidgetShows.scope(scope, account, quotas) }
+}
+
+enum WidgetShows: String, AppEnum {
+    case automatic, account, quotas
+
     /// Half a setting is none: the widget stays automatic until it is complete.
-    var chosen: WidgetScope {
-        switch scope {
+    static func scope(_ shows: WidgetShows, _ account: AccountEntity?, _ quotas: [QuotaEntity]?) -> WidgetScope {
+        switch shows {
         case .automatic: .automatic
         case .account: account?.scope ?? .automatic
         case .quotas: quotas.flatMap { $0.isEmpty ? nil : .picked($0.map(\.id)) } ?? .automatic
         }
     }
-}
-
-enum WidgetShows: String, AppEnum {
-    case automatic, account, quotas
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Show"
     static let caseDisplayRepresentations: [WidgetShows: DisplayRepresentation] = [

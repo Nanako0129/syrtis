@@ -8,18 +8,31 @@ public struct UsageWidgetBody: View {
     let unit: UsageUnit
     let size: WidgetSize
     let paint: WidgetPaint
+    private let scenic: (any ScenicTheme)?
+    /// Makes a button of the figure that counts in the other unit. Only the
+    /// widget itself can.
+    private let swap: ((AnyView) -> AnyView)?
 
-    public init(_ snapshot: QuotaSnapshot, unit: UsageUnit, _ theme: any MobileTheme, _ size: WidgetSize, _ context: ThemeContext) {
+    public init(
+        _ snapshot: QuotaSnapshot, unit: UsageUnit, _ theme: any MobileTheme, _ size: WidgetSize, _ context: ThemeContext,
+        swap: ((AnyView) -> AnyView)? = nil
+    ) {
+        self.swap = swap
         self.snapshot = snapshot
         self.unit = unit
         self.size = size
-        paint = WidgetPaint(theme, context)
+        scenic = theme as? any ScenicTheme
+        paint = if let scenic { WidgetPaint(theme, context, palette: scenic.plain(context)) } else { WidgetPaint(theme, context) }
     }
 
     public var body: some View {
         let model = UsageModel(snapshot, now: paint.context.now, unit: unit)
         let figure = snapshot.usage.figure(now: paint.context.now, freshFor: Freshness.widgetLimit)
         Group {
+            if let scenic, let month = MonthBand(model, size, paint.context.size) {
+                onScene(model, figure, month)
+                    .background { if paint.isTinted { scenic.usageScene(month, paint.context) } }
+            } else {
             switch size {
             case .small: small(model, figure)
             case .medium: medium(model, figure)
@@ -27,6 +40,7 @@ public struct UsageWidgetBody: View {
             case .circular: circular(figure)
             case .rectangular: rectangular(model, figure)
             case .inline: Text("\(Copy.today(figure)) \(isCost ? Copy.usd(figure.usd) : Copy.tokens(figure.tokens))")
+            }
             }
         }
         .lineLimit(1).minimumScaleFactor(0.7)
@@ -38,22 +52,95 @@ public struct UsageWidgetBody: View {
     /// "at least" when the computer knows that something is missing.
     private func amount(_ value: Double, _ size: CGFloat) -> some View {
         let text = isCost ? (value >= 1000 ? Copy.usdRound(value.rounded()) : Copy.usd(value)) : Copy.count(value)
-        return HStack(alignment: .firstTextBaseline, spacing: 4) {
+        let label = HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text((snapshot.usage.isIncomplete ? "\u{2265}" : "") + text).font(.system(size: size, weight: .light)).monospacedDigit()
                 .foregroundStyle(paint.ink).widgetAccentable()
             if !isCost { small("tokens", 12) }
+            if swap != nil {
+                Image(systemName: "arrow.left.arrow.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(paint.secondary)
+                    .padding(.leading, 2).accessibilityHidden(true)
+            }
         }
+        return Group { if let swap { swap(AnyView(label.contentShape(Rectangle()))) } else { label } }
     }
     private func small(_ value: String, _ size: CGFloat = 12) -> some View {
         Text(value).font(.system(size: size)).foregroundStyle(paint.secondary)
+    }
+    /// "Today · 192% of a usual day"
+    private func day(_ model: UsageModel, _ figure: TodayFigure) -> String {
+        [Copy.today(figure), Copy.ofUsual(model)].compactMap(\.self).joined(separator: " \u{B7} ")
     }
     private func other(_ figure: TodayFigure) -> String { isCost ? Copy.tokens(figure.tokens) : Copy.usd(figure.usd) }
     private func main(_ figure: TodayFigure) -> Double { isCost ? figure.usd : Double(figure.tokens) }
     private var stamp: some View { small(paint.context.readingNote(snapshot.usage.readAt), 11) }
 
+    /// The words above and below the picture's own line.
+    private func onScene(_ model: UsageModel, _ figure: TodayFigure, _ month: MonthBand) -> some View {
+        let box = paint.context.size
+        let total = isCost ? Copy.usd(model.total) : Copy.count(model.total)
+        let average = Copy.average(isCost ? Copy.usd(model.average) : Copy.count(model.average))
+        return ZStack(alignment: .topLeading) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 1) {
+                    small(day(model, figure), size == .large ? 13 : 12)
+                    amount(main(figure), size == .large ? 42 : 30)
+                    small(other(figure), size == .large ? 14 : 13)
+                }
+                Spacer(minLength: 8)
+                if size == .large {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        small(Copy.month(model.month), 13)
+                        Text(total).font(.system(size: 20, weight: .medium)).monospacedDigit().foregroundStyle(paint.ink).padding(.top, 6)
+                        small(average)
+                    }
+                }
+            }
+            .padding(.horizontal, 16).padding(.top, 14).frame(width: box.width)
+            Group {
+                switch size {
+                case .small: stamp.frame(maxHeight: .infinity)
+                case .medium:
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        small(Copy.month(model.month))
+                        Text(total).font(.system(size: 14, weight: .medium)).monospacedDigit().foregroundStyle(paint.ink)
+                        small(average, 12)
+                        Spacer(minLength: 4)
+                        stamp
+                    }
+                    .frame(maxHeight: .infinity)
+                default:
+                    VStack(spacing: 0) {
+                        ForEach(model.models.sorted { $0.value > $1.value }.prefix(4)) { item in
+                            HStack(spacing: 8) {
+                                Text(item.name).font(.system(size: 13)).foregroundStyle(paint.ink).truncationMode(.middle)
+                                Spacer(minLength: 6)
+                                Capsule().fill(paint.ink.opacity(0.16)).frame(width: 70, height: 4).overlay(alignment: .leading) {
+                                    Capsule().fill(paint.ink.opacity(0.8)).frame(width: max(4, 70 * item.share), height: 4)
+                                }
+                                Text(isCost ? Copy.usd(item.value) : Copy.count(item.value)).font(.system(size: 13, weight: .medium)).monospacedDigit()
+                                    .foregroundStyle(paint.ink).frame(width: 62, alignment: .trailing)
+                            }
+                            .frame(height: 27)
+                            paint.rule
+                        }
+                        Spacer(minLength: 0)
+                        HStack {
+                            if isCost { small(Copy.listPrice, 11) }
+                            Spacer(minLength: 4)
+                            stamp
+                        }
+                    }
+                    .padding(.top, 14).padding(.bottom, 13)
+                }
+            }
+            .padding(.horizontal, 16).frame(width: box.width, height: box.height - month.floor, alignment: .leading).offset(y: month.floor)
+        }
+        .frame(width: box.width, height: box.height, alignment: .topLeading)
+    }
+
     private func small(_ model: UsageModel, _ figure: TodayFigure) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            small(Copy.today(figure))
+            small(day(model, figure))
             amount(main(figure), 29)
             small(other(figure), 13)
             Spacer(minLength: 6)
@@ -69,7 +156,7 @@ public struct UsageWidgetBody: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 1) {
-                    small(Copy.today(figure), 13)
+                    small(day(model, figure), 13)
                     amount(main(figure), 40)
                     small(other(figure), 14)
                 }
@@ -136,7 +223,7 @@ public struct UsageWidgetBody: View {
     private func medium(_ model: UsageModel, _ figure: TodayFigure) -> some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 1) {
-                small(Copy.today(figure))
+                small(day(model, figure))
                 amount(main(figure), 29)
                 small(other(figure), 13)
                 Spacer(minLength: 4)
@@ -145,7 +232,7 @@ public struct UsageWidgetBody: View {
                     .foregroundStyle(paint.ink)
                 small(Copy.average(isCost ? Copy.usd(model.average) : Copy.count(model.average)), 11)
             }
-            .frame(width: 122, alignment: .leading)
+            .frame(width: 130, alignment: .leading)
             VStack(alignment: .trailing, spacing: 5) {
                 MonthBars(model: model, paint: paint, labels: true)
                 HStack {
@@ -156,6 +243,32 @@ public struct UsageWidgetBody: View {
             }
         }
         .padding(16)
+    }
+}
+
+/// What lies behind the words of a usage widget.
+public struct UsageWidgetBackground: View {
+    let snapshot: QuotaSnapshot?
+    let unit: UsageUnit
+    let theme: any MobileTheme
+    let size: WidgetSize
+    let context: ThemeContext
+
+    public init(_ snapshot: QuotaSnapshot?, unit: UsageUnit, _ theme: any MobileTheme, _ size: WidgetSize, _ context: ThemeContext) {
+        self.snapshot = snapshot
+        self.unit = unit
+        self.theme = theme
+        self.size = size
+        self.context = context
+    }
+    public var body: some View {
+        if let theme = theme as? any ScenicTheme, let snapshot,
+            let month = MonthBand(UsageModel(snapshot, now: context.now, unit: unit), size, context.size)
+        {
+            theme.usageScene(month, context)
+        } else {
+            theme.palette(context.scheme).surface
+        }
     }
 }
 

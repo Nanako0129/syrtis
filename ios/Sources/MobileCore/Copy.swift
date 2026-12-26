@@ -462,6 +462,10 @@ public enum Copy {
     }
     public static var listPrice: String { t("at API list prices") }
     public static func average(_ amount: String) -> String { t("%@ a day", amount) }
+    /// "192% of a usual day". Nil when it is not known, or beyond a sensible figure.
+    public static func ofUsual(_ model: UsageModel) -> String? {
+        model.ofUsual.flatMap { $0.isFinite && $0 < 100 ? t("%@ of a usual day", "\(percent(of: $0))%") : nil }
+    }
     public static func averageAndListPrice(_ usd: Double) -> String {
         [average(Copy.usd(usd)), listPrice].joined(separator: t(", "))
     }
@@ -550,6 +554,7 @@ public enum Copy {
     public static var setupStepAccount: String { t("Use the same Apple Account on both") }
     public static var setupStepAccountDetail: String { t("Your data appears by itself") }
     public static var setupPrivacy: String { t("Your data stays in your own iCloud. Syrtis has no server.") }
+    public static var quotaAndUsage: String { t("Quota and usage") }
     public static var widgetThemeNote: String { t("Pick a widget's theme in the widget's own settings") }
     public static func themeName(_ id: ThemeID) -> String {
         switch id {

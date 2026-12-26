@@ -5,7 +5,7 @@ import SwiftUI
 
 /// The widgets as they ship, each scope in the sizes it is meant for.
 struct Board: View {
-    static let size = CGSize(width: 1448, height: 1330)
+    static let size = CGSize(width: 1448, height: 1410)
     enum Look { case light, dark, tinted }
     let theme: any MobileTheme
     let look: Look
@@ -24,11 +24,13 @@ struct Board: View {
                 widget(.automatic, .medium)
                 widget(.login("b2"), .medium)
                 widget(.login("a"), .medium)
+                overview(.login("a"), .medium)
                 HStack(spacing: 14) {
                     widget(.login("c"), .circular)
                     widget(.picked([S.id("b", "w")]), .circular)
                     widget(.picked([S.id("c", "s")]), .rectangular)
                 }
+                Text(Copy.themeName(theme.id)).font(.system(size: 34, weight: .light)).foregroundStyle(theme.palette(scheme).ink)
             }
             VStack(alignment: .leading, spacing: 18) {
                 widget(.automatic, .large)
@@ -38,7 +40,8 @@ struct Board: View {
                     widget(.logins(provider: "claude"), .rectangular)
                     widget(.login("a"), .rectangular)
                 }
-                Text(Copy.themeName(theme.id)).font(.system(size: 34, weight: .light)).foregroundStyle(theme.palette(scheme).ink)
+                overview(.automatic, .medium)
+                overview(.automatic, .large)
             }
             VStack(alignment: .leading, spacing: 18) {
                 widget(.logins(provider: "claude"), .large)
@@ -86,10 +89,8 @@ struct Board: View {
                     Color(hex: 0x3C4A52)
                 } else if isTinted {
                     Color(hex: 0x1C2A33)
-                } else if scope == .automatic, size != .large {
-                    theme.widgetBackground(content.home, context)
                 } else {
-                    theme.palette(scheme).surface
+                    QuotaWidgetBackground(content, theme, size, context)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: isLock ? 10 : 24, style: .continuous))
@@ -103,9 +104,21 @@ struct Board: View {
         let context = ThemeContext(
             size: box, scheme: scheme, now: isOld ? S.now.addingTimeInterval(80 * 60) : S.now,
             rendering: isTinted ? .tintedWidget : .widget, isStatic: true)
-        return UsageWidgetBody(S.snapshot, unit: unit, theme, size, context).frame(width: box.width, height: box.height)
-            .background(isLock ? Color(hex: 0x3C4A52) : isTinted ? Color(hex: 0x1C2A33) : theme.palette(scheme).surface)
+        return UsageWidgetBody(S.snapshot, unit: unit, theme, size, context, swap: isLock ? nil : { $0 }).frame(width: box.width, height: box.height)
+            .background {
+                if isTinted { Color(hex: isLock ? 0x3C4A52 : 0x1C2A33) } else { UsageWidgetBackground(S.snapshot, unit: unit, theme, size, context) }
+            }
             .clipShape(RoundedRectangle(cornerRadius: isLock ? 10 : 24, style: .continuous))
+    }
+
+    private func overview(_ scope: WidgetScope, _ size: WidgetSize) -> some View {
+        let (box, isTinted) = (Self.box(size), look == .tinted)
+        let now = isOld ? S.now.addingTimeInterval(80 * 60) : S.now
+        let content = S.source(scope).content(at: now)
+        let context = ThemeContext(size: box, scheme: scheme, now: now, rendering: isTinted ? .tintedWidget : .widget, isStatic: true)
+        return OverviewWidgetBody(content, S.snapshot, unit: .tokens, theme, size, context, swap: { $0 }).frame(width: box.width, height: box.height)
+            .background { if isTinted { Color(hex: 0x1C2A33) } else { OverviewWidgetBackground(content, theme, context) } }
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     static func box(_ size: WidgetSize) -> CGSize {

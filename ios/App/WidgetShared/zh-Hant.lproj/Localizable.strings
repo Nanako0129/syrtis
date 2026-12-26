@@ -16,6 +16,8 @@
 "In the order you tick them. Small shows the first, medium 4, large 7, and the Lock Screen up to 3." = "依勾選的順序。小號顯示第一個，中號 4 個，大號 7 個，鎖定畫面最多 3 個。";
 "Usage" = "用量";
 "Count in" = "計算單位";
-"Cost" = "費用";
+"Cost" = "花費";
 "Tokens" = "Token";
 "Same as iPhone" = "與 iPhone 相同";
+"Quota and usage" = "額度與用量";
+"In the order you tick them. Up to 4 are shown." = "依勾選的順序，最多顯示 4 個。";

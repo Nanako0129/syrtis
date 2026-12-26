@@ -34,38 +34,15 @@ struct QuotaEntry: TimelineEntry {
         let trouble = source.content(at: date).trouble
         return TimelineEntryRelevance(score: trouble == nil ? 0 : 100)
     }
-}
 
-struct QuotaProvider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> QuotaEntry { sample(.contour) }
-
-    func snapshot(for configuration: QuotaWidgetIntent, in context: Context) async -> QuotaEntry {
-        let theme = configuration.theme.id
-        return context.isPreview ? sample(theme) : entry(configuration, await PhoneSync.shared?.held())
-    }
-
-    func timeline(
-        for configuration: QuotaWidgetIntent, in context: Context
-    ) async -> Timeline<QuotaEntry> {
-        // The app may not have run for days, so the widget asks for itself. It
-        // has little time, and falls back on what is held.
-        let first = entry(configuration, await PhoneSync.shared?.recent(timeout: 10))
-        if !first.isDemo { first.source.remember(PhoneSync.defaults) }
-        let dates = first.source.dates(from: first.date)
-        return Timeline(
-            entries: dates.map { QuotaEntry(date: $0, source: first.source, theme: first.theme, isDemo: first.isDemo) },
-            policy: .after(WidgetSource.reload(dates, now: first.date)))
-    }
-
-    private func sample(_ theme: ThemeID) -> QuotaEntry {
+    static func sample(_ theme: ThemeID) -> QuotaEntry {
         let now = Date.now
         return QuotaEntry(date: now, source: WidgetSource(.automatic, shown: DemoData.snapshot(now: now)), theme: theme, isDemo: true)
     }
 
     /// Until a Mac has ever written, sample data labelled as such. After that
     /// an empty widget says that it is waiting.
-    private func entry(_ configuration: QuotaWidgetIntent, _ summary: CacheSummary?) -> QuotaEntry {
-        let theme = configuration.theme.id
+    static func current(_ scope: WidgetScope, _ theme: ThemeID, _ summary: CacheSummary?) -> QuotaEntry {
         if PhoneSync.shared == nil || summary?.state == .nothing && summary?.problems.isEmpty == true {
             return sample(theme)
         }
@@ -74,9 +51,29 @@ struct QuotaProvider: AppIntentTimelineProvider {
             return QuotaEntry(date: .now, source: WidgetSource(.automatic, shown: .waiting(now: .now)), theme: theme)
         }
         return QuotaEntry(
-            date: .now,
-            source: WidgetSource(configuration.chosen, shown: shown, snapshots: summary.snapshots, defaults: PhoneSync.defaults),
-            theme: theme)
+            date: .now, source: WidgetSource(scope, shown: shown, snapshots: summary.snapshots, defaults: PhoneSync.defaults), theme: theme)
+    }
+}
+
+struct QuotaProvider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> QuotaEntry { .sample(.contour) }
+
+    func snapshot(for configuration: QuotaWidgetIntent, in context: Context) async -> QuotaEntry {
+        let theme = configuration.theme.id
+        return context.isPreview ? .sample(theme) : .current(configuration.chosen, theme, await PhoneSync.shared?.held())
+    }
+
+    func timeline(
+        for configuration: QuotaWidgetIntent, in context: Context
+    ) async -> Timeline<QuotaEntry> {
+        // The app may not have run for days, so the widget asks for itself. It
+        // has little time, and falls back on what is held.
+        let first = QuotaEntry.current(configuration.chosen, configuration.theme.id, await PhoneSync.shared?.recent(timeout: 10))
+        if !first.isDemo { first.source.remember(PhoneSync.defaults) }
+        let dates = first.source.dates(from: first.date)
+        return Timeline(
+            entries: dates.map { QuotaEntry(date: $0, source: first.source, theme: first.theme, isDemo: first.isDemo) },
+            policy: .after(WidgetSource.reload(dates, now: first.date)))
     }
 }
 
@@ -104,11 +101,7 @@ struct QuotaWidgetView: View {
         .environment(\.colorScheme, scheme)
         .containerBackground(for: .widget) {
             GeometryReader { proxy in
-                if content.drawsOwnBackground(size) {
-                    theme.widgetBackground(content.home, context(proxy.size))
-                } else {
-                    theme.palette(scheme).surface
-                }
+                QuotaWidgetBackground(content, theme, size, context(proxy.size))
             }
         }
     }

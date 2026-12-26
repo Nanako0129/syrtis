@@ -120,6 +120,14 @@ public struct UsageModel: Equatable, Sendable {
     public var hasEarlier: Bool
     /// The day under the reader's finger.
     public var selectedDay: Int?
+    /// What a day with any use at all comes to: the middle one of the last four
+    /// weeks before today. Nil while fewer than a week of them are known.
+    public var usual: Double?
+    /// The latest day against that. A day that is not over is never "less than
+    /// usual", only so much of it.
+    public var ofUsual: Double? {
+        usual.map { (unit == .cost ? today.usd : Double(today.tokens)) / $0 }
+    }
     /// The quota in one line, for the page that puts usage first.
     public var quota: HomeModel?
 
@@ -139,6 +147,9 @@ public struct UsageModel: Equatable, Sendable {
         let last = isCurrent ? latest.day : shown.daysInMonth
         self.now = now
         self.unit = unit
+        let recent = latest.adding(days: -28).text
+        let used = usage.days.filter { recent <= $0.day && $0.day < latest.text }.map { unit.value($0.usd, $0.tokens) }.filter { $0 > 0 }.sorted()
+        self.usual = used.count < 7 ? nil : used.count % 2 == 1 ? used[used.count / 2] : (used[used.count / 2 - 1] + used[used.count / 2]) / 2
         self.month = DayKey(year: shown.year, month: shown.month, day: 1)
         self.isCurrentMonth = isCurrent
         self.hasEarlier = first < self.month

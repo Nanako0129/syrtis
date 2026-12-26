@@ -7,8 +7,11 @@ public struct WatchAhead: View {
     let model: HomeModel
     let look: WatchLook
     @Binding var ahead: Double?
+    /// What the bars above take, where nothing says so itself.
+    let top: CGFloat?
 
-    public init(_ model: HomeModel, _ look: WatchLook, ahead: Binding<Double?>) {
+    public init(_ model: HomeModel, _ look: WatchLook, ahead: Binding<Double?>, top: CGFloat? = nil) {
+        self.top = top
         self.model = model
         self.look = look
         _ahead = ahead
@@ -19,14 +22,16 @@ public struct WatchAhead: View {
             let shown = model.lookingAhead(ahead)
             let reading = shown.hero ?? actual
             GeometryReader { proxy in
+                let (insets, floor) = (proxy.safeAreaInsets, CGFloat(66))
+                let above = top ?? insets.top
                 VStack(alignment: .leading, spacing: 0) {
                     Figure(
                         reading: reading,
                         label: ahead == nil ? Copy.windowName(actual) : Copy.remainingLabel(reading, now: model.clock),
-                        now: shown.now, look: look, width: proxy.size.width, isAhead: ahead != nil)
-                    Spacer(minLength: 2)
+                        now: shown.now, look: look, width: proxy.size.width - 28, isAhead: ahead != nil)
+                        .frame(height: floor)
                     Text(Copy.verdict(actual, now: model.clock)).font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(look.tone(actual))
+                        .foregroundStyle(look.words(actual).tone(actual)).padding(.top, 6)
                     if WatchMoments(actual, now: model.clock) != nil {
                         TimeStrip(reading: actual, now: model.clock, look: look, ahead: $ahead).padding(.vertical, 4)
                     }
@@ -35,9 +40,14 @@ public struct WatchAhead: View {
                         Spacer(minLength: 4)
                         Text(Copy.resetLine(actual, now: model.clock) ?? "")
                     }
-                    .font(.system(size: 12)).foregroundStyle(look.palette.secondary)
+                    .font(.system(size: 12)).foregroundStyle(look.words(actual).secondary)
                 }
-                .lineLimit(1).minimumScaleFactor(0.7)
+                .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 14)
+                .background(alignment: .topLeading) {
+                    let whole = CGSize(
+                        width: proxy.size.width + insets.leading + insets.trailing, height: proxy.size.height + above + insets.bottom)
+                    look.scene(reading, floor: above + floor, whole, shown.now).offset(x: -insets.leading, y: -above)
+                }
             }
         }
     }

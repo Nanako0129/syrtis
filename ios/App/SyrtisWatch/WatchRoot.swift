@@ -47,14 +47,16 @@ struct WatchRoot: View {
                 if let gap = content.gap {
                     WatchNote(Copy.gapText(gap).title, Copy.gapText(gap).hint, look)
                 } else if let first = content.home.hero {
-                    Button { path = [.ahead(first.id)] } label: { WatchHome(first, now: content.now, look).contentShape(Rectangle()) }
-                        .buttonStyle(.plain).padding(.horizontal, 6)
+                    Button { path = [.ahead(first.id)] } label: {
+                        WatchHome(first, next: content.readings.first { $0.id != first.id }, now: content.now, look).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).ignoresSafeArea()
                 }
             }
-            .navigationTitle(content.home.hero.map(Copy.who) ?? "Syrtis").tag(Page.home)
+            .tag(Page.home)
             Button { path = [.models] } label: { WatchUsage(source.everything, now: content.now, look).contentShape(Rectangle()) }
-                .buttonStyle(.plain).padding(.horizontal, 6)
-                .navigationTitle(Copy.usageTab).tag(Page.usage)
+                .buttonStyle(.plain).ignoresSafeArea()
+                .tag(Page.usage)
             // Last, for it is longer than the screen.
             List(content.readings) { reading in
                 NavigationLink(value: Route.ahead(reading.id)) { WatchRow(reading, now: content.now, look) }
@@ -110,7 +112,7 @@ struct AheadPage: View {
     var body: some View {
         let moments = model.actual.flatMap { WatchMoments($0, now: model.clock) }
         WatchAhead(model, look, ahead: $ahead)
-            .padding(.horizontal, 6).contentShape(Rectangle())
+            .contentShape(Rectangle())
             .onTapGesture { showsFacts = true }
             .focusable(moments != nil).focused($hasCrown)
             .digitalCrownRotation(
@@ -136,10 +138,15 @@ struct AheadPage: View {
             .toolbar {
                 if let moments {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button(Copy.nextMoment, systemImage: "forward.end.fill") {
+                        Button {
                             // Through the crown's own value, or its next step would jump.
                             turn = (moments.next(after: ahead) ?? 0) * Self.later
+                        } label: {
+                            // The system fills the button with the accent and draws the
+                            // symbol in the same colour.
+                            Image(systemName: "forward.end.fill").foregroundStyle(.black)
                         }
+                        .accessibilityLabel(Copy.nextMoment)
                         .handGestureShortcut(.primaryAction)
                     }
                 }

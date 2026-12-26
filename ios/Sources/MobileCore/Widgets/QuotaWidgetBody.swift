@@ -26,10 +26,12 @@ public struct QuotaWidgetBody: View {
         let paint = WidgetPaint(theme, context)
         if let gap = content.gap {
             GapNote(gap: gap, size: size, paint: paint)
+        } else if let theme = theme as? any ScenicTheme, let plan = ScenePlan(content, size, context.size) {
+            SceneBody(content: content, plan: plan, theme: theme, context: context)
         } else if let lead {
             switch size {
             case .small:
-                if isAutomatic { theme.widgetSmall(content.home, context) } else { OneQuota(reading: lead, content: content, paint: paint) }
+                if isAutomatic || theme is any ScenicTheme { theme.widgetSmall(content.home, context) } else { OneQuota(reading: lead, content: content, paint: paint) }
             case .medium: medium(paint)
             case .large: large(paint, lead)
             case .circular:
@@ -54,7 +56,7 @@ public struct QuotaWidgetBody: View {
         if content.logins.count > 1 {
             LoginRows(content: content, paint: paint)
         } else if content.drawsOwnBackground(.medium) {
-            theme.widgetMedium(content.home, context)
+            theme.widgetMedium(content.homePerService, context)
         } else if readings.count == 2 {
             Halves(content: content, paint: paint)
         } else {
@@ -73,7 +75,7 @@ public struct QuotaWidgetBody: View {
     }
 
     /// The first `count`, but never leaving out the one in trouble.
-    static func fitting(_ readings: [WindowReading], _ count: Int) -> [WindowReading] {
+    nonisolated static func fitting(_ readings: [WindowReading], _ count: Int) -> [WindowReading] {
         let shown = Array(readings.prefix(count))
         guard readings.count > count, count > 0,
             let worst = WidgetContent.pressing(readings.filter(\.needsAttention)), !shown.contains(where: { $0.id == worst.id })

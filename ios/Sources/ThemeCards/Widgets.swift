@@ -220,9 +220,16 @@ struct MediumWidget: View {
         HStack(spacing: 7) {
             ProviderIcon(reading.provider, size: 16, edge: look.hairline)
                 .grayscale(reading.isStale ? 1 : 0)
-            Text(Copy.providerShort(reading.provider)).font(look.font(13)).foregroundStyle(look.ink)
-                .layoutPriority(1)
-            Text(Copy.windowOrReset(reading)).font(look.font(11)).foregroundStyle(look.secondary)
+            // The mark before it says whose it is, so the name goes before the
+            // window is cut.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 7) {
+                    Text(Copy.providerShort(reading.provider)).font(look.font(13)).foregroundStyle(look.ink)
+                    Text(Copy.windowOrReset(reading)).font(look.font(11)).foregroundStyle(look.secondary)
+                }
+                Text(Copy.windowOrReset(reading)).font(look.font(13)).foregroundStyle(look.ink)
+                Text(Copy.windowOrReset(reading)).font(look.font(11)).foregroundStyle(look.ink)
+            }
             Spacer(minLength: 0)
             Text(Copy.percent(reading)).font(look.font(14)).monospacedDigit().foregroundStyle(look.ink)
                 .layoutPriority(1)

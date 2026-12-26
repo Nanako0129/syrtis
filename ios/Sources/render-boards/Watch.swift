@@ -16,8 +16,8 @@ struct WatchBoard: View {
         let first = S.source(.login("a")).content(at: S.now)
         VStack(alignment: .leading, spacing: 26) {
             HStack(spacing: 22) {
-                Screen("Claude A", theme) { WatchHome(first.home.hero!, now: S.now, look) }
-                Screen(Copy.usageTab, theme) { WatchUsage(S.snapshot, now: S.now, look) }
+                Screen("", theme, inset: 0, isWhole: true) { WatchHome(first.home.hero!, next: S.source(.login("c")).content(at: S.now).home.hero, now: S.now, look) }
+                Screen("", theme, inset: 0, isWhole: true) { WatchUsage(S.snapshot, now: S.now, look) }
                 Screen(Copy.quotasShown, theme, inset: 5) {
                     VStack(spacing: 5) {
                         ForEach(S.source(.automatic).content(at: S.now).readings.prefix(4)) { reading in
@@ -27,8 +27,8 @@ struct WatchBoard: View {
                     }
                     .frame(maxHeight: .infinity, alignment: .top).clipped()
                 }
-                Screen("Claude A", theme, isBack: true) { WatchAhead(home, look, ahead: .constant(nil)) }
-                Screen("Claude A", theme, isBack: true) { WatchAhead(home, look, ahead: .constant(0.52)) }
+                Screen("Claude A", theme, isBack: true, inset: 0) { WatchAhead(home, look, ahead: .constant(nil), top: 62) }
+                Screen("Claude A", theme, isBack: true, inset: 0) { WatchAhead(home, look, ahead: .constant(0.52), top: 62) }
             }
             HStack(alignment: .top, spacing: 20) {
                 Text(Copy.themeName(theme.id)).font(.system(size: 34, weight: .light)).foregroundStyle(ink).frame(width: 110, alignment: .leading)
@@ -65,24 +65,34 @@ struct Screen<Content: View>: View {
     let theme: any MobileTheme
     var isBack = false
     var inset: CGFloat = 14
+    /// The page draws below the clock too.
+    var isWhole = false
     let content: Content
-    init(_ title: String, _ theme: any MobileTheme, isBack: Bool = false, inset: CGFloat = 14, @ViewBuilder content: () -> Content) {
+    init(_ title: String, _ theme: any MobileTheme, isBack: Bool = false, inset: CGFloat = 14, isWhole: Bool = false, @ViewBuilder content: () -> Content) {
         self.title = title
         self.theme = theme
         self.isBack = isBack
         self.inset = inset
+        self.isWhole = isWhole
         self.content = content()
     }
     var body: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 5) {
-                if isBack { Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold)) }
-                Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(theme.palette(.dark).accent)
-                Spacer()
+        // As the simulator of watchOS 27 shows it: the title under the clock.
+        ZStack(alignment: .top) {
+            content.padding(.horizontal, inset).padding(.top, isWhole ? 0 : 62).padding(.bottom, isWhole || isBack ? 0 : 20)
+            VStack(alignment: isBack ? .center : .trailing, spacing: 1) {
                 Text("15:20").font(.system(size: 15, weight: .medium))
+                Text(title).font(.system(size: 15)).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 18).padding(.top, 15)
-            content.padding(.horizontal, inset).padding(.bottom, inset > 10 ? 20 : 0)
+            .padding(.top, 20).padding(.trailing, isBack ? 0 : 15).frame(maxWidth: .infinity, alignment: isBack ? .center : .trailing)
+            if isBack {
+                HStack {
+                    Circle().fill(.white.opacity(0.14)).overlay { Image(systemName: "chevron.left") }.frame(width: 32, height: 32)
+                    Spacer()
+                    Circle().fill(theme.palette(.dark).accent).overlay { Image(systemName: "forward.end.fill").foregroundStyle(.black) }.frame(width: 32, height: 32)
+                }
+                .font(.system(size: 14, weight: .semibold)).padding(.horizontal, 15).padding(.top, 14)
+            }
         }
         .frame(width: 187, height: 223).background(.black).clipShape(RoundedRectangle(cornerRadius: 42, style: .continuous))
         .padding(7).background(Color(hex: 0x0A0A0B), in: RoundedRectangle(cornerRadius: 49, style: .continuous))

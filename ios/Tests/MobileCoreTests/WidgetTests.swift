@@ -320,4 +320,79 @@ struct WidgetTests {
         #expect(!summary(.failed, minutes(-1)).isRecent(now) && !summary(.showing, nil).isRecent(now))
         #expect(!summary(.showing, minutes(3)).isRecent(now))
     }
+
+    // MARK: Side by side
+
+    @Test func oneOfEveryServiceIsItsWorst() {
+        var value = several
+        value.cards.append(card("e", "codex", 2, windows: [window("s", .session, 34), window("w", .weekly, 61)]))
+        let content = WidgetSource(.automatic, shown: value).content(at: now)
+        let picked = content.onePerService
+        #expect(Array(picked.prefix(2)).map(\.id) == [content.home.hero!.id, id("e", "s")])
+        #expect(Set(picked.map(\.id)) == Set(content.readings.map(\.id)) && picked.count == content.readings.count)
+        // Whichever theme draws it takes the first ones it finds.
+        #expect(content.homePerService.others.first?.id == id("e", "s"))
+        #expect(content.homePerService.others.count == content.home.others.count)
+    }
+
+    @Test func onePlaceForAllLoginsShowsTheOneInTrouble() {
+        let content = WidgetSource(.logins(provider: "claude"), shown: several).content(at: now)
+        #expect(content.home.hero?.id == content.pressing?.id && content.pressing?.id == id("c", "s"))
+    }
+
+    @Test func thePictureHasEveryQuotaAtItsHeight() throws {
+        let box = CGSize(width: 338, height: 158)
+        let content = WidgetSource(.login("a"), shown: several).content(at: now)
+        let band = try #require(ScenePlan(content, .medium, box)?.bands(box).first)
+        #expect(band.spots.count == 3)
+        for spot in band.spots {
+            let y = try #require(band.height(spot.reading))
+            #expect(abs((band.floor - y) / (band.floor - band.crest) - spot.reading.remaining! / 100) < 0.0001)
+            #expect((0...box.width).contains(spot.x))
+        }
+        // The rows of a table follow each other without a hole.
+        let large = CGSize(width: 338, height: 354)
+        let table = try #require(ScenePlan(WidgetSource(.logins(provider: "claude"), shown: several).content(at: now), .large, large)).bands(large)
+        #expect(table.count == 3 && table[0].top == 0 && table[2].bottom == large.height)
+        #expect(zip(table, table.dropFirst()).allSatisfy { abs($0.bottom - $1.top) < 0.001 && $0.crest < $0.floor && $0.floor < $0.bottom })
+        // Four fit, and the one in trouble is among them.
+        #expect(ScenePlan(WidgetSource(.automatic, shown: several).content(at: now), .medium, box).map { $0.bands(box)[0].spots.count } == 4)
+        #expect(ScenePlan(WidgetSource(.login("gone"), shown: several).content(at: now), .medium, box) == nil)
+    }
+
+    // MARK: Usage
+
+    private func usage(_ earlier: [Double], today: Double) -> QuotaSnapshot {
+        var value = several
+        let day = DayKey(value.usage.day)!
+        value.usage.days = earlier.enumerated().map { .init(day: day.adding(days: $0 - earlier.count).text, usd: $1, tokens: Int64($1 * 1000)) }
+            + [.init(day: day.text, usd: today, tokens: Int64(today * 1000))]
+        value.usage.usd = today
+        value.usage.tokens = Int64(today * 1000)
+        return value
+    }
+
+    @Test func aUsualDayIsTheMiddleOneOfThoseWithAnyUse() {
+        // A weekend off and one wild day move nothing.
+        let model = UsageModel(usage([10, 0, 0, 10, 10, 10, 20, 20, 900], today: 5), now: now, unit: .cost)
+        #expect(model.usual == 10 && model.ofUsual == 0.5)
+        #expect(UsageModel(usage([10, 0, 0, 10, 10, 10, 20, 20, 900], today: 5), now: now, unit: .tokens).ofUsual == 0.5)
+        // Too few days to call anything usual.
+        #expect(UsageModel(usage([10, 0, 0, 10, 10, 10, 20, 20], today: 5), now: now).usual == nil)
+        // Older than four weeks counts no more.
+        #expect(UsageModel(usage(Array(repeating: 500, count: 10) + Array(repeating: 10, count: 28), today: 5), now: now).usual == 10)
+    }
+
+    @Test func aTapCountsInTheOtherUnitUntilTheNext() throws {
+        try withDefaults { defaults in
+            func shown(_ unit: UsageUnit, _ kind: String = "usage") -> UsageUnit { UnitSwap.shown(unit, kind: kind, defaults) }
+            #expect(shown(.tokens) == .tokens)
+            UnitSwap.swap(.tokens, kind: "usage", defaults)
+            #expect(shown(.tokens) == .cost && shown(.tokens, "overview") == .tokens)
+            // Set to the other one since: that is what the reader wants now.
+            #expect(shown(.cost) == .cost)
+            UnitSwap.swap(.tokens, kind: "usage", defaults)
+            #expect(shown(.tokens) == .tokens)
+        }
+    }
 }
