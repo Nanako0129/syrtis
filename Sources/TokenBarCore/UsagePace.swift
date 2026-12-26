@@ -157,7 +157,7 @@ private func stageFor(_ delta: Double) -> PaceStage {
 /// RFC3339 parser tolerating fractional seconds (the backend emits both).
 /// ISO8601DateFormatter is not Sendable, so build per call — pace runs a
 /// handful of times per refresh, never hot.
-func parseRFC3339(_ s: String) -> Date? {
+package func parseRFC3339(_ s: String) -> Date? {
     let fractional = ISO8601DateFormatter()
     fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     return fractional.date(from: s) ?? ISO8601DateFormatter().date(from: s)
@@ -290,11 +290,15 @@ extension UsagePace {
 /// codexbar-style historical run-out risk, e.g. "≈ 30% run-out risk", or nil.
 /// A supplied pace lets presentation suppress backend risk for a Linear result.
 public func runOutRiskLabel(window: UsageWindow, pace: UsagePace? = nil) -> String? {
+    runOutRiskPercent(window: window, pace: pace).map { "≈ %lld%% run-out risk".localized($0) }
+}
+
+/// The figure in that label: 1 to 100, or nil when there is none to show.
+package func runOutRiskPercent(window: UsageWindow, pace: UsagePace? = nil) -> Int? {
     guard window.paceStatus.state == .available,
           pace?.basis != .linear,
           let probability = window.historicalPace?.runOutProbability
     else { return nil }
     let pct = Int((clamp(probability, 0, 1) * 100).rounded())
-    if pct <= 0 { return nil }
-    return "≈ %lld%% run-out risk".localized(pct)
+    return pct <= 0 ? nil : pct
 }

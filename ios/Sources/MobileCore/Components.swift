@@ -584,13 +584,19 @@ public struct UsageBreakdown: View {
         }
         caption(Copy.devices(model.today)).padding(.top, 18)
         ForEach(model.devices) { device in
-            line(device.name, Copy.updated(device.updatedAt, now: model.now), device.value)
-                .padding(.vertical, 6).accessibilityElement(children: .combine)
+            line(
+                device.name, Copy.updated(device.updatedAt, now: model.now, device.state),
+                device.state == .unread ? nil : device.value
+            )
+            .padding(.vertical, 6).accessibilityElement(children: .combine)
+        }
+        if let caveat = model.caveat {
+            Text(caveat).font(context.font(13)).foregroundStyle(palette.secondary).padding(.top, 12)
         }
     }
 
     /// Name, detail and amount; the detail drops below the name in large type.
-    private func line(_ name: String, _ detail: String, _ value: Double) -> some View {
+    private func line(_ name: String, _ detail: String, _ value: Double?) -> some View {
         let names = context.prefersList
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
@@ -600,7 +606,8 @@ public struct UsageBreakdown: View {
                 Text(detail).font(context.font(13)).foregroundStyle(palette.secondary)
             }
             Spacer(minLength: 8)
-            Text(model.text(value)).foregroundStyle(palette.ink).lineLimit(1).fixedSize().rolling(value)
+            Text(value.map(model.text) ?? "\u{2013}").foregroundStyle(palette.ink).lineLimit(1).fixedSize()
+                .rolling(value)
         }
         .font(context.font(15)).monospacedDigit()
     }

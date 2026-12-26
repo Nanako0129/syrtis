@@ -25,6 +25,15 @@ if CommandLine.arguments.contains("--refresh-timing") {
 if CommandLine.arguments.contains("--launch-timeline") {
     LaunchTimelineProbe.start()
 }
+// Only the checks of what the iPhone app is sent; the same ones run inside --selftest.
+if CommandLine.arguments.contains("--selftest-phone") {
+    var failures = 0
+    SnapshotExporterSelfTest.run { ok, label in
+        print(ok ? "ok   \(label)" : "FAIL \(label)")
+        if !ok { failures += 1 }
+    }
+    exit(failures == 0 ? 0 : 1)
+}
 // Only the SSH remote machine checks (plan P2); the same ones run inside --selftest.
 if CommandLine.arguments.contains("--selftest-ssh") {
     var failures = 0

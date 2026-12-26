@@ -130,10 +130,9 @@ public enum DemoData {
                 windows: [long("monthly", .monthly, rest[5], days: 12, of: 30, now: now)]),
         ]
         if scenario == .crowded {
-            cards[0].accountLabel = "Work account with a long name"
             cards.append(
                 QuotaCard(
-                    id: "c5", provider: "claude", plan: "Pro", accountLabel: "Personal",
+                    id: "c5", provider: "claude", plan: "Pro", accountNumber: 2,
                     readAt: readAt,
                     windows: [
                         session(77, resets: 260, now: now),
