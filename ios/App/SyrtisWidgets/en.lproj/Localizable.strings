@@ -1,0 +1,9 @@
+/* The widget settings sheet reads these at build time, so they cannot come from Copy. */
+"Quota" = "Quota";
+"Theme" = "Theme";
+"Contour" = "Contour";
+"Sky" = "Sky";
+"Tide" = "Tide";
+"Dial" = "Dial";
+"Hours" = "Hours";
+"Cards" = "Cards";
