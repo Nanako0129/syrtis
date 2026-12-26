@@ -1,0 +1,4 @@
+Fixes:
+- Antigravity: the quota read through agy had no pace unless multi-account capture & polling was on. The pace no longer needs that switch, and the card shows the address of the account the quota belongs to (#685, thanks @theodore039 for reporting #667).
+- The first refresh after an update of Syrtis started over. It now keeps what was read before the update. On a Mac with about 847,000 messages, it took 3.2 and 4.9 seconds in two runs, and 24.6 and 25.9 before (#686).
+- Claude's Max plan was shown as Max 5x. It now has the name Anthropic sells it under, Max (#684).

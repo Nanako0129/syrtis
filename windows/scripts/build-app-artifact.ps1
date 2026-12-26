@@ -33,8 +33,8 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot "lib\RuntimeConfig.ps1")
 . (Join-Path $PSScriptRoot "lib\NativePdbGate.ps1")
 
-$ExpectedSemanticVersion = "3.1.1"
-$ExpectedAssemblyVersion = "3.1.1.0"
+$ExpectedSemanticVersion = "3.1.2"
+$ExpectedAssemblyVersion = "3.1.2.0"
 $ExpectedDotnetVersion = "10.0.301"
 $ExpectedRustVersion = "1.96.1"
 
