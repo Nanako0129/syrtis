@@ -1385,6 +1385,28 @@ public class AntigravityAccountsTests
         }
     }
 
+    /// <summary>The card's red line about agy is translated; another provider's
+    /// message has no entry and stays as the core sent it.</summary>
+    [Theory]
+    [InlineData("zh-Hant", "找不到 Antigravity CLI", "Antigravity CLI 尚未登入")]
+    [InlineData("zh-Hans", "找不到 Antigravity CLI", "Antigravity CLI 尚未登录")]
+    public void TheCardTranslatesWhatItSaysAboutAgy(string language, string notFound, string notSignedIn)
+    {
+        static LimitsDetail? Line(string error) => AgentLimitsText.Detail(
+            new AgentUsageSnapshot("antigravity", "oauth", "2026-12-27T00:00:00Z", [], Error: error));
+        Localization.Load(language, AppContext.BaseDirectory);
+        try
+        {
+            Assert.StartsWith(notFound, Line("Antigravity CLI (agy) was not found. Install agy and sign in to it to see your quota.")!.Text);
+            Assert.StartsWith(notSignedIn, Line("Antigravity CLI is not signed in. Sign in to agy to see your quota.")!.Text);
+            Assert.Equal(new LimitsDetail("HTTP 500", IsError: true), Line("HTTP 500"));
+        }
+        finally
+        {
+            Localization.Load("en", AppContext.BaseDirectory);
+        }
+    }
+
     // ---- the multi-account switch's gate (macOS #605) -----------------------------------
 
     /// <summary>The gate is off when nothing (or no bool) was stored, and the
