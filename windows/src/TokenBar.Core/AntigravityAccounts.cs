@@ -283,24 +283,9 @@ public static class AntigravityFetch
 /// drawn twice. This drops the captured card and labels the primary with its
 /// email (captured ?? primary) and plan (primary ?? captured) ONLY when all hold: <c>currentKey</c> set; its marker set and not
 /// <c>"present"</c>; the primary Antigravity snapshot (no account key) came
-/// from the agy route (<c>"agy"</c>) or from the engine's bound substitution
-/// (<c>"oauth"</c> with a marker, plan E; the <c>oauth_creds.json</c> route
-/// never carries one), was fetched under that same marker and has no error; a
-/// captured snapshot carries that key; and for a substituted primary, its
-/// history scope equals that captured snapshot's (the substitution carries the
-/// captured account's scopes, so this ties the merge to <c>currentKey</c> and
-/// not to the marker alone: the engine's binding was read before the fetch,
-/// <c>currentKey</c> after it). Otherwise both are shown.
-/// <para>
-/// An errored primary is instead replaced by the captured snapshot carrying
-/// <c>currentKey</c>, promoted to the primary slot
-/// (<see cref="PromotedToPrimary"/>), only when the merge's whole evidence
-/// holds (source <c>agy</c>, or a substituted <c>oauth</c> primary whose
-/// history scope equals the captured card's; fetched under <c>currentMarker</c>,
-/// which only a re-sent last-good card can carry: a fresh error card carries
-/// none) and that snapshot has
-/// windows and no error. Otherwise both cards show and the error stays
-/// visible, as on macOS (an unverified replacement hid agy's real error).
+/// from agy (<c>"agy"</c>), was fetched under that same marker and has no
+/// error; and a captured snapshot carries that key. Otherwise both are shown:
+/// an errored primary always stays beside the captured card with agy's error.
 /// </para>
 /// <para>
 /// The primary keeps its own windows and values, and takes the captured
@@ -364,23 +349,7 @@ public static class AntigravityDedup
             return payload;
         }
 
-        if (primary.Error is not null)
-        {
-            // The merge's whole evidence (HasMergeEvidence). An error card the
-            // core built fresh carries no marker, so it stays beside the
-            // captured card and shows agy's real error; only a re-sent
-            // last-good card keeps its marker.
-            if (!HasMergeEvidence(primary, captured, currentMarker) || captured.Error is not null || captured.Windows.Count == 0)
-            {
-                return payload;
-            }
-
-            agents[primaryIndex] = PromotedToPrimary(captured);
-            agents.RemoveAt(capturedIndex);
-            return payload with { Agents = agents };
-        }
-
-        if (!HasMergeEvidence(primary, captured, currentMarker))
+        if (primary.Error is not null || primary.Source != "agy" || primary.AgyLoginMarker != currentMarker)
         {
             return payload;
         }
@@ -398,10 +367,9 @@ public static class AntigravityDedup
 
         merged = AdoptingHistory(merged, captured);
         // Removing the bound captured card would otherwise drop its summary
-        // fallback diagnostic before `AgentUsageFetchCoordinator.Raise` logs it
-        // (`BoundOAuth::substitute` intentionally clears the duplicate copy on
-        // the substituted primary). Preserve it on the surviving primary so the
-        // coordinator logs exactly one fallback line whether or not dedup merges.
+        // fallback diagnostic before `AgentUsageFetchCoordinator.Raise` logs it.
+        // Preserve it on the surviving primary so the coordinator logs exactly
+        // one fallback line whether or not dedup merges.
         if (merged.SummaryFallback is null && captured.SummaryFallback is not null)
         {
             merged = merged with { SummaryFallback = captured.SummaryFallback };
@@ -411,34 +379,6 @@ public static class AntigravityDedup
         agents.RemoveAt(capturedIndex);
         return payload with { Agents = agents };
     }
-
-    /// <summary>The evidence that the primary is agy's current account: the agy
-    /// route or the engine's bound substitution (<c>"oauth"</c>), fetched under
-    /// <paramref name="currentMarker"/>, and for a substituted primary a
-    /// history scope equal to the captured card's.</summary>
-    private static bool HasMergeEvidence(AgentUsageSnapshot primary, AgentUsageSnapshot captured, string currentMarker)
-    {
-        var substituted = primary.Source == "oauth";
-        if ((primary.Source != "agy" && !substituted) || primary.AgyLoginMarker != currentMarker)
-        {
-            return false;
-        }
-
-        return !substituted
-            || (primary.HistoryScope is { Scope: not null } && primary.HistoryScope == captured.HistoryScope);
-    }
-
-    /// <summary><paramref name="captured"/> standing in for an errored primary
-    /// (macOS <c>promotedToPrimary</c>): the primary slot (no account key), its
-    /// own identity and windows, and every stored-series read still under its
-    /// own account's scope.</summary>
-    public static AgentUsageSnapshot PromotedToPrimary(AgentUsageSnapshot captured) =>
-        captured with
-        {
-            AccountKey = null,
-            HistoryAccountKey = captured.AccountKey,
-            HistoryAccountScope = captured.HistoryScope,
-        };
 
     /// <summary><paramref name="primary"/> with <paramref name="captured"/>'s
     /// pace per matching card id and its history identity, only when the

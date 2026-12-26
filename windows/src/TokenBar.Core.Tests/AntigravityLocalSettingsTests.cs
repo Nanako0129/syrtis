@@ -79,18 +79,23 @@ public class AntigravityLocalSettingsTests
     {
         var paths = new Paths();
         var roaming = Roaming(paths, KeyA);
-        AntigravityGate[] gates = [AntigravityGate.LocalIdeRpc, AntigravityGate.RemoteFallback, AntigravityGate.CapturedAccounts];
-        foreach (var gate in gates)
+        // The two removed switches' keys too: nothing may write them back.
+        string[] keys =
+        [
+            AntigravityRemovedRoutesNotice.LocalIdeKey, AntigravityRemovedRoutesNotice.OAuthDirectKey,
+            AntigravityGate.CapturedAccounts.Key,
+        ];
+        foreach (var key in keys)
         {
-            roaming.SetBool(gate.Key, true);
+            roaming.SetBool(key, true);
         }
 
         var local = AntigravityLocalSettings.Open(paths.Local, roaming, OnlyAHere, NoLog);
 
         Assert.True(local.GetBool(AntigravityLocalSettings.MigratedKey, false), "the move ran");
         Assert.True(local.GetBool(AntigravityAutoCapture.EnabledKey, false), "control: the move carried the toggle");
-        Assert.All(gates, gate => Assert.Null(local.GetNullableBool(gate.Key)));
-        Assert.All(gates, gate => Assert.Null(new SettingsStore(paths.Local).GetNullableBool(gate.Key)));
+        Assert.All(keys, key => Assert.Null(local.GetNullableBool(key)));
+        Assert.All(keys, key => Assert.Null(new SettingsStore(paths.Local).GetNullableBool(key)));
     }
 
     // (2) roamed-in case

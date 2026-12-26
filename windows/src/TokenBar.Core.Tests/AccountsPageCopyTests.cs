@@ -38,7 +38,7 @@ public class AccountsPageCopyTests
                 (ClaudeAccountsCopy.RemoveMeans, false)],
             ClaudeAccountsCopy.InfoRows());
 
-    // Automatic capture on: the four general paragraphs, then the toggle's
+    // Automatic capture on: the three general paragraphs, then the toggle's
     // heading and its WhenOn paragraph, last.
     [Theory]
     [InlineData(true)]
@@ -46,7 +46,7 @@ public class AccountsPageCopyTests
     public void AntigravityRowsWhileCaptureIsOn(bool? enabled) =>
         Assert.Equal(
             [(AntigravityAccountsCopy.HowTo, false), (AntigravityAccountsCopy.Reads, false),
-                (AntigravityAccountsCopy.RemoveMeans, false), (AntigravityAccountsCopy.TwiceFromIde, false),
+                (AntigravityAccountsCopy.RemoveMeans, false),
                 (AntigravityAccountsCopy.Toggle, true), (AntigravityAccountsCopy.WhenOn, false)],
             AgyRows(enabled));
 
@@ -75,7 +75,7 @@ public class AccountsPageCopyTests
         var former = new[]
         {
             AntigravityAccountsCopy.WhenOn, AntigravityAccountsCopy.HowTo, AntigravityAccountsCopy.Reads,
-            AntigravityAccountsCopy.RemoveMeans, AntigravityAccountsCopy.TwiceFromIde,
+            AntigravityAccountsCopy.RemoveMeans,
             AntigravityAccountsCopy.MergeOnlyUntilRefresh,
         };
         Assert.Empty(former.Except(off.Select(r => r.Text)));
@@ -130,10 +130,10 @@ public class AccountsPageCopyTests
         Assert.Subset(
             AntigravityAccountsCopy.All().ToHashSet(),
             AgyRows(false).Select(r => r.Text).Append(AntigravityAccountsCopy.Summary).ToHashSet());
-        // macOS #605: the default-route note, then per switch its label, its
+        // macOS #605: the default-route note, then the switch's label, its
         // caption (also the question's body) and the question, plus the resume
         // sentence and the paused line; and the new error sentence.
-        Assert.Equal(12, AntigravityAccountsCopy.Tiers.Distinct().Count());
+        Assert.Equal(6, AntigravityAccountsCopy.Tiers.Distinct().Count());
         Assert.Subset(AntigravityAccountsCopy.All().ToHashSet(), AntigravityAccountsCopy.Tiers.ToHashSet());
         Assert.Contains(
             AntigravityAccountsCopy.Message(AntigravityAutoCapture.CapturedAccountsDisabled), AntigravityAccountsCopy.All());

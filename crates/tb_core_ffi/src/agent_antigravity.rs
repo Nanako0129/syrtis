@@ -2,46 +2,33 @@
 //!
 //! Antigravity 2.0 (the IDE and `agy` CLI) does NOT persist per-message token
 //! counts locally, so a contribution-graph breakdown isn't derivable; the quota
-//! interface is the only usable signal. Routes are tiered by TOS compliance,
-//! with all non-`-p` routes off by default:
+//! interface is the only usable signal. There are two kinds of card:
 //!
-//! - **Tier 0 (default ON, TOS-compliant): the `agy` CLI's usage command** —
-//!   run `agy usage --json` (before 1.5.22 `agy --print /usage`, see
+//! - **The main card: the user's own `agy` CLI, and nothing else.** Run
+//!   `agy usage --json` (before 1.5.22 `agy --print /usage`, see
 //!   `agy_usage_command`) for grouped 5-hour and weekly quota buckets. The
 //!   snapshot carries no plan/tier: `agy acp` `session/new` was the only source
 //!   and leaves a conversation database in agy's data directory per call, so it
-//!   is not used. Works with Antigravity
-//!   IDE closed (including CLI-only installs), without scanning binaries,
-//!   reading secrets, calling internal APIs, or pooling accounts.
-//! - **Tier 1 (default OFF, opt-in): Local IDE Loopback RPC (`cli`)** — gated
-//!   by `tb_set_antigravity_local_ide_rpc`. When enabled and Antigravity is
-//!   running, reads `--csrf_token` from `language_server`'s process args and
-//!   calls its local Connect-RPC `RetrieveUserQuotaSummary` / `GetUserStatus`.
-//!   When enabled it is asked BEFORE Tier 0: its answer carries the
-//!   authenticated identity (history, pace, plan), which the `agy` answer
-//!   lacks. Tier 0 then runs only if the IDE gave no answer.
-//! - **Tier 2 (default OFF, opt-in, high TOS risk): OAuth remote (`oauth`)** —
-//!   gated by `tb_set_antigravity_remote_fallback`. Reads `<GEMINI_CLI_HOME or
-//!   ~/.gemini>/oauth_creds.json`, scans `Antigravity.app` / `agy` binaries for
-//!   OAuth client credentials, and calls Google's internal Cloud Code endpoints
-//!   (`v1internal:*`).
-//! - **Tier 3 (default OFF, opt-in, high TOS risk): Captured multi-accounts** —
-//!   gated by `tb_set_antigravity_captured_accounts_enabled`. Captures `agy`
-//!   login secrets via `/usr/bin/security -w` into Syrtis keychain items and
-//!   polls each account via OAuth + internal Cloud Code endpoints.
+//!   is not used. Works with Antigravity IDE closed (including CLI-only
+//!   installs), without scanning binaries, reading secrets, calling internal
+//!   APIs, or pooling accounts. When agy fails, the card shows that failure.
+//! - **Captured accounts (default OFF, opt-in, high TOS risk)**, gated by
+//!   `tb_set_antigravity_captured_accounts_enabled`: captures `agy` login
+//!   secrets via `/usr/bin/security -w` into Syrtis keychain items and polls
+//!   each account via OAuth + internal Cloud Code endpoints, scanning
+//!   `Antigravity.app` / `agy` binaries for the OAuth client.
 //!
 //! Every route yields "remaining fraction + reset" values which map to
 //! `UsageWindow`s.
 
 use crate::agent_account_scope::{
-    self, AccountScope, AccountScopeError, AuthoritativeIdKind, HistoryScope, RefreshCheckpoint,
-    RefreshScopeTransaction,
+    self, AccountScope, AccountScopeError, AuthoritativeIdKind, HistoryScope,
 };
 use crate::agent_usage::{
     clean_plan, parse_datetime, percent_encode, provider_http_client_builder, read_response_body,
-    request_after_verified_binding, AgentIdentity, ProviderCacheBinding, ProviderFetchFailure,
-    QuotaSummaryFallbackReason, ResponseReadFailure, SafeQuotaSummaryFallback,
-    SafeTransportDiagnostic, TransportErrorFacts, TransportPhase, UsageWindow,
+    AgentIdentity, ProviderCacheBinding, ProviderFetchFailure, QuotaSummaryFallbackReason,
+    ResponseReadFailure, SafeQuotaSummaryFallback, SafeTransportDiagnostic, TransportErrorFacts, TransportPhase,
+    UsageWindow,
 };
 use crate::agent_quota_duration::DurationEvidence;
 use crate::agy_run_log;
@@ -50,25 +37,20 @@ use crate::agy_usage_command::{UsageCommand, VERSION_ARGUMENT, VERSION_TIMEOUT};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-/// Marker error for "none of the three routes has a credential to use". The
-/// local IDE route needs a running language server, the `agy` route needs the
-/// CLI's own login, and both are tried before this failure can be returned, so
-/// reaching it means nothing is set up. `agent_usage::fetch_antigravity` pairs
-/// it with `source == "unconfigured"` — see `required_card_source` there.
+/// Marker error for a Mac with no trace of Antigravity (`antigravity_in_use`)
+/// whose `agy` run failed. `agent_usage::fetch_antigravity` pairs it with
+/// `source == "unconfigured"` — see `required_card_source` there.
 pub(crate) const ANTIGRAVITY_UNCONFIGURED_ERROR: &str =
-    "Antigravity is not logged in. Re-login in Antigravity.";
+    "Antigravity is not set up. Install agy and sign in to it to see your quota.";
 
-/// A Code Assist 401. Written for the primary, whose fix is signing in to
-/// Antigravity again; `fetch_captured_with` replaces it with
-/// `CAPTURED_AUTH_EXPIRED`, because a captured account is not the one
-/// Antigravity is signed in to.
+/// A Code Assist 401. `fetch_captured_with` replaces it with
+/// `CAPTURED_AUTH_EXPIRED`, which names what the user can do.
 const ANTIGRAVITY_AUTH_EXPIRED: &str = "Antigravity Google auth expired. Re-login in Antigravity.";
 
 /// Cloud Code's answer to a sign-in it has no plan for: HTTP 200 and a full
@@ -81,13 +63,6 @@ const ANTIGRAVITY_AUTH_EXPIRED: &str = "Antigravity Google auth expired. Re-logi
 const ANTIGRAVITY_PLACEHOLDER_QUOTA: &str =
     "Google returned no real quota for this sign-in. Sign in to this account with agy to see it.";
 
-const LANG_SERVICE: &str = "/exa.language_server_pb.LanguageServerService/GetUserStatus";
-/// The local language server's grouped quota summary. `GetUserStatus` carries
-/// one `quotaInfo` per model (the visible 5-hour allowance); the weekly,
-/// Claude/GPT and Argon buckets live here. CodexBar reads the same method before
-/// falling back to model quotas (`AntigravityStatusProbe.fetchSnapshot`).
-const LANG_QUOTA_SUMMARY: &str =
-    "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary";
 const CODE_ASSIST_BASE: &str = "https://cloudcode-pa.googleapis.com/v1internal";
 /// `retrieveUserQuotaSummary` only; see `code_assist_url`.
 const CODE_ASSIST_DAILY_BASE: &str = "https://daily-cloudcode-pa.googleapis.com/v1internal";
@@ -115,7 +90,6 @@ const CODE_ASSIST_USER_AGENT: &str = "antigravity/hub/2.23.0 darwin/arm64";
 #[cfg(not(target_arch = "aarch64"))]
 const CODE_ASSIST_USER_AGENT: &str = "antigravity/hub/2.23.0 darwin/amd64";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-const REFRESH_SAFETY_SECS: i64 = 60;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Fetched {
@@ -125,24 +99,13 @@ pub(crate) struct Fetched {
     pub history_scope: Result<HistoryScope, AccountScopeError>,
     pub cache_binding: Option<ProviderCacheBinding>,
     pub windows: Vec<UsageWindow>,
-    /// Set by the agy route (the marker read before the run) and by the bound
-    /// substitution (`BoundOAuth::substitute`, the marker read before this
-    /// fetch): see `AgentUsageSnapshot::agy_login_marker`. `None` elsewhere.
+    /// Set by the agy route only (the marker read before the run): see
+    /// `AgentUsageSnapshot::agy_login_marker`.
     pub agy_login_marker: Option<String>,
-    /// Set ONLY by `BoundOAuth::substitute`: the captured account key whose
-    /// OAuth result filled the primary. See
-    /// `AgentUsageSnapshot::bound_account_key`.
-    pub bound_account_key: Option<String>,
     /// Secret-free diagnostic attached when `retrieveUserQuotaSummary` fell
     /// back to the per-model catalog (`fetchAvailableModels` /
     /// `retrieveUserQuota`). `None` when summary succeeded or was not used.
     pub summary_fallback: Option<SafeQuotaSummaryFallback>,
-}
-
-#[derive(Debug)]
-enum LocalAttempt {
-    Success(Fetched),
-    RouteMiss,
 }
 
 #[derive(Debug)]
@@ -160,31 +123,18 @@ enum PrimaryAttempt<Context> {
     FinalFailure(ProviderFetchFailure),
 }
 
-async fn fetch_with<
-    Local,
-    LocalFuture,
-    Primary,
-    PrimaryFuture,
-    Secondary,
-    SecondaryFuture,
-    Context,
->(
-    local_attempt: Local,
+/// The captured account's catalog calls: `fetchAvailableModels`, then
+/// `retrieveUserQuota` where the first one's answer allows it.
+async fn fetch_with<Primary, PrimaryFuture, Secondary, SecondaryFuture, Context>(
     primary_remote_attempt: Primary,
     secondary_remote_attempt: Secondary,
 ) -> Result<Fetched, ProviderFetchFailure>
 where
-    Local: FnOnce() -> LocalFuture,
-    LocalFuture: std::future::Future<Output = LocalAttempt>,
     Primary: FnOnce() -> PrimaryFuture,
     PrimaryFuture: std::future::Future<Output = PrimaryAttempt<Context>>,
     Secondary: FnOnce(Context) -> SecondaryFuture,
     SecondaryFuture: std::future::Future<Output = Result<Fetched, ProviderFetchFailure>>,
 {
-    if let LocalAttempt::Success(fetched) = local_attempt().await {
-        return Ok(fetched);
-    }
-
     match primary_remote_attempt().await {
         PrimaryAttempt::Success(fetched) => Ok(fetched),
         PrimaryAttempt::Forbidden(context) => secondary_remote_attempt(context).await,
@@ -207,139 +157,72 @@ where
     }
 }
 
-/// Auto: Tier 0 (`agy` CLI `-p /usage`) runs first with no opt-in
-/// required. If it cannot answer, Tier 1 (Local IDE loopback RPC, off by
-/// default) runs when allowed, then Tier 2 (OAuth remote internal APIs + bound
-/// substitution, off by default) when allowed.
+/// The main card: agy's answer, or agy's failure. `bound` is agy's current
+/// account when it is a captured one; it only decides whose history the answer
+/// continues.
 pub(crate) async fn fetch(
     now: DateTime<Utc>,
     bound: Option<BoundOAuth>,
 ) -> Result<Fetched, ProviderFetchFailure> {
-    let identity = bound.as_ref().and_then(BoundOAuth::identity_without_quota);
-    let bound_key = bound.as_ref().map(|bound| bound.key.clone());
-    fetch_tiers(
-        || async move {
-            let mut fetched = fetch_agy_cli(now).await?;
-            // Switched off, the stored accounts have no cards that record.
-            let stored = if captured_accounts_allowed() { captured_accounts() } else { Vec::new() };
-            assign_history(
-                &mut fetched,
-                bound_key.as_deref(),
-                identity,
-                &stored,
-                agent_account_scope::resolve_authoritative,
-                agent_account_scope::resolve_history_scope,
-            );
-            Ok(fetched)
-        },
+    fetch_main(
+        bound,
+        || fetch_agy_cli(now),
         antigravity_in_use,
-        || async move {
-            match fetch_local_ide(now).await {
-                Ok(local) if !local.windows.is_empty() => LocalAttempt::Success(local),
-                Ok(_) | Err(_) => LocalAttempt::RouteMiss,
-            }
-        },
-        || async move {
-            let off = || ProviderFetchFailure::terminal(ANTIGRAVITY_LOCAL_ONLY_ERROR);
-            fetch_oauth_with_bound(
-                || async move {
-                    fetch_with(
-                        || async { LocalAttempt::RouteMiss },
-                        || fetch_oauth_primary(now),
-                        |context| async move {
-                            if !remote_fallback_allowed() {
-                                return Err(off());
-                            }
-                            fetch_oauth_secondary(context, now).await
-                        },
-                    )
-                    .await
-                },
-                bound,
-                live_agy_marker,
-            )
-            .await
-        },
+        // Switched off, the stored accounts have no cards that record.
+        || if captured_accounts_allowed() { captured_accounts() } else { Vec::new() },
     )
     .await
 }
 
-async fn fetch_oauth_with_bound<Primary, PrimaryFuture, Marker, MarkerFuture>(
-    primary_attempt: Primary,
+/// `fetch` with its inputs as parameters. A failed run on a Mac with no trace
+/// of Antigravity is `ANTIGRAVITY_UNCONFIGURED_ERROR`.
+async fn fetch_main<Agy, AgyFuture>(
     bound: Option<BoundOAuth>,
-    post_marker: Marker,
+    agy_attempt: Agy,
+    in_use: impl FnOnce() -> bool,
+    stored: impl FnOnce() -> Vec<CapturedAccount>,
 ) -> Result<Fetched, ProviderFetchFailure>
 where
-    Primary: FnOnce() -> PrimaryFuture,
-    PrimaryFuture: std::future::Future<Output = Result<Fetched, ProviderFetchFailure>>,
-    Marker: FnOnce() -> MarkerFuture,
-    MarkerFuture: std::future::Future<Output = Option<String>>,
+    Agy: FnOnce() -> AgyFuture,
+    AgyFuture: std::future::Future<Output = Result<Fetched, ProviderFetchFailure>>,
 {
-    let primary = primary_attempt().await;
-    if primary.is_ok() {
-        return primary;
-    }
-    if captured_accounts_allowed() && remote_fallback_allowed() {
-        if let Some(bound) = bound {
-            if let Some(fetched) = bound.substitute(post_marker().await) {
-                return Ok(fetched);
-            }
+    let mut fetched = match agy_attempt().await {
+        Ok(fetched) => fetched,
+        Err(_) if !in_use() => {
+            return Err(ProviderFetchFailure::terminal(
+                ANTIGRAVITY_UNCONFIGURED_ERROR,
+            ));
         }
-    }
-    primary
+        Err(failure) => return Err(failure),
+    };
+    let bound_key = bound.as_ref().map(|bound| bound.key.clone());
+    let identity = bound.as_ref().and_then(BoundOAuth::identity_without_quota);
+    assign_history(
+        &mut fetched,
+        bound_key.as_deref(),
+        identity,
+        &stored(),
+        agent_account_scope::resolve_authoritative,
+        agent_account_scope::resolve_history_scope,
+    );
+    Ok(fetched)
 }
 
-/// Shown when Antigravity IDE or credentials exist on this Mac, all risky
-/// routes are off, and the compliant `agy` CLI is not installed.
-pub(crate) const ANTIGRAVITY_CLI_REQUIRED_ERROR: &str = "Antigravity CLI (agy) was not found. Install and sign in to `agy`, or enable \"Read from running Antigravity IDE\" in Settings › Accounts › Antigravity.";
-
-/// Shown when `agy` is installed but not signed in and Local IDE RPC is off.
-pub(crate) const ANTIGRAVITY_CLI_NOT_SIGNED_IN_ERROR: &str = "Antigravity CLI is not signed in. Sign in to `agy`, or enable \"Read from running Antigravity IDE\" in Settings › Accounts › Antigravity.";
-
-/// Shown when the local IDE route is enabled, missed, OAuth remote is off, and
-/// `agy` CLI was not found.
-pub(crate) const ANTIGRAVITY_LOCAL_ONLY_ERROR: &str = "Antigravity isn't running. Open it to see quota, or install `agy` CLI for compliant quota checks.";
-
-/// Tier 2 gate: whether the primary card may call OAuth + Google Cloud Code
-/// `v1internal` endpoints (or substitute a bound captured account). Off by
-/// default (`tb_set_antigravity_remote_fallback`).
-static REMOTE_FALLBACK_ALLOWED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(REMOTE_FALLBACK_DEFAULT);
-const REMOTE_FALLBACK_DEFAULT: bool = false;
-
-/// Tier 1 gate: whether the primary card may inspect `language_server` process
-/// args and call local IDE loopback RPC (`tb_set_antigravity_local_ide_rpc`).
-/// Off by default.
-static LOCAL_IDE_RPC_ALLOWED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(LOCAL_IDE_RPC_DEFAULT);
-const LOCAL_IDE_RPC_DEFAULT: bool = false;
-
-/// Tier 3 gate: whether captured-account multi-account capture, auto-capture,
-/// bound substitution, and polling are enabled
+/// Whether captured-account multi-account capture, auto-capture, binding and
+/// polling are enabled
 /// (`tb_set_antigravity_captured_accounts_enabled`). Off by default.
 static CAPTURED_ACCOUNTS_ALLOWED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(CAPTURED_ACCOUNTS_DEFAULT);
 const CAPTURED_ACCOUNTS_DEFAULT: bool = false;
 
-pub(crate) fn remote_fallback_allowed() -> bool {
-    REMOTE_FALLBACK_ALLOWED.load(std::sync::atomic::Ordering::SeqCst)
-}
-
-pub(crate) fn local_ide_rpc_allowed() -> bool {
-    LOCAL_IDE_RPC_ALLOWED.load(std::sync::atomic::Ordering::SeqCst)
-}
-
 pub(crate) fn captured_accounts_allowed() -> bool {
     CAPTURED_ACCOUNTS_ALLOWED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Serialises tests that set `REMOTE_FALLBACK_ALLOWED`, `LOCAL_IDE_RPC_ALLOWED`,
-/// or `CAPTURED_ACCOUNTS_ALLOWED`.
+/// Serialises tests that set `CAPTURED_ACCOUNTS_ALLOWED`.
 #[cfg(test)]
-pub(crate) static REMOTE_FALLBACK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static CAPTURED_GATE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-const REMOTE_FALLBACK_INVALID_JSON: &str = "invalid_remote_fallback_json";
-const LOCAL_IDE_RPC_INVALID_JSON: &str = "invalid_local_ide_rpc_json";
 const CAPTURED_ACCOUNTS_ENABLED_INVALID_JSON: &str = "invalid_captured_accounts_enabled_json";
 
 fn set_allowed_flag(
@@ -360,18 +243,6 @@ fn set_allowed_flag(
     Ok(json!({ "allowed": allowed }))
 }
 
-/// `tb_set_antigravity_remote_fallback`: `{"allowed":true|false}`. NULL turns
-/// it off with `{"allowed":false}`. Anything else turns it off first, then
-/// fails with one fixed code: a bad input never leaves the route on.
-pub(crate) fn set_remote_fallback(raw: Option<&[u8]>) -> Result<Value, String> {
-    set_allowed_flag(&REMOTE_FALLBACK_ALLOWED, raw, REMOTE_FALLBACK_INVALID_JSON)
-}
-
-/// `tb_set_antigravity_local_ide_rpc`: `{"allowed":true|false}`.
-pub(crate) fn set_local_ide_rpc(raw: Option<&[u8]>) -> Result<Value, String> {
-    set_allowed_flag(&LOCAL_IDE_RPC_ALLOWED, raw, LOCAL_IDE_RPC_INVALID_JSON)
-}
-
 /// `tb_set_antigravity_captured_accounts_enabled`: `{"allowed":true|false}`.
 pub(crate) fn set_captured_accounts_enabled(raw: Option<&[u8]>) -> Result<Value, String> {
     set_allowed_flag(
@@ -379,89 +250,6 @@ pub(crate) fn set_captured_accounts_enabled(raw: Option<&[u8]>) -> Result<Value,
         raw,
         CAPTURED_ACCOUNTS_ENABLED_INVALID_JSON,
     )
-}
-
-/// Tiered primary fetch:
-/// 1. Tier 1 (Local IDE RPC) runs first, but only if `local_ide_rpc_allowed()`.
-///    Its answer carries the authenticated identity, so the card keeps its
-///    history, pace and plan; the `agy` answer has none. A user who turned
-///    the switch on asked for that, so the IDE is asked before `agy`
-///    (maintainer decision 2026-12-06). It is asked once per fetch.
-/// 2. Tier 0 (`agy` CLI `-p`) runs next, with no opt-in needed; with the
-///    switch off (the default) it is the first and only route tried.
-/// 3. On miss/disabled, Tier 2 (OAuth remote internal APIs) runs only if `remote_fallback_allowed()`.
-/// 4. If nothing answered, returns `ANTIGRAVITY_UNCONFIGURED_ERROR` when `in_use()` is false,
-///    `ANTIGRAVITY_LOCAL_ONLY_ERROR` / `ANTIGRAVITY_CLI_REQUIRED_ERROR` when `agy` wasn't found,
-///    or the relevant route failure otherwise.
-async fn fetch_tiers<Agy, AgyFuture, Local, LocalFuture, OAuth, OAuthFuture>(
-    agy_attempt: Agy,
-    in_use: impl FnOnce() -> bool,
-    local_attempt: Local,
-    oauth_attempt: OAuth,
-) -> Result<Fetched, ProviderFetchFailure>
-where
-    Agy: FnOnce() -> AgyFuture,
-    AgyFuture: std::future::Future<Output = Result<Fetched, ProviderFetchFailure>>,
-    Local: FnOnce() -> LocalFuture,
-    LocalFuture: std::future::Future<Output = LocalAttempt>,
-    OAuth: FnOnce() -> OAuthFuture,
-    OAuthFuture: std::future::Future<Output = Result<Fetched, ProviderFetchFailure>>,
-{
-    let local_on = local_ide_rpc_allowed();
-    if local_on {
-        if let LocalAttempt::Success(fetched) = local_attempt().await {
-            return Ok(fetched);
-        }
-    }
-
-    let agy_failure = match agy_attempt().await {
-        Ok(fetched) => return Ok(fetched),
-        Err(failure) => failure,
-    };
-
-    let agy_not_found =
-        matches!(&agy_failure, ProviderFetchFailure::Terminal { display } if display == AGY_NOT_FOUND);
-    let agy_not_signed_in = matches!(
-        &agy_failure,
-        ProviderFetchFailure::Terminal { display } if display == AGY_NOT_SIGNED_IN
-    );
-
-    if remote_fallback_allowed() {
-        match oauth_attempt().await {
-            Ok(fetched) => return Ok(fetched),
-            Err(oauth_failure) => {
-                if agy_not_found
-                    || agy_not_signed_in
-                    || matches!(oauth_failure, ProviderFetchFailure::Transient { .. })
-                {
-                    return Err(oauth_failure);
-                }
-                return Err(agy_failure);
-            }
-        }
-    }
-
-    if !in_use() {
-        return Err(ProviderFetchFailure::terminal(
-            ANTIGRAVITY_UNCONFIGURED_ERROR,
-        ));
-    }
-
-    if agy_not_found {
-        return Err(ProviderFetchFailure::terminal(if local_on {
-            ANTIGRAVITY_LOCAL_ONLY_ERROR
-        } else {
-            ANTIGRAVITY_CLI_REQUIRED_ERROR
-        }));
-    }
-
-    if agy_not_signed_in && !local_on {
-        return Err(ProviderFetchFailure::terminal(
-            ANTIGRAVITY_CLI_NOT_SIGNED_IN_ERROR,
-        ));
-    }
-
-    Err(agy_failure)
 }
 
 /// Any trace of Antigravity on this Mac, from existence checks only: the
@@ -507,17 +295,15 @@ fn well_known_agy_paths(user_home: Option<&Path>) -> Vec<PathBuf> {
     paths
 }
 
-// ── Plan E: the bound captured account instead of an agy run ───────────────
+// ── Plan E: whose history agy's answer continues ───────────────────────────
 //
 // agy's current account, once captured, is fetched anyway as its own card
 // through its OAuth copy. When the host has bound that account to agy's login
 // marker (Swift `AntigravityAutoCapture.currentAgyKey`/`currentAgyMarker`),
-// the primary takes that result instead of spawning agy, under conditions 1-5
-// of the plan: a binding whose marker is one parsed `mdat`, its key
-// registered, the live marker equal to it before the fetch and again at the
-// decision point, and the captured fetch's RAW result Ok with windows. Any
-// miss: today's agy route. No secret is involved: the binding is a key hash
-// and a Keychain modification date.
+// the main card learns whose login its agy run reads, under conditions 1-3 of
+// the plan: a binding whose marker is one parsed `mdat`, its key registered,
+// and the live marker equal to it before the fetch. No secret is involved: the
+// binding is a key hash and a Keychain modification date.
 
 /// The host's binding (`tb_set_antigravity_binding`): agy's current account
 /// and the login marker it was confirmed under. Never logged (no `Debug`).
@@ -628,60 +414,36 @@ where
     (marker_pre == binding.marker).then(|| (account.clone(), marker_pre))
 }
 
-/// The bound account's captured OAuth result, carried to the primary: the
-/// quota when that fetch had one, else only whose account it is. No `Debug`:
-/// it is never logged (S8).
+/// agy's current account when it is a captured one, carried to the main card
+/// with whether its own fetch had quota. No `Debug`: it is never logged (S8).
 pub(crate) struct BoundOAuth {
     key: String,
     marker_pre: String,
-    fetched: Option<Fetched>,
+    has_quota: bool,
 }
 
 impl BoundOAuth {
-    /// Condition 4: the RAW captured result decides, Ok with at least one
-    /// window. Never the card after last-good, which may be a stand-in.
+    /// The RAW captured result decides, Ok with at least one window. Never the
+    /// card after last-good, which may be a stand-in.
     pub(crate) fn from_raw(
         key: String,
         marker_pre: String,
         raw: &Result<Fetched, ProviderFetchFailure>,
     ) -> Self {
-        let fetched = raw.as_ref().ok().filter(|fetched| !fetched.windows.is_empty());
+        let has_quota = raw.as_ref().is_ok_and(|fetched| !fetched.windows.is_empty());
         Self {
             key,
             marker_pre,
-            fetched: fetched.cloned(),
+            has_quota,
         }
     }
 
-    /// The account, when its captured fetch gave no quota to substitute.
+    /// The account, when its own card has no quota to record.
     pub(crate) fn identity_without_quota(&self) -> Option<BoundIdentity> {
-        self.fetched.is_none().then(|| BoundIdentity {
+        (!self.has_quota).then(|| BoundIdentity {
             key: self.key.clone(),
             marker_pre: self.marker_pre.clone(),
         })
-    }
-
-    /// Condition 5 at the decision point: the live marker still equals the
-    /// pre-fetch one. The result reads as the captured card does (`oauth`),
-    /// carries the pre-fetch marker and the bound key (what lets Swift's
-    /// dedup tell it from the `oauth_creds.json` route and tie it to one
-    /// captured card), has no cache binding (the primary slot's last-good is
-    /// cleared, as after an agy-route success), and has the agy route's
-    /// scopes: no account scope and no history scope, so history is recorded
-    /// once, by the captured card (S7).
-    pub(crate) fn substitute(self, post_marker: Option<String>) -> Option<Fetched> {
-        if post_marker.as_deref() != Some(self.marker_pre.as_str()) {
-            return None;
-        }
-        let mut fetched = self.fetched?;
-        fetched.source = "oauth".to_string();
-        fetched.agy_login_marker = Some(self.marker_pre);
-        fetched.bound_account_key = Some(self.key);
-        fetched.summary_fallback = None;
-        fetched.cache_binding = None;
-        fetched.account_scope = Err(AccountScopeError::NoTrustedEvidence);
-        fetched.history_scope = Err(AccountScopeError::NoTrustedEvidence);
-        Some(fetched)
     }
 }
 
@@ -777,9 +539,10 @@ fn assign_history<Auth, History>(
 }
 
 /// Gives agy's result the scopes of the account its own log names (#667), the
-/// ones the local IDE route uses for the same address, so the two continue one
-/// pace history. Without that name, or with an address no scope can be made of,
-/// the result keeps no identity in the history, as before.
+/// ones the address has in the history, so earlier readings of the same
+/// account continue one pace series. Without that name, or with an address no
+/// scope can be made of, the result keeps no identity in the history, as
+/// before.
 ///
 /// Left alone when a stored account answers for this login already: one that
 /// `BoundIdentity::adopt` named, or one listed under the same address, whose own
@@ -814,7 +577,7 @@ fn adopt_run_account<Auth, History>(
     }
 }
 
-/// agy's live login marker for plan E's pre and post reads: the same
+/// agy's live login marker for plan E's read: the same
 /// attributes-only query as the agy route (`agy_login_marker`, no secret
 /// requested). Off macOS there is no agy Keychain item, so nothing matches.
 pub(crate) async fn live_agy_marker() -> Option<String> {
@@ -983,8 +746,9 @@ enum AgyLatch {
 }
 
 const AGY_TIMED_OUT: &str = "Antigravity CLI usage timed out.";
-const AGY_NOT_FOUND: &str = "Antigravity CLI was not found.";
-const AGY_NOT_SIGNED_IN: &str = "Antigravity CLI is not signed in.";
+const AGY_NOT_FOUND: &str = "Antigravity CLI (agy) was not found. Install agy and sign in to it to see your quota.";
+const AGY_NOT_SIGNED_IN: &str =
+    "Antigravity CLI is not signed in. Sign in to agy to see your quota.";
 const AGY_TIMED_OUT_RETRYING: &str =
     "Antigravity CLI usage timed out. Retrying automatically.";
 /// Cooldown after a timed-out `agy /usage`, three tray cycles.
@@ -1196,289 +960,6 @@ async fn run_agy_usage(
     }
 }
 
-// ── Local IDE API ───────────────────────────────────────────────────────────
-
-struct ProcInfo {
-    pid: i32,
-    csrf_token: String,
-    extension_port: Option<u16>,
-    extension_csrf: Option<String>,
-}
-
-async fn fetch_local_ide(now: DateTime<Utc>) -> Result<Fetched, String> {
-    let processes = discover_local_ide()?;
-
-    let client = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true) // loopback language_server uses a self-signed cert
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .map_err(|e| format!("build Antigravity local client: {e}"))?;
-    let identity_body = json!({
-        "metadata": {
-            "ideName": "antigravity",
-            "extensionName": "antigravity",
-            "ideVersion": "unknown",
-            "locale": "en",
-        }
-    });
-    let summary_body = json!({ "forceRefresh": true });
-
-    let mut last_err = "Antigravity local IDE API not reachable".to_string();
-    for (port, csrf) in local_api_candidates(processes) {
-        // Both requests are needed: the summary normally supplies the windows,
-        // and GetUserStatus supplies the authenticated identity (or the model
-        // fallback when the summary is unavailable). They are loopback calls,
-        // so running them together keeps the route inside the client's budget.
-        let (summary, status) = tokio::join!(
-            local_post(&client, port, &csrf, LANG_QUOTA_SUMMARY, &summary_body),
-            local_post(&client, port, &csrf, LANG_SERVICE, &identity_body),
-        );
-        match local_quota_result(summary, status, now) {
-            Ok(mut fetched) if !fetched.windows.is_empty() => {
-                fetched.account_scope = resolve_local_account_scope(fetched.identity.as_ref());
-                fetched.history_scope = resolve_local_history_scope(fetched.identity.as_ref());
-                fetched.cache_binding = fetched
-                    .account_scope
-                    .as_ref()
-                    .ok()
-                    .cloned()
-                    .map(ProviderCacheBinding::primary);
-                return Ok(fetched);
-            }
-            Ok(_) => last_err = "local API returned no quota windows".to_string(),
-            Err(error) => last_err = error,
-        }
-    }
-    Err(last_err)
-}
-
-/// One Connect-RPC POST to the Antigravity language server. The CSRF token and
-/// protocol headers are shared by `GetUserStatus`, `RetrieveUserQuotaSummary`
-/// and the extension-server candidates.
-async fn local_post(
-    client: &reqwest::Client,
-    port: u16,
-    csrf: &str,
-    path: &str,
-    body: &Value,
-) -> Result<String, String> {
-    let response = local_request(client, port, csrf, path, body)
-        .send()
-        .await
-        .map_err(|error| format!("local request failed: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "local API returned {}",
-            response.status().as_u16()
-        ));
-    }
-    response
-        .text()
-        .await
-        .map_err(|error| format!("local response failed: {error}"))
-}
-
-fn local_request(
-    client: &reqwest::Client,
-    port: u16,
-    csrf: &str,
-    path: &str,
-    body: &Value,
-) -> reqwest::RequestBuilder {
-    client
-        .post(format!("https://127.0.0.1:{port}{path}"))
-        .header("X-Codeium-Csrf-Token", csrf)
-        .header("Connect-Protocol-Version", "1")
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .json(body)
-}
-
-/// The local route's windows. `RetrieveUserQuotaSummary` is the grouped view
-/// (one Gemini 5-hour and weekly bucket, one Claude/GPT pair, and Argon when
-/// the account has it); `GetUserStatus` supplies the authenticated identity
-/// and is also the fallback when the summary is unsupported or unusable. The
-/// summary wins because its groups are the shared pools: the per-model configs
-/// fold several effort variants (High/Medium/Low) onto one 5-hour bucket, which
-/// would otherwise render as duplicate bars.
-fn local_quota_result(
-    summary: Result<String, String>,
-    status: Result<String, String>,
-    now: DateTime<Utc>,
-) -> Result<Fetched, String> {
-    let summary_windows = summary.ok().and_then(|body| {
-        let windows = windows_from_quota_summary(&body, now);
-        (!windows.is_empty()).then_some(windows)
-    });
-    // A failed identity request fails the route, summary or not: the caller
-    // then falls through to the OAuth route, which names the account. A card
-    // built from the summary alone would carry no email or plan and no trusted
-    // scope, so it would record no history and replace a card that had both.
-    let mut fetched = status.and_then(|body| parse_user_status(&body, now))?;
-    match summary_windows {
-        Some(windows) => {
-            fetched.windows = windows;
-            Ok(fetched)
-        }
-        None if !fetched.windows.is_empty() => Ok(fetched),
-        None => Err("local API returned no model quotas".to_string()),
-    }
-}
-
-fn local_api_candidates(processes: Vec<(ProcInfo, Vec<u16>)>) -> Vec<(u16, String)> {
-    let mut candidates = Vec::new();
-    for (proc, ports) in processes {
-        // language-server ports use the language-server CSRF; the extension
-        // server (if advertised) carries its own token.
-        candidates.extend(
-            ports
-                .into_iter()
-                .map(|port| (port, proc.csrf_token.clone())),
-        );
-        if let Some(port) = proc.extension_port {
-            if let Some(csrf) = proc.extension_csrf.as_ref() {
-                candidates.push((port, csrf.clone()));
-            }
-            candidates.push((port, proc.csrf_token.clone()));
-        }
-    }
-    candidates
-}
-
-fn discover_local_ide() -> Result<Vec<(ProcInfo, Vec<u16>)>, String> {
-    let proc = detect_process()?;
-    let ports = listening_ports(proc.pid)?;
-    Ok(vec![(proc, ports)])
-}
-
-fn detect_process() -> Result<ProcInfo, String> {
-    let output = Command::new("/bin/ps")
-        .args(["-ax", "-o", "pid=,command="])
-        .output()
-        .map_err(|e| format!("run ps: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    let mut saw_antigravity = false;
-    for line in stdout.lines() {
-        let line = line.trim_start();
-        let Some((pid_str, cmd)) = line.split_once(' ') else {
-            continue;
-        };
-        let Ok(pid) = pid_str.trim().parse::<i32>() else {
-            continue;
-        };
-        let lower = cmd.to_lowercase();
-        if !is_language_server(&lower) || !is_antigravity(&lower) {
-            continue;
-        }
-        saw_antigravity = true;
-        let Some(csrf) = extract_flag(cmd, "--csrf_token") else {
-            continue;
-        };
-        return Ok(ProcInfo {
-            pid,
-            csrf_token: csrf,
-            extension_port: extract_flag(cmd, "--extension_server_port")
-                .and_then(|s| s.parse().ok()),
-            extension_csrf: extract_flag(cmd, "--extension_server_csrf_token"),
-        });
-    }
-    if saw_antigravity {
-        Err("Antigravity is running but no CSRF token was found".to_string())
-    } else {
-        Err("Antigravity is not running".to_string())
-    }
-}
-
-fn is_language_server(lower_cmd: &str) -> bool {
-    lower_cmd.contains("language_server")
-}
-
-fn is_antigravity(lower_cmd: &str) -> bool {
-    (lower_cmd.contains("--app_data_dir") && lower_cmd.contains("antigravity"))
-        || lower_cmd.contains("/antigravity/")
-}
-
-/// Value of `flag` in a command line, accepting either `flag value` or `flag=value`.
-fn extract_flag(cmd: &str, flag: &str) -> Option<String> {
-    let idx = cmd.find(flag)?;
-    let rest = &cmd[idx + flag.len()..];
-    let rest = rest.trim_start_matches(['=', ' ']);
-    let value: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
-    (!value.is_empty()).then_some(value)
-}
-
-fn listening_ports(pid: i32) -> Result<Vec<u16>, String> {
-    let lsof = ["/usr/sbin/lsof", "/usr/bin/lsof"]
-        .into_iter()
-        .find(|p| Path::new(p).exists())
-        .ok_or_else(|| "lsof not available".to_string())?;
-    let output = Command::new(lsof)
-        .args(["-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-p", &pid.to_string()])
-        .output()
-        .map_err(|e| format!("run lsof: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let ports: BTreeSet<u16> = stdout.lines().filter_map(parse_listen_port).collect();
-    if ports.is_empty() {
-        Err("no listening ports for Antigravity".to_string())
-    } else {
-        Ok(ports.into_iter().collect())
-    }
-}
-
-/// Pull the port out of an `lsof` LISTEN line, e.g. `... TCP 127.0.0.1:54321 (LISTEN)`.
-fn parse_listen_port(line: &str) -> Option<u16> {
-    let idx = line.find("(LISTEN)")?;
-    let before = line[..idx].trim_end();
-    let colon = before.rfind(':')?;
-    before[colon + 1..].trim().parse().ok()
-}
-
-#[derive(Debug, Deserialize)]
-struct UserStatusResponse {
-    #[serde(rename = "userStatus")]
-    user_status: Option<UserStatus>,
-}
-
-#[derive(Debug, Deserialize)]
-struct UserStatus {
-    email: Option<String>,
-    #[serde(rename = "planStatus")]
-    plan_status: Option<PlanStatus>,
-    #[serde(rename = "cascadeModelConfigData")]
-    cascade_model_config_data: Option<ModelConfigData>,
-    #[serde(rename = "userTier")]
-    user_tier: Option<NamedTier>,
-}
-
-#[derive(Debug, Deserialize)]
-struct PlanStatus {
-    #[serde(rename = "planInfo")]
-    plan_info: Option<LocalPlanInfo>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LocalPlanInfo {
-    #[serde(rename = "planDisplayName")]
-    plan_display_name: Option<String>,
-    #[serde(rename = "displayName")]
-    display_name: Option<String>,
-    #[serde(rename = "productName")]
-    product_name: Option<String>,
-    #[serde(rename = "planName")]
-    plan_name: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct NamedTier {
-    name: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ModelConfigData {
-    #[serde(rename = "clientModelConfigs")]
-    client_model_configs: Option<Vec<Box<RawValue>>>,
-}
-
 #[derive(Debug, Deserialize)]
 struct AvailableModelsResponse {
     #[serde(default)]
@@ -1674,7 +1155,6 @@ pub(crate) fn parse_agy_usage(body: &[u8], now: DateTime<Utc>) -> Result<Fetched
 
     Ok(Fetched {
         agy_login_marker: None,
-        bound_account_key: None,
         summary_fallback: None,
         source: "agy".to_string(),
         identity: None,
@@ -1685,176 +1165,7 @@ pub(crate) fn parse_agy_usage(body: &[u8], now: DateTime<Utc>) -> Result<Fetched
     })
 }
 
-fn parse_user_status(body: &str, now: DateTime<Utc>) -> Result<Fetched, String> {
-    let response: UserStatusResponse =
-        serde_json::from_str(body).map_err(|e| format!("decode GetUserStatus: {e}"))?;
-    let status = response
-        .user_status
-        .ok_or_else(|| "GetUserStatus missing userStatus".to_string())?;
-
-    let configs = status
-        .cascade_model_config_data
-        .and_then(|d| d.client_model_configs)
-        .unwrap_or_default();
-    let mut selected: BTreeMap<String, ModelCandidate> = BTreeMap::new();
-    let mut missing_model = Vec::new();
-    for (index, config) in configs.into_iter().enumerate() {
-        let Ok(config) = serde_json::from_str::<Value>(config.get()) else {
-            continue;
-        };
-        let Some(quota) = config.get("quotaInfo") else {
-            continue;
-        };
-        let Some(fraction) = quota.get("remainingFraction").and_then(Value::as_f64) else {
-            continue;
-        };
-        let reset = quota
-            .get("resetTime")
-            .and_then(Value::as_str)
-            .and_then(parse_datetime);
-        let model_id = config
-            .pointer("/modelOrAlias/model")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|model| !model.is_empty())
-            .map(str::to_string);
-        let label = config
-            .get("label")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
-            .or_else(|| model_id.clone())
-            .unwrap_or_else(|| "Model".to_string());
-        let candidate = ModelCandidate {
-            model_id: model_id.clone(),
-            fraction,
-            reset,
-            source_index: index,
-            label,
-        };
-        let Some(model_id) = model_id else {
-            missing_model.push(candidate);
-            continue;
-        };
-        match selected.get(&model_id) {
-            Some(current)
-                if !binding_candidate_is_better(
-                    candidate.fraction,
-                    candidate.reset,
-                    candidate.source_index,
-                    current.fraction,
-                    current.reset,
-                    current.source_index,
-                    now,
-                ) => {}
-            _ => {
-                selected.insert(model_id, candidate);
-            }
-        }
-    }
-    let mut candidates: Vec<ModelCandidate> = selected.into_values().collect();
-    candidates.extend(missing_model);
-    candidates.sort_by_key(|candidate| candidate.source_index);
-    let windows: Vec<UsageWindow> = candidates
-        .into_iter()
-        .filter_map(|candidate| {
-            let (card_id, window_key) = match candidate.model_id {
-                Some(model_id) => {
-                    let key = format!("model.{model_id}.v1");
-                    (key.clone(), Some(key))
-                }
-                None => (
-                    format!("row.cli.config.{}.v1", candidate.source_index),
-                    None,
-                ),
-            };
-            quota_window(
-                candidate.label,
-                candidate.fraction,
-                candidate.reset,
-                now,
-                card_id,
-                window_key,
-            )
-        })
-        .collect();
-
-    let plan = status
-        .user_tier
-        .and_then(|t| t.name)
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            status
-                .plan_status
-                .and_then(|p| p.plan_info)
-                .and_then(local_plan_name)
-        });
-
-    let email = status.email.filter(|value| !value.trim().is_empty());
-    Ok(Fetched {
-        agy_login_marker: None,
-        bound_account_key: None,
-        summary_fallback: None,
-        source: "cli".to_string(),
-        identity: Some(AgentIdentity { email, plan }),
-        // Parsing remains pure and hermetic. fetch_local_ide resolves this only
-        // after the authenticated loopback response has been accepted.
-        account_scope: Err(AccountScopeError::NoTrustedEvidence),
-        history_scope: Err(AccountScopeError::NoTrustedEvidence),
-        cache_binding: None,
-        windows,
-    })
-}
-
-fn resolve_local_account_scope(
-    identity: Option<&AgentIdentity>,
-) -> Result<AccountScope, AccountScopeError> {
-    let email = identity
-        .and_then(|identity| identity.email.as_deref())
-        .ok_or(AccountScopeError::NoTrustedEvidence)?;
-    agent_account_scope::resolve_authoritative("antigravity", AuthoritativeIdKind::Email, email)
-}
-
-/// The local IDE route is one of the two routes with an authoritative owner ID
-/// today: `GetUserStatus` returns the authenticated account's email. The history
-/// scope must consume it, so two accounts keep two series.
-fn resolve_local_history_scope(
-    identity: Option<&AgentIdentity>,
-) -> Result<HistoryScope, AccountScopeError> {
-    resolve_local_history_scope_with(identity, agent_account_scope::resolve_history_scope)
-}
-
-fn resolve_local_history_scope_with<R>(
-    identity: Option<&AgentIdentity>,
-    resolve: R,
-) -> Result<HistoryScope, AccountScopeError>
-where
-    R: FnOnce(&str, Option<(AuthoritativeIdKind, &str)>) -> Result<HistoryScope, AccountScopeError>,
-{
-    resolve(
-        "antigravity",
-        identity
-            .and_then(|identity| identity.email.as_deref())
-            .map(str::trim)
-            .filter(|email| !email.is_empty())
-            .map(|email| (AuthoritativeIdKind::Email, email)),
-    )
-}
-
-fn local_plan_name(info: LocalPlanInfo) -> Option<String> {
-    [
-        info.plan_display_name,
-        info.display_name,
-        info.product_name,
-        info.plan_name,
-    ]
-    .into_iter()
-    .flatten()
-    .map(|s| s.trim().to_string())
-    .find(|s| !s.is_empty())
-}
-
-// ── OAuth remote (Google Code Assist) ─────────────────────────────────────────
+// ── Captured accounts' quota (Google Code Assist) ─────────────────────────────────────────
 
 /// Whether `windows` is the placeholder described at
 /// `ANTIGRAVITY_PLACEHOLDER_QUOTA`. Both halves are needed: an account with a
@@ -1874,16 +1185,14 @@ struct RemoteContext {
     account_scope: AccountScope,
     cache_binding: Option<ProviderCacheBinding>,
     /// Populated when `retrieveUserQuotaSummary` falls back to the per-model
-    /// catalog (`fetchAvailableModels` or `retrieveUserQuota`) so both primary
-    /// and secondary remote finishes preserve the diagnostic.
+    /// catalog (`fetchAvailableModels` or `retrieveUserQuota`) so both finishes
+    /// preserve the diagnostic.
     summary_fallback: Option<SafeQuotaSummaryFallback>,
 }
 
 impl RemoteContext {
-    /// `history_scope` is the caller's: the primary route passes the
-    /// per-installation constant (`primary_remote_history_scope`), a captured
-    /// account passes the scope of its own key. Every remote answer ends here,
-    /// so a placeholder never becomes a card.
+    /// `history_scope` is the scope of the captured account's own key. Every
+    /// remote answer ends here, so a placeholder never becomes a card.
     fn finish(
         self,
         windows: Vec<UsageWindow>,
@@ -1894,7 +1203,6 @@ impl RemoteContext {
         }
         Ok(Fetched {
             agy_login_marker: None,
-            bound_account_key: None,
             summary_fallback: self.summary_fallback,
             source: "oauth".to_string(),
             // google_accounts.active is unrelated local state, not authenticated
@@ -1916,73 +1224,57 @@ enum PrimaryQuotaAttempt {
     Terminal(ProviderFetchFailure),
 }
 
-async fn fetch_oauth_primary(now: DateTime<Utc>) -> PrimaryAttempt<RemoteContext> {
-    let context = match prepare_remote_context(now).await {
-        Ok(context) => context,
-        Err(failure) => return PrimaryAttempt::FinalFailure(failure),
-    };
-    run_oauth_primary_with(
-        context,
-        |ctx| async move {
-            let outcome = fetch_quota_summary(&ctx, now).await;
-            (ctx, outcome)
+/// The grouped allowances agy's `/usage` prints first; the per-model catalog
+/// only for non-transient / non-401 declines, carrying a secret-free
+/// diagnostic. Transient / 401 failures abort instead of silently downgrading
+/// to per-model rows. The closures are the three requests.
+async fn quota_with<Summary, SummaryFuture, Catalog, CatalogFuture, User, UserFuture>(
+    context: RemoteContext,
+    history_scope: Result<HistoryScope, AccountScopeError>,
+    summary_fetch: Summary,
+    catalog_fetch: Catalog,
+    user_quota_fetch: User,
+) -> Result<Fetched, ProviderFetchFailure>
+where
+    Summary: FnOnce(RemoteContext) -> SummaryFuture,
+    SummaryFuture: std::future::Future<Output = (RemoteContext, QuotaSummaryOutcome)>,
+    Catalog: FnOnce(RemoteContext) -> CatalogFuture,
+    CatalogFuture: std::future::Future<Output = (RemoteContext, PrimaryQuotaAttempt)>,
+    User: FnOnce(RemoteContext) -> UserFuture,
+    UserFuture: std::future::Future<
+        Output = (RemoteContext, Result<Vec<UsageWindow>, ProviderFetchFailure>),
+    >,
+{
+    let (mut context, summary_outcome) = summary_fetch(context).await;
+    match summary_outcome {
+        QuotaSummaryOutcome::Success(windows) => return context.finish(windows, history_scope),
+        QuotaSummaryOutcome::Failed(failure) => return Err(failure),
+        QuotaSummaryOutcome::Fallback(fallback) => context.summary_fallback = Some(fallback),
+    }
+    let secondary_history = history_scope.clone();
+    fetch_with(
+        || async move {
+            let (context, catalog_outcome) = catalog_fetch(context).await;
+            match catalog_outcome {
+                PrimaryQuotaAttempt::Success(windows) => {
+                    finished(context.finish(windows, history_scope))
+                }
+                PrimaryQuotaAttempt::Forbidden => PrimaryAttempt::Forbidden(context),
+                PrimaryQuotaAttempt::SchemaContradiction(failure) => {
+                    PrimaryAttempt::SchemaContradiction { context, failure }
+                }
+                PrimaryQuotaAttempt::Transient(failure) => {
+                    PrimaryAttempt::Transient { context, failure }
+                }
+                PrimaryQuotaAttempt::Terminal(failure) => PrimaryAttempt::FinalFailure(failure),
+            }
         },
-        |ctx| async move {
-            let outcome = fetch_available_models(&ctx, now).await;
-            (ctx, outcome)
+        |context: RemoteContext| async move {
+            let (context, windows) = user_quota_fetch(context).await;
+            context.finish(windows?, secondary_history)
         },
     )
     .await
-}
-
-async fn run_oauth_primary_with<FSum, SumFut, FCat, CatFut>(
-    context: RemoteContext,
-    summary_fetch: FSum,
-    catalog_fetch: FCat,
-) -> PrimaryAttempt<RemoteContext>
-where
-    FSum: FnOnce(RemoteContext) -> SumFut,
-    SumFut: std::future::Future<Output = (RemoteContext, QuotaSummaryOutcome)>,
-    FCat: FnOnce(RemoteContext) -> CatFut,
-    CatFut: std::future::Future<Output = (RemoteContext, PrimaryQuotaAttempt)>,
-{
-    // The grouped allowances agy's `/usage` prints first, as the captured
-    // route does; transient / 401 failures abort instead of silently
-    // downgrading to per-model catalog rows, while non-transient declines
-    // record a secret-free diagnostic on `context` so both
-    // `fetchAvailableModels` and `retrieveUserQuota` preserve it.
-    let (mut context, summary_outcome) = summary_fetch(context).await;
-    match summary_outcome {
-        QuotaSummaryOutcome::Success(windows) => {
-            return finished(context.finish(windows, primary_remote_history_scope()));
-        }
-        QuotaSummaryOutcome::Failed(failure) => {
-            return PrimaryAttempt::FinalFailure(failure);
-        }
-        QuotaSummaryOutcome::Fallback(fallback) => {
-            context.summary_fallback = Some(fallback);
-        }
-    }
-    let (context, catalog_outcome) = catalog_fetch(context).await;
-    match catalog_outcome {
-        PrimaryQuotaAttempt::Success(windows) => {
-            finished(context.finish(windows, primary_remote_history_scope()))
-        }
-        PrimaryQuotaAttempt::Forbidden => PrimaryAttempt::Forbidden(context),
-        PrimaryQuotaAttempt::SchemaContradiction(failure) => {
-            PrimaryAttempt::SchemaContradiction { context, failure }
-        }
-        PrimaryQuotaAttempt::Transient(failure) => PrimaryAttempt::Transient { context, failure },
-        PrimaryQuotaAttempt::Terminal(failure) => PrimaryAttempt::FinalFailure(failure),
-    }
-}
-
-async fn fetch_oauth_secondary(
-    context: RemoteContext,
-    now: DateTime<Utc>,
-) -> Result<Fetched, ProviderFetchFailure> {
-    let windows = fetch_user_quota(&context, now).await?;
-    context.finish(windows, primary_remote_history_scope())
 }
 
 fn finished<Context>(result: Result<Fetched, ProviderFetchFailure>) -> PrimaryAttempt<Context> {
@@ -1992,422 +1284,8 @@ fn finished<Context>(result: Result<Fetched, ProviderFetchFailure>) -> PrimaryAt
     }
 }
 
-/// The primary remote route's history scope, resolved at the same point as
-/// before `finish` took it as a parameter: after the quota windows arrived.
-/// Remote OAuth carries no authoritative owner ID today: the stored Google
-/// `id_token` is not read yet (HISTID-B).
-fn primary_remote_history_scope() -> Result<HistoryScope, AccountScopeError> {
-    agent_account_scope::resolve_history_scope("antigravity", None)
-}
-
-async fn prepare_remote_context(now: DateTime<Utc>) -> Result<RemoteContext, ProviderFetchFailure> {
-    let creds_path = gemini_home()
-        .map(|home| home.join("oauth_creds.json"))
-        .ok_or_else(|| {
-            ProviderFetchFailure::terminal("Antigravity credential location could not be resolved.")
-        })?;
-    let creds = remote_credentials_or_unconfigured(&creds_path)?;
-    let verified = if remote_credentials_need_refresh(&creds, now) {
-        refresh_access_token(&creds_path, now).await.map(
-            |(_, access_token, account_scope, cache_binding)| {
-                (access_token, account_scope, cache_binding)
-            },
-        )
-    } else {
-        remote_access_token(&creds)
-            .map_err(|_| {
-                ProviderFetchFailure::terminal("Antigravity credentials have no access token.")
-            })
-            .and_then(|access_token| {
-                resolve_remote_account_scope(&creds_path, &creds)
-                    .map(|account_scope| {
-                        let cache_binding = ProviderCacheBinding::primary(account_scope.clone());
-                        (access_token, account_scope, Some(cache_binding))
-                    })
-                    .map_err(|_| {
-                        ProviderFetchFailure::terminal(
-                            "Antigravity account identity could not be verified.",
-                        )
-                    })
-            })
-    };
-
-    request_after_verified_binding(
-        verified,
-        |(access_token, account_scope, cache_binding)| async move {
-            let client = antigravity_http_client(CAPTURED_CLIENT_UNAVAILABLE)?;
-            let code_assist_body = code_assist_post(
-                &client,
-                "loadCodeAssist",
-                &json!({
-                    "metadata": { "ideType": "ANTIGRAVITY", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI" }
-                }),
-                &access_token,
-                cache_binding.clone(),
-                false,
-            )
-            .await
-            .map_err(|failure| {
-                failure.into_provider_failure("Antigravity loadCodeAssist permission was denied.")
-            })?;
-            let code_assist: Value = serde_json::from_str(&code_assist_body).map_err(|_| {
-                ProviderFetchFailure::terminal(
-                    "Antigravity loadCodeAssist response could not be decoded.",
-                )
-            })?;
-
-            Ok(RemoteContext {
-                client,
-                access_token,
-                project: project_id(&code_assist),
-                plan: resolve_remote_plan(&code_assist),
-                account_scope,
-                cache_binding,
-                summary_fallback: None,
-            })
-        },
-    )
-    .await
-}
-
 fn remote_identity(plan: Option<String>) -> AgentIdentity {
     AgentIdentity { email: None, plan }
-}
-
-/// Why the shared Google credential could not be loaded.
-///
-/// The distinction is behaviour, not wording. Only a genuinely absent file means
-/// "nothing is configured", and only that verdict may take the card out of tab
-/// navigation (#345). A file that exists but cannot be read or parsed belongs to
-/// a configured account with a broken credential: it has to stay visible and say
-/// so, or a permission problem and a corrupt JSON both present as "you never set
-/// this up" while the card silently leaves the tab bar.
-#[derive(Debug, PartialEq, Eq)]
-enum RemoteCredentialError {
-    Absent,
-    Unreadable,
-}
-
-/// A credential that exists but cannot be used. Distinct from
-/// `ANTIGRAVITY_UNCONFIGURED_ERROR` so `required_card_source` leaves it at
-/// `oauth`, which keeps the card and its tab.
-const ANTIGRAVITY_UNREADABLE_ERROR: &str =
-    "Antigravity credentials could not be read. Re-login in Antigravity.";
-
-/// The credential step of `prepare_remote_context`, split out so the pairing of
-/// "no credential at all" with `ANTIGRAVITY_UNCONFIGURED_ERROR` is reachable
-/// from a test without a Gemini home, a running IDE or the network. That pairing
-/// is what keeps an Antigravity card that has never been set up out of tab
-/// navigation, so it is behaviour, not a message (#345).
-fn remote_credentials_or_unconfigured(path: &Path) -> Result<Value, ProviderFetchFailure> {
-    load_remote_credentials(path).map_err(|error| match error {
-        RemoteCredentialError::Absent => {
-            ProviderFetchFailure::terminal(ANTIGRAVITY_UNCONFIGURED_ERROR)
-        }
-        RemoteCredentialError::Unreadable => {
-            ProviderFetchFailure::terminal(ANTIGRAVITY_UNREADABLE_ERROR)
-        }
-    })
-}
-
-fn load_remote_credentials(path: &Path) -> Result<Value, RemoteCredentialError> {
-    let raw = std::fs::read_to_string(path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            RemoteCredentialError::Absent
-        } else {
-            RemoteCredentialError::Unreadable
-        }
-    })?;
-    serde_json::from_str(&raw).map_err(|_| RemoteCredentialError::Unreadable)
-}
-
-fn remote_access_token(creds: &Value) -> Result<String, String> {
-    creds
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| "Antigravity creds have no access token".to_string())
-}
-
-fn remote_refresh_marker(creds: &Value) -> Option<&[u8]> {
-    creds
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .map(str::as_bytes)
-}
-
-fn remote_credentials_need_refresh(creds: &Value, now: DateTime<Utc>) -> bool {
-    let expiry_ms = creds.get("expiry_date").and_then(Value::as_f64);
-    let now_ms = now.timestamp_millis() as f64;
-    expiry_ms.is_none_or(|expiry| expiry <= now_ms + (REFRESH_SAFETY_SECS * 1000) as f64)
-}
-
-fn remote_scope_location(path: &Path) -> Result<String, AccountScopeError> {
-    agent_account_scope::canonical_file_location(path, Some("refresh_token"))
-}
-
-fn resolve_remote_account_scope(
-    path: &Path,
-    creds: &Value,
-) -> Result<AccountScope, AccountScopeError> {
-    let marker = remote_refresh_marker(creds).ok_or(AccountScopeError::NoTrustedEvidence)?;
-    agent_account_scope::resolve_credential(
-        "antigravity",
-        "google-oauth-creds",
-        &remote_scope_location(path)?,
-        marker,
-    )
-}
-
-async fn refresh_access_token(
-    creds_path: &Path,
-    now: DateTime<Utc>,
-) -> Result<(Value, String, AccountScope, Option<ProviderCacheBinding>), ProviderFetchFailure> {
-    let refresh = agent_account_scope::begin_refresh("antigravity").map_err(|_| {
-        ProviderFetchFailure::terminal("Antigravity credential refresh lock is unavailable.")
-    })?;
-    refresh_access_token_with(
-        creds_path,
-        now,
-        &refresh,
-        request_access_token,
-        |creds| write_creds_atomic(creds_path, creds),
-        |_| Ok(()),
-    )
-    .await
-}
-
-async fn request_access_token(
-    refresh_token: String,
-    attempt_binding: ProviderCacheBinding,
-) -> Result<Value, ProviderFetchFailure> {
-    let client = resolve_oauth_client().await.ok_or_else(|| {
-        ProviderFetchFailure::terminal(
-            "Antigravity OAuth client was not found. Install Antigravity.app or configure its OAuth client.",
-        )
-    })?;
-    let http = antigravity_http_client("Antigravity refresh client could not be created.")?;
-    let form = format!(
-        "client_id={}&client_secret={}&refresh_token={}&grant_type=refresh_token",
-        percent_encode(&client.0),
-        percent_encode(&client.1),
-        percent_encode(&refresh_token),
-    );
-    let response = http
-        .post(GOOGLE_TOKEN_URL)
-        .header(
-            reqwest::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(form)
-        .send()
-        .await
-        .map_err(|error| {
-            ProviderFetchFailure::from_send_error(
-                "Antigravity token refresh failed. Retrying automatically.",
-                Some(attempt_binding.clone()),
-                &error,
-            )
-        })?;
-    let status = response.status().as_u16();
-    let body = read_response_body(status, false, || async {
-        response.text().await.map_err(|error| {
-            TransportErrorFacts::from_reqwest(&error, TransportPhase::ResponseBody)
-        })
-    })
-    .await
-    .map_err(|failure| match failure {
-        ResponseReadFailure::Transient(diagnostic) => ProviderFetchFailure::transient(
-            "Antigravity token refresh failed. Retrying automatically.",
-            Some(attempt_binding),
-            diagnostic,
-        ),
-        ResponseReadFailure::Terminal(_) => ProviderFetchFailure::terminal(
-            "Antigravity token refresh was rejected. Re-login in Antigravity.",
-        ),
-    })?;
-    serde_json::from_str(&body).map_err(|_| {
-        ProviderFetchFailure::terminal("Antigravity token refresh response could not be decoded.")
-    })
-}
-
-async fn refresh_access_token_with<R, Request, RequestFuture, Save, Checkpoint>(
-    creds_path: &Path,
-    now: DateTime<Utc>,
-    refresh: &R,
-    request: Request,
-    save: Save,
-    mut checkpoint: Checkpoint,
-) -> Result<(Value, String, AccountScope, Option<ProviderCacheBinding>), ProviderFetchFailure>
-where
-    R: RefreshScopeTransaction + ?Sized,
-    Request: FnOnce(String, ProviderCacheBinding) -> RequestFuture,
-    RequestFuture: std::future::Future<Output = Result<Value, ProviderFetchFailure>>,
-    Save: FnOnce(&Value) -> std::io::Result<()>,
-    Checkpoint: FnMut(RefreshCheckpoint) -> Result<(), ProviderFetchFailure>,
-{
-    let creds = load_remote_credentials(creds_path).map_err(|_| {
-        ProviderFetchFailure::terminal("Antigravity credentials could not be reloaded.")
-    })?;
-    checkpoint(RefreshCheckpoint::Reloaded)?;
-    let location = remote_scope_location(creds_path).map_err(|_| {
-        ProviderFetchFailure::terminal("Antigravity auth location could not be verified.")
-    })?;
-    let old_marker = remote_refresh_marker(&creds)
-        .ok_or_else(|| {
-            ProviderFetchFailure::terminal("Antigravity credential has no trusted refresh marker.")
-        })?
-        .to_vec();
-    let pre_scope = refresh
-        .resolve_current("google-oauth-creds", &location, &old_marker)
-        .map_err(|_| {
-            ProviderFetchFailure::terminal("Antigravity account identity could not be verified.")
-        })?;
-    let pre_binding = ProviderCacheBinding::primary(pre_scope.clone());
-    if !remote_credentials_need_refresh(&creds, now) {
-        let access_token = remote_access_token(&creds).map_err(|_| {
-            ProviderFetchFailure::terminal("Antigravity credentials have no access token.")
-        })?;
-        return Ok((creds, access_token, pre_scope, Some(pre_binding)));
-    }
-
-    let refresh_token = std::str::from_utf8(&old_marker)
-        .map_err(|_| ProviderFetchFailure::terminal("Antigravity refresh credential is invalid."))?
-        .to_string();
-    let json = request(refresh_token, pre_binding).await?;
-    checkpoint(RefreshCheckpoint::NetworkReturned)?;
-    let access_token = json
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .ok_or_else(|| {
-            ProviderFetchFailure::terminal(
-                "Antigravity token refresh response had no access token.",
-            )
-        })?
-        .to_string();
-
-    // The provider refresh lock serializes Syrtis writers, but the credential
-    // file has no cross-process compare-and-swap. Re-reading closes the network
-    // wait race; an external writer can still race this check and atomic rename.
-    let mut current_creds = load_remote_credentials(creds_path).map_err(|_| {
-        ProviderFetchFailure::terminal(
-            "Antigravity credentials changed during refresh; refusing stale write-back.",
-        )
-    })?;
-    let current_marker = remote_refresh_marker(&current_creds).ok_or_else(|| {
-        ProviderFetchFailure::terminal(
-            "Antigravity credentials changed during refresh; refusing stale write-back.",
-        )
-    })?;
-    if current_marker != old_marker.as_slice() {
-        return Err(ProviderFetchFailure::terminal(
-            "Antigravity credentials changed during refresh; refusing stale write-back.",
-        ));
-    }
-
-    let obj = current_creds.as_object_mut().ok_or_else(|| {
-        ProviderFetchFailure::terminal(
-            "Antigravity credentials changed during refresh; refusing stale write-back.",
-        )
-    })?;
-    obj.insert("access_token".into(), Value::String(access_token.clone()));
-    if let Some(expires_in) = json.get("expires_in").and_then(Value::as_f64) {
-        let expiry = now.timestamp_millis() as f64 + expires_in * 1000.0;
-        obj.insert("expiry_date".into(), json!(expiry));
-    }
-    if let Some(id_token) = json.get("id_token").and_then(Value::as_str) {
-        obj.insert("id_token".into(), Value::String(id_token.to_string()));
-    }
-    if let Some(replacement) = json
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-    {
-        obj.insert(
-            "refresh_token".into(),
-            Value::String(replacement.to_string()),
-        );
-    }
-    let new_marker = remote_refresh_marker(&current_creds)
-        .ok_or_else(|| {
-            ProviderFetchFailure::terminal(
-                "Antigravity refreshed credential has no trusted marker.",
-            )
-        })?
-        .to_vec();
-    let account_scope = refresh
-        .transfer("google-oauth-creds", &location, &old_marker, &new_marker)
-        .map_err(|_| {
-            ProviderFetchFailure::terminal("Antigravity credential lineage could not be preserved.")
-        })?;
-    checkpoint(RefreshCheckpoint::MetadataHandled)?;
-    let persisted = save(&current_creds).is_ok();
-    checkpoint(RefreshCheckpoint::CredentialsPersisted)?;
-    let cache_binding = if persisted {
-        Some(ProviderCacheBinding::primary(
-            refresh
-                .resolve_current("google-oauth-creds", &location, &new_marker)
-                .map_err(|_| {
-                    ProviderFetchFailure::terminal(
-                        "Antigravity account identity could not be verified after refresh.",
-                    )
-                })?,
-        ))
-    } else {
-        None
-    };
-    Ok((current_creds, access_token, account_scope, cache_binding))
-}
-
-fn write_creds_atomic(path: &Path, creds: &Value) -> std::io::Result<()> {
-    use std::io::Write as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    let data = serde_json::to_vec_pretty(creds).map_err(std::io::Error::other)?;
-    let directory = path.parent().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "credential path has no parent",
-        )
-    })?;
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let tmp = directory.join(format!(
-        ".oauth_creds.json.tokenbar.{}.{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let staged = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        file.write_all(&data)?;
-        file.sync_all()
-    })();
-    if let Err(error) = staged {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
-    }
-    if let Err(error) = tokscale_core::fs_atomic::replace_file(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
-    }
-    #[cfg(unix)]
-    {
-        let _ = std::fs::File::open(directory).and_then(|dir| dir.sync_all());
-    }
-    Ok(())
 }
 
 enum CodeAssistPostFailure {
@@ -2875,50 +1753,6 @@ fn binding_candidate_is_better(
 
 // ── OAuth client discovery (scan Antigravity.app and the agy CLI) ─────────────
 
-async fn resolve_oauth_client() -> Option<(String, String)> {
-    if let (Ok(id), Ok(secret)) = (
-        std::env::var("ANTIGRAVITY_OAUTH_CLIENT_ID"),
-        std::env::var("ANTIGRAVITY_OAUTH_CLIENT_SECRET"),
-    ) {
-        let (id, secret) = (id.trim().to_string(), secret.trim().to_string());
-        if !id.is_empty() && !secret.is_empty() {
-            return Some((id, secret));
-        }
-    }
-    static CACHE: tokio::sync::OnceCell<Option<(String, String)>> =
-        tokio::sync::OnceCell::const_new();
-    CACHE
-        .get_or_init(|| async { discover_client_from_app().await })
-        .await
-        .clone()
-}
-
-async fn discover_client_from_app() -> Option<(String, String)> {
-    // The IDE is the canonical installation. Only consult `agy` when its
-    // artifacts do not provide a usable client, so the CLI remains optional.
-    if let Some(client) = discover_client_from_artifacts(client_artifact_candidates()) {
-        return Some(client);
-    }
-    discover_client_from_artifacts(agy_cli_artifact_candidates(false).await)
-}
-
-fn discover_client_from_artifacts<I>(paths: I) -> Option<(String, String)>
-where
-    I: IntoIterator<Item = PathBuf>,
-{
-    for path in paths {
-        let Ok(data) = std::fs::read(&path) else {
-            continue;
-        };
-        let ids = scan_client_ids(&data);
-        let secrets = scan_client_secrets(&data);
-        if let Some(client) = preferred_client(&ids, &secrets) {
-            return Some(client);
-        }
-    }
-    None
-}
-
 fn client_artifact_candidates() -> Vec<PathBuf> {
     let relative = [
         "Contents/Resources/bin/language_server",
@@ -2942,7 +1776,7 @@ fn antigravity_app_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// Default Tier 0 `agy` discovery: checks only `PATH` and the fixed list
+/// Default `agy` discovery: checks only `PATH` and the fixed list
 /// (`well_known_agy_paths`) with zero subprocesses. Never runs a login shell.
 #[cfg(target_os = "macos")]
 fn agy_cli_default_candidates() -> Vec<PathBuf> {
@@ -2953,13 +1787,10 @@ fn agy_cli_default_candidates() -> Vec<PathBuf> {
     )
 }
 
-/// Opt-in OAuth/captured-account `agy` artifact discovery.
+/// Opt-in captured-account `agy` artifact discovery.
 /// `throttle_login_shell` is true for automatic capture so an absent `agy` does
 /// not start a login shell on every poll (#353), rate-limited by
-/// `AGY_LOGIN_SHELL_COOLDOWN`. Manual OAuth client discovery must not be
-/// throttled: `resolve_oauth_client` stores its first answer for the life of
-/// the process, so a cooldown-suppressed empty list would become a permanent
-/// `None`.
+/// `AGY_LOGIN_SHELL_COOLDOWN`. A manual capture is not throttled.
 #[cfg(target_os = "macos")]
 async fn agy_cli_artifact_candidates(throttle_login_shell: bool) -> Vec<PathBuf> {
     static CACHE: tokio::sync::OnceCell<Vec<PathBuf>> = tokio::sync::OnceCell::const_new();
@@ -2970,9 +1801,8 @@ async fn agy_cli_artifact_candidates(throttle_login_shell: bool) -> Vec<PathBuf>
     }
 
     // PATH and well-known macOS binary locations are checked with zero
-    // subprocesses. Only opt-in callers (Tier 2 OAuth / Tier 3 capture) fall
-    // back to a login shell when neither finds `agy`. Do not cache an empty
-    // result: the CLI may be installed later.
+    // subprocesses. Only capture falls back to a login shell when neither finds
+    // `agy`. Do not cache an empty result: the CLI may be installed later.
     let candidates = agy_cli_default_candidates();
     let candidates = if !candidates.is_empty() {
         candidates
@@ -3186,23 +2016,6 @@ fn scan_client_secrets(data: &[u8]) -> Vec<String> {
     out
 }
 
-/// codexbar's pairing heuristic for the (possibly multiple) ids/secrets baked
-/// into the language_server binary.
-fn preferred_client(ids: &[String], secrets: &[String]) -> Option<(String, String)> {
-    if ids.is_empty() || secrets.is_empty() {
-        return None;
-    }
-    if secrets.len() == 1 && ids.len() > 1 {
-        return Some((ids[ids.len() - 1].clone(), secrets[0].clone()));
-    }
-    let secret = if secrets.len() == ids.len() && secrets.len() > 1 {
-        secrets[secrets.len() - 1].clone()
-    } else {
-        secrets[0].clone()
-    };
-    Some((ids[0].clone(), secret))
-}
-
 // ── shared ────────────────────────────────────────────────────────────────────
 
 fn gemini_home() -> Option<PathBuf> {
@@ -3228,13 +2041,10 @@ fn gemini_home_from(
 // A captured account is a second Google login the user signed `agy` into once
 // and asked Syrtis to keep. Capture copies that login's refresh token, plus the
 // OAuth client that issued it, into a login-keychain item Syrtis owns; every
-// later poll refreshes from that item and calls the same Code Assist quota
-// methods as the primary remote route.
+// later poll refreshes from that item and calls the Code Assist quota methods.
 //
-// It deliberately does not reuse the primary's file-bound refresh path
-// (`refresh_access_token_with`): that path exists to share a credential with an
-// external writer, and this item has exactly one writer, Syrtis. So there is no
-// refresh lock, no lineage binding and no compare-and-swap.
+// This item has exactly one writer, Syrtis, so there is no refresh lock, no
+// lineage binding and no compare-and-swap.
 //
 // What crosses each boundary:
 // - agy's own item (`AGY_ITEM_READS`) is read through
@@ -3550,10 +2360,10 @@ fn parse_agy_login(stdout: &[u8]) -> Result<AgyLogin, CaptureError> {
 }
 
 /// Every client with id `client_id` found in the artifacts, one per secret of
-/// each artifact that contains that id. The id is the token's own `aud`, not
-/// `preferred_client`'s positional pick: S1 measured agy's issuing client
-/// differing from that pick, and a refresh token only refreshes with the
-/// client that issued it.
+/// each artifact that contains that id. The id is the token's own `aud`, not a
+/// positional pick: S1 measured agy's issuing client differing from the pick by
+/// position, and a refresh token only refreshes with the client that issued
+/// it.
 fn clients_for_aud<I>(client_id: &str, artifacts: I) -> Vec<OAuthClient>
 where
     I: IntoIterator<Item = Vec<u8>>,
@@ -3853,6 +2663,7 @@ fn quota_summary_code_is_ok(code: &Value) -> bool {
 /// `remaining.remainingFraction` or `remaining: {case: "remainingFraction",
 /// value}`. Unlike codexbar, a `disabled` bucket is skipped: it reports no
 /// allowance Google measures, and drawing it would fabricate a value.
+#[cfg(test)]
 fn windows_from_quota_summary(body: &str, now: DateTime<Utc>) -> Vec<UsageWindow> {
     let Ok(response) = serde_json::from_str::<Value>(body) else {
         return Vec::new();
@@ -3927,10 +2738,9 @@ fn windows_from_quota_summary_value(response: &Value, now: DateTime<Utc>) -> Vec
     windows
 }
 
-/// Every Google request Antigravity makes off the local IDE goes through this
-/// client: the captured account's token and Code Assist requests, and the
-/// primary's Code Assist requests (`prepare_remote_context`) and token refresh
-/// (`request_access_token`), on both Code Assist hosts. No redirects: the
+/// Every Google request Antigravity makes goes through this client: the
+/// captured account's token and Code Assist requests, on both Code Assist
+/// hosts. No redirects: the
 /// default policy would resend a POST body carrying the refresh token or the
 /// bearer to wherever a 307/308 points, so a 3xx ends as a terminal non-2xx.
 /// `unavailable` is the caller's failure text.
@@ -4070,9 +2880,8 @@ impl CapturedIo for SystemCapturedIo {
         captured_accounts()
     }
 
-    /// loadCodeAssist, then fetchAvailableModels with retrieveUserQuota as the
-    /// fallback, with the same precedence as the primary remote route
-    /// (`fetch_with` with no local route).
+    /// loadCodeAssist, then the quota summary, then fetchAvailableModels with
+    /// retrieveUserQuota as the fallback (`quota_with`).
     async fn quota(
         &self,
         access_token: String,
@@ -4101,7 +2910,7 @@ impl CapturedIo for SystemCapturedIo {
                 "Antigravity loadCodeAssist response could not be decoded.",
             )
         })?;
-        let mut context = RemoteContext {
+        let context = RemoteContext {
             client,
             access_token,
             project: project_id(&code_assist),
@@ -4110,40 +2919,20 @@ impl CapturedIo for SystemCapturedIo {
             cache_binding: Some(cache_binding),
             summary_fallback: None,
         };
-        // The same grouped allowances agy's `/usage` prints (and the primary
-        // card shows on the agy route); the per-model catalog is the fallback
-        // only for non-transient / non-401 declines, carrying a secret-free
-        // diagnostic explaining why summary was skipped.
-        match fetch_quota_summary(&context, now).await {
-            QuotaSummaryOutcome::Success(windows) => {
-                return context.finish(windows, history_scope);
-            }
-            QuotaSummaryOutcome::Failed(failure) => return Err(failure),
-            QuotaSummaryOutcome::Fallback(fallback) => {
-                context.summary_fallback = Some(fallback);
-            }
-        }
-        let secondary_history = history_scope.clone();
-        fetch_with(
-            || async { LocalAttempt::RouteMiss },
-            || async move {
-                match fetch_available_models(&context, now).await {
-                    PrimaryQuotaAttempt::Success(windows) => {
-                        finished(context.finish(windows, history_scope))
-                    }
-                    PrimaryQuotaAttempt::Forbidden => PrimaryAttempt::Forbidden(context),
-                    PrimaryQuotaAttempt::SchemaContradiction(failure) => {
-                        PrimaryAttempt::SchemaContradiction { context, failure }
-                    }
-                    PrimaryQuotaAttempt::Transient(failure) => {
-                        PrimaryAttempt::Transient { context, failure }
-                    }
-                    PrimaryQuotaAttempt::Terminal(failure) => PrimaryAttempt::FinalFailure(failure),
-                }
+        quota_with(
+            context,
+            history_scope,
+            |context| async move {
+                let outcome = fetch_quota_summary(&context, now).await;
+                (context, outcome)
             },
-            |context: RemoteContext| async move {
-                let windows = fetch_user_quota(&context, now).await?;
-                context.finish(windows, secondary_history)
+            |context| async move {
+                let outcome = fetch_available_models(&context, now).await;
+                (context, outcome)
+            },
+            |context| async move {
+                let windows = fetch_user_quota(&context, now).await;
+                (context, windows)
             },
         )
         .await
@@ -4844,7 +3633,7 @@ pub(crate) async fn fetch_captured(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_account_scope::test_support::TestRefreshScope;
+    use super::captured_test_support::FakeIo;
 
     fn mark_executable(path: &Path) {
         #[cfg(unix)]
@@ -4969,32 +3758,9 @@ mod tests {
     }
 
     #[test]
-    fn extracts_flags_both_forms() {
-        let cmd = "/x/language_server --app_data_dir /Users/me/.gemini/antigravity --csrf_token=ABC123 --extension_server_port 4567";
-        assert_eq!(extract_flag(cmd, "--csrf_token").as_deref(), Some("ABC123"));
-        assert_eq!(
-            extract_flag(cmd, "--extension_server_port").as_deref(),
-            Some("4567")
-        );
-        assert!(is_language_server(&cmd.to_lowercase()));
-        assert!(is_antigravity(&cmd.to_lowercase()));
-        assert!(
-            !is_language_server("codex exec --json"),
-            "a command without the language_server marker was classified as one"
-        );
-    }
-
-    #[test]
     fn find_sub_matches_a_needle_that_spans_the_whole_haystack() {
         assert_eq!(find_sub(b"abc", b"abc"), Some(0));
         assert_eq!(find_sub(b"abc", b"abcd"), None);
-    }
-
-    #[test]
-    fn parses_lsof_listen_port() {
-        let line = "language_ 123 nanako 30u IPv4 0x0 0t0 TCP 127.0.0.1:54321 (LISTEN)";
-        assert_eq!(parse_listen_port(line), Some(54321));
-        assert_eq!(parse_listen_port("... (ESTABLISHED)"), None);
     }
 
     #[test]
@@ -5007,9 +3773,10 @@ mod tests {
             vec!["123-abcDEF_g.apps.googleusercontent.com".to_string()]
         );
         assert_eq!(secrets.len(), 1);
-        let client = preferred_client(&ids, &secrets).unwrap();
-        assert_eq!(client.0, "123-abcDEF_g.apps.googleusercontent.com");
-        assert!(client.1.starts_with("GOCSPX-"));
+        let clients = artifact_clients([blob.to_vec()]);
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0].id, "123-abcDEF_g.apps.googleusercontent.com");
+        assert!(clients[0].secret.starts_with("GOCSPX-"));
     }
 
     #[test]
@@ -5025,9 +3792,10 @@ mod tests {
         let candidates = agy_cli_artifact_candidates_from(Some(path_env), &[], None);
         assert_eq!(candidates, vec![agy.clone()]);
 
-        let client = discover_client_from_artifacts(candidates).unwrap();
-        assert_eq!(client.0, client_id);
-        assert_eq!(client.1, client_secret);
+        let clients = artifact_clients(candidates.iter().map(|path| std::fs::read(path).unwrap()));
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0].id, client_id);
+        assert_eq!(clients[0].secret, client_secret);
     }
 
     #[test]
@@ -5042,9 +3810,10 @@ mod tests {
         std::fs::write(&ide, format!("ide {ide_client_id}\0{ide_client_secret}\0")).unwrap();
         std::fs::write(&agy, format!("agy {agy_client_id}\0{agy_client_secret}\0")).unwrap();
 
-        let client = discover_client_from_artifacts(vec![ide, agy]).unwrap();
-        assert_eq!(client.0, ide_client_id);
-        assert_eq!(client.1, ide_client_secret);
+        let clients = artifact_clients([ide, agy].map(|path| std::fs::read(path).unwrap()));
+        assert_eq!(clients.len(), 2);
+        assert_eq!(clients[0].id, ide_client_id);
+        assert_eq!(clients[0].secret, ide_client_secret);
     }
 
     #[test]
@@ -5210,33 +3979,6 @@ mod tests {
         );
     }
 
-    /// An **absent** credential file must report the marker verbatim: the
-    /// snapshot's `source` is decided by comparing against it
-    /// (`agent_usage::required_card_source`), so a message edited here and not
-    /// there silently restores the phantom tab this pairing removes.
-    ///
-    /// Absent, not unreadable — the two are now different verdicts.
-    /// `RemoteCredentialError::Unreadable` deliberately does NOT reach this
-    /// marker, and `malformed_remote_credentials_are_unreadable_not_absent`
-    /// below is the assertion that keeps it out. This wording predated that
-    /// split and described the behaviour the split removed.
-    #[test]
-    fn absent_remote_credentials_report_the_unconfigured_marker() {
-        let missing = std::env::temp_dir()
-            .join("tokenbar-antigravity-unconfigured-probe")
-            .join("oauth_creds.json");
-        assert!(!missing.exists(), "the probe path must not exist");
-        let failure = remote_credentials_or_unconfigured(&missing).unwrap_err();
-        assert!(
-            matches!(
-                failure,
-                ProviderFetchFailure::Terminal { ref display }
-                    if display == ANTIGRAVITY_UNCONFIGURED_ERROR
-            ),
-            "absent credentials must carry the unconfigured marker, got {failure:?}"
-        );
-    }
-
     #[test]
     fn empty_agy_candidate_cache_does_not_block_later_discovery() {
         let cache = tokio::sync::OnceCell::const_new();
@@ -5268,229 +4010,6 @@ mod tests {
             &last,
             start + AGY_LOGIN_SHELL_COOLDOWN,
         ));
-    }
-
-    #[test]
-    fn prefers_last_id_when_single_secret() {
-        let ids = vec![
-            "1-a.apps.googleusercontent.com".into(),
-            "2-b.apps.googleusercontent.com".into(),
-        ];
-        let secrets = vec!["GOCSPX-only".into()];
-        assert_eq!(
-            preferred_client(&ids, &secrets).unwrap().0,
-            "2-b.apps.googleusercontent.com"
-        );
-    }
-
-    #[test]
-    fn parses_local_user_status_quotas() {
-        let now = Utc::now();
-        let body = r#"{
-            "userStatus": {
-                "email": "me@gmail.com",
-                "userTier": { "name": "Pro" },
-                "cascadeModelConfigData": {
-                    "clientModelConfigs": [
-                        { "label": "Gemini 3 Pro", "modelOrAlias": {"model":"gemini-3-pro"},
-                          "quotaInfo": { "remainingFraction": 0.42, "resetTime": "2026-06-09T00:00:00Z" } },
-                        { "label": "No Quota", "modelOrAlias": {"model":"x"} }
-                    ]
-                }
-            }
-        }"#;
-        let fetched = parse_user_status(body, now).unwrap();
-        assert_eq!(fetched.source, "cli");
-        assert_eq!(
-            fetched.identity.as_ref().unwrap().email.as_deref(),
-            Some("me@gmail.com")
-        );
-        assert_eq!(
-            fetched.identity.as_ref().unwrap().plan.as_deref(),
-            Some("Pro")
-        );
-        assert_eq!(fetched.windows.len(), 1);
-        assert_eq!(fetched.windows[0].label_for_test(), "Gemini 3 Pro");
-        assert!((fetched.windows[0].remaining_for_test() - 42.0).abs() < 0.01);
-    }
-
-    /// The local IDE's three visible Gemini 3.8 Flash effort variants. They
-    /// share one 5-hour bucket, which is why the grouped summary must win.
-    fn local_user_status_with_effort_variants() -> String {
-        json!({
-            "userStatus": {
-                "email": "local@example.com",
-                "userTier": { "name": "Pro" },
-                "cascadeModelConfigData": {
-                    "clientModelConfigs": [
-                        {
-                            "label": "Gemini 3.8 Flash (High)",
-                            "modelOrAlias": { "model": "gemini-3.8-flash-high" },
-                            "quotaInfo": {
-                                "remainingFraction": 0.99,
-                                "resetTime": "2026-11-04T12:28:00Z"
-                            }
-                        },
-                        {
-                            "label": "Gemini 3.8 Flash (Medium)",
-                            "modelOrAlias": { "model": "gemini-3.8-flash" },
-                            "quotaInfo": {
-                                "remainingFraction": 0.99,
-                                "resetTime": "2026-11-04T12:28:00Z"
-                            }
-                        },
-                        {
-                            "label": "Gemini 3.8 Flash (Low)",
-                            "modelOrAlias": { "model": "gemini-3.8-flash-low" },
-                            "quotaInfo": {
-                                "remainingFraction": 0.99,
-                                "resetTime": "2026-11-04T12:28:00Z"
-                            }
-                        }
-                    ]
-                }
-            }
-        })
-        .to_string()
-    }
-
-    #[test]
-    fn local_summary_replaces_per_model_effort_variants() {
-        let now = DateTime::parse_from_rfc3339("2026-11-04T08:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let fetched = local_quota_result(
-            Ok(three_group_summary().to_string()),
-            Ok(local_user_status_with_effort_variants()),
-            now,
-        )
-        .unwrap();
-
-        assert_eq!(fetched.source, "cli");
-        assert_eq!(
-            fetched.identity.as_ref().unwrap().email.as_deref(),
-            Some("local@example.com")
-        );
-        let keys: Vec<&str> = fetched
-            .windows
-            .iter()
-            .map(|window| window.pace_window_key_for_test().unwrap())
-            .collect();
-        assert_eq!(keys, THREE_GROUP_IDS);
-        assert!(fetched
-            .windows
-            .iter()
-            .any(|window| window.label_for_test().contains("Weekly")));
-        assert!(fetched
-            .windows
-            .iter()
-            .any(|window| window.label_for_test().contains("Gemini 4 Argon")));
-    }
-
-    #[test]
-    fn local_summary_without_an_identity_fails_the_route() {
-        let now = DateTime::parse_from_rfc3339("2026-11-04T08:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let error = local_quota_result(
-            Ok(three_group_summary().to_string()),
-            Err("status failed".to_string()),
-            now,
-        )
-        .err();
-
-        assert_eq!(error.as_deref(), Some("status failed"));
-    }
-
-    #[test]
-    fn local_model_quotas_remain_the_fallback_when_the_summary_is_unusable() {
-        let now = DateTime::parse_from_rfc3339("2026-11-04T08:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        for summary in [
-            Err("summary unavailable".to_string()),
-            Ok("{}".to_string()),
-            Ok("not json".to_string()),
-        ] {
-            let fetched =
-                local_quota_result(summary, Ok(local_user_status_with_effort_variants()), now)
-                    .unwrap();
-
-            assert_eq!(
-                fetched.identity.as_ref().unwrap().email.as_deref(),
-                Some("local@example.com")
-            );
-            let keys: Vec<&str> = fetched
-                .windows
-                .iter()
-                .map(|window| window.pace_window_key_for_test().unwrap())
-                .collect();
-            assert_eq!(
-                keys,
-                [
-                    "model.gemini-3.8-flash-high.v1",
-                    "model.gemini-3.8-flash.v1",
-                    "model.gemini-3.8-flash-low.v1",
-                ]
-            );
-        }
-    }
-
-    #[test]
-    fn local_quota_summary_request_uses_the_language_server_path() {
-        let client = reqwest::Client::new();
-        let request = local_request(
-            &client,
-            43123,
-            "csrf-token",
-            LANG_QUOTA_SUMMARY,
-            &json!({ "forceRefresh": true }),
-        )
-        .build()
-        .unwrap();
-
-        assert_eq!(request.method(), reqwest::Method::POST);
-        assert_eq!(
-            request.url().as_str(),
-            "https://127.0.0.1:43123/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
-        );
-        assert_eq!(
-            request
-                .headers()
-                .get("X-Codeium-Csrf-Token")
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            "csrf-token"
-        );
-        assert_eq!(
-            request
-                .headers()
-                .get("Connect-Protocol-Version")
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            "1"
-        );
-        let body = request.body().unwrap().as_bytes().unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(body).unwrap(),
-            json!({ "forceRefresh": true })
-        );
-    }
-
-    #[test]
-    fn local_quota_result_reports_the_status_error_when_both_sources_fail() {
-        let now = DateTime::parse_from_rfc3339("2026-11-04T08:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let error = local_quota_result(
-            Err("summary 404".to_string()),
-            Err("status 500".to_string()),
-            now,
-        )
-        .unwrap_err();
-        assert_eq!(error, "status 500");
     }
 
     #[test]
@@ -5757,8 +4276,9 @@ mod tests {
                 let summary = classify_quota_summary(&answer.to_string(), now, false);
                 let context = RemoteContext { plan: plan.clone(), ..summary_test_context() };
                 let catalog_called = std::cell::Cell::new(false);
-                let attempt = run_oauth_primary_with(
+                let attempt = quota_with(
                     context,
+                    Err(AccountScopeError::NoTrustedEvidence),
                     |ctx| async move {
                         if !from_catalog {
                             return (ctx, summary);
@@ -5774,16 +4294,17 @@ mod tests {
                         let windows = windows_from_quota_summary(&answer.to_string(), now);
                         async move { (ctx, PrimaryQuotaAttempt::Success(windows)) }
                     },
+                    |_| async { panic!("an answered catalog needs no second call") },
                 )
                 .await;
                 let case = format!("{answer} plan={plan:?} catalog={from_catalog}");
                 assert_eq!(catalog_called.get(), from_catalog, "{case}");
                 match attempt {
-                    PrimaryAttempt::Success(fetched) => {
+                    Ok(fetched) => {
                         assert!(!refused, "{case}");
                         assert_eq!(fetched.windows.len(), 3, "{case}");
                     }
-                    PrimaryAttempt::FinalFailure(ProviderFetchFailure::Terminal { display }) => {
+                    Err(ProviderFetchFailure::Terminal { display }) => {
                         assert!(refused, "{case}");
                         assert_eq!(display, ANTIGRAVITY_PLACEHOLDER_QUOTA, "{case}");
                     }
@@ -5794,36 +4315,31 @@ mod tests {
     }
 
     /// When `retrieveUserQuotaSummary` returns `Fallback` and
-    /// `fetchAvailableModels` falls through to `fetch_oauth_secondary`
-    /// (`retrieveUserQuota`), `Fetched.summary_fallback` must still be
-    /// preserved. And when `retrieveUserQuotaSummary` fails with a transient or
-    /// 401 error, neither catalog nor secondary runs.
+    /// `fetchAvailableModels` falls through to `retrieveUserQuota`,
+    /// `Fetched.summary_fallback` must still be preserved. And when
+    /// `retrieveUserQuotaSummary` fails with a transient or 401 error, neither
+    /// catalog nor secondary runs.
     #[tokio::test]
-    async fn primary_oauth_preserves_summary_fallback_across_secondary_and_aborts_on_failure() {
+    async fn the_quota_sequence_preserves_summary_fallback_and_aborts_on_failure() {
         let expected = SafeQuotaSummaryFallback {
             reason: QuotaSummaryFallbackReason::Forbidden,
             status: Some(403),
             has_project: true,
         };
-        let fetched = fetch_with(
-            || async { LocalAttempt::RouteMiss },
-            || {
-                run_oauth_primary_with(
-                    summary_test_context(),
-                    |ctx| async move { (ctx, QuotaSummaryOutcome::Fallback(expected)) },
-                    |ctx| async move { (ctx, PrimaryQuotaAttempt::Forbidden) },
-                )
-            },
-            |context: RemoteContext| async move {
-                context.finish(Vec::new(), primary_remote_history_scope())
-            },
+        let history = || Err(AccountScopeError::NoTrustedEvidence);
+        let fetched = quota_with(
+            summary_test_context(),
+            history(),
+            |ctx| async move { (ctx, QuotaSummaryOutcome::Fallback(expected)) },
+            |ctx| async move { (ctx, PrimaryQuotaAttempt::Forbidden) },
+            |ctx| async move { (ctx, Ok(Vec::new())) },
         )
         .await
-        .expect("secondary route should succeed with summary_fallback preserved");
+        .expect("retrieveUserQuota should succeed with summary_fallback preserved");
         assert_eq!(fetched.summary_fallback, Some(expected));
 
         // Transient and 401 summary failures abort directly without calling
-        // fetchAvailableModels or secondary retrieveUserQuota.
+        // fetchAvailableModels or retrieveUserQuota.
         for (failure, expect_transient) in [
             (
                 ProviderFetchFailure::transient(
@@ -5837,21 +4353,17 @@ mod tests {
         ] {
             let catalog_called = std::cell::Cell::new(false);
             let secondary_called = std::cell::Cell::new(false);
-            let err = fetch_with(
-                || async { LocalAttempt::RouteMiss },
-                || {
-                    run_oauth_primary_with(
-                        summary_test_context(),
-                        |ctx| async move { (ctx, QuotaSummaryOutcome::Failed(failure)) },
-                        |ctx| {
-                            catalog_called.set(true);
-                            async move { (ctx, PrimaryQuotaAttempt::Forbidden) }
-                        },
-                    )
+            let err = quota_with(
+                summary_test_context(),
+                history(),
+                |ctx| async move { (ctx, QuotaSummaryOutcome::Failed(failure)) },
+                |ctx| {
+                    catalog_called.set(true);
+                    async move { (ctx, PrimaryQuotaAttempt::Forbidden) }
                 },
-                |_context: RemoteContext| {
+                |ctx| {
                     secondary_called.set(true);
-                    async { Err(ProviderFetchFailure::terminal("secondary must not run")) }
+                    async move { (ctx, Ok(Vec::new())) }
                 },
             )
             .await
@@ -6117,36 +4629,6 @@ mod tests {
             window.pace_window_key_for_test() == Some("model.Model-Byte-Case.v1")
         }));
 
-        let cli = r#"{
-            "userStatus": {
-                "cascadeModelConfigData": {
-                    "clientModelConfigs": [
-                        {
-                            "label": "CLI loser",
-                            "modelOrAlias": { "model": " Model-X " },
-                            "quotaInfo": { "remainingFraction": 0.6, "resetTime": "2026-07-12T00:00:00Z" }
-                        },
-                        {
-                            "label": "CLI winner",
-                            "modelOrAlias": { "model": "Model-X" },
-                            "quotaInfo": { "remainingFraction": 0.2, "resetTime": "2026-07-13T00:00:00Z" }
-                        },
-                        { "label": "Config only", "quotaInfo": { "remainingFraction": 0.7 } }
-                    ]
-                }
-            }
-        }"#;
-        let fetched = parse_user_status(cli, now).unwrap();
-        assert_eq!(fetched.windows.len(), 2);
-        assert_eq!(
-            fetched.windows[0].pace_window_key_for_test(),
-            Some("model.Model-X.v1")
-        );
-        assert_eq!(fetched.windows[0].label_for_test(), "CLI winner");
-        let missing_wire = serde_json::to_value(&fetched.windows[1]).unwrap();
-        assert_eq!(missing_wire["cardId"], "row.cli.config.2.v1");
-        assert_eq!(missing_wire["paceStatus"]["reason"], "windowIdentity");
-
         let missing_remote = models_from_available(
             &json!({
                 "models": {
@@ -6238,32 +4720,6 @@ mod tests {
             }
         };
 
-        let cli = r#"{
-            "userStatus": {
-                "cascadeModelConfigData": {
-                    "clientModelConfigs": [
-                        {
-                            "modelOrAlias": { "model": "valid" },
-                            "quotaInfo": { "remainingFraction": 0.5 }
-                        },
-                        {
-                            "modelOrAlias": { "model": "negative" },
-                            "quotaInfo": { "remainingFraction": -0.1 }
-                        },
-                        {
-                            "modelOrAlias": { "model": "over" },
-                            "quotaInfo": { "remainingFraction": 1.1 }
-                        },
-                        {
-                            "modelOrAlias": { "model": "missing" },
-                            "quotaInfo": {}
-                        }
-                    ]
-                }
-            }
-        }"#;
-        assert_rows(parse_user_status(cli, now).unwrap().windows);
-
         let assert_overflowing_duplicate = |windows: Vec<UsageWindow>| {
             assert_eq!(windows.len(), 1);
             assert_eq!(
@@ -6272,24 +4728,6 @@ mod tests {
             );
             assert!((windows[0].remaining_for_test() - 50.0).abs() < 0.01);
         };
-        let overflowing_cli = r#"{
-            "userStatus": {
-                "cascadeModelConfigData": {
-                    "clientModelConfigs": [
-                        {
-                            "modelOrAlias": { "model": "same-model" },
-                            "quotaInfo": { "remainingFraction": 1e400 }
-                        },
-                        {
-                            "modelOrAlias": { "model": "same-model" },
-                            "quotaInfo": { "remainingFraction": 0.5 }
-                        }
-                    ]
-                }
-            }
-        }"#;
-        assert_overflowing_duplicate(parse_user_status(overflowing_cli, now).unwrap().windows);
-
         assert_rows(
             models_from_available(
                 &json!({
@@ -6342,25 +4780,6 @@ mod tests {
         }"#;
         assert_overflowing_duplicate(buckets_from_quota(overflowing_buckets, now).unwrap());
 
-        let malformed_cli_row = r#"{
-            "userStatus": {
-                "cascadeModelConfigData": {
-                    "clientModelConfigs": [
-                        {
-                            "label": 1e400,
-                            "modelOrAlias": { "model": "same-model" },
-                            "quotaInfo": { "remainingFraction": 0.4 }
-                        },
-                        {
-                            "modelOrAlias": { "model": "same-model" },
-                            "quotaInfo": { "remainingFraction": 0.5 }
-                        }
-                    ]
-                }
-            }
-        }"#;
-        assert_overflowing_duplicate(parse_user_status(malformed_cli_row, now).unwrap().windows);
-
         let malformed_model_row = r#"{
             "models": {
                 "same-model": {
@@ -6406,88 +4825,10 @@ mod tests {
     }
 
     #[test]
-    fn remote_scope_and_presentation_ignore_unbound_active_email() {
-        let stale_active_email = "stale-other-account@example.com";
-        let credentials = json!({
-            "access_token": "short-lived-access",
-            "refresh_token": "bound-google-refresh"
-        });
-        assert_eq!(
-            remote_refresh_marker(&credentials),
-            Some(b"bound-google-refresh".as_slice())
-        );
-        assert_ne!(
-            remote_refresh_marker(&credentials),
-            Some(stale_active_email.as_bytes())
-        );
+    fn a_remote_answer_carries_no_email() {
         let identity = remote_identity(Some("Paid".to_string()));
         assert_eq!(identity.email, None);
         assert_eq!(identity.plan.as_deref(), Some("Paid"));
-
-        let access_only = json!({ "access_token": "access-is-not-the-frozen-marker" });
-        assert_eq!(remote_refresh_marker(&access_only), None);
-    }
-
-    #[test]
-    fn local_route_fails_closed_without_authenticated_email() {
-        let fetched = parse_user_status(
-            r#"{"userStatus":{"cascadeModelConfigData":{"clientModelConfigs":[]}}}"#,
-            Utc::now(),
-        )
-        .unwrap();
-        assert_eq!(
-            fetched.account_scope,
-            Err(AccountScopeError::NoTrustedEvidence)
-        );
-        assert_eq!(
-            fetched.history_scope,
-            Err(AccountScopeError::NoTrustedEvidence)
-        );
-    }
-
-    /// A2b: the local IDE route resolves authoritatively today by the
-    /// authenticated `GetUserStatus` email. Its history scope must consume the
-    /// same email, or two accounts on one installation would share one series.
-    #[test]
-    fn histid_a_local_history_scope_consumes_the_authenticated_email() {
-        let scope = TestRefreshScope::new("antigravity", "histid-antigravity");
-        let resolve = |provider: &str, authoritative: Option<(AuthoritativeIdKind, &str)>| {
-            scope.resolve_history(provider, authoritative)
-        };
-        let identity = |email: Option<&str>| AgentIdentity {
-            email: email.map(str::to_string),
-            plan: None,
-        };
-
-        let one =
-            resolve_local_history_scope_with(Some(&identity(Some("one@example.invalid"))), resolve)
-                .expect("authoritative history scope");
-        let expected = scope
-            .resolve_authoritative(
-                "antigravity",
-                AuthoritativeIdKind::Email,
-                "one@example.invalid",
-            )
-            .unwrap();
-        assert_eq!(one.as_str(), expected.as_str());
-
-        let two =
-            resolve_local_history_scope_with(Some(&identity(Some("two@example.invalid"))), resolve)
-                .expect("second authoritative history scope");
-        assert_ne!(
-            crate::agent_quota_history::SeriesKey::new("antigravity", &one, "model.v1"),
-            crate::agent_quota_history::SeriesKey::new("antigravity", &two, "model.v1")
-        );
-
-        let constant = scope.resolve_history("antigravity", None).unwrap();
-        for absent in [None, Some(identity(None)), Some(identity(Some("  ")))] {
-            let fallback = resolve_local_history_scope_with(absent.as_ref(), resolve)
-                .expect("email-less local route must fall back to the constant, not error");
-            assert_eq!(fallback.as_str(), constant.as_str());
-            assert_ne!(fallback.as_str(), one.as_str());
-            assert_ne!(fallback.as_str(), two.as_str());
-        }
-        scope.cleanup();
     }
 
     #[test]
@@ -6515,308 +4856,86 @@ mod tests {
         );
     }
 
-    fn orchestration_fetched(source: &str) -> Fetched {
-        Fetched {
-            agy_login_marker: None,
-            bound_account_key: None,
-            summary_fallback: None,
-            source: source.to_string(),
-            identity: None,
-            account_scope: Err(AccountScopeError::NoTrustedEvidence),
-            history_scope: Err(AccountScopeError::NoTrustedEvidence),
-            cache_binding: None,
-            windows: Vec::new(),
-        }
-    }
-
-    #[derive(Default)]
-    struct TierCalls {
-        agy: std::cell::Cell<u32>,
-        local: std::cell::Cell<u32>,
-        oauth: std::cell::Cell<u32>,
-    }
-
-    async fn tiered_fetch(
-        calls: &TierCalls,
-        agy_result: Result<Fetched, ProviderFetchFailure>,
-        local: LocalAttempt,
-        oauth: Result<Fetched, ProviderFetchFailure>,
-        in_use: bool,
-    ) -> Result<Fetched, ProviderFetchFailure> {
-        let mut agy_result = Some(agy_result);
-        let mut local = Some(local);
-        let mut oauth = Some(oauth);
-        fetch_tiers(
-            || async {
-                calls.agy.set(calls.agy.get() + 1);
-                agy_result.take().unwrap()
-            },
-            || in_use,
-            || async {
-                calls.local.set(calls.local.get() + 1);
-                local.take().unwrap()
-            },
-            || async {
-                calls.oauth.set(calls.oauth.get() + 1);
-                oauth.take().unwrap()
-            },
-        )
-        .await
-    }
-
-    fn terminal_display(result: Result<Fetched, ProviderFetchFailure>) -> String {
-        match result {
-            Err(ProviderFetchFailure::Terminal { display }) => display,
-            other => panic!("expected a Terminal failure, got {other:?}"),
-        }
-    }
-
-    /// With Tier 1 (Local IDE RPC) and Tier 2 (OAuth remote) off by default,
-    /// Tier 0 (`agy` CLI `-p`) answers without needing either risky route;
-    /// on Tier 0 miss, neither risky route runs.
-    #[allow(clippy::await_holding_lock)]
+    /// The main card has one source. With the bound account's own card holding
+    /// quota and captured polling on, a failed agy run is still the card's
+    /// answer; the stored account keeps its own card.
     #[tokio::test]
-    async fn tiers_default_to_agy_only_and_risky_routes_stay_off() {
-        let _guard = REMOTE_FALLBACK_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        set_remote_fallback(Some(br#"{"allowed":false}"#)).unwrap();
-        set_local_ide_rpc(Some(br#"{"allowed":false}"#)).unwrap();
-
-        let calls = TierCalls::default();
-        let ok_agy = tiered_fetch(
-            &calls,
-            Ok(orchestration_fetched("agy")),
-            LocalAttempt::Success(orchestration_fetched("cli")),
-            Ok(orchestration_fetched("oauth")),
-            true,
-        )
-        .await
-        .unwrap();
-        assert_eq!(ok_agy.source, "agy");
-        assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (1, 0, 0));
-
-        let calls = TierCalls::default();
-        let shown = terminal_display(
-            tiered_fetch(
-                &calls,
-                Err(ProviderFetchFailure::terminal(AGY_NOT_FOUND)),
-                LocalAttempt::Success(orchestration_fetched("cli")),
-                Ok(orchestration_fetched("oauth")),
-                true,
+    async fn the_main_card_shows_agys_failure_and_never_another_source() {
+        let io = FakeIo::new("agy-only-main");
+        let key = captured_key("sub-a");
+        let (account_scope, history_scope) = io.scopes(&key);
+        let captured = io
+            .quota("ya29.test".to_string(), account_scope.expect("scope"), history_scope, Utc::now())
+            .await
+            .expect("the fake quota answers");
+        for failed in ["agy failed", AGY_NOT_FOUND, AGY_NOT_SIGNED_IN, AGY_TIMED_OUT] {
+            let bound = BoundOAuth::from_raw(key.clone(), "marker".to_string(), &Ok(captured.clone()));
+            let failure = fetch_main(
+                Some(bound),
+                || async { Err(ProviderFetchFailure::terminal(failed)) },
+                || true,
+                || vec![CapturedAccount { key: key.clone(), label: "a@example.com".to_string() }],
             )
-            .await,
-        );
-        assert_eq!(shown, ANTIGRAVITY_CLI_REQUIRED_ERROR);
-        assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (1, 0, 0));
+            .await
+            .expect_err("a failed agy run has no stand-in");
+            assert!(
+                matches!(failure, ProviderFetchFailure::Terminal { ref display } if display == failed),
+                "{failed}: {failure:?}"
+            );
+        }
+    }
 
-        let calls = TierCalls::default();
-        let shown = terminal_display(
-            tiered_fetch(
-                &calls,
-                Err(ProviderFetchFailure::terminal(AGY_NOT_FOUND)),
-                LocalAttempt::RouteMiss,
-                Ok(orchestration_fetched("oauth")),
-                false,
-            )
-            .await,
-        );
-        assert_eq!(shown, ANTIGRAVITY_UNCONFIGURED_ERROR);
-        assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (1, 0, 0));
-
-        // When agy is installed but not signed in and Local IDE RPC is off,
-        // the message names the "Read from running Antigravity IDE" switch.
-        let calls = TierCalls::default();
-        let shown = terminal_display(
-            tiered_fetch(
-                &calls,
-                Err(ProviderFetchFailure::terminal(AGY_NOT_SIGNED_IN)),
-                LocalAttempt::Success(orchestration_fetched("cli")),
-                Ok(orchestration_fetched("oauth")),
-                true,
-            )
-            .await,
-        );
-        assert_eq!(shown, ANTIGRAVITY_CLI_NOT_SIGNED_IN_ERROR);
-        assert!(shown.contains("Read from running Antigravity IDE"));
-        assert!(ANTIGRAVITY_CLI_REQUIRED_ERROR.contains("Read from running Antigravity IDE"));
-        assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (1, 0, 0));
-
-        // Tier 1 on: the IDE is asked first and its answer wins over a
-        // working agy, which is then not run at all. (Control: the first
-        // case above, same inputs with the switch off, answers from agy.)
-        set_local_ide_rpc(Some(br#"{"allowed":true}"#)).unwrap();
-        set_remote_fallback(Some(br#"{"allowed":true}"#)).unwrap();
-        let calls = TierCalls::default();
-        let ok_local = tiered_fetch(
-            &calls,
-            Ok(orchestration_fetched("agy")),
-            LocalAttempt::Success(orchestration_fetched("cli")),
-            Ok(orchestration_fetched("oauth")),
-            true,
-        )
-        .await
-        .unwrap();
-        assert_eq!(ok_local.source, "cli");
-        assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (0, 1, 0));
-
-        // Tier 1 on but the IDE is not running: agy answers, the IDE was
-        // asked exactly once, Tier 2 is not reached.
-        let calls = TierCalls::default();
-        let ok_agy = tiered_fetch(
-            &calls,
-            Ok(orchestration_fetched("agy")),
-            LocalAttempt::RouteMiss,
-            Ok(orchestration_fetched("oauth")),
-            true,
-        )
-        .await
-        .unwrap();
-        assert_eq!(ok_agy.source, "agy");
-        assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (1, 1, 0));
-
-        // When Tier 0 and Tier 1 miss and Tier 2 is enabled, Tier 2 runs.
-        let calls = TierCalls::default();
-        let ok_oauth = tiered_fetch(
-            &calls,
-            Err(ProviderFetchFailure::terminal(AGY_NOT_FOUND)),
-            LocalAttempt::RouteMiss,
-            Ok(orchestration_fetched("oauth")),
-            true,
-        )
-        .await
-        .unwrap();
-        assert_eq!(ok_oauth.source, "oauth");
-        assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (1, 1, 1));
-
-        // When Tier 0 fails with a CLI terminal error (e.g. paused after a
-        // spawn failure) and Tier 2 returns a Transient failure, preserve the
-        // OAuth Transient and its verified binding so last-good recovery works.
-        let calls = TierCalls::default();
-        let binding = ProviderCacheBinding::primary(AccountScope::for_test("oauth-acct"));
-        let transient = ProviderFetchFailure::transient(
-            "Antigravity network blip",
-            Some(binding.clone()),
-            crate::agent_usage::SafeTransportDiagnostic::from_facts(
-                TransportErrorFacts::synthetic(true, false, TransportPhase::Request, None),
-            ),
-        );
-        let err = tiered_fetch(
-            &calls,
-            Err(ProviderFetchFailure::terminal(AGY_TIMED_OUT)),
-            LocalAttempt::RouteMiss,
-            Err(transient),
-            true,
-        )
-        .await
-        .unwrap_err();
-        match err {
-            ProviderFetchFailure::Transient {
-                display,
-                attempt_binding,
-                ..
-            } => {
-                assert_eq!(display, "Antigravity network blip");
-                assert_eq!(attempt_binding, Some(binding));
+    /// The card looks these texts up in the app's string tables. A text that is
+    /// changed here only would be shown in English.
+    #[test]
+    fn the_messages_about_agy_have_translations() {
+        for table in [
+            include_str!("../../../Sources/Syrtis/Resources/Localizations/zh-Hant.lproj/Localizable.strings"),
+            include_str!("../../../Sources/Syrtis/Resources/Localizations/zh-Hans.lproj/Localizable.strings"),
+        ] {
+            for text in [AGY_NOT_FOUND, AGY_NOT_SIGNED_IN, ANTIGRAVITY_UNCONFIGURED_ERROR] {
+                assert!(table.contains(&format!("\n\"{text}\" = \"")), "{text}");
             }
-            other => panic!("expected OAuth Transient failure to be preserved, got {other:?}"),
         }
-        assert_eq!((calls.agy.get(), calls.local.get(), calls.oauth.get()), (1, 1, 1));
-
-        set_local_ide_rpc(None).unwrap();
-        set_remote_fallback(None).unwrap();
     }
 
-    #[allow(clippy::await_holding_lock)]
+    /// The two messages a user can act on, as the card shows them; without any
+    /// trace of Antigravity the card is unconfigured instead.
     #[tokio::test]
-    async fn bound_substitution_requires_both_captured_and_remote_gates() {
-        let _guard = REMOTE_FALLBACK_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let marker = r#"0x32303236303932333137343035365A00  "20260923174056Z\000""#;
-        let key = captured_key("sub-bound");
-        let make_offer = || {
-            let mut fetched = orchestration_fetched("oauth");
-            fetched.windows.push(UsageWindow::from_provider_used_percent(
-                "5h".to_string(),
-                25.0,
+    async fn a_missing_or_signed_out_agy_says_what_to_install() {
+        for (failed, in_use, shown) in [
+            (
+                AGY_NOT_FOUND,
+                true,
+                "Antigravity CLI (agy) was not found. Install agy and sign in to it to see your quota.",
+            ),
+            (
+                AGY_NOT_SIGNED_IN,
+                true,
+                "Antigravity CLI is not signed in. Sign in to agy to see your quota.",
+            ),
+            (AGY_NOT_FOUND, false, ANTIGRAVITY_UNCONFIGURED_ERROR),
+            (AGY_NOT_SIGNED_IN, false, ANTIGRAVITY_UNCONFIGURED_ERROR),
+        ] {
+            let failure = fetch_main(
                 None,
-                agy_now(),
-            ));
-            BoundOAuth::from_raw(key.clone(), marker.to_string(), &Ok(fetched))
-        };
-
-        // Case 1: remote ON, captured OFF -> no substitution, post-marker never read.
-        set_remote_fallback(Some(br#"{"allowed":true}"#)).unwrap();
-        set_captured_accounts_enabled(Some(br#"{"allowed":false}"#)).unwrap();
-        let reads = std::cell::Cell::new(0);
-        let res = fetch_oauth_with_bound(
-            || async { Err(ProviderFetchFailure::terminal("oauth terminal")) },
-            Some(make_offer()),
-            || async {
-                reads.set(reads.get() + 1);
-                Some(marker.to_string())
-            },
-        )
-        .await;
-        assert_eq!(terminal_display(res), "oauth terminal");
-        assert_eq!(reads.get(), 0, "post-marker must not be read when captured gate is off");
-
-        // Case 2: remote OFF, captured ON -> no substitution, post-marker never read.
-        set_remote_fallback(Some(br#"{"allowed":false}"#)).unwrap();
-        set_captured_accounts_enabled(Some(br#"{"allowed":true}"#)).unwrap();
-        let res = fetch_oauth_with_bound(
-            || async { Err(ProviderFetchFailure::terminal("oauth terminal")) },
-            Some(make_offer()),
-            || async {
-                reads.set(reads.get() + 1);
-                Some(marker.to_string())
-            },
-        )
-        .await;
-        assert_eq!(terminal_display(res), "oauth terminal");
-        assert_eq!(reads.get(), 0, "post-marker must not be read when remote gate is off");
-
-        // Case 3: both ON -> matching post-marker substitutes.
-        set_remote_fallback(Some(br#"{"allowed":true}"#)).unwrap();
-        set_captured_accounts_enabled(Some(br#"{"allowed":true}"#)).unwrap();
-        let substituted = fetch_oauth_with_bound(
-            || async { Err(ProviderFetchFailure::terminal("oauth terminal")) },
-            Some(make_offer()),
-            || async {
-                reads.set(reads.get() + 1);
-                Some(marker.to_string())
-            },
-        )
-        .await
-        .expect("both gates on with matching marker substitutes");
-        assert_eq!(reads.get(), 1);
-        assert_eq!(substituted.source, "oauth");
-        assert_eq!(substituted.bound_account_key.as_deref(), Some(key.as_str()));
-        assert_eq!(substituted.agy_login_marker.as_deref(), Some(marker));
-
-        // Case 4: both ON, primary OAuth succeeds -> primary wins, no post-marker read.
-        let ok_primary = fetch_oauth_with_bound(
-            || async { Ok(orchestration_fetched("oauth")) },
-            Some(make_offer()),
-            || async {
-                reads.set(reads.get() + 1);
-                Some(marker.to_string())
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(reads.get(), 1, "primary success must not read post-marker");
-        assert_eq!(ok_primary.bound_account_key, None);
-
-        set_remote_fallback(None).unwrap();
-        set_captured_accounts_enabled(None).unwrap();
+                || async { Err(ProviderFetchFailure::terminal(failed)) },
+                || in_use,
+                Vec::new,
+            )
+            .await
+            .expect_err("no quota");
+            assert!(
+                matches!(failure, ProviderFetchFailure::Terminal { ref display } if display == shown),
+                "{failed} in_use={in_use}: {failure:?}"
+            );
+        }
     }
 
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn captured_accounts_gate_defaults_off_and_blocks_entrypoints() {
-        let _guard = REMOTE_FALLBACK_TEST_LOCK
+        let _guard = CAPTURED_GATE_TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(!std::hint::black_box(CAPTURED_ACCOUNTS_DEFAULT));
@@ -6826,38 +4945,6 @@ mod tests {
         assert_eq!(auto_capture(&[]).await, Err(CaptureError::Disabled));
         let err = fetch_captured(&captured_key("sub-a"), "a@example.com", Utc::now()).await;
         assert_eq!(terminal_display(err), CAPTURED_ACCOUNTS_DISABLED_ERROR);
-    }
-
-    /// The default is off, and every malformed input turns each gate off.
-    #[test]
-    fn remote_fallback_defaults_off_and_fails_closed() {
-        // A runtime check (not `const`), so flipping the default fails a test
-        // rather than the build.
-        assert!(!std::hint::black_box(REMOTE_FALLBACK_DEFAULT), "remote routes default to off");
-        assert!(!std::hint::black_box(LOCAL_IDE_RPC_DEFAULT), "local IDE RPC defaults to off");
-        assert!(!std::hint::black_box(CAPTURED_ACCOUNTS_DEFAULT), "captured accounts default to off");
-        let _guard = REMOTE_FALLBACK_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for bad in [&b"{"[..], b"[]", br#"{"allowed":"yes"}"#, br#"{}"#, b"\xff"] {
-            set_remote_fallback(Some(br#"{"allowed":true}"#)).unwrap();
-            assert_eq!(set_remote_fallback(Some(bad)).unwrap_err(), REMOTE_FALLBACK_INVALID_JSON);
-            assert!(!remote_fallback_allowed());
-
-            set_local_ide_rpc(Some(br#"{"allowed":true}"#)).unwrap();
-            assert_eq!(set_local_ide_rpc(Some(bad)).unwrap_err(), LOCAL_IDE_RPC_INVALID_JSON);
-            assert!(!local_ide_rpc_allowed());
-
-            set_captured_accounts_enabled(Some(br#"{"allowed":true}"#)).unwrap();
-            assert_eq!(
-                set_captured_accounts_enabled(Some(bad)).unwrap_err(),
-                CAPTURED_ACCOUNTS_ENABLED_INVALID_JSON
-            );
-            assert!(!captured_accounts_allowed());
-        }
-        set_remote_fallback(None).unwrap();
-        set_local_ide_rpc(None).unwrap();
-        set_captured_accounts_enabled(None).unwrap();
     }
 
     /// The "in use" signals are existence checks; a bare home has none.
@@ -6886,40 +4973,6 @@ mod tests {
         assert!(antigravity_in_use_with(None, &[], None, std::slice::from_ref(&extra)));
     }
 
-    /// A credential that exists but cannot be parsed belongs to a configured
-    /// account, so it must NOT reach the absence marker. Before the split it
-    /// did: every `load_remote_credentials` failure became
-    /// `ANTIGRAVITY_UNCONFIGURED_ERROR`, so a corrupt `oauth_creds.json` took
-    /// the card out of tab navigation and claimed the user had never logged in.
-    #[test]
-    fn malformed_remote_credentials_are_unreadable_not_absent() {
-        let dir = std::env::temp_dir().join("tokenbar-antigravity-malformed-probe");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("oauth_creds.json");
-        std::fs::write(&path, b"{ this is not json").unwrap();
-
-        assert_eq!(
-            load_remote_credentials(&path),
-            Err(RemoteCredentialError::Unreadable)
-        );
-        let failure = remote_credentials_or_unconfigured(&path).unwrap_err();
-        assert!(
-            matches!(
-                failure,
-                ProviderFetchFailure::Terminal { ref display }
-                    if display == ANTIGRAVITY_UNREADABLE_ERROR
-            ),
-            "a corrupt credential must not read as an absent one, got {failure:?}"
-        );
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(
-            load_remote_credentials(&path),
-            Err(RemoteCredentialError::Absent),
-            "control: the same path with the file gone IS absent, so the case above \
-             is the parse and not the path"
-        );
-    }
-
     fn orchestration_transient(display: &str) -> ProviderFetchFailure {
         ProviderFetchFailure::transient(
             display,
@@ -6930,50 +4983,55 @@ mod tests {
         )
     }
 
+    fn terminal_display(result: Result<Fetched, ProviderFetchFailure>) -> String {
+        match result {
+            Err(ProviderFetchFailure::Terminal { display }) => display,
+            other => panic!("expected a terminal failure, got {other:?}"),
+        }
+    }
+
+    fn orchestration_fetched(source: &str) -> Fetched {
+        Fetched {
+            agy_login_marker: None,
+            summary_fallback: None,
+            source: source.to_string(),
+            identity: None,
+            account_scope: Err(AccountScopeError::NoTrustedEvidence),
+            history_scope: Err(AccountScopeError::NoTrustedEvidence),
+            cache_binding: None,
+            windows: vec![],
+        }
+    }
+
     #[tokio::test]
-    async fn orchestration_local_success_and_primary_terminal_do_not_call_later_routes() {
-        let primary_calls = std::cell::Cell::new(0);
-        let secondary_calls = std::cell::Cell::new(0);
-        let local = fetch_with(
-            || async { LocalAttempt::Success(orchestration_fetched("cli")) },
-            || async {
-                primary_calls.set(primary_calls.get() + 1);
-                PrimaryAttempt::<()>::FinalFailure(ProviderFetchFailure::terminal("unexpected"))
-            },
-            |_: ()| async {
-                secondary_calls.set(secondary_calls.get() + 1);
-                Ok(orchestration_fetched("secondary"))
-            },
+    async fn orchestration_primary_success_and_terminal_do_not_call_the_secondary() {
+        let success = fetch_with(
+            || async { PrimaryAttempt::<()>::Success(orchestration_fetched("oauth")) },
+            |_| async { panic!("success must not call secondary") },
         )
         .await
         .unwrap();
-        assert_eq!(local.source, "cli");
-        assert_eq!(primary_calls.get(), 0);
-        assert_eq!(secondary_calls.get(), 0);
+        assert_eq!(success.source, "oauth");
 
         let failure = fetch_with(
-            || async { LocalAttempt::RouteMiss },
             || async {
-                PrimaryAttempt::<()>::FinalFailure(ProviderFetchFailure::terminal("primary 401"))
+                PrimaryAttempt::<()>::FinalFailure(ProviderFetchFailure::terminal(
+                    "primary terminal",
+                ))
             },
-            |_: ()| async {
-                secondary_calls.set(secondary_calls.get() + 1);
-                Ok(orchestration_fetched("secondary"))
-            },
+            |_| async { panic!("terminal primary must not call secondary") },
         )
         .await
         .unwrap_err();
         assert!(matches!(
             failure,
-            ProviderFetchFailure::Terminal { ref display } if display == "primary 401"
+            ProviderFetchFailure::Terminal { display } if display == "primary terminal"
         ));
-        assert_eq!(secondary_calls.get(), 0);
     }
 
     #[tokio::test]
     async fn orchestration_primary_forbidden_uses_secondary_result() {
         let success = fetch_with(
-            || async { LocalAttempt::RouteMiss },
             || async { PrimaryAttempt::Forbidden(()) },
             |()| async { Ok(orchestration_fetched("secondary")) },
         )
@@ -6982,7 +5040,6 @@ mod tests {
         assert_eq!(success.source, "secondary");
 
         let transient = fetch_with(
-            || async { LocalAttempt::RouteMiss },
             || async { PrimaryAttempt::Forbidden(()) },
             |()| async { Err(orchestration_transient("secondary transient")) },
         )
@@ -6995,7 +5052,6 @@ mod tests {
         ));
 
         let terminal = fetch_with(
-            || async { LocalAttempt::RouteMiss },
             || async { PrimaryAttempt::Forbidden(()) },
             |()| async { Err(ProviderFetchFailure::terminal("secondary terminal")) },
         )
@@ -7011,7 +5067,6 @@ mod tests {
     #[tokio::test]
     async fn orchestration_schema_and_transient_precedence_is_fail_closed() {
         let schema_recovered = fetch_with(
-            || async { LocalAttempt::RouteMiss },
             || async {
                 PrimaryAttempt::SchemaContradiction {
                     context: (),
@@ -7025,7 +5080,6 @@ mod tests {
         assert_eq!(schema_recovered.source, "secondary");
 
         let schema_stays_terminal = fetch_with(
-            || async { LocalAttempt::RouteMiss },
             || async {
                 PrimaryAttempt::SchemaContradiction {
                     context: (),
@@ -7042,7 +5096,6 @@ mod tests {
         ));
 
         let transient_recovered = fetch_with(
-            || async { LocalAttempt::RouteMiss },
             || async {
                 PrimaryAttempt::Transient {
                     context: (),
@@ -7056,7 +5109,6 @@ mod tests {
         assert_eq!(transient_recovered.source, "secondary");
 
         let transient_then_terminal = fetch_with(
-            || async { LocalAttempt::RouteMiss },
             || async {
                 PrimaryAttempt::Transient {
                     context: (),
@@ -7074,7 +5126,6 @@ mod tests {
         ));
 
         let both_transient = fetch_with(
-            || async { LocalAttempt::RouteMiss },
             || async {
                 PrimaryAttempt::Transient {
                     context: (),
@@ -7090,420 +5141,6 @@ mod tests {
             ProviderFetchFailure::Transient { ref display, .. }
                 if display == "secondary transient"
         ));
-    }
-
-    fn checkpoint_at(
-        target: Option<RefreshCheckpoint>,
-    ) -> impl FnMut(RefreshCheckpoint) -> Result<(), ProviderFetchFailure> {
-        move |checkpoint| {
-            if Some(checkpoint) == target {
-                Err(ProviderFetchFailure::terminal("injected crash"))
-            } else {
-                Ok(())
-            }
-        }
-    }
-
-    async fn test_refresh_response(
-        refresh_token: String,
-        _attempt_binding: ProviderCacheBinding,
-    ) -> Result<Value, ProviderFetchFailure> {
-        assert_eq!(refresh_token, "antigravity-old-refresh");
-        Ok(json!({
-            "access_token": "antigravity-new-access",
-            "refresh_token": "antigravity-new-refresh",
-            "expires_in": 3600
-        }))
-    }
-
-    fn setup_refresh(tag: &str) -> (TestRefreshScope, PathBuf, AccountScope, Vec<u8>, String) {
-        let scope = TestRefreshScope::new("antigravity", tag);
-        let path = scope.root().join("antigravity/oauth_creds.json");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            serde_json::to_vec_pretty(&json!({
-                "access_token": "antigravity-old-access",
-                "refresh_token": "antigravity-old-refresh",
-                "expiry_date": 0
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let location = remote_scope_location(&path).unwrap();
-        let old_scope = scope
-            .resolve_current("google-oauth-creds", &location, b"antigravity-old-refresh")
-            .unwrap();
-        let metadata = scope.metadata_bytes();
-        (scope, path, old_scope, metadata, location)
-    }
-
-    async fn run_refresh(
-        scope: &TestRefreshScope,
-        path: &Path,
-        crash: Option<RefreshCheckpoint>,
-    ) -> Result<(Value, String, AccountScope, Option<ProviderCacheBinding>), ProviderFetchFailure>
-    {
-        let now = DateTime::parse_from_rfc3339("2026-07-17T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        refresh_access_token_with(
-            path,
-            now,
-            scope,
-            test_refresh_response,
-            |creds| write_creds_atomic(path, creds),
-            checkpoint_at(crash),
-        )
-        .await
-    }
-
-    fn stored_refresh_token(path: &Path) -> String {
-        let credentials = load_remote_credentials(path).unwrap();
-        std::str::from_utf8(remote_refresh_marker(&credentials).unwrap())
-            .unwrap()
-            .to_string()
-    }
-
-    #[tokio::test]
-    async fn refresh_rejects_concurrent_account_switch_without_touching_b() {
-        const B_BYTES: &[u8] = br#"{
-  "access_token": "account-b-access",
-  "refresh_token": "account-b-refresh",
-  "id_token": "account-b-id",
-  "expiry_date": 4102444800000,
-  "sibling": {"writer": "b", "revision": 2}
-}
-"#;
-        let (scope, path, _, before, _) = setup_refresh("antigravity-target-switch");
-        let request_path = path.clone();
-        let now = DateTime::parse_from_rfc3339("2026-07-17T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-
-        let failure = refresh_access_token_with(
-            &path,
-            now,
-            &scope,
-            move |refresh_token, _attempt_binding| async move {
-                assert_eq!(refresh_token, "antigravity-old-refresh");
-                std::fs::write(&request_path, B_BYTES).unwrap();
-                Ok(json!({
-                    "access_token": "antigravity-new-access",
-                    "refresh_token": "antigravity-new-refresh"
-                }))
-            },
-            |_| -> std::io::Result<()> {
-                panic!("target mismatch must not reach credential persistence")
-            },
-            checkpoint_at(None),
-        )
-        .await
-        .unwrap_err();
-
-        assert!(matches!(failure, ProviderFetchFailure::Terminal { .. }));
-        let stored_bytes = std::fs::read(&path).unwrap();
-        assert_eq!(stored_bytes, B_BYTES);
-        assert!(!String::from_utf8_lossy(&stored_bytes).contains("antigravity-new"));
-        let stored = load_remote_credentials(&path).unwrap();
-        assert_eq!(stored["access_token"], "account-b-access");
-        assert_eq!(stored["refresh_token"], "account-b-refresh");
-        assert_eq!(stored["id_token"], "account-b-id");
-        assert_eq!(stored["sibling"]["writer"], "b");
-        assert_eq!(scope.metadata_bytes(), before);
-        scope.cleanup();
-    }
-
-    #[tokio::test]
-    async fn refresh_patches_unchanged_target_and_preserves_current_root_siblings() {
-        let (scope, path, old_scope, _, location) = setup_refresh("antigravity-target-unchanged");
-        std::fs::write(
-            &path,
-            serde_json::to_vec_pretty(&json!({
-                "access_token": "antigravity-old-access",
-                "refresh_token": "antigravity-old-refresh",
-                "id_token": "antigravity-old-id",
-                "expiry_date": 0,
-                "stale_only": "must-not-return"
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let current = json!({
-            "access_token": "concurrent-access",
-            "refresh_token": "antigravity-old-refresh",
-            "id_token": "concurrent-id",
-            "expiry_date": 0,
-            "token_type": "current-writer",
-            "sibling": {"writer": "antigravity-cli", "revision": 2},
-            "unrelated": [1, 2, 3]
-        });
-        let current_bytes = serde_json::to_vec_pretty(&current).unwrap();
-        let request_path = path.clone();
-        let now = DateTime::parse_from_rfc3339("2026-07-17T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-
-        let (refreshed, access_token, scope_outcome, cache_binding) = refresh_access_token_with(
-            &path,
-            now,
-            &scope,
-            move |refresh_token, _attempt_binding| async move {
-                assert_eq!(refresh_token, "antigravity-old-refresh");
-                std::fs::write(&request_path, current_bytes).unwrap();
-                Ok(json!({
-                    "access_token": "antigravity-new-access",
-                    "refresh_token": "antigravity-new-refresh",
-                    "id_token": "antigravity-new-id",
-                    "expires_in": 3600,
-                    "token_type": "provider-response"
-                }))
-            },
-            |credentials| write_creds_atomic(&path, credentials),
-            checkpoint_at(None),
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(access_token, "antigravity-new-access");
-        assert_eq!(scope_outcome, old_scope);
-        assert_eq!(
-            cache_binding,
-            Some(ProviderCacheBinding::primary(old_scope.clone()))
-        );
-        let stored = load_remote_credentials(&path).unwrap();
-        assert_eq!(refreshed, stored);
-        assert_eq!(stored["access_token"], "antigravity-new-access");
-        assert_eq!(stored["refresh_token"], "antigravity-new-refresh");
-        assert_eq!(stored["id_token"], "antigravity-new-id");
-        assert_eq!(
-            stored["expiry_date"].as_f64(),
-            Some(now.timestamp_millis() as f64 + 3_600_000.0)
-        );
-        assert_eq!(stored["token_type"], "current-writer");
-        assert_eq!(stored["sibling"]["writer"], "antigravity-cli");
-        assert_eq!(stored["sibling"]["revision"], 2);
-        assert_eq!(stored["unrelated"], json!([1, 2, 3]));
-        assert!(stored.get("stale_only").is_none());
-        assert_eq!(
-            scope
-                .resolve_current("google-oauth-creds", &location, b"antigravity-new-refresh",)
-                .unwrap(),
-            old_scope
-        );
-        scope.cleanup();
-    }
-
-    #[tokio::test]
-    async fn refresh_rejects_concurrent_logout_removal_and_malformed_root_without_restoring_a() {
-        const LOGGED_OUT_BYTES: &[u8] = br#"{
-  "sibling": {"writer": "logout", "revision": 2}
-}
-"#;
-        const MALFORMED_BYTES: &[u8] = b"{not-json";
-        let cases: [(&str, Option<&[u8]>); 3] = [
-            ("logout", Some(LOGGED_OUT_BYTES)),
-            ("removed", None),
-            ("malformed", Some(MALFORMED_BYTES)),
-        ];
-
-        for (case, current_bytes) in cases {
-            let (scope, path, _, before, _) = setup_refresh(&format!("antigravity-target-{case}"));
-            let request_path = path.clone();
-            let now = DateTime::parse_from_rfc3339("2026-07-17T00:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc);
-
-            let failure = refresh_access_token_with(
-                &path,
-                now,
-                &scope,
-                move |refresh_token, _attempt_binding| async move {
-                    assert_eq!(refresh_token, "antigravity-old-refresh");
-                    if let Some(bytes) = current_bytes {
-                        std::fs::write(&request_path, bytes).unwrap();
-                    } else {
-                        std::fs::remove_file(&request_path).unwrap();
-                    }
-                    Ok(json!({
-                        "access_token": "antigravity-new-access",
-                        "refresh_token": "antigravity-new-refresh"
-                    }))
-                },
-                |_| -> std::io::Result<()> {
-                    panic!("missing or malformed target must not reach credential persistence")
-                },
-                checkpoint_at(None),
-            )
-            .await
-            .unwrap_err();
-
-            assert!(matches!(failure, ProviderFetchFailure::Terminal { .. }));
-            assert_eq!(scope.metadata_bytes(), before);
-            if let Some(expected) = current_bytes {
-                let stored = std::fs::read(&path).unwrap();
-                assert_eq!(stored, expected);
-                assert!(!String::from_utf8_lossy(&stored).contains("antigravity-new"));
-            } else {
-                assert!(!path.exists());
-            }
-            scope.cleanup();
-        }
-    }
-
-    #[tokio::test]
-    async fn refresh_crash_boundaries_and_scope_gate_use_production_sequence() {
-        for boundary in [
-            RefreshCheckpoint::Reloaded,
-            RefreshCheckpoint::NetworkReturned,
-            RefreshCheckpoint::MetadataHandled,
-            RefreshCheckpoint::CredentialsPersisted,
-        ] {
-            let (scope, path, old_scope, before, location) = setup_refresh("antigravity-crash");
-            let failure = run_refresh(&scope, &path, Some(boundary))
-                .await
-                .unwrap_err();
-            assert!(matches!(
-                failure,
-                ProviderFetchFailure::Terminal { ref display } if display == "injected crash"
-            ));
-            assert_eq!(
-                stored_refresh_token(&path),
-                if boundary == RefreshCheckpoint::CredentialsPersisted {
-                    "antigravity-new-refresh"
-                } else {
-                    "antigravity-old-refresh"
-                }
-            );
-            if matches!(
-                boundary,
-                RefreshCheckpoint::Reloaded | RefreshCheckpoint::NetworkReturned
-            ) {
-                assert_eq!(scope.metadata_bytes(), before);
-            } else {
-                assert_ne!(scope.metadata_bytes(), before);
-                assert_eq!(
-                    scope
-                        .resolve_current(
-                            "google-oauth-creds",
-                            &location,
-                            b"antigravity-old-refresh",
-                        )
-                        .unwrap(),
-                    old_scope
-                );
-                assert_eq!(
-                    scope
-                        .resolve_current(
-                            "google-oauth-creds",
-                            &location,
-                            b"antigravity-new-refresh",
-                        )
-                        .unwrap(),
-                    old_scope
-                );
-            }
-            scope.cleanup();
-        }
-
-        let (scope, path, old_scope, before, location) = setup_refresh("antigravity-metadata-fail");
-        scope.fail_metadata_save();
-        let failure = run_refresh(&scope, &path, None).await.unwrap_err();
-        assert!(matches!(failure, ProviderFetchFailure::Terminal { .. }));
-        assert_eq!(scope.metadata_bytes(), before);
-        assert_eq!(stored_refresh_token(&path), "antigravity-old-refresh");
-        assert_eq!(
-            scope
-                .resolve_current("google-oauth-creds", &location, b"antigravity-old-refresh")
-                .unwrap(),
-            old_scope
-        );
-        scope.cleanup();
-
-        let (scope, path, old_scope, _, location) = setup_refresh("antigravity-save-fail");
-        let now = DateTime::parse_from_rfc3339("2026-07-17T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let (refreshed, access_token, scope_outcome, cache_binding) = refresh_access_token_with(
-            &path,
-            now,
-            &scope,
-            test_refresh_response,
-            |_| Err(std::io::Error::other("injected save failure")),
-            checkpoint_at(None),
-        )
-        .await
-        .unwrap();
-        assert_eq!(access_token, "antigravity-new-access");
-        assert_eq!(remote_access_token(&refreshed).unwrap(), access_token);
-        assert_eq!(scope_outcome, old_scope);
-        assert_eq!(cache_binding, None);
-        assert_eq!(stored_refresh_token(&path), "antigravity-old-refresh");
-        assert_eq!(
-            scope
-                .resolve_current("google-oauth-creds", &location, b"antigravity-new-refresh")
-                .unwrap(),
-            old_scope
-        );
-        scope.cleanup();
-
-        let (scope, path, old_scope, _, location) = setup_refresh("antigravity-success");
-        let (_, _, scope_outcome, cache_binding) = run_refresh(&scope, &path, None).await.unwrap();
-        assert_eq!(scope_outcome, old_scope);
-        assert_eq!(
-            cache_binding,
-            Some(ProviderCacheBinding::primary(old_scope.clone()))
-        );
-        assert_eq!(
-            scope
-                .resolve_current("google-oauth-creds", &location, b"antigravity-new-refresh")
-                .unwrap(),
-            old_scope
-        );
-        scope.cleanup();
-    }
-
-    #[tokio::test]
-    async fn refresh_transient_uses_lock_reloaded_binding_not_outer_binding() {
-        let (scope, path, inner_scope, _, location) = setup_refresh("antigravity-lock-binding");
-        let outer_scope = scope
-            .resolve_current("google-oauth-creds", &location, b"outer-refresh-a")
-            .unwrap();
-        assert_ne!(outer_scope, inner_scope);
-        let expected = ProviderCacheBinding::primary(inner_scope);
-        let request_expected = expected.clone();
-        let now = DateTime::parse_from_rfc3339("2026-07-17T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-
-        let failure = refresh_access_token_with(
-            &path,
-            now,
-            &scope,
-            move |refresh_token, attempt_binding| async move {
-                assert_eq!(refresh_token, "antigravity-old-refresh");
-                assert_eq!(attempt_binding, request_expected);
-                Err(ProviderFetchFailure::transient(
-                    "Antigravity token refresh failed. Retrying automatically.",
-                    Some(attempt_binding),
-                    crate::agent_usage::SafeTransportDiagnostic::from_facts(
-                        TransportErrorFacts::synthetic(true, false, TransportPhase::Request, None),
-                    ),
-                ))
-            },
-            |credentials| write_creds_atomic(&path, credentials),
-            checkpoint_at(None),
-        )
-        .await
-        .unwrap_err();
-
-        match failure {
-            ProviderFetchFailure::Transient {
-                attempt_binding, ..
-            } => assert_eq!(attempt_binding, Some(expected)),
-            ProviderFetchFailure::Terminal { .. } => panic!("timeout must remain transient"),
-        }
-        scope.cleanup();
     }
 
     /// #329: a quota poll must not be able to spawn the CLI when the CLI's own
@@ -7742,7 +5379,6 @@ mod tests {
     fn unreachable_probe_fetched(now: DateTime<Utc>) -> Fetched {
         Fetched {
             agy_login_marker: None,
-            bound_account_key: None,
             summary_fallback: None,
             source: "agy".to_string(),
             identity: None,
@@ -8152,7 +5788,6 @@ pub(crate) mod captured_test_support {
             .expect("a valid window");
             Ok(Fetched {
                 agy_login_marker: None,
-                bound_account_key: None,
                 summary_fallback: None,
                 source: "oauth".to_string(),
                 identity: Some(remote_identity(Some("Paid".to_string()))),
@@ -8175,6 +5810,7 @@ pub(crate) mod captured_test_support {
 
 #[cfg(test)]
 mod captured_account_tests {
+    use crate::agent_account_scope::RefreshScopeTransaction;
     use super::captured_test_support::*;
     use super::*;
 
@@ -8188,12 +5824,11 @@ mod captured_account_tests {
             .with_timezone(&Utc)
     }
 
-    /// One artifact naming the token's client and another, with ONE secret:
-    /// `preferred_client` pairs that secret with the LAST id (OTHER), so a
-    /// positional pick would refresh with the wrong client.
+    /// One artifact naming another client before the token's, with ONE secret:
+    /// a positional pick would refresh with the wrong client.
     fn artifacts_where_positional_pick_differs() -> Vec<Vec<u8>> {
         vec![
-            format!("ide\0{AUD}\0{OTHER}\0{}\0", secret('a')).into_bytes(),
+            format!("ide\0{OTHER}\0{AUD}\0{}\0", secret('a')).into_bytes(),
             format!("agy\0{OTHER}\0{}\0", secret('b')).into_bytes(),
         ]
     }
@@ -8253,13 +5888,9 @@ mod captured_account_tests {
 
     #[tokio::test]
     async fn capture_refreshes_with_the_client_named_by_aud() {
-        let ids = scan_client_ids(&artifacts_where_positional_pick_differs()[0]);
-        let secrets = scan_client_secrets(&artifacts_where_positional_pick_differs()[0]);
         assert_eq!(
-            preferred_client(&ids, &secrets)
-                .map(|client| client.0)
-                .as_deref(),
-            Some(OTHER),
+            artifact_clients(artifacts_where_positional_pick_differs())[0].id,
+            OTHER,
             "the fixture must make the positional pick differ from aud"
         );
 
@@ -10608,11 +8239,11 @@ mod plan_e_tests {
         assert_eq!(bound_account(Some(&binding_for(&a, MARKER)), &[], no_read).await, None);
     }
 
-    /// T5: the captured fetch failed, or answered without a window: nothing to
-    /// substitute, but the account is still known, so agy's own result can
-    /// continue its history. A result with a window is the other way round.
+    /// T5: the captured fetch failed, or answered without a window: the account
+    /// is still known, so agy's own result can continue its history. With a
+    /// window the captured card records it, and agy's result takes nothing.
     #[tokio::test]
-    async fn t5_a_failed_or_empty_captured_result_offers_only_the_identity() {
+    async fn t5_only_a_failed_or_empty_captured_result_offers_the_identity() {
         let io = FakeIo::new("plan-e-t5");
         let a = account("sub-a");
         let mut empty = captured_ok(&io, &a.key).await;
@@ -10624,7 +8255,6 @@ mod plan_e_tests {
         ] {
             let offer = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &raw);
             assert_eq!(offer.identity_without_quota().is_none(), has_quota);
-            assert_eq!(offer.substitute(Some(MARKER.to_string())).is_some(), has_quota);
         }
     }
 
@@ -10680,32 +8310,6 @@ mod plan_e_tests {
         }
     }
 
-    /// T1, T2, T10, T16, S7: `BoundOAuth::substitute` relabels a matching
-    /// post-marker and fails closed when the marker changed or is unreadable.
-    #[tokio::test]
-    async fn bound_oauth_substitute_requires_matching_post_marker() {
-        let io = FakeIo::new("plan-e-substitute");
-        let a = account("sub-a");
-        let captured = captured_ok(&io, &a.key).await;
-        assert!(captured.cache_binding.is_some() && captured.history_scope.is_ok());
-
-        let offer = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &Ok(captured.clone()));
-        let primary = offer.substitute(Some(MARKER.to_string())).expect("matching marker substitutes");
-        assert_eq!(primary.source, "oauth");
-        assert_eq!(primary.agy_login_marker.as_deref(), Some(MARKER));
-        assert_eq!(primary.bound_account_key.as_deref(), Some(a.key.as_str()));
-        assert!(primary.cache_binding.is_none(), "T16: no last-good binding");
-        assert!(matches!(primary.account_scope, Err(AccountScopeError::NoTrustedEvidence)));
-        assert!(matches!(primary.history_scope, Err(AccountScopeError::NoTrustedEvidence)));
-        assert_eq!(primary.windows.len(), 1);
-
-        let offer_moved = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &Ok(captured.clone()));
-        assert!(offer_moved.substitute(Some(OTHER_MARKER.to_string())).is_none());
-
-        let offer_unreadable = BoundOAuth::from_raw(a.key.clone(), MARKER.to_string(), &Ok(captured));
-        assert!(offer_unreadable.substitute(None).is_none());
-    }
-
     /// The login can change between the marker and the run. The account the run
     /// names decides, and never gets its reading into the other one's history.
     #[tokio::test]
@@ -10755,8 +8359,8 @@ mod plan_e_tests {
     }
 
     /// #667: the account that the log of agy's run names owns the reading, in
-    /// the history the local IDE route keeps for the same address. Not when a
-    /// stored account answers for that login, and never half of it.
+    /// the history kept for that address. Not when a stored account answers for
+    /// that login, and never half of it.
     #[tokio::test]
     async fn the_account_of_the_run_owns_agys_reading_when_no_stored_account_does() {
         let scopes = crate::agent_account_scope::test_support::TestRefreshScope::new("antigravity", "agy-run-account");
@@ -10782,15 +8386,13 @@ mod plan_e_tests {
             );
             fetched
         };
-        let ide = resolve_local_history_scope_with(
-            Some(&AgentIdentity { email: Some("user@example.com".to_string()), plan: None }),
-            |provider, id| scopes.resolve_history(provider, id),
-        )
-        .expect("a scope for the address");
+        let by_email = scopes
+            .resolve_history("antigravity", Some((AuthoritativeIdKind::Email, "user@example.com")))
+            .expect("a scope for the address");
 
         for others in [Vec::new(), stored("other@example.com")] {
             let named = adopt(run(Some("User@Example.com")), &others);
-            assert_eq!(named.history_scope.expect("recorded").as_str(), ide.as_str());
+            assert_eq!(named.history_scope.expect("recorded").as_str(), by_email.as_str());
             assert!(named.account_scope.is_ok());
             let shown = named.identity.expect("the card shows the account");
             assert_eq!((shown.email.as_deref(), shown.plan), (Some("User@Example.com"), None));
@@ -10954,16 +8556,11 @@ mod plan_e_tests {
 
     /// S3a: the binding is read once, at the start of the fetch. A setter call
     /// between the pre read and the decision (another poll binding another
-    /// account) does not change the key the substituted primary carries.
+    /// account) does not change whose history agy's result continues.
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
-    async fn s3a_a_binding_set_mid_fetch_does_not_change_the_stamped_key() {
+    async fn s3a_a_binding_set_mid_fetch_does_not_change_the_bound_account() {
         let _guard = lock();
-        let _gate_guard = REMOTE_FALLBACK_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        set_remote_fallback(Some(br#"{"allowed":true}"#)).unwrap();
-        set_captured_accounts_enabled(Some(br#"{"allowed":true}"#)).unwrap();
         let io = FakeIo::new("plan-e-s3a");
         let (a, b) = (account("sub-a"), account("sub-b"));
         let set_b = || {
@@ -10982,21 +8579,21 @@ mod plan_e_tests {
         .await
         .expect("bound to a");
         assert_eq!(bound, a);
-        let offer = BoundOAuth::from_raw(bound.key.clone(), marker_pre, &Ok(captured_ok(&io, &a.key).await));
-        let primary = fetch_oauth_with_bound(
-            || async { Err(ProviderFetchFailure::terminal("primary terminal")) },
-            Some(offer),
-            || async {
-                set_b();
-                Some(MARKER.to_string())
+        let failed = Err(ProviderFetchFailure::terminal(ANTIGRAVITY_PLACEHOLDER_QUOTA));
+        let identity = BoundOAuth::from_raw(bound.key.clone(), marker_pre, &failed)
+            .identity_without_quota()
+            .expect("the account is known");
+        let mut agy = captured_ok(&io, &a.key).await;
+        agy.agy_login_marker = Some(MARKER.to_string());
+        identity.adopt(
+            &mut agy,
+            |provider, kind, key| {
+                assert_eq!(key, a.key.as_str());
+                io.scope.resolve_authoritative(provider, kind, key)
             },
-        )
-        .await
-        .unwrap();
+            |provider, id| io.scope.resolve_history(provider, id),
+        );
         assert!(antigravity_binding().is_some_and(|now| now.key == b.key), "the global moved to b");
-        assert_eq!(primary.bound_account_key.as_deref(), Some(a.key.as_str()));
         set_antigravity_binding(None).unwrap();
-        set_remote_fallback(None).unwrap();
-        set_captured_accounts_enabled(None).unwrap();
     }
 }

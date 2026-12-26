@@ -573,10 +573,6 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
     /// Antigravity primary on the agy route only: agy's login-item date read
     /// just before this card was fetched. Display-only (Antigravity dedup).
     public let agyLoginMarker: String?
-    /// Antigravity primary substituted from the bound captured account's OAuth
-    /// result (`source == "oauth"`): that account's key. Absent on every other
-    /// card. No secret; compared by Antigravity dedup only.
-    public let boundAccountKey: String?
     /// Swift-only, never decoded: the captured account whose recorded history
     /// this card's windows answer from. Set only by `adoptingHistory(of:)`
     /// (Antigravity dedup merging the agy-route primary with its captured
@@ -588,7 +584,7 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case clientId, accountKey, source, updatedAt, identity, windows, credits, error,
-            transportDiagnostic, summaryFallback, agyLoginMarker, boundAccountKey
+            transportDiagnostic, summaryFallback, agyLoginMarker
     }
 
     public init(from decoder: Decoder) throws {
@@ -606,7 +602,6 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
         self.summaryFallback = try? container.decode(
             AgentUsageSummaryFallbackDiagnostic.self, forKey: .summaryFallback)
         self.agyLoginMarker = try container.decodeIfPresent(String.self, forKey: .agyLoginMarker)
-        self.boundAccountKey = try container.decodeIfPresent(String.self, forKey: .boundAccountKey)
     }
 
     /// Backend `source` values that mean "this card is waiting on the user",
@@ -672,13 +667,13 @@ public struct AgentUsageSnapshot: Decodable, Sendable {
     /// Keychain instructions with no test to notice.
     ///
     /// Every other provider already states its own one-line instruction in
-    /// `error` ("Run `codex` to log in", "Re-login in Antigravity"), so it says
-    /// that instead of borrowing Claude's.
+    /// `error` ("Run `codex` to log in", "Install agy"), so it says that instead of
+    /// borrowing Claude's, translated when the string tables have it.
     public var setupInstructions: SetupInstructions {
         guard source == "unconfigured" else { return .none }
         if clientId == "claude" { return .claudeSetupToken }
         guard let error, !error.isEmpty else { return .none }
-        return .providerMessage(error)
+        return .providerMessage(error.localized)
     }
 
     /// Order-preserving card view shared by quota resolvers and consumers.
@@ -924,8 +919,10 @@ package func agentUsageErrorLine(_ text: String, diagnostic: AgentUsageTransport
 
 extension AgentUsageSnapshot {
     /// The error as every surface shows it (the core's text, as before), coded.
+    /// Core texts are English; one with an entry in the string tables is shown
+    /// translated: those that ask to install agy or to sign in to it.
     package var errorLine: String? {
-        error.map { agentUsageErrorLine($0, diagnostic: transportDiagnostic) }
+        error.map { agentUsageErrorLine($0, diagnostic: transportDiagnostic).localized }
     }
 }
 
@@ -1048,7 +1045,6 @@ extension AgentUsageSnapshot {
         transportDiagnostic = other.transportDiagnostic
         summaryFallback = other.summaryFallback
         agyLoginMarker = other.agyLoginMarker
-        boundAccountKey = other.boundAccountKey
         self.historyAccountKey = historyAccountKey ?? other.historyAccountKey
     }
 }

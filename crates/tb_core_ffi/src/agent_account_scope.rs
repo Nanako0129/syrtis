@@ -34,7 +34,6 @@ static ACCOUNT_SCOPE_PROCESS_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex:
 static CODEX_REFRESH_LOCK: Mutex<()> = Mutex::new(());
 static CLAUDE_REFRESH_LOCK: Mutex<()> = Mutex::new(());
 static GROK_REFRESH_LOCK: Mutex<()> = Mutex::new(());
-static ANTIGRAVITY_REFRESH_LOCK: Mutex<()> = Mutex::new(());
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1464,7 +1463,6 @@ fn refresh_process_lock(provider: &str) -> Result<&'static Mutex<()>, AccountSco
         "codex" => Ok(&CODEX_REFRESH_LOCK),
         "claude" => Ok(&CLAUDE_REFRESH_LOCK),
         "grok" => Ok(&GROK_REFRESH_LOCK),
-        "antigravity" => Ok(&ANTIGRAVITY_REFRESH_LOCK),
         _ => Err(AccountScopeError::InvalidEvidence),
     }
 }
@@ -3227,15 +3225,13 @@ mod tests {
         );
     }
 
-    /// Every provider gets its own refresh lock; in particular the
-    /// Antigravity arm must exist rather than falling into the error arm.
+    /// Every provider that refreshes a shared credential gets its own lock.
     #[test]
     fn every_provider_has_its_own_refresh_lock() {
         let locks = [
             refresh_process_lock("codex").unwrap(),
             refresh_process_lock("claude").unwrap(),
             refresh_process_lock("grok").unwrap(),
-            refresh_process_lock("antigravity").unwrap(),
         ];
         assert!(refresh_process_lock("unknown").is_err());
         for (i, a) in locks.iter().enumerate() {

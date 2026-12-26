@@ -469,13 +469,12 @@ public class AgentUsageFetchCoordinatorTests
         var window = new UsageWindow("Gemini 3 Pro", 50, 50, null, null, null, "model.gemini-3-pro.v1");
         var scope = new AccountScopeStatus("history:antigravity:test", null);
 
-        // BoundOAuth::substitute clears SummaryFallback on the substituted primary
-        // so unbound runs do not log twice; AntigravityDedup.Apply removes the
-        // bound captured card and must transfer its SummaryFallback onto primary
-        // so AgentUsageFetchCoordinator logs exactly one line in both cases.
-        var substitutedPrimary = new AgentUsageSnapshot(
+        // agy's primary carries no SummaryFallback; AntigravityDedup.Apply removes
+        // the bound captured card and must transfer its SummaryFallback onto the
+        // primary so AgentUsageFetchCoordinator logs exactly one line either way.
+        var agyPrimary = new AgentUsageSnapshot(
             ClientId: "antigravity",
-            Source: "oauth",
+            Source: "agy",
             UpdatedAt: "now",
             Identity: new AgentIdentity(null, "Google AI Pro"),
             Windows: [window],
@@ -497,7 +496,7 @@ public class AgentUsageFetchCoordinatorTests
             AgyLoginMarker: null,
             HistoryScope: scope,
             SummaryFallback: diag);
-        var raw = new AgentUsagePayload("now", [substitutedPrimary, boundCaptured]);
+        var raw = new AgentUsagePayload("now", [agyPrimary, boundCaptured]);
 
         // Deduped path: captured removed, primary inherits diag -> logged once.
         var deduped = AntigravityDedup.Apply(raw, key, marker, capturedAccountsOn: true);

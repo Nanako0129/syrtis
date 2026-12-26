@@ -2193,6 +2193,21 @@ public sealed partial class DashboardView : UserControl
                 panel.Children.Add(host);
             }
 
+            // Above the main card's rows or error text, on a PC that had a
+            // removed Antigravity route on.
+            if (id == AccountLabel.AntigravityClientId && limitsRow.IsPrimary
+                && AntigravityRemovedRoutesNotice.Shown(AppSettings.Antigravity))
+            {
+                section.Children.Add(Ui.Dim(AntigravityRemovedRoutesNotice.Text.Localized(), 11));
+                var gotIt = new Button { Content = AntigravityRemovedRoutesNotice.Dismiss.Localized(), FontSize = 12 };
+                gotIt.Click += (_, _) =>
+                {
+                    AntigravityRemovedRoutesNotice.Remove(AppSettings.Antigravity);
+                    RenderContent(animated: false);
+                };
+                section.Children.Add(gotIt);
+            }
+
             if (agent is null)
             {
                 if (id == "grok-bot")
@@ -2233,7 +2248,7 @@ public sealed partial class DashboardView : UserControl
                 else if (agent.Source != "unconfigured" && !string.IsNullOrEmpty(agent.Error))
                 {
                     // ponytail: keychain-consent cards keep their raw error; their own prompt is W6a's.
-                    section.Children.Add(Ui.Dim(agent.Error, 11));
+                    section.Children.Add(Ui.Dim(agent.Error.Localized(), 11));
                 }
 
                 continue;

@@ -156,59 +156,10 @@ enum AntigravityAccounts {
     }
 }
 
-private enum AntigravityGate {
-    static func apply(
-        key: String,
-        defaults: UserDefaults,
-        wake: Bool,
-        push: (Bool) throws -> Bool
-    ) {
-        _ = try? push(defaults.bool(forKey: key))
-        guard wake else { return }
-        Task { @MainActor in
-            await AgentUsageThrottle.shared.invalidate()
-            ClaudeExtraRoots.RegistryChange.signal()
-        }
-    }
-}
-
-/// Tier 1: whether the primary Antigravity card may read `language_server`
-/// process arguments and call local IDE loopback RPC. Off unless confirmed in
-/// Settings.
-enum AntigravityLocalIdeRpc {
-    static let storageKey = "tokenbar.antigravity.localIdeRpc"
-
-    static func isOn(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: storageKey)
-    }
-
-    static func apply(defaults: UserDefaults = .standard, wake: Bool) {
-        AntigravityGate.apply(key: storageKey, defaults: defaults, wake: wake) {
-            try TBCore.setAntigravityLocalIdeRpc($0)
-        }
-    }
-}
-
-/// Tier 2: whether the primary Antigravity card may use OAuth + Google Cloud
-/// Code internal endpoints (`v1internal:*`). Off unless confirmed in Settings.
-/// The core flag starts off every launch, so the stored choice is pushed
-/// before the first quota poll and on every change.
-enum AntigravityRemoteFallback {
-    static let storageKey = "tokenbar.antigravity.remoteFallback"
-
-    static func isOn(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: storageKey)
-    }
-
-    static func apply(defaults: UserDefaults = .standard, wake: Bool) {
-        AntigravityGate.apply(key: storageKey, defaults: defaults, wake: wake) {
-            try TBCore.setAntigravityRemoteFallback($0)
-        }
-    }
-}
-
-/// Tier 3: whether multi-account capture, auto-capture, bound substitution,
-/// and captured-account polling are enabled. Off unless confirmed in Settings.
+/// Whether multi-account capture, auto-capture, binding and captured-account
+/// polling are enabled. Off unless confirmed in Settings. The core flag starts
+/// off every launch, so the stored choice is pushed before the first quota poll
+/// and on every change.
 enum AntigravityCapturedAccountsGate {
     static let storageKey = "tokenbar.antigravity.capturedAccountsEnabled"
 
@@ -217,9 +168,35 @@ enum AntigravityCapturedAccountsGate {
     }
 
     static func apply(defaults: UserDefaults = .standard, wake: Bool) {
-        AntigravityGate.apply(key: storageKey, defaults: defaults, wake: wake) {
-            try TBCore.setAntigravityCapturedAccountsEnabled($0)
+        _ = try? TBCore.setAntigravityCapturedAccountsEnabled(defaults.bool(forKey: storageKey))
+        guard wake else { return }
+        Task { @MainActor in
+            await AgentUsageThrottle.shared.invalidate()
+            ClaudeExtraRoots.RegistryChange.signal()
         }
+    }
+}
+
+// MARK: - The removed main-card switches
+
+/// The two switches the main card no longer has ("Read from running
+/// Antigravity IDE" and "Use OAuth direct internal API"). Whoever had one on is
+/// told once, inside the Antigravity quota card; the button deletes both stored
+/// keys, which is what keeps the notice away. Nothing writes them again.
+enum AntigravityRemovedSwitches {
+    static let localIdeKey = "tokenbar.antigravity.localIdeRpc"
+    static let oauthDirectKey = "tokenbar.antigravity.remoteFallback"
+
+    static let notice = "Syrtis now reads this card with agy only. “Read from running Antigravity IDE” and “Use OAuth direct internal API” were removed. If you see no quota here, install agy and sign in to it."
+    static let dismissLabel = "Got it"
+
+    static func visible(localIde: Bool, oauthDirect: Bool) -> Bool {
+        localIde || oauthDirect
+    }
+
+    static func dismiss(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: localIdeKey)
+        defaults.removeObject(forKey: oauthDirectKey)
     }
 }
 
@@ -800,23 +777,17 @@ final class AntigravityAutoCapture: ObservableObject {
 /// (the agy route) and once as its captured card. This drops the captured
 /// card and labels the primary with its email, ONLY when all of these hold:
 /// - `currentAgyKey` is set (verified for the current agy login marker);
-/// - the primary Antigravity snapshot (`accountKey == nil`) has no error, was
-///   fetched under `currentAgyMarker`, and is agy's account: either it came
-///   from the agy route (`source == "agy"`), or the core substituted the bound
-///   captured account's OAuth result for the agy run (`source == "oauth"` with
-///   `boundAccountKey == currentAgyKey`). The second route's safety rests on
-///   the core's live pre/post marker check as well as on the marker equality
-///   here; the marker stays an opaque string in Swift. An `oauth_creds.json`
-///   primary has neither a marker nor a `boundAccountKey` and is never merged;
+/// - the primary Antigravity snapshot (`accountKey == nil`) has no error, came
+///   from the agy route (`source == "agy"`) and was fetched under
+///   `currentAgyMarker`; the marker stays an opaque string in Swift;
 /// - a captured snapshot carries that key.
-/// Otherwise (IDE `cli` or `oauth` source) both are shown. Any error on the
+/// Otherwise both are shown. Any error on the
 /// primary (e.g. agy timed out) leaves both cards: a failed card carries source
 /// "oauth" and no login marker, so it cannot be bound to agy's account.
 ///
 /// The primary keeps its own windows and values (gauge, tray, selection), but
-/// the agy route and the substituted route have no trusted history identity
-/// (the substituted primary carries no history scope; the captured card
-/// records the history once), so its windows carry no history key. When the captured account's snapshot has no error, the merged
+/// the agy route has no trusted history identity of its own here (the captured
+/// card records the history once), so its windows carry no history key. When the captured account's snapshot has no error, the merged
 /// primary adopts that account's pace status, historical pace and the window
 /// duration they describe (the engine clears the agy primary's duration with
 /// the `accountScope` mark) per matching card id, and records it as
@@ -852,14 +823,7 @@ enum AntigravityDedup {
         let primary = agents[primaryIndex]
         let captured = agents[capturedIndex]
         guard primary.error == nil, primary.agyLoginMarker == marker else { return payload }
-        // "agy": fetched by running agy. "oauth" with a marker AND a
-        // boundAccountKey naming this very account: the core substituted the
-        // bound captured account's OAuth result for the agy run (it checked
-        // the live marker before and after). An `oauth_creds.json` or failed
-        // card carries neither and never merges.
-        guard primary.source == "agy"
-            || (primary.source == "oauth" && primary.boundAccountKey == key)
-        else { return payload }
+        guard primary.source == "agy" else { return payload }
         var merged = primary
         if let label = captured.identity?.email {
             // The agy route carries no plan; the captured snapshot is the same

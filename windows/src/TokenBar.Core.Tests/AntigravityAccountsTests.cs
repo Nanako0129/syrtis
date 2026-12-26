@@ -143,11 +143,11 @@ public class AntigravityAccountsTests
             AgyLoginMarker: marker);
 
     /// <summary>A failed primary. Production shape (the defaults): a fresh
-    /// error card carries no agy source, no login marker and a
+    /// error card carries source <c>oauth</c>, no login marker and a
     /// <c>noTrustedEvidence</c> scope (<paramref name="scope"/> null). The
-    /// core's re-sent last-good card (<paramref name="lastGood"/>) may carry
-    /// the marker it was fetched under (<paramref name="marker"/>) and the
-    /// scope it was fetched with.</summary>
+    /// other shapes (<paramref name="lastGood"/>, <paramref name="marker"/>,
+    /// <paramref name="scope"/>) are ones the core no longer builds for the
+    /// primary; they show that no evidence replaces an errored card.</summary>
     private static AgentUsageSnapshot ErroredPrimary(
         bool lastGood = false, string? marker = null, string? scope = null) => new(
         "antigravity", "oauth", "2026-10-04T00:00:00Z",
@@ -171,16 +171,6 @@ public class AntigravityAccountsTests
     /// <summary>A binding setter that ignores the binding (tests that are not
     /// about plan E).</summary>
     private static readonly Action<string> NoBinding = _ => { };
-
-    /// <summary>Plan E: the primary as the engine fills it from the bound
-    /// captured account's OAuth result: source <c>oauth</c>, the pre-fetch
-    /// marker, and that account's history scope.</summary>
-    private static AgentUsageSnapshot Substituted(string marker = "M1", string? scope = "scope-a") =>
-        new("antigravity", "oauth", "2026-10-04T00:00:00Z",
-            [Window("antigravity.weekly", 70, CapturedPace, new HistoricalPace(40, WillLastToReset: true))],
-            Identity: new AgentIdentity("a@example.com"),
-            HistoryScope: new AccountScopeStatus(Scope: scope),
-            AgyLoginMarker: marker);
 
     // ---- 1. launch reinstall --------------------------------------------------
 
@@ -294,7 +284,7 @@ public class AntigravityAccountsTests
     public static TheoryData<string> GuardCases() => new()
     {
         "noCurrentKey", "noMarker", "markerPresent", "markerMismatch",
-        "sourceNotAgy", "noCapturedSnapshot",
+        "sourceNotAgy", "sourceOauth", "noCapturedSnapshot",
     };
 
     [Fact]
@@ -306,6 +296,7 @@ public class AntigravityAccountsTests
         Assert.Null(card.AccountKey);
         Assert.Equal("a@example.com", card.Identity?.Email);
         Assert.Equal("Pro", card.Identity?.Plan);
+        Assert.Equal(new LimitsBadge("AGY", LimitsTone.Secondary), AgentLimitsText.StatusBadge(card, isLive: false));
         Assert.Equal(merged, AntigravityDedup.Apply(merged, KeyA, "M1")); // idempotent
     }
 
@@ -321,7 +312,12 @@ public class AntigravityAccountsTests
             _ => "M1",
         };
         var primary = Primary(
-            source: failing == "sourceNotAgy" ? "cli" : "agy",
+            source: failing switch
+            {
+                "sourceNotAgy" => "cli",
+                "sourceOauth" => "oauth",
+                _ => "agy",
+            },
             marker: failing switch
             {
                 "markerPresent" => "present",
@@ -334,77 +330,18 @@ public class AntigravityAccountsTests
         Assert.Same(payload, AntigravityDedup.Apply(payload, key, marker));
     }
 
-    /// <summary>macOS 6dbd8cca (maintainer decision 2026-10-05, ported
-    /// 2026-10-10): agy's verified captured account takes an errored
-    /// primary's slot, so the error card, its empty rows and the duplicate
-    /// account card are gone.</summary>
-    [Fact]
-    public void AnErroredPrimaryCarryingAgysMarkerIsReplacedByAgysVerifiedCapturedAccount()
-    {
-        var captured = Captured() with { Identity = new AgentIdentity("a@example.com", "Google AI Pro") };
-        var payload = Payload(ErroredPrimary(lastGood: true, marker: "M1", scope: "scope-a"), captured, Captured(KeyB));
-
-        var agents = AntigravityDedup.Apply(payload, KeyA, "M1").Agents;
-
-        Assert.Equal(2, agents.Count);
-        var card = agents[0];
-        Assert.Null(card.AccountKey);
-        Assert.Null(card.Error);
-        Assert.Equal("oauth", card.Source);
-        Assert.Equal(new AgentIdentity("a@example.com", "Google AI Pro"), card.Identity);
-        Assert.Equal(captured.Windows, card.Windows);
-        Assert.Equal(KeyA, card.HistoryAccountKey);
-        Assert.Equal(new AccountScopeStatus(Scope: "scope-a"), card.HistoryReadScope);
-        Assert.Equal(KeyB, agents[1].AccountKey);
-    }
-
-    /// <summary>MA-7: an errored primary with no marker evidence (a fresh
-    /// error card, or a last-good card fetched under another login) is not
-    /// replaced: both cards show and agy's own error stays visible.</summary>
+    /// <summary>A failed agy run keeps its own card: the core's error card
+    /// carries no marker (agy never has a last-good card), and even one that
+    /// did is not replaced by the captured account.</summary>
     [Theory]
     [InlineData(false, null)]
-    [InlineData(true, null)]
     [InlineData(true, "M0")]
-    public void AnErroredPrimaryWithoutMatchingMarkerEvidenceStaysBesideTheCapturedCard(bool lastGood, string? marker)
+    [InlineData(true, "M1")]
+    public void AnErroredPrimaryStaysBesideTheCapturedCard(bool lastGood, string? marker)
     {
-        // A last-good card keeps the scope it was fetched with (the captured
-        // card's), so only the marker is under test in those rows.
         var payload = Payload(ErroredPrimary(lastGood, marker, lastGood ? "scope-a" : null), Captured());
 
         Assert.Same(payload, AntigravityDedup.Apply(payload, KeyA, "M1"));
-    }
-
-    /// <summary>The errored branch needs the merge's whole evidence: a
-    /// substituted primary whose history scope differs from the captured
-    /// card's (or has none) is not agy's account.</summary>
-    [Theory]
-    [InlineData("scope-other")]
-    [InlineData(null)]
-    public void AnErroredSubstitutedPrimaryWithAnotherScopeStaysBesideTheCapturedCard(string? scope)
-    {
-        var payload = Payload(ErroredPrimary(lastGood: true, marker: "M1", scope: scope), Captured());
-
-        Assert.Same(payload, AntigravityDedup.Apply(payload, KeyA, "M1"));
-    }
-
-    public static TheoryData<string> StandInControls() => new()
-    {
-        "capturedError", "capturedNoWindows", "noCurrentKey", "noCapturedSnapshot", "markerPresent",
-    };
-
-    [Theory]
-    [MemberData(nameof(StandInControls))]
-    public void AnErroredPrimaryStaysWhenAgysAccountIsNotVerifiedOrCannotStandIn(string failing)
-    {
-        var payload = Payload(
-            ErroredPrimary(lastGood: true, marker: "M1", scope: "scope-a"),
-            Captured(
-                failing == "noCapturedSnapshot" ? KeyB : KeyA,
-                error: failing == "capturedError" ? "refresh_rejected" : null,
-                windows: failing != "capturedNoWindows"));
-
-        Assert.Same(payload, AntigravityDedup.Apply(
-            payload, failing == "noCurrentKey" ? null : KeyA, failing == "markerPresent" ? "present" : "M1"));
     }
 
     [Fact]
@@ -541,7 +478,7 @@ public class AntigravityAccountsTests
         Assert.Single(payload.Agents);
     }
 
-    // ---- 6b. plan E: the bound substitution ----------------------------------
+    // ---- 6b. plan E: the binding ----------------------------------
 
     [Fact]
     public async Task TheFetchHandsTheEngineTheCurrentBindingBeforeFetching()
@@ -618,68 +555,6 @@ public class AntigravityAccountsTests
             calls);
     }
 
-    /// <summary>The poll right after agy rewrote its credential runs agy
-    /// (its binding was cleared), and here agy fails. The background re-capture
-    /// may rebind the account, under the new marker, before the fetch returns
-    /// (dedup reads the binding after the fetch). Rebound in time (the re-capture finished
-    /// during agy's run, up to its 35 s timeout): one card, the captured
-    /// account. Not yet: the error card stays, with the captured card beside
-    /// it (no account is verified for the new marker; limits-card shared spec
-    /// §2.3). The errored card here is a last-good one carrying the new
-    /// marker, so the promotion path stays reachable.</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task AfterARewriteAnErroredAgyPollIsStoodInOnlyOnceTheReCaptureRebound(bool reboundInTime)
-    {
-        var store = TempStore();
-        var io = new FakeIo();
-        io.Markers.Enqueue("M1");
-        io.Markers.Enqueue("M1");
-        var capture = new AntigravityAutoCapture(io.Io, store);
-        await capture.ManualCapture();
-
-        store.SetBool(AntigravityAutoCapture.EnabledKey, true);
-        io.AutoResult = () => new AntigravityAutoCaptureResult("unchanged", KeyA, "a@example.com");
-        using var captureGate = new ManualResetEventSlim();
-        io.AutoGate = captureGate;
-        io.Markers.Enqueue("M2");
-        string? bound = null;
-
-        var payload = AntigravityFetch.Run(
-            () =>
-            {
-                if (reboundInTime)
-                {
-                    captureGate.Set();
-                    Assert.True(
-                        SpinWait.SpinUntil(() => capture.Current == (KeyA, "M2"), TimeSpan.FromSeconds(10)),
-                        "re-capture did not rebind in time");
-                }
-
-                // A re-sent last-good card carrying the new login's marker
-                // is the one errored card the stand-in may replace.
-                return Payload(ErroredPrimary(lastGood: true, marker: "M2", scope: "scope-a"), Captured());
-            },
-            null,
-            capture,
-            json => bound = json);
-        captureGate.Set();
-
-        Assert.Equal("{\"key\":null}", bound); // this poll ran agy
-        if (reboundInTime)
-        {
-            var card = Assert.Single(payload.Agents);
-            Assert.Null(card.Error);
-            Assert.Equal(KeyA, card.HistoryAccountKey);
-        }
-        else
-        {
-            Assert.Equal(2, payload.Agents.Count);
-            Assert.Equal("timeout", payload.Agents[0].Error);
-        }
-    }
-
     [Fact]
     public void ARefusedBindingDoesNotStopTheFetch()
     {
@@ -690,55 +565,6 @@ public class AntigravityAccountsTests
         Assert.True(fetched);
         Assert.Equal("{\"key\":null}", AntigravityFetch.BindingJson(KeyA, null));
         Assert.Equal("{\"key\":null}", AntigravityFetch.BindingJson(null, "M1"));
-    }
-
-    /// <summary>T8, T10: a substituted primary with the current marker and the
-    /// captured card's history scope merges into one card under the captured
-    /// account's history, and reads OAUTH; an agy-route primary reads AGY.</summary>
-    [Fact]
-    public void DedupMergesASubstitutedPrimaryUnderTheCapturedHistory()
-    {
-        var merged = AntigravityDedup.Apply(Payload(Substituted(), Captured()), KeyA, "M1");
-
-        var card = Assert.Single(merged.Agents);
-        Assert.Null(card.AccountKey);
-        Assert.Equal("oauth", card.Source);
-        Assert.Equal(KeyA, card.HistoryAccountKey);
-        Assert.Equal("scope-a", card.HistoryReadScope?.Scope);
-        Assert.Equal("a@example.com", card.Identity?.Email);
-        Assert.Equal(merged, AntigravityDedup.Apply(merged, KeyA, "M1")); // idempotent
-        Assert.Equal(new LimitsBadge("OAUTH", LimitsTone.Secondary), AgentLimitsText.StatusBadge(card, isLive: false));
-        Assert.Equal(new LimitsBadge("AGY", LimitsTone.Secondary), AgentLimitsText.StatusBadge(Primary(), isLive: false));
-    }
-
-    /// <summary>T9: substituted, but not under agy's current marker.</summary>
-    [Fact]
-    public void DedupKeepsBothCardsForASubstitutedPrimaryUnderAnotherMarker()
-    {
-        var payload = Payload(Substituted(marker: "M2"), Captured());
-        Assert.Same(payload, AntigravityDedup.Apply(payload, KeyA, "M1"));
-    }
-
-    /// <summary>T12: the <c>oauth_creds.json</c> route also reads
-    /// <c>oauth</c> but never carries a marker: no merge, even with the
-    /// captured card's history scope (so the marker guard alone decides).</summary>
-    [Fact]
-    public void DedupNeverMergesAnOauthCredsPrimary()
-    {
-        var oauthCreds = Primary(source: "oauth", marker: null) with { HistoryScope = new AccountScopeStatus(Scope: "scope-a") };
-        var payload = Payload(oauthCreds, Captured());
-        Assert.Same(payload, AntigravityDedup.Apply(payload, KeyA, "M1"));
-    }
-
-    /// <summary>T15: the marker matches but the substituted primary is not the
-    /// current key's account (another history scope, or none).</summary>
-    [Theory]
-    [InlineData("scope-b")]
-    [InlineData(null)]
-    public void DedupKeepsBothCardsWhenTheSubstitutedHistoryScopeDiffers(string? scope)
-    {
-        var payload = Payload(Substituted(scope: scope), Captured());
-        Assert.Same(payload, AntigravityDedup.Apply(payload, KeyA, "M1"));
     }
 
     // ---- 7. manual capture binding -------------------------------------------
@@ -1547,7 +1373,8 @@ public class AntigravityAccountsTests
         Localization.Load(language, AppContext.BaseDirectory);
         try
         {
-            foreach (var english in AntigravityAccountsCopy.All())
+            foreach (var english in AntigravityAccountsCopy.All()
+                .Append(AntigravityRemovedRoutesNotice.Text).Append(AntigravityRemovedRoutesNotice.Dismiss))
             {
                 Assert.NotEqual(english, english.Localized());
             }
@@ -1558,84 +1385,56 @@ public class AntigravityAccountsTests
         }
     }
 
-    // ---- route switches (macOS #596, #605) -----------------------------------
-
-    private static readonly AntigravityGate[] Gates =
-        [AntigravityGate.LocalIdeRpc, AntigravityGate.RemoteFallback, AntigravityGate.CapturedAccounts];
-
-    public static TheoryData<string> GateKeys() => new()
-    {
-        AntigravityGate.LocalIdeRpc.Key, AntigravityGate.RemoteFallback.Key, AntigravityGate.CapturedAccounts.Key,
-    };
-
-    private static AntigravityGate Gate(string key) => Gates.Single(g => g.Key == key);
-
-    /// <summary>The automatic-capture sentence names the OAuth switch and the
-    /// multi-account switch, so each translation must quote those switches'
-    /// own translations (zh-Hant 「」, zh-Hans “”, as macOS #605).</summary>
+    /// <summary>What the card says about agy is translated, in red or as setup; another provider's
+    /// message has no entry and stays as the core sent it.</summary>
     [Theory]
-    [InlineData("strings-zh-Hant.json", "「", "」")]
-    [InlineData("strings-zh-Hans.json", "“", "”")]
-    public void TheAutoOffSentenceQuotesBothTranslatedSwitches(string table, string open, string close)
+    [InlineData("zh-Hant", "找不到 Antigravity CLI", "Antigravity CLI 尚未登入", "尚未設定 Antigravity")]
+    [InlineData("zh-Hans", "找不到 Antigravity CLI", "Antigravity CLI 尚未登录", "尚未设置 Antigravity")]
+    public void TheCardTranslatesWhatItSaysAboutAgy(string language, string notFound, string notSignedIn, string notSetUp)
     {
-        var entries = JsonSerializer.Deserialize<Dictionary<string, string>>(
-            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, table)))!;
-
-        foreach (var toggle in new[] { AntigravityAccountsCopy.RemoteToggle, AntigravityAccountsCopy.CapturedGateToggle })
+        static LimitsDetail? Line(string error) => AgentLimitsText.Detail(
+            new AgentUsageSnapshot("antigravity", "oauth", "2026-12-27T00:00:00Z", [], Error: error));
+        Localization.Load(language, AppContext.BaseDirectory);
+        try
         {
-            Assert.Contains($"“{toggle}”", AntigravityAccountsCopy.MergeOnlyUntilRefresh);
-            Assert.Contains($"{open}{entries[toggle]}{close}", entries[AntigravityAccountsCopy.MergeOnlyUntilRefresh]);
+            Assert.StartsWith(notFound, Line("Antigravity CLI (agy) was not found. Install agy and sign in to it to see your quota.")!.Text);
+            Assert.StartsWith(notSignedIn, Line("Antigravity CLI is not signed in. Sign in to agy to see your quota.")!.Text);
+            Assert.StartsWith(notSetUp, Assert.Single(AgentLimitsText.Setup(new AgentUsageSnapshot("antigravity", "unconfigured", "2026-12-27T00:00:00Z", [],
+                Error: "Antigravity is not set up. Install agy and sign in to it to see your quota."))!.Parts).Text);
+            Assert.Equal(new LimitsDetail("HTTP 500", IsError: true), Line("HTTP 500"));
+        }
+        finally
+        {
+            Localization.Load("en", AppContext.BaseDirectory);
         }
     }
 
-    /// <summary>Every gate is off when nothing (or no bool) was stored, and
-    /// the launch push sends each gate's own stored choice to its own setter:
-    /// one gate on at a time, so a swapped setter fails.</summary>
+    // ---- the multi-account switch's gate (macOS #605) -----------------------------------
+
+    /// <summary>The gate is off when nothing (or no bool) was stored, and the
+    /// launch push sends the stored choice.</summary>
     [Fact]
-    public void TheGatesDefaultOffAndTheLaunchPushSendsEachStoredChoice()
+    public void TheGateDefaultsOffAndTheLaunchPushSendsTheStoredChoice()
     {
+        var gate = AntigravityGate.CapturedAccounts;
         var store = RawStore();
-        var pushed = new List<string>();
-        void Launch() => AntigravityGate.ApplyAtLaunch(
-            store,
-            on => pushed.Add($"local:{on}"),
-            on => pushed.Add($"remote:{on}"),
-            on => pushed.Add($"captured:{on}"),
-            _ => { });
+        var pushed = new List<bool>();
+        void Launch() => gate.Apply(store, pushed.Add, _ => { });
 
-        Assert.All(Gates, g => Assert.False(g.IsOn(store)));
+        Assert.False(gate.IsOn(store));
         Launch();
-        foreach (var gate in Gates)
-        {
-            store.SetString(gate.Key, "true");
-        }
-
-        Assert.All(Gates, g => Assert.False(g.IsOn(store), "only a JSON bool turns it on"));
+        store.SetString(gate.Key, "true");
         Launch();
-        Assert.Equal(Enumerable.Repeat(new[] { "local:False", "remote:False", "captured:False" }, 2).SelectMany(x => x), pushed);
+        store.SetBool(gate.Key, true);
+        Launch();
 
-        string[] names = ["local", "remote", "captured"];
-        for (var lit = 0; lit < Gates.Length; lit++)
-        {
-            for (var i = 0; i < Gates.Length; i++)
-            {
-                store.SetBool(Gates[i].Key, i == lit);
-            }
-
-            pushed.Clear();
-            Launch();
-            Assert.Equal(names.Select((n, i) => $"{n}:{i == lit}"), pushed);
-        }
+        Assert.Equal([false, false, true], pushed);
     }
 
-    /// <summary>The shared helper, for each gate: off reaches the core before
-    /// the store, on after it, each change is saved, and each refreshes the
-    /// cards as an account change does.</summary>
-    [Theory]
-    [MemberData(nameof(GateKeys))]
-    public void TurningAGateOffPushesFirstAndOnStoresFirst(string key)
+    [Fact]
+    public void TurningTheGateOffPushesFirstAndOnStoresFirst()
     {
-        var gate = Gate(key);
+        var gate = AntigravityGate.CapturedAccounts;
         var path = Path.Combine(Path.GetTempPath(), "tokenbar-tests", Guid.NewGuid().ToString("N"), "settings.json");
         var store = new SettingsStore(path);
         var seen = new List<(bool, bool)>(); // (pushed, stored at that moment)
@@ -1662,11 +1461,10 @@ public class AntigravityAccountsTests
 
     /// <summary>A push that throws is logged by exception type only; the
     /// choice is still stored.</summary>
-    [Theory]
-    [MemberData(nameof(GateKeys))]
-    public void AThrowingGatePushIsLoggedByTypeOnly(string key)
+    [Fact]
+    public void AThrowingGatePushIsLoggedByTypeOnly()
     {
-        var gate = Gate(key);
+        var gate = AntigravityGate.CapturedAccounts;
         var store = RawStore();
         var log = new List<string>();
         void Throw(bool _) => throw new InvalidOperationException("SENTINEL-605");
@@ -1682,6 +1480,36 @@ public class AntigravityAccountsTests
         });
         Assert.True(gate.IsOn(store));
     }
+
+    // ---- the removed-routes notice --------------------------------------------
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public void TheNoticeShowsOnlyWhenARemovedSwitchWasStoredOnAndGotItEndsIt(
+        bool localIde, bool oauthDirect, bool shown)
+    {
+        var path = Path.Combine(Path.GetTempPath(), "tokenbar-tests", Guid.NewGuid().ToString("N"), "settings.json");
+        var store = new SettingsStore(path);
+        store.SetBool("tokenbar.antigravity.localIdeRpc", localIde);
+        store.SetBool("tokenbar.antigravity.remoteFallback", oauthDirect);
+        store.SetBool(AntigravityGate.CapturedAccounts.Key, true);
+
+        Assert.Equal(shown, AntigravityRemovedRoutesNotice.Shown(store));
+
+        AntigravityRemovedRoutesNotice.Remove(store);
+        var reloaded = new SettingsStore(path);
+        Assert.False(AntigravityRemovedRoutesNotice.Shown(reloaded));
+        Assert.Null(reloaded.GetNullableBool("tokenbar.antigravity.localIdeRpc"));
+        Assert.Null(reloaded.GetNullableBool("tokenbar.antigravity.remoteFallback"));
+        Assert.True(reloaded.GetBool(AntigravityGate.CapturedAccounts.Key, false));
+    }
+
+    [Fact]
+    public void TheNoticeIsOffOnAPcThatNeverStoredEitherSwitch() =>
+        Assert.False(AntigravityRemovedRoutesNotice.Shown(RawStore()));
 
     // ---- multi-account switch (Tier 3) off ------------------------------------
 
@@ -1869,21 +1697,21 @@ public class AntigravityAccountsTests
     /// account's quota check failed", whatever the switch says here; and with
     /// the switch off, Apply leaves the payload as it is. Controls: the same
     /// payloads merge with the switch on and an ordinary card
-    /// (DedupMergesWhenEveryGuardHolds, DedupMergesASubstitutedPrimaryUnderTheCapturedHistory),
+    /// (DedupMergesWhenEveryGuardHolds, HistoryIsAdoptedOnlyFromACapturedCardWithoutErrorAndWithWindows),
     /// and any other captured error marks the primary
     /// (AMergedCardWithAnErroredCapturedCardKeepsItsOwnHistory).</summary>
     [Fact]
     public void APausedCapturedCardIsNeverMergedAndTheSwitchOffLeavesThePayload()
     {
         var paused = Captured(error: AntigravityDedup.CapturedAccountsDisabledError, windows: false);
-        foreach (var primary in new[] { Primary(), Substituted(), ErroredPrimary(lastGood: true, marker: "M1", scope: "scope-a") })
+        foreach (var primary in new[] { Primary(), ErroredPrimary(lastGood: true, marker: "M1", scope: "scope-a") })
         {
             var payload = Payload(primary, paused);
             Assert.Same(payload, AntigravityDedup.Apply(payload, KeyA, "M1", capturedAccountsOn: true));
             Assert.Same(payload, AntigravityDedup.Apply(payload, KeyA, "M1", capturedAccountsOn: false));
         }
 
-        foreach (var primary in new[] { Primary(), Substituted() })
+        foreach (var primary in new[] { Primary() })
         {
             var payload = Payload(primary, Captured());
             Assert.Same(payload, AntigravityDedup.Apply(payload, KeyA, "M1", capturedAccountsOn: false));

@@ -46,6 +46,9 @@ struct AgentLimitsCard: View {
     /// full window card sits directly above this one there and a second, smaller
     /// drawing of the same series reads as a thumbnail of the card above it.
     var curves: [String: [QuotaSample]] = [:]
+    /// One-time provider notices are drawn inside the cards. The quota view
+    /// only.
+    var showsNotices = false
 
     /// Bar fills by used (true) or remaining (false).
     @AppStorage("tokenbar.limits.asUsed") private var asUsed = false
@@ -821,6 +824,9 @@ struct AgentLimitsCard: View {
                 }
                 Spacer()
                 statusBadge(snapshot: snapshot, isLive: isLive)
+            }
+            if showsNotices, id == "antigravity", row.isPrimary {
+                AntigravitySwitchesNoticeView()
             }
             if snapshot?.source == "unconfigured" {
                 setupPrompt(snapshot)

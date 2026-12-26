@@ -186,7 +186,7 @@ public static class WindowCardText
 
         if (agent.Error is { } error)
         {
-            return error;
+            return error.Localized();
         }
 
         return agent.UniqueCardWindows.Count == 0
@@ -304,12 +304,12 @@ public static class WindowCardText
     /// </para>
     /// <para>
     /// What that filter isolates depends on the provider, because the history
-    /// scope does (Rust <c>resolve_history_scope</c>). Codex and the
-    /// Antigravity local IDE key history on an authoritative owner ID (the
-    /// ChatGPT account ID; the signed-in email), so two accounts there keep
-    /// two series and the previous account's series stays out of the new
-    /// one's tab. Claude, Copilot, Grok, Kiro and Antigravity's remote OAuth
-    /// route have no owner ID in anything fetched, so their history scope is one
+    /// scope does (Rust <c>resolve_history_scope</c>). Codex and Antigravity
+    /// key history on an authoritative owner ID (the ChatGPT account ID; the
+    /// Google account of agy's run or of a captured sign-in), so two accounts
+    /// there keep two series and the previous account's series stays out of the
+    /// new one's tab. Claude, Copilot, Grok and Kiro
+    /// have no owner ID in anything fetched, so their history scope is one
     /// constant per installation and provider: every account signed in on
     /// this installation records into, and is shown, the same series. That
     /// is macOS's trade, accepted for Windows on 2026-09-25 — the curve

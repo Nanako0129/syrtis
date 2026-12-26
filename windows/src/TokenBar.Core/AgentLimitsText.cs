@@ -315,19 +315,20 @@ public static class AgentLimitsText
             return new(parts);
         }
 
-        return string.IsNullOrEmpty(snapshot.Error) ? null : new LimitsSetupPrompt(snapshot.Error);
+        return string.IsNullOrEmpty(snapshot.Error) ? null : new LimitsSetupPrompt(snapshot.Error.Localized());
     }
 
     /// <summary>The line under a client header (macOS <c>detailText</c>
     /// :994-999): the error when there is one, drawn red; otherwise
     /// "email · plan" with whichever part is present. Email belongs on this
     /// card only — <see cref="AccountLabel"/> and the tray never carry
-    /// it.</summary>
+    /// it. An error with an entry in the string tables is translated: those
+    /// that ask to install agy or to sign in to it.</summary>
     public static LimitsDetail? Detail(AgentUsageSnapshot snapshot)
     {
         if (snapshot.Error is { } error)
         {
-            return new(error, IsError: true);
+            return new(error.Localized(), IsError: true);
         }
 
         var parts = new[] { snapshot.Identity?.Email, snapshot.Identity?.Plan }.OfType<string>().ToList();

@@ -33,14 +33,15 @@ public sealed partial class SettingsWindow
         public bool SyncingToggle { get; set; }
         public bool Toggling { get; set; }
 
-        /// <summary>The three route switches (macOS #605), by gate.</summary>
-        public Dictionary<AntigravityGate, ToggleSwitch> Gates { get; } = [];
+        /// <summary>The multi-account switch (Tier 3, macOS #605).</summary>
+        public ToggleSwitch? Gate { get; set; }
 
         /// <summary>"Multi-account polling is paused…", under the rows.</summary>
         public TextBlock? PollingPaused { get; set; }
 
         /// <summary>Where the account rows start in <see cref="Body"/>: after
-        /// the default-route note and the three switches with their captions.</summary>
+        /// the default-route note and the multi-account switch with its
+        /// caption.</summary>
         public int RowsStart { get; set; }
     }
 
@@ -190,21 +191,7 @@ public sealed partial class SettingsWindow
     {
         var body = section.Body;
         body.Children.Add(Hint(AntigravityAccountsCopy.CompliantNote.Localized()));
-        BuildAntigravityGateSwitch(
-            store, section, AntigravityGate.LocalIdeRpc, AntigravityAccountsCopy.LocalIdeToggle,
-            AntigravityAccountsCopy.LocalIdeCaption, AntigravityAccountsCopy.LocalIdeConfirmTitle, risky: false,
-            on => SetAntigravityGate(store, AntigravityGate.LocalIdeRpc, on, TbCore.SetAntigravityLocalIdeRpc));
-        BuildAntigravityGateSwitch(
-            store, section, AntigravityGate.RemoteFallback, AntigravityAccountsCopy.RemoteToggle,
-            AntigravityAccountsCopy.RemoteCaption, AntigravityAccountsCopy.RemoteConfirmTitle, risky: true,
-            on => SetAntigravityGate(store, AntigravityGate.RemoteFallback, on, TbCore.SetAntigravityRemoteFallback));
-        BuildAntigravityGateSwitch(
-            store, section, AntigravityGate.CapturedAccounts, AntigravityAccountsCopy.CapturedGateToggle,
-            AntigravityAccountsCopy.CapturedGateCaption, AntigravityAccountsCopy.CapturedGateConfirmTitle, risky: true,
-            on => capture.SetCapturedAccounts(on, TbCore.SetAntigravityCapturedAccountsEnabled),
-            // Read when the question opens: automatic capture resumes at once
-            // exactly when its choice is stored on (SetCapturedAccounts).
-            () => capture.StoredChoice ? AntigravityAccountsCopy.CapturedGateAutoCaptureResume : null);
+        BuildAntigravityGateSwitch(store, section, capture);
         section.RowsStart = body.Children.Count;
 
         section.PollingPaused = Hint(AntigravityAccountsCopy.CapturedAccountsPaused.Localized());
@@ -266,18 +253,20 @@ public sealed partial class SettingsWindow
         body.Children.Add(section.Paused);
     }
 
-    /// <summary>One route switch (macOS #605 <c>confirmedAntigravityToggle</c>):
-    /// on asks first (the caption is the question's body, plus
-    /// <paramref name="note"/> when it returns one) and nothing is stored or
-    /// pushed before the user confirms; Cancel and light dismiss leave it off.
-    /// Off needs no question. <paramref name="risky"/> draws the caption as a
-    /// warning (macOS <c>riskHint</c>).</summary>
-    private void BuildAntigravityGateSwitch(
-        SettingsStore store, AgySection section, AntigravityGate gate, string label, string caption,
-        string confirmTitle, bool risky, Func<bool, Task> set, Func<string?>? note = null)
+    /// <summary>The multi-account switch (macOS #605
+    /// <c>confirmedAntigravityToggle</c>): on asks first (the caption is the
+    /// question's body, plus the resume sentence when automatic capture is
+    /// stored on) and nothing is stored or pushed before the user confirms;
+    /// Cancel and light dismiss leave it off. Off needs no question. The
+    /// caption is drawn as a warning (macOS <c>riskHint</c>).</summary>
+    private void BuildAntigravityGateSwitch(SettingsStore store, AgySection section, AntigravityAutoCapture capture)
     {
+        var gate = AntigravityGate.CapturedAccounts;
+        var label = AntigravityAccountsCopy.CapturedGateToggle.Localized();
+        var caption = AntigravityAccountsCopy.CapturedGateCaption;
+        Task Set(bool on) => capture.SetCapturedAccounts(on, TbCore.SetAntigravityCapturedAccountsEnabled);
         var sw = new ToggleSwitch { IsOn = gate.IsOn(store), OnContent = null, OffContent = null };
-        section.Gates[gate] = sw;
+        section.Gate = sw;
         sw.Toggled += async (_, _) =>
         {
             if (section.SyncingToggle)
@@ -287,17 +276,21 @@ public sealed partial class SettingsWindow
 
             if (!sw.IsOn)
             {
-                await set(false);
+                await Set(false);
             }
-            else if (await ConfirmFlyout(sw, confirmTitle, caption, AntigravityAccountsCopy.ConfirmOk,
-                         AntigravityAccountsCopy.ConfirmCancel, note?.Invoke()))
+            // The note is read when the question opens: automatic capture
+            // resumes at once exactly when its choice is stored on
+            // (SetCapturedAccounts).
+            else if (await ConfirmFlyout(sw, AntigravityAccountsCopy.CapturedGateConfirmTitle, caption,
+                         AntigravityAccountsCopy.ConfirmOk, AntigravityAccountsCopy.ConfirmCancel,
+                         capture.StoredChoice ? AntigravityAccountsCopy.CapturedGateAutoCaptureResume : null))
             {
-                await set(true);
+                await Set(true);
             }
 
-            // From the store, on this build's switches (a Cancel reverts it)
-            // and on the current ones: a page rebuilt while the question was
-            // open built its switches from the store as it was then. Tier 3
+            // From the store, on this build's switch (a Cancel reverts it)
+            // and on the current one: a page rebuilt while the question was
+            // open built its switch from the store as it was then. It
             // also changes Capture, the automatic-capture switch and the
             // paused line, so the current section is redrawn.
             SyncAntigravityGates(store, section);
@@ -311,28 +304,19 @@ public sealed partial class SettingsWindow
                 FillAntigravityAccounts(store, current);
             }
         };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(sw, label.Localized());
-        section.Body.Children.Add(ToggleRow(label.Localized(), sw));
-        section.Body.Children.Add(risky ? WarningLine(caption.Localized()) : Hint(caption.Localized()));
-    }
-
-    private static Task SetAntigravityGate(SettingsStore store, AntigravityGate gate, bool on, Action<bool> push)
-    {
-        gate.Set(store, on, push, DevLog.Write);
-        return Task.CompletedTask;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(sw, label);
+        section.Body.Children.Add(ToggleRow(label, sw));
+        section.Body.Children.Add(WarningLine(caption.Localized()));
     }
 
     private static void SyncAntigravityGates(SettingsStore store, AgySection section)
     {
-        foreach (var (gate, sw) in section.Gates)
+        var on = AntigravityGate.CapturedAccounts.IsOn(store);
+        if (section.Gate is { } sw && sw.IsOn != on)
         {
-            var on = gate.IsOn(store);
-            if (sw.IsOn != on)
-            {
-                section.SyncingToggle = true;
-                sw.IsOn = on;
-                section.SyncingToggle = false;
-            }
+            section.SyncingToggle = true;
+            sw.IsOn = on;
+            section.SyncingToggle = false;
         }
     }
 

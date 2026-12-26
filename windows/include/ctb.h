@@ -220,43 +220,16 @@ char *tb_set_antigravity_accounts(const char *json);
 // a present login (non-zero decimal FILETIME; "absent" is refused). Success
 // data: {"bound":true|false}. Any other input clears the binding first, then
 // fails with a fixed code (invalid_binding_json, invalid_key, invalid_marker);
-// the input is never echoed. Read only while Tiers 2 and 3 are both on, and
-// only when the key is a registered captured account and agy's live login
+// the input is never echoed. Read only while captured accounts are allowed,
+// and only when the key is a registered captured account and agy's live login
 // marker, read before the fetch, equals marker. That account is then fetched
-// first, and the primary Antigravity card's OAuth route (reached only after
-// agy, and the local IDE route when on, have failed) is replaced by that
-// account's result only when all of these hold at the decision point:
-// (a) Tiers 2 and 3 are both still on (read again there); (b) the OAuth route
-// ended in a Terminal failure (a success, or a Transient failure, passes
-// through unchanged, and a Transient keeps its own last-good); (c) agy's
-// login marker read there equals the one read before the fetch (an absent or
-// unreadable marker never matches); (d) the captured account's own raw result
-// is a success with at least one quota window (not a last-good stand-in). The
-// replacement has source "oauth" with agyLoginMarker. Holds no secret.
+// first. The primary card is read with agy alone; when the account's own fetch
+// gave no quota and the marker of agy's run still equals the bound one, agy's
+// reading continues that account's pace history. Holds no secret.
 char *tb_set_antigravity_binding(const char *json);
 
-// Allow or forbid the primary Antigravity card's OAuth routes (Tier 2, macOS
-// #596/#605): oauth_creds.json, token refresh, OAuth client scan and Google's
-// Code Assist endpoints, plus (with Tier 3 also on) the bound captured-account
-// substitution and its agy login-marker read. It does not gate the agy CLI
-// (Tier 0), which Tier 2 follows. {"allowed":true|false}; NULL turns them off,
-// which is also every process's default. Success data:
-// {"allowed":true|false}. Any other input turns them off first, then fails
-// with invalid_remote_fallback_json; the input is never echoed.
-char *tb_set_antigravity_remote_fallback(const char *json);
-
-// Allow or forbid the primary Antigravity card's local IDE route (Tier 1):
-// finding the IDE's language_server process and calling its loopback RPC.
-// When on, it is tried first, and agy only when it misses (when off, agy is
-// first). {"allowed":true|false}; NULL turns it off, which is also
-// every process's default. Success data: {"allowed":true|false}. Any other
-// input turns it off first, then fails with invalid_local_ide_rpc_json; the
-// input is never echoed.
-char *tb_set_antigravity_local_ide_rpc(const char *json);
-
 // Allow or forbid Antigravity captured accounts (Tier 3): capture, automatic
-// capture, per-account polling and (with Tier 2 also on) the bound
-// substitution. Off: tb_antigravity_capture and tb_antigravity_auto_capture
+// capture and per-account polling. Off: tb_antigravity_capture and tb_antigravity_auto_capture
 // fail with captured_accounts_disabled, and each registered account is a
 // paused card; tb_antigravity_remove and tb_antigravity_account_presence are
 // not gated. {"allowed":true|false}; NULL turns it off, which is also every
