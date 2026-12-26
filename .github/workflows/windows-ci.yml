@@ -29,6 +29,8 @@ on:
       - "Sources/CTB/**"
       - "Package.swift"
       - "Package.resolved"
+      # The Windows crate compiles this file of the macOS crate.
+      - "crates/tb_core_ffi/src/agy_run_log.rs"
       - "rust-toolchain.toml"
       - ".github/actions/rust-toolchain/**"
 
