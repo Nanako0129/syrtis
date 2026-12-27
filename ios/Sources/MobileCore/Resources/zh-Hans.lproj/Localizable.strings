@@ -135,3 +135,7 @@
 "iCloud cannot be reached yet" = "还连不上 iCloud";
 "Check this iPhone's connection" = "检查 iPhone 的网络连接";
 "Pull down to try again" = "下拉可以再试一次";
+"Delete all Syrtis data in iCloud" = "删除 iCloud 里所有 Syrtis 数据";
+"Delete" = "删除";
+"Only the copies in iCloud and on this iPhone are deleted. Nothing on your Macs is touched, except that syncing turns itself off there." = "只删除 iCloud 和这台 iPhone 上的副本。Mac 上的记录不受影响，只是同步会自动关闭。";
+"Could not confirm that it is deleted. Try again" = "无法确认已经删除，请再试一次";

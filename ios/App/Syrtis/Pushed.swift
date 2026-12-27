@@ -22,10 +22,10 @@ struct DetailPage: View {
                 actions: ThemeActions(
                     lookAhead: $ahead.following(), slowdown: $slowdown.animation(.snappy(duration: 0.2)),
                     lockScreen: store.lockScreen),
-                bannerHeight: store.isDemo ? DemoLabel.height : 0, revealDelay: .milliseconds(260),
+                bannerHeight: PageLabel.height(store.label), revealDelay: .milliseconds(260),
                 moves: [ahead, slowdown]
             ) {
-                DemoLabel(isShown: store.isDemo)
+                PageLabel(text: store.label)
             } content: {
                 theme.detail(model.slowed(by: slowdown).lookingAhead(ahead), $0)
             }

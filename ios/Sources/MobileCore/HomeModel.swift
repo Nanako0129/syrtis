@@ -207,6 +207,18 @@ public struct HomeModel: Equatable, Sendable {
     }
 }
 
+extension QuotaSnapshot {
+    /// Nothing at all, for a view that has to draw something.
+    public static func waiting(now: Date) -> QuotaSnapshot {
+        let day = DayKey(now, in: .autoupdatingCurrent).text
+        return QuotaSnapshot(
+            generatedAt: now, source: .init(id: "none", name: ""), cards: [],
+            usage: UsageSummary(
+                day: day, timeZone: TimeZone.autoupdatingCurrent.identifier, readAt: now, usd: 0, tokens: 0,
+                models: [], devices: [], days: [.init(day: day, usd: 0, tokens: 0)]))
+    }
+}
+
 extension WindowReading {
     /// Percent used per second from here on: down to nothing at the predicted
     /// moment, or else the window's average so far. Nil without a pace from the

@@ -46,7 +46,7 @@ enum ScreenRenderer {
                 KnownMac(id: linked.source.id, name: linked.source.name, writtenAt: now),
                 KnownMac(id: "studio", name: "Mac Studio", writtenAt: now),
             ]
-            draw("devices-several", tab: 2, DevicesScreen(several, theme, context(top: 59, bottom: 100)) {})
+            draw("devices-several", tab: 2, DevicesScreen(several, theme, context(top: 59, bottom: 100), openAppearance: {}, deleteAll: {}))
             for reason in SetupReason.allCases {
                 draw(
                     reason == .notStarted ? "setup" : "setup-\(reason.rawValue)",

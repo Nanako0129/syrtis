@@ -4,8 +4,7 @@ import SwiftUI
 import WidgetKit
 
 struct QuotaWidget: Widget {
-    /// Every figure is made up until the app can read a computer's. Built here
-    /// as a String: WidgetKit traps on a literal with interpolation, which it
+    /// The gallery shows made-up figures. Built here as a String: WidgetKit traps on a literal with interpolation, which it
     /// takes for a localized format.
     private static var about: String { Copy.demoNotice + " · " + Copy.widgetThemeNote }
 
@@ -25,28 +24,42 @@ struct QuotaEntry: TimelineEntry {
     var date: Date
     var snapshot: QuotaSnapshot
     var theme: ThemeID
+    var isDemo = false
 }
 
 struct QuotaProvider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> QuotaEntry { entry(.contour) }
+    func placeholder(in context: Context) -> QuotaEntry { sample(.contour) }
 
     func snapshot(for configuration: QuotaWidgetIntent, in context: Context) async -> QuotaEntry {
-        entry(configuration.theme.id)
+        let theme = configuration.theme.id
+        return context.isPreview ? sample(theme) : entry(theme, await PhoneSync.shared?.held())
     }
 
     func timeline(
         for configuration: QuotaWidgetIntent, in context: Context
     ) async -> Timeline<QuotaEntry> {
-        let first = entry(configuration.theme.id)
+        // The app may not have run for days, so the widget asks for itself. It
+        // has little time, and falls back on what is held.
+        let first = entry(configuration.theme.id, await PhoneSync.shared?.refresh(timeout: 10))
         let dates = QuotaTimeline.dates(first.snapshot, now: first.date)
         return Timeline(
-            entries: dates.map { QuotaEntry(date: $0, snapshot: first.snapshot, theme: first.theme) },
+            entries: dates.map { QuotaEntry(date: $0, snapshot: first.snapshot, theme: first.theme, isDemo: first.isDemo) },
             policy: .after(QuotaTimeline.reload(dates, now: first.date)))
     }
 
-    private func entry(_ theme: ThemeID) -> QuotaEntry {
+    private func sample(_ theme: ThemeID) -> QuotaEntry {
         let now = Date.now
-        return QuotaEntry(date: now, snapshot: DemoData.snapshot(now: now), theme: theme)
+        return QuotaEntry(date: now, snapshot: DemoData.snapshot(now: now), theme: theme, isDemo: true)
+    }
+
+    /// Until a Mac has ever written, sample data labelled as such. After that
+    /// an empty widget says that it is waiting.
+    private func entry(_ theme: ThemeID, _ summary: CacheSummary?) -> QuotaEntry {
+        if PhoneSync.shared == nil || summary?.state == .nothing && summary?.problems.isEmpty == true {
+            return sample(theme)
+        }
+        // No summary: the phone was not unlocked yet since it started.
+        return QuotaEntry(date: .now, snapshot: summary?.shown ?? .waiting(now: .now), theme: theme)
     }
 }
 
@@ -77,8 +90,7 @@ struct QuotaWidgetView: View {
 
     private func context(_ size: CGSize) -> ThemeContext {
         ThemeContext(size: size, scheme: scheme, now: entry.date, rendering: tinted ? .tintedWidget : .widget,
-            // Until the app can read a computer's figures.
-            isDemo: true)
+            isDemo: entry.isDemo)
     }
 
     @ViewBuilder private func content(
