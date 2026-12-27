@@ -213,10 +213,12 @@ public struct TermText: View {
             .padding(15).contentShape(Rectangle()).padding(-15)
         }
         .buttonStyle(.plain)
+        #if !os(watchOS)
         .popover(isPresented: $isShown) {
             Text(Copy.explanation(term)).font(.footnote).padding().frame(idealWidth: 280)
                 .fixedSize(horizontal: false, vertical: true)
                 .presentationCompactAdaptation(.popover)
         }
+        #endif
     }
 }

@@ -115,7 +115,8 @@ struct HomeTab: View, Equatable {
                         month = next.year == latest.year && next.month == latest.month ? nil : next
                     }
                 },
-                unit: Bindable(store).unit.animation(.change), lockScreen: store.lockScreen, comesFirst: store.comesFirst),
+                unit: Bindable(store).unit.animation(.change), lockScreen: store.lockScreen, comesFirst: store.comesFirst,
+                remind: store.remind),
             bannerHeight: PageLabel.height(label),
             moves: [ahead, day, month, store.unit, store.focus, now] as [AnyHashable?]
         ) {

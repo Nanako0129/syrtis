@@ -7,7 +7,7 @@ enum AppTab: String { case home, statistics, devices }
 
 enum Route: Hashable {
     /// `source` is the reading the details zoom out of.
-    case detail(cardID: String, source: String)
+    case detail(cardID: String, source: String, isLed: Bool = false)
     case appearance, quotas
 }
 
@@ -50,6 +50,14 @@ struct RootView: View {
             guard phase == .active else { return }
             await store.keepTime()
         }
+        .onOpenURL { if let link = AppLink($0) { open(link) } }
+        .onChange(of: store.tapped) { if let id = store.tapped { open(.reading(id)) } }
+        .alert(Copy.remindRefused, isPresented: Bindable(store.reminders).isRefused) {
+            Button(Copy.openSettings) {
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
+            }
+            Button(Copy.cancel, role: .cancel) {}
+        } message: { Text(Copy.remindRefusedDetail) }
         .onChange(of: tab) { store.settleTheme() }
         .onChange(of: devicesPath) { store.settleTheme() }
         .onChange(of: store.scenario) {
@@ -57,6 +65,21 @@ struct RootView: View {
             homePath = []
         }
         .onChange(of: store.snapshot == nil, initial: true) { openLaunchScreen() }
+    }
+
+    /// From a widget or a notice. What is not there any more, or hidden, or on
+    /// another computer, leaves the reader on the page that says so.
+    private func open(_ link: AppLink) {
+        store.tapped = nil
+        tab = .home
+        guard case .quota(let cardID, _) = link, let id = link.readingID else {
+            homePath = []
+            store.focus = .usage
+            return
+        }
+        store.focus = .quota
+        Task { await store.bring(cardID) }
+        homePath = [.detail(cardID: cardID, source: id, isLed: true)]
     }
 
     private func openCard(_ reading: WindowReading) {
@@ -69,8 +92,8 @@ struct RootView: View {
                 .navigationDestination(for: Route.self) { route in
                 Group {
                     switch route {
-                    case .detail(let cardID, let source):
-                        DetailPage(cardID: cardID).navigationTransition(.zoom(sourceID: source, in: zoom))
+                    case .detail(let cardID, let source, let isLed):
+                        DetailPage(cardID: cardID, leading: isLed ? source : nil).navigationTransition(.zoom(sourceID: source, in: zoom))
                     case .appearance: AppearancePage()
                     case .quotas: QuotasPage()
                     }

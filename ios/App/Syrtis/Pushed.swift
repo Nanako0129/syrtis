@@ -5,6 +5,8 @@ import SwiftUI
 
 struct DetailPage: View {
     let cardID: String
+    /// The reading to lead with, when a widget that shows it was tapped.
+    var leading: String?
     @Environment(Store.self) private var store
     @Environment(\.colorScheme) private var scheme
     @State private var ahead: Double?
@@ -13,15 +15,13 @@ struct DetailPage: View {
 
     var body: some View {
         let theme = ThemeRegistry.theme(store.pageTheme)
-        if let snapshot = store.snapshot,
-            let model = DetailModel(snapshot, cardID: cardID, now: store.now, focus: store.choice.focus)
-        {
+        if let model = store.detail(cardID, leading: leading) {
             let palette = theme.palette(scheme)
             Page(
                 palette, now: model.now,
                 actions: ThemeActions(
                     lookAhead: $ahead.following(), slowdown: $slowdown.animation(.snappy(duration: 0.2)),
-                    lockScreen: store.lockScreen),
+                    lockScreen: store.lockScreen, remind: store.remind),
                 bannerHeight: PageLabel.height(store.label), revealDelay: .milliseconds(260),
                 moves: [ahead, slowdown]
             ) {
@@ -37,7 +37,18 @@ struct DetailPage: View {
             // This card's state may not be the one the tab bar is tinted for.
             .tint(palette.accent)
         } else {
-            theme.palette(scheme).background.ignoresSafeArea()
+            // A widget or a notice may lead to what is hidden or gone.
+            let palette = theme.palette(scheme)
+            ZStack {
+                palette.background.ignoresSafeArea()
+                if let reason = store.reason(cardID) {
+                    VStack(spacing: 6) {
+                        Text(reason.title).font(.headline).foregroundStyle(palette.ink)
+                        if let hint = reason.hint { Text(hint).font(.subheadline).foregroundStyle(palette.secondary) }
+                    }
+                    .multilineTextAlignment(.center).padding(32)
+                }
+            }
         }
     }
 }
@@ -83,7 +94,7 @@ struct QuotasPage: View {
         Group {
             if let everything = store.everything {
                 Page(palette, now: store.now, moves: store.choice) {
-                    QuotasScreen(everything, palette, $0, choice: $store.choice)
+                    QuotasScreen(everything, palette, $0, choice: $store.choice, marks: $store.ownMarks)
                 }
             } else {
                 palette.background.ignoresSafeArea()

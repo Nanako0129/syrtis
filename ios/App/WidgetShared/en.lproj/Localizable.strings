@@ -1,0 +1,23 @@
+/* The widget settings sheet reads these at build time, so they cannot come from Copy. */
+"Quota" = "Quota";
+"Theme" = "Theme";
+"Contour" = "Contour";
+"Sky" = "Sky";
+"Tide" = "Tide";
+"Dial" = "Dial";
+"Hours" = "Hours";
+"Cards" = "Cards";
+"Show" = "Show";
+"Automatic" = "Automatic";
+"One account" = "One account";
+"Chosen quotas" = "Chosen quotas";
+"Account" = "Account";
+"Quotas" = "Quotas";
+"In the order you tick them. Small shows the first, medium 4, large 7, and the Lock Screen up to 3." = "In the order you tick them. Small shows the first, medium 4, large 7, and the Lock Screen up to 3.";
+"Usage" = "Usage";
+"Count in" = "Count in";
+"Cost" = "Cost";
+"Tokens" = "Tokens";
+"Same as iPhone" = "Same as iPhone";
+"Quota and usage" = "Quota and usage";
+"In the order you tick them. Up to 4 are shown." = "In the order you tick them. Up to 4 are shown.";

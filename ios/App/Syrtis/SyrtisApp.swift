@@ -4,6 +4,7 @@ import BackgroundTasks
 import MobileCore
 import SwiftUI
 import TipKit
+import UserNotifications
 
 @main
 struct SyrtisApp: App {
@@ -42,7 +43,32 @@ enum BackgroundRefresh {
     }
 }
 
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(
+        _ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        Store.shared.watch.start()
+        return true
+    }
+
+    // With completion handlers: the async forms may answer off the main thread,
+    // which UIKit does not forgive.
+
+    /// With the app in front too: it was asked for.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void
+    ) { done([.banner, .sound, .list]) }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void
+    ) {
+        let id = response.notification.request.content.userInfo["reading"] as? String
+        Task { @MainActor in Store.shared.tapped = id }
+        done()
+    }
+
     /// iCloud says that something changed. The notice is only a hint. It can
     /// start the app in the background, where no view is ever built.
     func application(

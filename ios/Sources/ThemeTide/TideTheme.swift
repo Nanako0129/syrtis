@@ -23,9 +23,6 @@ public struct TideTheme: MobileTheme {
     public func widgetSmall(_ model: HomeModel, _ context: ThemeContext) -> AnyView {
         AnyView(TideSmallWidget(model: model, context: context))
     }
-    public func widgetMedium(_ model: HomeModel, _ context: ThemeContext) -> AnyView {
-        AnyView(TideMediumWidget(model: model, context: context))
-    }
     public func liveActivity(_ model: HomeModel, _ context: ThemeContext) -> AnyView {
         AnyView(TideWideWidget(model: model, context: context, isActivity: true))
     }

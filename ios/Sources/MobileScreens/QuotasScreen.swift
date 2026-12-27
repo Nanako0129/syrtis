@@ -7,12 +7,20 @@ public struct QuotasScreen: View {
     let palette: ThemePalette
     let context: ThemeContext
     @Binding var choice: QuotaChoice
+    /// The reader's own marks by account.
+    @Binding var ownMarks: [String: String]
+    @State private var marking: QuotaCard?
+    @State private var draft = ""
 
-    public init(_ snapshot: QuotaSnapshot, _ palette: ThemePalette, _ context: ThemeContext, choice: Binding<QuotaChoice>) {
+    public init(
+        _ snapshot: QuotaSnapshot, _ palette: ThemePalette, _ context: ThemeContext, choice: Binding<QuotaChoice>,
+        marks: Binding<[String: String]> = .constant([:])
+    ) {
         self.snapshot = snapshot
         self.palette = palette
         self.context = context
         self._choice = choice
+        self._ownMarks = marks
     }
 
     private var readings: [WindowReading] { snapshot.readings(now: context.now) }
@@ -27,6 +35,31 @@ public struct QuotasScreen: View {
             .padding(.top, 26)
             Text(Copy.quotasShownNote).font(context.font(13)).foregroundStyle(palette.secondary)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 26)
+        }
+        .alert(Copy.ownMark, isPresented: Binding { marking != nil } set: { if !$0 { marking = nil } }, presenting: marking) { card in
+            TextField(AccountMarks(snapshot)[card.id] ?? "", text: $draft)
+            Button(Copy.done) { ownMarks[card.id] = AccountMarks.clean(draft) }
+            Button(Copy.cancel, role: .cancel) {}
+        } message: { card in
+            Text([card.accountName, Copy.ownMarkNote].compactMap(\.self).joined(separator: "\n"))
+        }
+    }
+
+    /// The letter that stands for this account on widgets, and the way to
+    /// another. Beside the address, since this is where one is matched to the other.
+    @ViewBuilder private func mark(_ card: QuotaCard) -> some View {
+        if let mark = AccountMarks(snapshot, own: ownMarks)[card.id] {
+            Button {
+                draft = ownMarks[card.id] ?? ""
+                marking = card
+            } label: {
+                Text(mark).font(context.font(15, .semibold)).foregroundStyle(palette.accent)
+                    .padding(.horizontal, 8).frame(minWidth: 30, minHeight: 28)
+                    .background(palette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .frame(minHeight: 44).padding(.trailing, 10).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Copy.ownMark).accessibilityValue(mark)
         }
     }
 
@@ -84,7 +117,10 @@ public struct QuotasScreen: View {
                     Text(Copy.provider(card.provider)).font(context.font(17, .medium))
                     account(card)
                 }
+                .padding(.trailing, 44)
             }
+            // Over the row, for a button cannot stand inside another.
+            .overlay(alignment: .trailing) { mark(card).padding(.trailing, 24) }
             if isOn {
                 ForEach(readings) { reading in
                     Rectangle().fill(palette.hairline).frame(height: 0.5).padding(.leading, 38)

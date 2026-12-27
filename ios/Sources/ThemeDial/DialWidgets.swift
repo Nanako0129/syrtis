@@ -93,9 +93,10 @@ struct DialWidgetSmall: View {
                 VStack(spacing: 1) {
                     if let hero = model.hero {
                         // A stale or reset label already fills the line.
-                        Text(
+                        WholeName(
                             hero.isStale || hero.hasReset
-                                ? Copy.remainingLabel(hero, now: model.now) : Copy.window(hero) + " · " + Copy.remainingLabel(hero, now: model.now))
+                                ? [Copy.remainingLabel(hero, now: model.now)]
+                                : [Copy.window(hero) + " · " + Copy.remainingLabel(hero, now: model.now), Copy.window(hero)], 11)
                             .foregroundStyle(palette.secondary)
                         Text.dialFigure(hero, size: side * 0.24, weight: .light, sign: palette.secondary)
                             .foregroundStyle(hero.figure(palette))
@@ -147,7 +148,7 @@ struct DialWidgetMedium: View {
     private func facts(_ palette: ThemePalette, others: [WindowReading], inline: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let hero = model.hero {
-                Text(Copy.title(hero)).font(.system(size: 13)).foregroundStyle(palette.secondary)
+                WholeName([Copy.title(hero), Copy.who(hero) + " " + Copy.windowName(hero), Copy.window(hero)], 13).foregroundStyle(palette.secondary)
             }
             WidgetHeadline(model: model, palette: palette, size: 19, wrapWidth: context.size.width * 0.4)
                 .padding(.top, 2)
@@ -218,7 +219,7 @@ struct DialLiveActivity: View {
                         if context.rendering != .tintedWidget {
                             ProviderIcon(hero.provider, size: 18, edge: palette.hairline)
                         }
-                        Text(Copy.title(hero)).font(.system(size: 13)).foregroundStyle(palette.secondary)
+                        WholeName([Copy.title(hero), Copy.who(hero) + " " + Copy.windowName(hero), Copy.window(hero)], 13).foregroundStyle(palette.secondary)
                     }
                 }
                 // Silence here does not prove that the computer is off.

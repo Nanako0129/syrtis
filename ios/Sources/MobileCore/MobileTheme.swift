@@ -78,6 +78,9 @@ public struct ThemeActions {
     public var slowdown: Binding<Double>
     /// Whether a card is on the Lock Screen. Nil where that is not allowed.
     public var lockScreen: @MainActor (String) -> Binding<Bool>?
+    /// Whether a notice was asked for when a reading's window resets. Nil without
+    /// a moment to wait for.
+    public var remind: @MainActor (WindowReading) -> Binding<Bool>?
     /// Whether a reading was chosen to come first. Nil where that is not offered.
     public var comesFirst: @MainActor (WindowReading) -> Binding<Bool>?
 
@@ -91,7 +94,8 @@ public struct ThemeActions {
         unit: Binding<UsageUnit> = .constant(.cost),
         slowdown: Binding<Double> = .constant(0),
         lockScreen: @escaping @MainActor (String) -> Binding<Bool>? = { _ in .constant(false) },
-        comesFirst: @escaping @MainActor (WindowReading) -> Binding<Bool>? = { _ in nil }
+        comesFirst: @escaping @MainActor (WindowReading) -> Binding<Bool>? = { _ in nil },
+        remind: @escaping @MainActor (WindowReading) -> Binding<Bool>? = { _ in nil }
     ) {
         self.openCard = openCard
         self.openUsage = openUsage
@@ -103,6 +107,7 @@ public struct ThemeActions {
         self.slowdown = slowdown
         self.lockScreen = lockScreen
         self.comesFirst = comesFirst
+        self.remind = remind
     }
 }
 

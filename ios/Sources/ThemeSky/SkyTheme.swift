@@ -32,9 +32,6 @@ public struct SkyTheme: MobileTheme {
     public func widgetSmall(_ model: HomeModel, _ context: ThemeContext) -> AnyView {
         AnyView(SkyWidgetSmall(model: model, context: context))
     }
-    public func widgetMedium(_ model: HomeModel, _ context: ThemeContext) -> AnyView {
-        AnyView(SkyWidgetMedium(model: model, context: context))
-    }
     public func accessoryCircular(_ reading: WindowReading, _ context: ThemeContext) -> AnyView {
         AnyView(SkyAccessoryCircular(reading: reading, context: context))
     }

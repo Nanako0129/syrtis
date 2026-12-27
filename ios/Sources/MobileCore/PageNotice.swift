@@ -58,10 +58,17 @@ public enum SetupReason: String, Equatable, Sendable, CaseIterable {
         }
     }
 
+    /// Each device asks iCloud by itself, so each has its own trouble.
+    #if os(watchOS)
+        private static let isWatch = true
+    #else
+        private static let isWatch = false
+    #endif
+
     public var title: String {
         switch self {
         case .notStarted: Copy.setupTitle
-        case .noAccount: Copy.t("This iPhone is not signed in to iCloud")
+        case .noAccount: Self.isWatch ? Copy.t("This Apple Watch is not signed in to iCloud") : Copy.t("This iPhone is not signed in to iCloud")
         case .needsUpdate: Copy.t("Your Mac has a newer Syrtis, update this app")
         case .unreadable: Copy.t("Something arrived, but it cannot be read")
         case .offline: Copy.t("iCloud cannot be reached yet")
@@ -77,11 +84,11 @@ public enum SetupReason: String, Equatable, Sendable, CaseIterable {
                 (Copy.t("Let Syrtis use iCloud"), Copy.t("Settings \u{2192} your name \u{2192} iCloud")),
             ]
         case .needsUpdate:
-            [(Copy.t("Update Syrtis on this iPhone"), Copy.t("Nothing is lost, it appears after the update"))]
+            [(Self.isWatch ? Copy.t("Update Syrtis on this Apple Watch") : Copy.t("Update Syrtis on this iPhone"), Copy.t("Nothing is lost, it appears after the update"))]
         case .unreadable:
             [(Copy.t("Press \u{201C}Sync now\u{201D} on your Mac"), Copy.t("Syrtis \u{2192} Settings \u{2192} Devices"))]
         case .offline:
-            [(Copy.t("Check this iPhone's connection"), Copy.t("Pull down to try again"))]
+            [(Self.isWatch ? Copy.t("Check this Apple Watch's connection") : Copy.t("Check this iPhone's connection"), Copy.t("Pull down to try again"))]
         }
     }
 }

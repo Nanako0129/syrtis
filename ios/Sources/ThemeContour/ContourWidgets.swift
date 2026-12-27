@@ -71,7 +71,7 @@ struct ContourSmallWidget: View {
                     }
                     Spacer(minLength: 8)
                     if let hero = model.hero {
-                        ProviderIcon(hero.provider, size: 18).grayscale(hero.isStale ? 1 : 0)
+                        LoginIcon(hero, size: 18, color: ink.primary)
                     }
                 }
                 if model.hero?.remaining != nil {
@@ -191,7 +191,7 @@ struct ContourLiveActivity: View {
                 if let hero = model.hero {
                     HStack(spacing: 7) {
                         ProviderIcon(hero.provider, size: 18).grayscale(hero.isStale ? 1 : 0)
-                        Text(Copy.title(hero)).font(context.font(13)).foregroundStyle(ink.primary)
+                        WholeName([Copy.title(hero), Copy.who(hero) + " " + Copy.windowName(hero), Copy.window(hero)], 13) { context.font($0) }.foregroundStyle(ink.primary)
                     }
                 }
                 Spacer(minLength: 6)

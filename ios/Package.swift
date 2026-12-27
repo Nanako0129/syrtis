@@ -9,11 +9,12 @@ let themes = ["Contour", "Sky", "Tide", "Dial", "Hours", "Cards"]
 let package = Package(
     name: "SyrtisMobile",
     defaultLocalization: "en",
-    platforms: [.iOS(.v26), .macOS(.v15)],
+    platforms: [.iOS(.v26), .watchOS(.v26), .macOS(.v15)],
     products: [
         .library(name: "MobileCore", targets: ["MobileCore"]),
         .library(name: "MobileScreens", targets: ["MobileScreens"]),
         .library(name: "MobileThemes", targets: ["MobileThemes"]),
+        .library(name: "MobileWatch", targets: ["MobileWatch"]),
     ],
     dependencies: [.package(path: "../shared/SyrtisSnapshot")],
     targets: [
@@ -22,13 +23,16 @@ let package = Package(
             dependencies: [.product(name: "SyrtisSnapshot", package: "SyrtisSnapshot")],
             resources: [.process("Resources")]),
         .target(name: "MobileRender", dependencies: ["MobileCore"]),
+        .target(name: "MobileWatch", dependencies: ["MobileCore"]),
         .target(name: "MobileScreens", dependencies: ["MobileCore"]),
         .executableTarget(
             name: "render-screens", dependencies: ["MobileCore", "MobileScreens", "MobileRender"]),
         .target(
             name: "MobileThemes",
             dependencies: ["MobileCore"] + themes.map { .target(name: "Theme\($0)") }),
-        .testTarget(name: "MobileCoreTests", dependencies: ["MobileCore"]),
+        .executableTarget(
+            name: "render-boards", dependencies: ["MobileCore", "MobileRender", "MobileThemes", "MobileWatch"]),
+        .testTarget(name: "MobileCoreTests", dependencies: ["MobileCore", "MobileWatch"]),
     ]
         // One library and one renderer per theme, so a theme that does not
         // compile never stops another theme from rendering.

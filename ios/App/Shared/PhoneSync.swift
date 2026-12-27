@@ -17,6 +17,12 @@ struct PhoneSync: Sendable {
 
     func held() async -> CacheSummary? { await use { $0.summary() } }
 
+    /// What is held when iCloud was asked just now, else what it has.
+    func recent(timeout: TimeInterval) async -> CacheSummary? {
+        if let held = await held(), held.isRecent(.now) { return held }
+        return await refresh(timeout: timeout)
+    }
+
     /// Nil when the system would not let the cache be touched.
     func refresh(timeout: TimeInterval = 30) async -> CacheSummary? {
         let begun = Date.now

@@ -79,9 +79,8 @@ private struct FigureDeck: View {
                     if namesWindow {
                         ProviderIcon(hero.provider, size: 13).grayscale(hero.isStale ? 1 : 0)
                     }
-                    Text(namesWindow ? Copy.windowOrReset(hero) : Copy.remainingLabel(hero, now: model.now))
-                        .font(look.font(11)).foregroundStyle(look.secondary)
-                        .lineLimit(1).minimumScaleFactor(0.8)
+                    WholeName([namesWindow ? Copy.windowOrReset(hero) : Copy.remainingLabel(hero, now: model.now)], 11) { look.font($0) }
+                        .foregroundStyle(look.secondary)
                 }
                 Figure(reading: hero, size: 30, color: look.ink, signScale: 0.58)
             }
@@ -121,8 +120,7 @@ struct SmallWidget: View {
                         .foregroundStyle(look.headline(model.state)).accessibilityHidden(true)
                 }
                 if let hero = model.hero {
-                    ProviderIcon(hero.provider, size: 18, edge: look.hairline)
-                        .grayscale(hero.isStale ? 1 : 0)
+                    LoginIcon(hero, size: 18, edge: look.hairline, color: look.ink)
                 }
             }
             Spacer(minLength: 0).frame(minHeight: 6, maxHeight: 10)
@@ -221,9 +219,16 @@ struct MediumWidget: View {
         HStack(spacing: 7) {
             ProviderIcon(reading.provider, size: 16, edge: look.hairline)
                 .grayscale(reading.isStale ? 1 : 0)
-            Text(Copy.providerShort(reading.provider)).font(look.font(13)).foregroundStyle(look.ink)
-                .layoutPriority(1)
-            Text(Copy.windowOrReset(reading)).font(look.font(11)).foregroundStyle(look.secondary)
+            // The mark before it says whose it is, so the name goes before the
+            // window is cut.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 7) {
+                    Text(Copy.providerShort(reading.provider)).font(look.font(13)).foregroundStyle(look.ink)
+                    Text(Copy.windowOrReset(reading)).font(look.font(11)).foregroundStyle(look.secondary)
+                }
+                Text(Copy.windowOrReset(reading)).font(look.font(13)).foregroundStyle(look.ink)
+                Text(Copy.windowOrReset(reading)).font(look.font(11)).foregroundStyle(look.ink)
+            }
             Spacer(minLength: 0)
             Text(Copy.percent(reading)).font(look.font(14)).monospacedDigit().foregroundStyle(look.ink)
                 .layoutPriority(1)
@@ -241,8 +246,8 @@ private struct WidgetTitle: View {
         HStack(spacing: 8) {
             ProviderIcon(reading.provider, size: 20, edge: look.hairline)
                 .grayscale(reading.isStale ? 1 : 0)
-            Text(Copy.title(reading)).font(look.font(13)).foregroundStyle(look.ink)
-                .lineLimit(1).minimumScaleFactor(0.8)
+            WholeName([Copy.title(reading), Copy.who(reading) + " " + Copy.windowName(reading), Copy.window(reading)], 13) { look.font($0) }
+                .foregroundStyle(look.ink)
         }
     }
 }

@@ -1,0 +1,23 @@
+/* The widget settings sheet reads these at build time, so they cannot come from Copy. */
+"Quota" = "额度";
+"Theme" = "主题";
+"Contour" = "等高线";
+"Sky" = "天色";
+"Tide" = "潮位";
+"Dial" = "表盘";
+"Hours" = "时刻";
+"Cards" = "色卡";
+"Show" = "显示";
+"Automatic" = "自动";
+"One account" = "一个账号";
+"Chosen quotas" = "自选额度";
+"Account" = "账号";
+"Quotas" = "额度";
+"In the order you tick them. Small shows the first, medium 4, large 7, and the Lock Screen up to 3." = "按勾选的顺序。小号显示第一个，中号 4 个，大号 7 个，锁定屏幕最多 3 个。";
+"Usage" = "用量";
+"Count in" = "计算单位";
+"Cost" = "花费";
+"Tokens" = "Token";
+"Same as iPhone" = "与 iPhone 相同";
+"Quota and usage" = "额度与用量";
+"In the order you tick them. Up to 4 are shown." = "按勾选的顺序，最多显示 4 个。";

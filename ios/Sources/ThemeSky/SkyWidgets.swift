@@ -84,7 +84,8 @@ struct SkyWidgetSmall: View {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(big).font(context.font(44, .thin)).tracking(-1.8).foregroundStyle(colour.ink)
                         .padding(.leading, -2)
-                    if let unit = words.unit {
+                    // Under a long name the word after the figure says what it is.
+                    if let unit = words.unit ?? (namesFirst(words) && words.isShare ? words.label : nil) {
                         Text(unit).font(context.font(13))
                             .foregroundStyle(words.warns ? colour.status : colour.ink)
                     }
@@ -96,8 +97,12 @@ struct SkyWidgetSmall: View {
                     .lineLimit(2).minimumScaleFactor(0.8).padding(.top, 12)
             }
             if let line = under(words) {
-                Text(line).font(context.font(13)).foregroundStyle(colour.ink)
-                    .lineLimit(1).minimumScaleFactor(0.75)
+                Group {
+                    if namesBelow(words) { WholeName([line], 13) { context.font($0) } } else {
+                        Text(line).font(context.font(13)).lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                }
+                .foregroundStyle(colour.ink)
                     .padding(.trailing, WidgetLayout.sun(model, context.size) == nil ? 0 : 22)
             }
             Spacer(minLength: 0)
@@ -109,11 +114,21 @@ struct SkyWidgetSmall: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// The window's name gives way first, then the words before the time wrap.
+    /// Whether the name takes the heading for itself. A name that does not fit
+    /// beside the label must not be what goes: two widgets would look the same.
+    private func namesFirst(_ words: SkyStatement.Content) -> Bool {
+        guard let hero = model.hero, let label = words.label, words.isShare || words.unit != nil else { return false }
+        // In widths of a Latin letter, as nothing can be measured here.
+        let width = (Copy.window(hero) + " " + label).reduce(0) { $0 + ($1.isASCII ? 1 : 1.9) }
+        return width > (model.state.isUrgent ? 14 : 18)
+    }
+
+    /// The words before the time wrap where they stand alone; the line below the
+    /// figure has the name then.
     @ViewBuilder private func heading(_ words: SkyStatement.Content) -> some View {
         if let hero = model.hero {
             let window = Copy.window(hero)
-            if let label = words.label, !hero.isStale {
+            if let label = words.label, !hero.isStale, !namesFirst(words) {
                 // A language that puts every word before the time needs the room.
                 let full = words.isShare || words.unit != nil ? "\(window) \(label)" : label
                 let sizes: [CGFloat] = [13, 12, 11, 10.5]
@@ -126,10 +141,13 @@ struct SkyWidgetSmall: View {
                     Text(label).font(context.font(11)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                Text(window).font(context.font(13)).lineLimit(1).minimumScaleFactor(0.8)
+                WholeName([window], 13) { context.font($0) }
             }
         }
     }
+
+    /// No word after the time: the heading is all label, so the name goes below.
+    private func namesBelow(_ words: SkyStatement.Content) -> Bool { !words.isShare && words.big != nil && words.unit == nil }
 
     private func under(_ words: SkyStatement.Content) -> String? {
         guard let hero = model.hero else { return nil }
@@ -139,7 +157,7 @@ struct SkyWidgetSmall: View {
             if words.isAlert || (hero.paceDelta == nil && model.state != .stale) { return nil }
             return Copy.headline(model.state, hero, source: model.sourceName, now: model.clock)
         }
-        return "\(Copy.remainingLabel(hero, now: model.now)) \(Copy.percent(hero))"
+        return "\(namesBelow(words) ? Copy.window(hero) : Copy.remainingLabel(hero, now: model.now)) \(Copy.percent(hero))"
     }
 
     @ViewBuilder private func footer(_ colour: WidgetInk) -> some View {
@@ -179,93 +197,6 @@ struct SkyWidgetSmall: View {
 /// The light around the one thing in a wide widget that stands for the sun.
 private func shine(_ ctx: GraphicsContext, _ size: CGSize, _ centre: CGPoint, _ mood: SkyMood, horizon: CGFloat) {
     SkyPaint.shine(ctx, size, mood, horizon: horizon, light: centre, reach: mood.glowRadius > 200 ? 0.45 : 0.6)
-}
-
-/// Up to five windows, each provider's mark at the height of what is left.
-struct SkyWidgetMedium: View {
-    let model: HomeModel
-    let context: ThemeContext
-
-    var body: some View {
-        let mood = SkyMood.widget(model.state, dark: context.isDark)
-        let colour = WidgetInk(mood, context)
-        let horizon = WidgetLayout.horizon(context.size)
-        let readings = Array(([model.hero].compactMap(\.self) + model.others).prefix(5))
-        VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                ForEach(readings) { reading in column(reading, mood, colour, horizon) }
-            }
-            Spacer(minLength: 0)
-            ViewThatFits(in: .horizontal) {
-                status(colour, 11, showsReset: true)
-                status(colour, 10, showsReset: true)
-                status(colour, 11, showsReset: false)
-            }
-            .padding(.horizontal, 6)
-        }
-        .padding(.horizontal, 12).padding(.bottom, 11)
-        .frame(width: context.size.width, height: context.size.height, alignment: .top)
-        .background {
-            if context.rendering != .tintedWidget, let hero = model.hero, mood.sun != nil {
-                Canvas { ctx, size in
-                    // Behind the first mark, the one the sky is about.
-                    let share = (hero.remaining ?? 0) / 100
-                    let column = (size.width - 24) / CGFloat(readings.count)
-                    let mark = CGPoint(x: 12 + column / 2, y: markCentre(share, horizon))
-                    shine(ctx, size, mark, mood, horizon: horizon)
-                }
-                .accessibilityHidden(true)
-            }
-            if context.rendering == .tintedWidget {
-                VStack(spacing: 0) {
-                    Color.clear.frame(height: horizon)
-                    Color.white.opacity(0.35).frame(height: 0.75)
-                    Spacer(minLength: 0)
-                }
-            }
-        }
-    }
-
-    private func status(_ colour: WidgetInk, _ size: CGFloat, showsReset: Bool) -> some View {
-        HStack(spacing: 6) {
-            if model.state.isUrgent {
-                Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
-                    .foregroundStyle(colour.status)
-            }
-            Text(Copy.headline(model.state, model.hero, source: model.sourceName, now: model.clock))
-                .foregroundStyle(colour.status)
-            if showsReset, let reset = Copy.resetLine(model.hero, now: model.clock) { Text(reset) }
-            Spacer(minLength: 0)
-            if let hero = model.hero { Text(context.readingNote(hero.readAt)) }
-        }
-        .font(context.font(size)).monospacedDigit().foregroundStyle(colour.ink)
-        .lineLimit(1).minimumScaleFactor(0.8)
-    }
-
-    /// The mark rests on the horizon when nothing is left.
-    private func markCentre(_ share: Double, _ horizon: CGFloat) -> CGFloat {
-        horizon - 13 - share * (horizon - 13 - 25)
-    }
-
-    private func column(
-        _ reading: WindowReading, _ mood: SkyMood, _ colour: WidgetInk, _ horizon: CGFloat
-    ) -> some View {
-        let share = (reading.remaining ?? 0) / 100
-        let centre = markCentre(share, horizon)
-        let below = centre + 13 + 24 <= horizon
-        let old = reading.isStale || reading.hasReset
-        return ZStack(alignment: .top) {
-            ProviderIcon(reading.provider, size: 24, edge: mood.palette.hairline)
-                .grayscale(old ? 1 : 0).offset(y: centre - 12)
-            Text(Copy.percent(reading)).font(context.font(15)).monospacedDigit().foregroundStyle(colour.ink)
-                .frame(height: 18).offset(y: below ? centre + 14 : centre - 32)
-            Text(Copy.windowOrReset(reading)).font(context.font(11)).foregroundStyle(colour.ink)
-                .lineLimit(1).truncationMode(.tail).offset(y: horizon + 5)
-        }
-        .frame(maxWidth: .infinity).frame(height: horizon + 20, alignment: .top)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(Copy.title(reading)), \(Copy.percent(reading)) \(Copy.remainingLabel(reading, now: model.now))")
-    }
 }
 
 /// The same time chart as the detail screen, on the widget's horizon.
