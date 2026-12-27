@@ -8,6 +8,8 @@
 		<string>zh-Hans</string>
 		<string>zh-Hant</string>
 	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>WKBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
