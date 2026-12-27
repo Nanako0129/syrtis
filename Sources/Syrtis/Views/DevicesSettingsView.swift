@@ -38,6 +38,14 @@ struct DevicesSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if let phone = PhoneSyncCoordinator.current {
+                PhoneSyncSection(
+                    panel: panel, status: phone.status,
+                    hasLinkedDevices: model.peers.contains { $0.state == "active" }, syncNow: phone.syncNow
+                ) { name, includesComputers in
+                    await phone.preview(name: name, includesComputers: includesComputers).flatMap(Self.readable)
+                }
+            }
             shareSection()
             if model.running {
                 scopeSection()
@@ -431,6 +439,15 @@ struct DevicesSettingsView: View {
     /// here, the row below shows it.
     static func nameLine(_ peer: RemotePeer, learned: [String: String] = [:]) -> String? {
         learned[peer.fingerprint] ?? peer.nodeLabel
+    }
+
+    /// The same bytes, a value to a line.
+    static func readable(_ json: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: json),
+            let text = try? JSONSerialization.data(
+                withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        else { return nil }
+        return String(decoding: text, as: UTF8.self)
     }
 
     /// Relative times are in minutes; 30 s keeps "just now" from lingering.

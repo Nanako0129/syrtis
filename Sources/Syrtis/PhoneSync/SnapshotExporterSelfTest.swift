@@ -9,10 +9,10 @@ enum SnapshotExporterSelfTest {
     typealias Expect = (Bool, String) -> Void
 
     // 2026-12-25 23:58 in Taipei.
-    private static let readAt = Date(timeIntervalSince1970: 1_798_214_280)
-    private static let zone = TimeZone(identifier: "Asia/Taipei")!
+    static let readAt = Date(timeIntervalSince1970: 1_798_214_280)
+    static let zone = TimeZone(identifier: "Asia/Taipei")!
     private static let salt = Data(repeating: 7, count: 32)
-    private static let secrets = [
+    static let secrets = [
         "someone@example.com", "/Users/someone/.claude-work", "10.0.0.2:4000", "10.0.0.2", "0123456789abcdef",
         "agy-marker-1", "bound-key-1", "HTTP 401 for token sk-abc", "/users/someone/models/private.gguf",
         "arn:aws:bedrock:us-west-2:123456789012:model", "row-secret-path", "dnsFailure",
@@ -31,13 +31,13 @@ enum SnapshotExporterSelfTest {
 
     // MARK: Fixtures
 
-    private static func decode<T: Decodable>(_ type: T.Type, _ object: Any) throws -> T {
+    static func decode<T: Decodable>(_ type: T.Type, _ object: Any) throws -> T {
         try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: object))
     }
 
     private static func text(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
 
-    private static func window(
+    static func window(
         _ card: String, _ label: String, used: Double, resetsIn minutes: Double = 150, seconds: Int = 18_000,
         historical: [String: Any]? = nil, scope: String? = nil
     ) -> [String: Any] {
@@ -55,7 +55,7 @@ enum SnapshotExporterSelfTest {
         return window
     }
 
-    private static func agent(
+    static func agent(
         _ client: String, _ windows: [[String: Any]], account: String? = nil, source: String = "oauth",
         plan: String? = nil, error: String? = nil, transport: String? = nil
     ) -> [String: Any] {
@@ -70,12 +70,12 @@ enum SnapshotExporterSelfTest {
         return agent
     }
 
-    private static func payload(_ agents: [[String: Any]]) throws -> AgentUsagePayload {
+    static func payload(_ agents: [[String: Any]]) throws -> AgentUsagePayload {
         try decode(AgentUsagePayload.self, ["generatedAt": text(readAt), "agents": agents])
     }
 
     /// Each day as (client, model, cost, tokens).
-    private static func graph(_ days: [(String, [(String, String, Double, Int)])]) throws -> UsagePayload {
+    static func graph(_ days: [(String, [(String, String, Double, Int)])]) throws -> UsagePayload {
         try decode(
             UsagePayload.self,
             [
@@ -309,6 +309,14 @@ enum SnapshotExporterSelfTest {
             merged.devices.map(\.name) == ["MacBook Pro", ""] && merged.devices.map(\.isSource) == [true, false]
                 && merged.devices.map(\.state) == [.current, .current] && merged.mayDoubleCount && !merged.isIncomplete,
             "PHONE a computer without a name is sent without its address")
+        let old = DayKey("2026-12-25")!
+        var ranged = linked
+        ranged.graph = try graph([370, 369].map { (old.adding(days: -$0).text, [("claude", "m", 1, 1)]) })
+        var alone = ranged
+        alone.computers = []
+        expect(
+            try export(ranged).days.map(\.day) == [old.adding(days: -369).text, old.text] && export(alone).days.count == 3,
+            "PHONE days the linked computers do not answer for are not sent as everybody's")
         linked.computers[1].row = row("0123456789abcdef", "Office", "stale", ago: nil, incomplete: true)
         linked.computers.append(.init(row: row("fedcba9876543210", "Lab", "unavailable", ago: nil), graph: nil))
         let partial = try export(linked)
