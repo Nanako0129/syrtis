@@ -25,11 +25,19 @@ struct QuotaChoiceTests {
         choice.toggle(weekly.id)
         choice.toggle("c3")
         let shown = snapshot.showing(choice)
-        #expect(shown.cards.map(\.id) == ["c1", "c2", "c4", "c5", "c6", "c61", "c62", "c7"])
+        #expect(shown.cards.map(\.id) == ["c1", "c2", "c4", "c5", "c6", "c61", "c62", "c8", "c7"])
         #expect(shown.cards[0].windows.count == 2 && !shown.readings(now: now).contains { $0.id == weekly.id })
         choice.toggle("c3")
         choice.toggle(weekly.id)
         #expect(snapshot.showing(choice) == snapshot)
+    }
+
+    @Test func aBalanceIsShownWholeAndNeedsNoWindow() throws {
+        let model = try #require(DetailModel(snapshot, cardID: "c8", now: now))
+        #expect(model.credits == 4_000 && Copy.credits(1_234_567).contains("1,234,567"))
+        var source = snapshot
+        source.cards = [QuotaCard(id: "p", provider: "perplexity", readAt: now, windows: [], credits: 12)]
+        #expect(source.showing(QuotaChoice()).cards.count == 1 && HomeModel(source, now: now).state == .empty)
     }
 
     @Test func anAccountWithEveryWindowHiddenIsGoneAndOneNeverReadStays() throws {

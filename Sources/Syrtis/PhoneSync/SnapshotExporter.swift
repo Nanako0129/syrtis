@@ -95,9 +95,12 @@ struct SnapshotExporter {
             else { continue }
             guard seen.insert(id).inserted else { continue }
             let windows = windows(agent, of: id, readAt: readAt, mode: quota.mode)
+            // Rounded down, as on the Mac's card. More than the format holds is no balance.
+            let credits = agent.shownCreditBalance.flatMap { $0 <= 1e12 ? Int64($0) : nil }
+            let isRead = !windows.isEmpty || credits != nil
             // A login that never gave a reading is a service the user does not
             // use, not one they were signed out of.
-            guard !windows.isEmpty || memory.read.contains(id) else { continue }
+            guard isRead || memory.read.contains(id) else { continue }
             memory.read.insert(id)
             var number: Int?
             if agent.accountKey != nil {
@@ -108,12 +111,13 @@ struct SnapshotExporter {
                 number = place > 1 ? place : nil
             }
             let problem = problem(agent)
-            guard !windows.isEmpty || problem != nil else { continue }
+            guard isRead || problem != nil else { continue }
             cards.append(
                 QuotaCard(
                     id: id, provider: provider, plan: PublishedText.name(agent.identity?.plan),
                     account: includesAccounts ? Self.account(agent) : nil,
-                    folder: includesAccounts ? Self.folder(agent) : nil, accountNumber: number, readAt: readAt, windows: windows, problem: problem))
+                    folder: includesAccounts ? Self.folder(agent) : nil, accountNumber: number, readAt: readAt, windows: windows, credits: credits,
+                    problem: problem))
         }
         return cards
     }
@@ -230,7 +234,7 @@ struct SnapshotExporter {
         if window.modelScope != nil { return .model }
         switch window.cardId {
         case "session.v1", "main.session.v1": return .session
-        case "weekly.v1", "main.weekly.v1", "billing.weekly.v1": return .weekly
+        case "weekly.v1", "main.weekly.v1", "billing.weekly.v1", "included.weekly.v1": return .weekly
         case "monthly.v1", "billing.monthly.v1", "cycle.v1": return .monthly
         default: break
         }

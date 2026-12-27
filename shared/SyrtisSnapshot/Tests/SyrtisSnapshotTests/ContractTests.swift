@@ -82,7 +82,7 @@ private func fixture(_ name: String) throws -> Data {
             ("model name", { $0.usage.models[0].name = long }), ("device name", { $0.usage.devices[0].name = long }),
             ("source name", { $0.source.name = long }), ("plan", { $0.cards[0].plan = long }),
             ("account", { $0.cards[0].accountNumber = 1 }), ("account name", { $0.cards[0].account = long }),
-            ("folder", { $0.cards[0].folder = "a\nb" }), ("window label", { $0.cards[0].windows[1].label = long }),
+            ("credits", { $0.cards[0].credits = -1 }), ("folder", { $0.cards[0].folder = "a\nb" }), ("window label", { $0.cards[0].windows[1].label = long }),
             ("control character", { $0.usage.models[0].name = "a\u{1b}[31m" }), ("line break", { $0.source.name = "a\nb" }),
             ("newer schema", { $0.schema = QuotaSnapshot.currentSchema + 1 }), ("no schema", { $0.schema = 0 }),
             ("provider with a line break", { $0.cards[1].provider = "a\nb" }),

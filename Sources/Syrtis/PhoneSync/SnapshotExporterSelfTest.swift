@@ -244,6 +244,47 @@ enum SnapshotExporterSelfTest {
         expect(
             try export([agent("claude", [deficit]), agent("codex", [deficit])], excluded: ["codex"], memory: &memory)
                 .cards.map(\.provider) == ["claude"], "PHONE a quota hidden on the Mac is not sent")
+
+        // A balance alone is a whole card; another provider's credits are not shown on the Mac either.
+        func balance(_ client: String, _ credits: Double, _ windows: [[String: Any]] = []) -> [String: Any] {
+            agent(client, windows, plan: "Pro").merging(["credits": ["remaining": credits, "unlimited": false]]) { $1 }
+        }
+        memory = .init()
+        let weekly = window("included.weekly.v1", "Weekly", used: 36, resetsIn: 5040, seconds: 604_800)
+        let both = try export([balance("perplexity", 4000.9, [weekly]), balance("codex", 5, [deficit])], memory: &memory).cards
+        let alone = try export([balance("perplexity", 4000.9)], memory: &memory).cards
+        expect(
+            both.map(\.credits) == [4000, nil] && both[0].windows[0].kind == .weekly && alone.map(\.credits) == [4000]
+                && alone[0].windows.isEmpty && alone[0].problem == nil,
+            "PHONE a credit balance is sent rounded down, also without a window")
+        expect(
+            try export([balance("perplexity", 1e300), balance("perplexity", -1)], memory: &memory).cards.isEmpty,
+            "PHONE a balance that is no amount is not sent")
+
+        // The consent sheet names whatever a card carries. A new field fails here until it does.
+        let named = [
+            "provider": "service", "plan": "plan", "label": "name", "kind": "name", "durationSeconds": "length",
+            "remaining": "percent", "credits": "credits", "readAt": "reading", "resetsAt": "reset", "runsOutAt": "running out",
+            "deltaPercent": "pace", "runOutRisk": "pace", "problem": "whether a login could be read",
+        ]
+        let elsewhere: Set = ["id", "account", "folder", "accountNumber", "windows", "pace"]
+        let full = QuotaCard(
+            id: "a", provider: "p", plan: "p", account: "a", folder: "f", accountNumber: 2, readAt: readAt,
+            windows: [
+                .init(
+                    id: "w", kind: .other, label: "l", remaining: 1, resetsAt: readAt, durationSeconds: 1,
+                    pace: .init(deltaPercent: 1, runsOutAt: readAt, runOutRisk: 1))
+            ], credits: 1, problem: .other)
+        func keys(_ value: Any) -> Set<String> {
+            if let list = value as? [Any] { return list.reduce(into: []) { $0.formUnion(keys($1)) } }
+            guard let object = value as? [String: Any] else { return [] }
+            return object.values.reduce(into: Set(object.keys)) { $0.formUnion(keys($1)) }
+        }
+        let sent = keys(try JSONSerialization.jsonObject(with: JSONEncoder().encode(full)))
+        expect(
+            sent == elsewhere.union(named.keys) && named.values.allSatisfy(PhoneSyncCopy.sentItems[0].contains)
+                && Mirror(reflecting: full).children.count == 10 && Mirror(reflecting: full.windows[0]).children.count == 7,
+            "PHONE the consent sheet names everything a card carries")
     }
 
     private static func usage(_ expect: Expect) throws {

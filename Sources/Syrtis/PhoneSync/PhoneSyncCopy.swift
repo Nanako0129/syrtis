@@ -13,7 +13,7 @@ enum PhoneSyncCopy {
     static let whereTo = "This Mac keeps one encrypted record in your own iCloud. Syrtis has no server and can't read it. Its developer sees only anonymous records of when apps sync and on which system version."
     static let sent = "What is sent"
     static let sentItems = [
-        "Quotas: service, plan, percent left, reset and run-out times, pace, and whether a login could be read",
+        "Quotas: service, plan, name and length of each quota, percent or credits left, times of reading, reset and running out, pace, and whether a login could be read",
         "Usage: cost and tokens per day, up to 400 days, and today's per model, by the names in your logs",
         "This Mac's name as written below, and its time zone",
         "Codes that tell accounts and computers apart and can't be turned back into names",

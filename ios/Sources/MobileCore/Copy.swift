@@ -182,8 +182,11 @@ public enum Copy {
     private static let providerNames = [
         "claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "grok": "Grok Build",
         "antigravity": "Antigravity", "copilot": "Copilot", "gemini": "Gemini CLI", "kiro": "Kiro",
-        "opencode": "OpenCode",
+        "opencode": "OpenCode", "perplexity": "Perplexity",
     ]
+
+    /// "4,000 credits left": a balance, so never shortened to "4K".
+    public static func credits(_ left: Int64) -> String { t("%@ credits left", left.formatted(.number.locale(Locale(identifier: "en_US")))) }
 
     /// "Session", "Weekly", or the provider's own label.
     public static func window(_ reading: WindowReading) -> String {

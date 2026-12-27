@@ -154,6 +154,10 @@ public enum DemoData {
             }
             cards.append(
                 QuotaCard(
+                    id: "c8", provider: "perplexity", plan: "Pro", account: "me@example.com", readAt: readAt,
+                    windows: [long("weekly", .weekly, 64, days: 3.5, of: 7, now: now)], credits: 4_000))
+            cards.append(
+                QuotaCard(
                     id: "c7", provider: "brand-new-tool", readAt: readAt,
                     windows: [long("credits", .other, 70, days: 9, of: 30, label: "Credits", now: now)]))
         }

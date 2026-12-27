@@ -16,6 +16,7 @@ public struct DetailModel: Equatable, Sendable {
     public var state: QuotaState
     public var plan: String?
     public var accountLabel: String?
+    public var credits: Int64?
     public var sourceName: String
     public var others: [WindowReading]
 
@@ -35,6 +36,7 @@ public struct DetailModel: Equatable, Sendable {
         self.state = state
         self.plan = card.plan
         self.accountLabel = card.accountName
+        self.credits = card.credits
         self.sourceName = Copy.computer(snapshot.source.name)
         self.others = readings.filter { $0.id != hero.id }.map(\.settled)
     }

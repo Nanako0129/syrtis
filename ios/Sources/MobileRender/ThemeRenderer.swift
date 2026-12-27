@@ -193,10 +193,11 @@ public enum ThemeRenderer {
                 }
             }
             if options.wants("detail") {
-                for scenario in [DemoScenario.runsOutEarly, .plenty, .critical, .likelyEmpty, .stale, .reset]
+                // The crowded one shows the account with a balance.
+                for scenario in [DemoScenario.runsOutEarly, .plenty, .critical, .likelyEmpty, .stale, .reset, .crowded]
                 where options.states?.contains(scenario.rawValue) ?? true {
                     let source = DemoData.snapshot(scenario, now: now, zone: zone)
-                    guard let model = DetailModel(source, cardID: "c1", now: now) else { continue }
+                    guard let model = DetailModel(source, cardID: scenario == .crowded ? "c8" : "c1", now: now) else { continue }
                     if options.typeScale > 1.25 {
                         whole("whole-detail-\(scenario.rawValue)-\(suffix)", theme.detail(model.slowed(by: options.slow).lookingAhead(options.ahead), page(top: 111, bottom: 124)))
                     }

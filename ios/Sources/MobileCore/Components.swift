@@ -31,7 +31,7 @@ public struct ProviderIcon: View {
     }
 
     private static let cache = Dictionary(
-        uniqueKeysWithValues: ["claude", "codex", "cursor", "grok", "antigravity", "mark"].compactMap {
+        uniqueKeysWithValues: ["claude", "codex", "cursor", "grok", "antigravity", "perplexity", "mark"].compactMap {
             name -> (String, CGImage)? in
             guard let url = Bundle.module.url(forResource: name, withExtension: "png"),
                 let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -665,7 +665,7 @@ public struct DetailTitle: View {
         .accessibilityElement(children: .combine)
     }
     private var detail: String {
-        [model.accountLabel ?? model.plan, Copy.updated(model.hero.readAt, now: model.clock)]
+        [model.accountLabel ?? model.plan, model.credits.map(Copy.credits), Copy.updated(model.hero.readAt, now: model.clock)]
             .compactMap(\.self).joined(separator: " · ")
     }
 }

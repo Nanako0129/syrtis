@@ -983,7 +983,7 @@
 "Sync to iPhone?" = "要同步到 iPhone 吗？";
 "This Mac keeps one encrypted record in your own iCloud. Syrtis has no server and can't read it. Its developer sees only anonymous records of when apps sync and on which system version." = "这台 Mac 会在你自己的 iCloud 存一条加密的数据。Syrtis 没有服务器，也读不到内容。开发者只能看到匿名的同步时间与系统版本。";
 "What is sent" = "会发送的数据";
-"Quotas: service, plan, percent left, reset and run-out times, pace, and whether a login could be read" = "额度：服务、方案、剩余百分比、重置与预计用尽时间、步调，以及登录是否读得到";
+"Quotas: service, plan, name and length of each quota, percent or credits left, times of reading, reset and running out, pace, and whether a login could be read" = "额度：服务、方案、各额度的名称与周期、剩余百分比或点数、读取、重置与预计用尽的时间、步调，以及登录是否读得到";
 "Usage: cost and tokens per day, up to 400 days, and today's per model, by the names in your logs" = "用量：每天的花费与 Token（最多 400 天），以及今天各模型的用量，名称照你的记录";
 "This Mac's name as written below, and its time zone" = "下方填写的 Mac 名称，以及时区";
 "Codes that tell accounts and computers apart and can't be turned back into names" = "用来分辨账号与电脑、无法还原成名称的代号";

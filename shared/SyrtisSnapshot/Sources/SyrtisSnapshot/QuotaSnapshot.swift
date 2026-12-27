@@ -73,12 +73,15 @@ public struct QuotaCard: Codable, Equatable, Sendable, Identifiable {
     public var accountNumber: Int?
     public var readAt: Date
     public var windows: [QuotaWindow]
+    /// Whole credits left of a balance that has no total, and so no percentage.
+    /// A card can have one without any window.
+    public var credits: Int64?
     public var problem: ReadProblem?
 
     public init(
         id: String, provider: String, plan: String? = nil, account: String? = nil, folder: String? = nil,
         accountNumber: Int? = nil,
-        readAt: Date, windows: [QuotaWindow], problem: ReadProblem? = nil
+        readAt: Date, windows: [QuotaWindow], credits: Int64? = nil, problem: ReadProblem? = nil
     ) {
         self.id = id
         self.provider = provider
@@ -88,6 +91,7 @@ public struct QuotaCard: Codable, Equatable, Sendable, Identifiable {
         self.accountNumber = accountNumber
         self.readAt = readAt
         self.windows = windows
+        self.credits = credits
         self.problem = problem
     }
 }
@@ -316,7 +320,7 @@ extension QuotaSnapshot {
             guard moment(card.readAt), id(card.id), id(card.provider), text(card.plan),
                 text(card.account), text(card.folder),
                 (2...10_000).contains(card.accountNumber ?? 2),
-                card.windows.count <= Limit.windows
+                card.windows.count <= Limit.windows, amount(Double(card.credits ?? 0))
             else { return false }
             guard Set(card.windows.map(\.id)).count == card.windows.count else { return false }
             for window in card.windows {

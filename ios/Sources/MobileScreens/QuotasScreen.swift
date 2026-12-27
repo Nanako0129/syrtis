@@ -98,6 +98,11 @@ public struct QuotasScreen: View {
                         }
                     }
                 }
+                if let credits = card.credits {
+                    Rectangle().fill(palette.hairline).frame(height: 0.5).padding(.leading, 38)
+                    Text(Copy.credits(credits)).font(context.font(15)).foregroundStyle(palette.secondary)
+                        .frame(minHeight: 44).padding(.leading, 38)
+                }
             }
         }
     }
