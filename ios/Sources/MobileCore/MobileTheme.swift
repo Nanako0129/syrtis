@@ -160,6 +160,8 @@ public struct ThemeContext {
     public func readingNote(_ readAt: Date) -> String {
         isDemo ? Copy.demoNotice : Copy.updatedAt(readAt, now: now)
     }
+    /// For what is spoken of a figure with no room for a visible note.
+    public var spokenSample: String { isDemo ? ", " + Copy.demoNotice : "" }
     public var isDark: Bool { scheme == .dark }
     /// The side margin every screen uses.
     public static let margin: CGFloat = 24

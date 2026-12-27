@@ -16,7 +16,7 @@ private struct SmallDial: View {
             .overlay {
                 if let hero = model.hero {
                     VStack(spacing: -1) {
-                        Text(Copy.remainingLabel(hero, now: model.now)).font(.system(size: 11))
+                        Text(Copy.remainingLabel(hero, now: model.clock)).font(.system(size: 11))
                             .foregroundStyle(palette.secondary)
                         Text.dialFigure(hero, size: side * 0.29, weight: .light, sign: palette.secondary)
                             .foregroundStyle(hero.figure(palette))
@@ -95,8 +95,8 @@ struct DialWidgetSmall: View {
                         // A stale or reset label already fills the line.
                         WholeName(
                             hero.isStale || hero.hasReset
-                                ? [Copy.remainingLabel(hero, now: model.now)]
-                                : [Copy.window(hero) + " · " + Copy.remainingLabel(hero, now: model.now), Copy.window(hero)], 11)
+                                ? [Copy.remainingLabel(hero, now: model.clock)]
+                                : [Copy.window(hero) + " · " + Copy.remainingLabel(hero, now: model.clock), Copy.window(hero)], 11)
                             .foregroundStyle(palette.secondary)
                         Text.dialFigure(hero, size: side * 0.24, weight: .light, sign: palette.secondary)
                             .foregroundStyle(hero.figure(palette))

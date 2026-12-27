@@ -48,7 +48,7 @@ struct HoursGlass: View {
         .accessibilityElement()
         .accessibilityLabel(
             [
-                "\(Copy.percent(model.hero)) \(Copy.remainingLabel(model.hero, now: model.now))",
+                "\(Copy.percent(model.hero)) \(Copy.remainingLabel(model.hero, now: model.clock))",
                 Flow(model.present, now: model.clock).gapText(),
             ].compactMap(\.self).joined(separator: ", "))
     }
@@ -64,7 +64,7 @@ struct HoursGlass: View {
         let figure = canvas.resolve(
             Text(Copy.percent(model.hero)).font(context.font(44, .light)).tracking(-1.6).foregroundStyle(color))
         let caption = canvas.resolve(
-            Text(Copy.remainingLabel(model.hero, now: model.now)).font(context.font(12)).foregroundStyle(palette.secondary))
+            Text(Copy.remainingLabel(model.hero, now: model.clock)).font(context.font(12)).foregroundStyle(palette.secondary))
         let (big, small) = (figure.measure(in: size), caption.measure(in: size))
         let right = size.width - ThemeContext.margin
 

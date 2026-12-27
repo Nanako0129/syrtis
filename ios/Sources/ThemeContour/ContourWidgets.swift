@@ -257,7 +257,7 @@ struct ContourCircularAccessory: View {
                 .lineLimit(1).minimumScaleFactor(0.7)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(Copy.title(reading)) \(Copy.percent(reading)) \(Copy.remainingLabel(reading, now: context.now))")
+        .accessibilityLabel("\(Copy.title(reading)) \(Copy.percent(reading)) \(Copy.remainingLabel(reading, now: context.now))\(context.spokenSample)")
     }
 }
 

@@ -53,7 +53,7 @@ struct SkyAccessoryCircular: View {
         .frame(width: side, height: side).background(Circle().fill(.white.opacity(0.14)))
         .frame(width: context.size.width, height: context.size.height)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(Copy.title(reading)), \(Copy.percent(reading)) \(Copy.remainingLabel(reading, now: context.now))")
+        .accessibilityLabel("\(Copy.title(reading)), \(Copy.percent(reading)) \(Copy.remainingLabel(reading, now: context.now))\(context.spokenSample)")
     }
 }
 

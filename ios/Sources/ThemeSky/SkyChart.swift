@@ -188,7 +188,7 @@ struct SkyChart {
         let ink = mood.ink.color()
         var lines: [Text] = []
         if showsPercent {
-            let label = Text(Copy.remainingLabel(hero, now: now) + "\u{2002}").font(context.font(14))
+            let label = Text(Copy.remainingLabel(hero, now: context.now) + "\u{2002}").font(context.font(14))
             let share = Text(Copy.percent(hero)).font(context.font(style == .home ? 30 : 26, .light)).tracking(-0.5)
             lines.append(Text("\(label)\(share)").foregroundStyle(ink))
         }

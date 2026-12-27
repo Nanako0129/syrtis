@@ -84,7 +84,8 @@ extension View {
                 } ?? "")
             .accessibilityAdjustableAction { direction in
                 let step = direction == .increment ? 1 : -1
-                if let day = model.neighbour(step) { context.actions.readDay(day) }
+                // Past either end is the whole month again.
+                context.actions.readDay(model.neighbour(step))
             }
     }
 }
@@ -131,8 +132,9 @@ struct LookAheadTrack {
             return max(point.y - start.y, start.x - point.x) / whole
         case .turn(let degrees):
             func angle(_ at: CGPoint) -> Double { atan2(at.x - size.width / 2, size.height / 2 - at.y) * 180 / .pi }
-            // At the very middle the least movement would be half a turn.
-            if hypot(point.x - size.width / 2, point.y - size.height / 2) > 24 {
+            // At the very middle the least movement would be half a turn, and
+            // so would leaving it.
+            if [last, point].allSatisfy({ hypot($0.x - size.width / 2, $0.y - size.height / 2) > 24 }) {
                 turned += (angle(point) - angle(last)).remainder(dividingBy: 360)
             }
             turned = min(max(turned, 0), max(degrees, 1))

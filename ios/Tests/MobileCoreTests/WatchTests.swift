@@ -30,6 +30,7 @@ struct WatchTests {
             reading.resetsAt = now.addingTimeInterval(minutes * 60)
             reading.durationSeconds = minutes * 120
             reading.remaining = 80
+            reading.readAt = now
             let step = try #require(WatchMoments(reading, now: now)).step
             #expect(step > 0 && step <= 1 && (minutes < 60 || (20...61).contains((1 / step).rounded())), "\(minutes): \(1 / step)")
         }
