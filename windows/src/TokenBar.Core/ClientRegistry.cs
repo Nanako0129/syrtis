@@ -91,13 +91,27 @@ public static class ClientRegistry
         // for attribution. Color shared with macOS (23.7 ΔE76 from the nearest
         // registered color, floor 22).
         ["antigravity-extension"] = ("Antigravity Extension", "#0369a1"),
+        // Quota only (QuotaOnlyIds). Perplexity's own turquoise, although it
+        // measures 13.3 ΔE76 from Hindsight: the floor of 22 keeps clients
+        // apart in usage legends, and this one has no usage to draw there.
+        ["perplexity"] = ("Perplexity", "#20808d"),
     };
+
+    /// <summary>Clients with a quota card and no usage: nothing on this computer
+    /// says what they spent (macOS <c>quotaOnlyIds</c>).</summary>
+    public static readonly IReadOnlySet<string> QuotaOnlyIds =
+        new HashSet<string>(["perplexity"], StringComparer.Ordinal);
 
     /// <summary>Every registered client id, sorted. Demo fixtures use this
     /// canonical universe so every usage surface renders the same client
     /// set.</summary>
     public static IReadOnlyList<string> AllIds =>
         [.. Entries.Keys.OrderBy(k => k, StringComparer.Ordinal)];
+
+    /// <summary><see cref="AllIds"/> without the clients that only have a quota:
+    /// the list for anything about usage, such as a request to another device or
+    /// the Discord client picker (macOS <c>usageIds</c>).</summary>
+    public static IReadOnlyList<string> UsageIds => [.. AllIds.Where(id => !QuotaOnlyIds.Contains(id))];
 
     private static readonly HashSet<string> RegisteredNames =
         [.. Entries.Values.Select(e => e.DisplayName)];

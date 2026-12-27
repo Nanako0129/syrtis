@@ -12,7 +12,7 @@ struct AgentIconView: View {
     var size: CGFloat = 14
 
     private static let monoIds: Set<String> = [
-        "claude", "gemini", "opencode", "copilot", "qwen",
+        "claude", "gemini", "opencode", "copilot", "qwen", "perplexity",
     ]
     private static let fullIds: Set<String> = [
         "codex", "droid", "kilocode", "synthetic", "codebuff",

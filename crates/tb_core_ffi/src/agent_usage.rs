@@ -10,6 +10,7 @@ use crate::agent_grok;
 use crate::agent_grokbot;
 use crate::agent_kiro;
 use crate::agent_opencode_go;
+use crate::agent_perplexity;
 use crate::agent_quota_duration::{DurationEvidence, DurationSource, DurationUnavailableReason};
 use crate::agent_quota_history::{
     BatchEntryResult, BatchObservationResult, HistoricalPace, HistoryError, HistoryOutcome,
@@ -142,6 +143,7 @@ pub(crate) enum ProviderId {
     OpenCode,
     /// The Factory subscription quota, published on the existing `droid` tab.
     Droid,
+    Perplexity,
     /// Fixture ids for tests that need a client outside the table.
     #[cfg(test)]
     Test(&'static str),
@@ -160,6 +162,7 @@ impl ProviderId {
             Self::Kiro => "kiro",
             Self::OpenCode => "opencode",
             Self::Droid => "droid",
+            Self::Perplexity => "perplexity",
             #[cfg(test)]
             Self::Test(id) => id,
         }
@@ -286,6 +289,16 @@ impl SafeTransportDiagnostic {
             category,
             status: None,
             os_code: facts.raw_os_code,
+        }
+    }
+
+    /// For a request made by another program, which reports only the kind of
+    /// failure.
+    pub(crate) fn of(category: TransportCategory) -> Self {
+        Self {
+            category,
+            status: None,
+            os_code: None,
         }
     }
 
@@ -1557,6 +1570,8 @@ fn usable_success(snapshot: &AgentUsageSnapshot) -> bool {
         | ProviderId::Kiro
         | ProviderId::OpenCode
         | ProviderId::Droid => !snapshot.windows.is_empty(),
+        // The balance alone is a card: an account can have no weekly allowance.
+        ProviderId::Perplexity => !snapshot.windows.is_empty() || snapshot.credits.is_some(),
         #[cfg(test)]
         ProviderId::Test(_) => false,
     }
@@ -1794,6 +1809,11 @@ pub(crate) const QUOTA_PROVIDERS: &[QuotaProvider] = &[
     QuotaProvider {
         id: ProviderId::Droid,
         fetch: |id| provider_fetch(async move { vec![fetch_droid(id).await] }),
+    },
+    // Perplexity only appears when its CLI is installed.
+    QuotaProvider {
+        id: ProviderId::Perplexity,
+        fetch: |id| provider_fetch(async move { vec![fetch_perplexity(id).await] }),
     },
 ];
 
@@ -2485,6 +2505,41 @@ async fn fetch_droid(id: ProviderId) -> PendingOutcome {
         }
     };
     PendingOutcome::new(id, None, "api", outcome)
+}
+
+async fn fetch_perplexity(id: ProviderId) -> PendingOutcome {
+    perplexity_pending(id, agent_perplexity::load().await)
+}
+
+fn perplexity_pending(id: ProviderId, load: agent_perplexity::PerplexityLoad) -> PendingOutcome {
+    let now = Utc::now();
+    let outcome = match load {
+        agent_perplexity::PerplexityLoad::Absent => ProviderFetchOutcome::Absent,
+        agent_perplexity::PerplexityLoad::Failed(failure) => ProviderFetchOutcome::Failure(failure),
+        agent_perplexity::PerplexityLoad::Ready(data) => ProviderFetchOutcome::Success {
+            cache_binding: data.cache_binding,
+            snapshot: AgentUsageSnapshot {
+                agy_login_marker: None,
+                account_key: None,
+                client_id: id,
+                source: "cli".to_string(),
+                updated_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+                identity: data.identity,
+                account_scope: data.account_scope,
+                history_scope: data.history_scope,
+                windows: data.windows,
+                credits: data.credits.map(|remaining| CreditsSnapshot {
+                    remaining: Some(remaining),
+                    unlimited: false,
+                }),
+                error: None,
+                transport_diagnostic: None,
+                summary_fallback: None,
+            },
+        },
+    };
+    let source = agent_perplexity::failure_source(&outcome);
+    PendingOutcome::with_captured_now(id, None, source, now, outcome)
 }
 
 async fn fetch_antigravity(
@@ -9095,6 +9150,71 @@ mod tests {
         }
     }
 
+    // ---- Perplexity: what its CLI said, as a card ----
+
+    fn perplexity_ready(credits: Option<f64>) -> PendingOutcome {
+        let scope = AccountScope::for_test("perplexity-one");
+        perplexity_pending(ProviderId::Perplexity, agent_perplexity::PerplexityLoad::Ready(
+            agent_perplexity::PerplexityData {
+                identity: None,
+                account_scope: Ok(scope.clone()),
+                history_scope: Err(AccountScopeError::NoTrustedEvidence),
+                cache_binding: Some(ProviderCacheBinding::primary(scope)),
+                windows: Vec::new(),
+                credits,
+            },
+        ))
+    }
+
+    fn perplexity_failed(failure: ProviderFetchFailure) -> PendingOutcome {
+        perplexity_pending(ProviderId::Perplexity, agent_perplexity::PerplexityLoad::Failed(failure))
+    }
+
+    /// A balance without a weekly allowance is a whole card, and it stays when
+    /// the next poll cannot reach Perplexity.
+    #[test]
+    fn a_perplexity_balance_alone_survives_a_failed_poll() {
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+        let publish = |pending| {
+            finalize_pending_outcomes_with(&cache, vec![pending], |_| Ok(Vec::new()))
+        };
+        let first = publish(perplexity_ready(Some(4000.0)));
+        assert_eq!(first[0].client_id.as_str(), "perplexity");
+        assert_eq!(first[0].source, "cli");
+        assert!(first[0].error.is_none());
+        let failed = publish(perplexity_failed(ProviderFetchFailure::transient(
+            "later",
+            Some(ProviderCacheBinding::primary(AccountScope::for_test("perplexity-one"))),
+            SafeTransportDiagnostic::of(TransportCategory::Timeout),
+        )));
+        assert_eq!(failed[0].error.as_deref(), Some("later"));
+        assert_eq!(
+            failed[0].credits.as_ref().and_then(|credits| credits.remaining),
+            Some(4000.0)
+        );
+        // Another account's failure never shows this account's balance.
+        let other = publish(perplexity_failed(ProviderFetchFailure::transient(
+            "later",
+            Some(ProviderCacheBinding::primary(AccountScope::for_test("perplexity-two"))),
+            SafeTransportDiagnostic::of(TransportCategory::Timeout),
+        )));
+        assert!(other[0].credits.is_none());
+    }
+
+    #[test]
+    fn a_signed_out_perplexity_cli_is_a_setup_card_and_a_missing_one_is_no_card() {
+        let cache = Mutex::new(ProviderLastGoodCache::default());
+        let publish = |pending| {
+            finalize_pending_outcomes_with(&cache, vec![pending], |_| Ok(Vec::new()))
+        };
+        let card = publish(perplexity_failed(ProviderFetchFailure::terminal(
+            agent_perplexity::SIGNED_OUT,
+        )));
+        assert_eq!(card[0].source, "unconfigured");
+        assert_eq!(card[0].error.as_deref(), Some(agent_perplexity::SIGNED_OUT));
+        assert!(publish(perplexity_pending(ProviderId::Perplexity, agent_perplexity::PerplexityLoad::Absent)).is_empty());
+    }
+
     // ---- #324: the provider table is the single registration point ----
 
     fn table_test_snapshot(client_id: ProviderId) -> AgentUsageSnapshot {
@@ -9134,7 +9254,8 @@ mod tests {
                 "grok-bot",
                 "kiro",
                 "opencode",
-                "droid"
+                "droid",
+                "perplexity"
             ]
         );
     }

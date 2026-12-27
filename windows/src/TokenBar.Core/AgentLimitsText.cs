@@ -1,3 +1,4 @@
+using System.Globalization;
 using TokenBar.Interop;
 
 namespace TokenBar.Core;
@@ -246,7 +247,7 @@ public static class AgentLimitsText
             return new("Error".Localized(), LimitsTone.Red);
         }
 
-        if (snapshot is not null && snapshot.UniqueCardWindows.Count > 0)
+        if (snapshot is not null && (snapshot.UniqueCardWindows.Count > 0 || CreditBalance(snapshot) is not null))
         {
             // Backend-reported source ("oauth", "api", …): data, not copy.
             return new(snapshot.Source.ToUpperInvariant(), LimitsTone.Secondary);
@@ -348,7 +349,21 @@ public static class AgentLimitsText
     /// <summary>Whether a card with no <see cref="BarWindows"/> draws the
     /// placeholder rows ("Checking…" / "No data"). An errored card draws only
     /// its red detail line (limits-card shared spec §1, both platforms).</summary>
-    public static bool DrawsPlaceholderRows(AgentUsageSnapshot snapshot) => snapshot.Error is null;
+    public static bool DrawsPlaceholderRows(AgentUsageSnapshot snapshot) =>
+        snapshot.Error is null && CreditBalance(snapshot) is null;
+
+    /// <summary>The credit balance a card shows under its windows, or null
+    /// (macOS <c>shownCreditBalance</c>). Perplexity only: it reports a balance
+    /// without a total, so there is no percentage to draw. Other providers send
+    /// <c>credits</c> too (Codex a balance, Claude dollars of extra usage), and
+    /// no card has shown those.</summary>
+    public static double? CreditBalance(AgentUsageSnapshot snapshot) =>
+        snapshot is { ClientId: "perplexity", Credits.Remaining: >= 0 and var remaining } ? remaining : null;
+
+    /// <summary>A balance as the card writes it: whole credits, rounded down so
+    /// that it never says more than is left.</summary>
+    public static string CreditsLeft(double balance) =>
+        "{0} left".Localized(Math.Floor(balance).ToString("N0", CultureInfo.CurrentCulture));
 
     /// <summary>Clients whose live tail shows activity right now.</summary>
     public static IReadOnlySet<string> LiveClients(IReadOnlyList<TraceBucket>? trace) =>

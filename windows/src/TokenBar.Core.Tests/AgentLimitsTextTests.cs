@@ -88,6 +88,42 @@ public class AgentLimitsTextTests
         Assert.False(AgentLimitsText.DrawsPlaceholderRows(failed));
     }
 
+    // Perplexity reports a balance without a total. It is a line of its own,
+    // and enough for a card. Other providers' credits were never shown.
+    [Fact]
+    public void ABalanceAloneIsAWholeCardForPerplexityOnly()
+    {
+        AgentUsageSnapshot Card(string client, double? remaining, string? error = null) =>
+            new(client, "cli", "now", [],
+                Credits: new CreditsSnapshot(Unlimited: false, Remaining: remaining), Error: error);
+
+        var card = Card("perplexity", 4000.9);
+        Assert.Equal(4000.9, AgentLimitsText.CreditBalance(card));
+        Assert.False(AgentLimitsText.DrawsPlaceholderRows(card));
+        Assert.Equal(new LimitsBadge("CLI", LimitsTone.Secondary), AgentLimitsText.StatusBadge(card, isLive: false));
+
+        // The last good balance stays under the red line of a failed poll.
+        var failed = Card("perplexity", 4000.9, error: "later");
+        Assert.Equal(4000.9, AgentLimitsText.CreditBalance(failed));
+        Assert.Equal(LimitsTone.Red, AgentLimitsText.StatusBadge(failed, isLive: false).Tone);
+
+        foreach (var other in new[]
+        {
+            Card("codex", 12.5), Card("perplexity", null), Card("perplexity", -1), Card("perplexity", double.NaN),
+        })
+        {
+            Assert.Null(AgentLimitsText.CreditBalance(other));
+            Assert.True(AgentLimitsText.DrawsPlaceholderRows(other));
+        }
+    }
+
+    // Rounded down, so it never says more than is left.
+    [Theory]
+    [InlineData(4000.9, "4000")]
+    [InlineData(0.9, "0")]
+    public void ABalanceIsWrittenInWholeCredits(double balance, string digits) =>
+        Assert.Equal(digits, string.Concat(AgentLimitsText.CreditsLeft(balance).Where(char.IsAsciiDigit)));
+
     // No error and no windows yet: the placeholder rows ("Checking…" / "No
     // data") still keep the card's shape.
     [Fact]

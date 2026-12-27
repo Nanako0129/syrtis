@@ -25,7 +25,7 @@ public static class AgentIcons
 {
     // AgentIconView.swift:14-16 — glyphs tinted white over the brand disc.
     private static readonly HashSet<string> MonoIds =
-        ["claude", "gemini", "opencode", "copilot", "qwen"];
+        ["claude", "gemini", "opencode", "copilot", "qwen", "perplexity"];
 
     // AgentIconView.swift:17-24 — full-colour marks that fill the disc as-is.
     private static readonly HashSet<string> FullIds =

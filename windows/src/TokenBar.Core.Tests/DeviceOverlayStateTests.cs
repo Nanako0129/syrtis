@@ -542,7 +542,7 @@ public class DeviceOverlayStateTests : IDisposable
     {
         var (overlay, source, clock) = WithRemoteClients();
         var hiddenArgument = DeviceOverlayRequests.ClientsArgument(null, new HashSet<string> { "claude" });
-        var expected = ClientRegistry.AllIds
+        var expected = ClientRegistry.UsageIds
             .Where(id => !ClientRegistry.HiddenTabClients(new HashSet<string> { "claude" }).Contains(id))
             .Order(StringComparer.Ordinal).ToList();
         source.Set(s => s.Calls = []);

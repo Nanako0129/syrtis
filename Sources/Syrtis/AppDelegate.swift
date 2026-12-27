@@ -336,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         selection: DiscordPresence.ClientSelection, hidden: Set<String>,
         contributors: Set<String>? = nil
     ) -> Set<String> {
-        let registered = Set(ClientRegistry.allIds)
+        let registered = Set(ClientRegistry.usageIds)
         let selected: Set<String>
         switch selection {
         case .mostUsed: selected = registered

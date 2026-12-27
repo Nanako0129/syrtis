@@ -616,6 +616,14 @@
 "Antigravity is not set up. Install agy and sign in to it to see your quota." = "尚未設定 Antigravity。請安裝 agy 並登入，才能看到額度。";
 "Antigravity CLI (agy) was not found. Install agy and sign in to it to see your quota." = "找不到 Antigravity CLI（agy）。請安裝 agy 並登入，才能看到額度。";
 "Antigravity CLI is not signed in. Sign in to agy to see your quota." = "Antigravity CLI 尚未登入。請登入 agy，才能看到額度。";
+"Perplexity CLI is not signed in. Run `perplexity login` to see your quota." = "Perplexity CLI 尚未登入。請執行 `perplexity login`，才能看到額度。";
+"This Perplexity account cannot use the Perplexity CLI. It needs a Pro, Max or Enterprise plan." = "這個 Perplexity 帳號不能使用 Perplexity CLI，需要 Pro、Max 或 Enterprise 方案。";
+"Perplexity CLI is too old. Run `perplexity update`." = "Perplexity CLI 版本太舊。請執行 `perplexity update`。";
+"Perplexity CLI usage could not be read." = "無法讀取 Perplexity CLI 的用量。";
+"Perplexity usage request failed. Retrying automatically." = "Perplexity 用量查詢失敗，會自動重試。";
+"Included" = "方案內含";
+"Credits" = "點數";
+"%@ left" = "剩餘 %@";
 "Syrtis checks the agy keychain item and queries quota via the agy CLI, without opening the Antigravity IDE." = "Syrtis 會檢查 agy 的鑰匙圈項目，並用 agy CLI 查詢額度，不需要開啟 Antigravity IDE。";
 "More details" = "詳細說明";
 "Antigravity account" = "Antigravity 帳號";

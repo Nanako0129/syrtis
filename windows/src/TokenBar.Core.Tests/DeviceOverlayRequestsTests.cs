@@ -33,7 +33,7 @@ public class DeviceOverlayRequestsTests : IDisposable
     [Fact] // :23852-23876 (11), the pure part
     public void TheClientsArgumentIsNullWithNothingHiddenTheRegistryMinusTheHiddenOtherwiseTheSliceOnAClientTab()
     {
-        var expectedHidden = ClientRegistry.AllIds
+        var expectedHidden = ClientRegistry.UsageIds
             .Where(id => !ClientRegistry.HiddenTabClients(new HashSet<string> { "claude" }).Contains(id))
             .ToList();
         Assert.Null(DeviceOverlayRequests.ClientsArgument(null, new HashSet<string>()));

@@ -839,7 +839,7 @@ async fn fetch_agy_cli(now: DateTime<Utc>) -> Result<Fetched, AgyFailure> {
 /// file between this check and the spawn by a principal that can write the
 /// directory holding it.
 #[cfg(windows)]
-fn agy_candidate_trusted(candidate: &Path) -> bool {
+pub(crate) fn agy_candidate_trusted(candidate: &Path) -> bool {
     use crate::cursor_desktop::{drive_type, DRIVE_FIXED};
     drive_type(candidate) == DRIVE_FIXED
         && crate::agent_storage_windows::open_foreign_executable(candidate, &drive_type).is_ok()

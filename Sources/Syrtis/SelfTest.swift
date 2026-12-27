@@ -2439,6 +2439,39 @@ enum SelfTest {
         expect(
             UsageAttributionSettings.subscriptionClients(from: kiroPayload) == ["kiro"],
             "a kiro quota snapshot makes kiro an assignment target")
+        // The same snapshot of a client that only has a quota is no target:
+        // nothing Syrtis reads is spent there.
+        let quotaOnlyPayload = try! JSONDecoder().decode(
+            AgentUsagePayload.self,
+            from: Data(#"{"generatedAt":"now","agents":[{"clientId":"perplexity","source":"cli","updatedAt":"now","identity":{"plan":"Pro"},"windows":[],"credits":{"remaining":4000.9,"unlimited":false}},{"clientId":"codex","source":"oauth","updatedAt":"now","windows":[],"credits":{"remaining":12.5,"unlimited":false}},{"clientId":"perplexity","source":"cli","updatedAt":"now","windows":[]}]}"#.utf8))
+        expect(
+            UsageAttributionSettings.subscriptionClients(from: quotaOnlyPayload) == ["codex"],
+            "a client that only has a quota is not an assignment target")
+        // Only Perplexity's balance is drawn; the others were never shown.
+        expect(
+            quotaOnlyPayload.agents.map(\.shownCreditBalance) == [4000.9, nil, nil],
+            "only a Perplexity card shows its credit balance")
+        expect(
+            quotaOnlyPayload.agents.map(AgentLimitsCard.showsPlaceholders) == [false, true, true],
+            "a balance without windows is a whole card, with no empty rows under it")
+        expect(
+            [4000.9, 0.9].map { AgentLimitsCard.creditsLeft($0).compactMap(\.wholeNumberValue) }
+                == [[4, 0, 0, 0], [0]],
+            "a balance is rounded down, so it never says more than is left")
+        // Nothing about usage names it: not the Discord picker before the first
+        // scan, not a selection stored for it, not a request to another device.
+        expect(
+            ["", "perplexity"].allSatisfy { stored in
+                !DiscordPresence.selectableClients(
+                    present: nil, hiddenRaw: "", orderRaw: "",
+                    selection: stored.isEmpty ? .mostUsed : .only(stored)
+                ).contains("perplexity")
+            }
+                && DiscordPresence.selectableClients(
+                    present: nil, hiddenRaw: "", orderRaw: "", selection: .mostUsed).contains("kiro")
+                && DeviceOverlayState.clientsArgument(singleClient: nil, hidden: ["claude"])
+                    .map { $0.contains("kiro") && !$0.contains("perplexity") } == true,
+            "a client that only has a quota is in no list about usage")
         // Kiro sells a deepseek plan, so a kiro row logged against deepseek is
         // its own spend — the owning-source rule resolves it to kiro.
         expect(
@@ -9536,8 +9569,8 @@ enum SelfTest {
             demoDates.count == 14 && demoDates == demoDates.sorted() && consecutive,
             "demo graph has 14 sorted consecutive days")
         expect(
-            demoPayload.contributions.allSatisfy { $0.clients.count == ClientRegistry.allIds.count },
-            "demo graph carries every registered client on every day")
+            demoPayload.contributions.allSatisfy { $0.clients.count == ClientRegistry.usageIds.count },
+            "demo graph carries every client that has usage on every day")
 
         let contributionTokens = demoPayload.contributions.reduce(Int64(0)) {
             $0.saturatingAdding($1.totals.tokens)
@@ -9554,6 +9587,7 @@ enum SelfTest {
         let quota = DemoData.agentUsage
         let quotaClients = Set(quota.agents.map(\.clientId))
         let registryClients = Set(ClientRegistry.allIds)
+        let usageClients = Set(ClientRegistry.usageIds)
         // AppDelegate.effectivePublished and DiscordPresence keep only
         // registered ids, so an engine client missing here would make its
         // usage vanish (omp moved out of `pi` in the 2026-10 engine sync).
@@ -9576,9 +9610,14 @@ enum SelfTest {
         // identical quota row beside the one it had borrowed.
         let quotaOwners = registryClients.filter { ClientRegistry.quotaOwner($0) == $0 }
         expect(
-            summaryClients == registryClients && contributionClients == registryClients
+            summaryClients == usageClients && contributionClients == usageClients
                 && quotaClients == quotaOwners,
-            "demo usage covers every client, demo quota covers every subscription owner")
+            "demo usage covers every client that has usage, demo quota every subscription owner")
+        // A client without usage must be one the engine never reports.
+        expect(
+            registryClients.subtracting(usageClients) == ["perplexity"]
+                && !engineClientIds.contains("perplexity"),
+            "only a quota provider outside the engine's clients has no usage")
         // The canonical card identities a demo client is expected to expose, in
         // order. The authority for each is the provider's own card-ID constant
         // in `crates/tb_core_ffi`; this mirrors it so a demo fixture cannot
@@ -9597,6 +9636,9 @@ enum SelfTest {
             // Kiro reports one monthly allowance rather than the session/weekly
             // pair; the card ID is `agent_kiro.rs`'s `WINDOW_KEY`.
             "kiro": ["usage.v1"],
+            // Perplexity reports one weekly allowance; the card ID is
+            // `agent_perplexity.rs`'s `WEEKLY_WINDOW_KEY`.
+            "perplexity": ["included.weekly.v1"],
             // OpenCode Go reports three rolling windows rather than the
             // session/weekly pair; the card IDs are `agent_opencode_go.rs`'s.
             "opencode": ["rolling.v1", "weekly.v1", "monthly.v1"],
@@ -9775,9 +9817,9 @@ enum SelfTest {
                 && !agentsReport.entries.isEmpty && !trace.isEmpty,
             "demo reports and trace are non-empty")
         expect(
-            modelClients == registryClients && hourlyClients == registryClients
-                && agentClients == registryClients && traceClients == registryClients,
-            "demo report and trace ids are registered clients")
+            modelClients == usageClients && hourlyClients == usageClients
+                && agentClients == usageClients && traceClients == usageClients,
+            "demo report and trace ids are the registered clients that have usage")
 
         let selectedClient = ClientRegistry.allIds.first ?? ""
         var graphInput: Int64 = 0
@@ -25391,7 +25433,7 @@ enum SelfTest {
             fake3.set { $0.calls = [] }
             let hiddenClientsArgument = DeviceOverlayState.clientsArgument(
                 singleClient: nil, hidden: ["claude"])
-            let expectedHidden = ClientRegistry.allIds.filter {
+            let expectedHidden = ClientRegistry.usageIds.filter {
                 !ClientRegistry.hiddenTabClients(["claude"]).contains($0)
             }
             expect(DeviceOverlayState.clientsArgument(singleClient: nil, hidden: []) == nil

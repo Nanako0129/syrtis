@@ -272,6 +272,22 @@ public class UsageAttributionSettingsTests : IDisposable
         Assert.Equal(["kiro"], UsageAttributionSettings.SubscriptionClients(payload));
     }
 
+    // The same snapshot of a client that only has a quota is no target: nothing
+    // Syrtis reads is spent there. The `kiro` one is the control.
+    [Fact]
+    public void SubscriptionClientsNeverAdmitAClientThatOnlyHasAQuota()
+    {
+        UsageWindow[] windows = [new UsageWindow("Weekly", 63, 37, CardId: "weekly.v1")];
+        var credits = new CreditsSnapshot(Unlimited: false, Remaining: 4000);
+        var payload = new AgentUsagePayload("now", [
+            new AgentUsageSnapshot(
+                "perplexity", "cli", "now", windows, new AgentIdentity(null, "Pro"), Credits: credits),
+            new AgentUsageSnapshot("kiro", "oauth", "now", windows, Credits: credits),
+        ], []);
+
+        Assert.Equal(["kiro"], UsageAttributionSettings.SubscriptionClients(payload));
+    }
+
     [Theory]
     // The four renames, from ClientRegistry.subscriptionLabelAliases.
     [InlineData("Codex", "codex")]

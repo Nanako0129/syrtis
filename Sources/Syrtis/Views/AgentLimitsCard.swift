@@ -243,7 +243,15 @@ struct AgentLimitsCard: View {
     /// so that card shows the header and the error alone, as the Windows card
     /// does. Called only when the card has no windows.
     nonisolated static func showsPlaceholders(_ snapshot: AgentUsageSnapshot?) -> Bool {
-        snapshot?.error == nil
+        snapshot?.error == nil && snapshot?.shownCreditBalance == nil
+    }
+
+    /// A balance as the card writes it: whole credits, rounded down so that it
+    /// never says more than is left.
+    nonisolated static func creditsLeft(_ balance: Double) -> String {
+        let whole = balance.formatted(
+            .number.precision(.fractionLength(0)).rounded(rule: .down))
+        return "%@ left".localized(whole)
     }
 
     /// Every client id that can show a row in the multi-agent Agent-limits
@@ -866,6 +874,9 @@ struct AgentLimitsCard: View {
                             placeholderRow(label, brand: style.color)
                         }
                     }
+                    if let balance = snapshot?.shownCreditBalance {
+                        creditRow(balance)
+                    }
                 }
             }
         }
@@ -1057,7 +1068,9 @@ struct AgentLimitsCard: View {
         } else if snapshot?.error != nil {
             text = "Error".localized
             color = .red
-        } else if let snapshot, !snapshot.uniqueCardWindows.isEmpty {
+        } else if let snapshot,
+            !snapshot.uniqueCardWindows.isEmpty || snapshot.shownCreditBalance != nil
+        {
             // Backend-reported source ("oauth", "api", …) — data, not copy.
             text = snapshot.source.uppercased()
         } else if isLive {
@@ -1376,6 +1389,18 @@ struct AgentLimitsCard: View {
     /// never persisted, so this window exists on every relaunch.
     private var placeholderValueLabel: String {
         usageAttempted ? "No data".localized : "Checking…".localized
+    }
+
+    /// A balance has no total, so it is a line of text and never a bar.
+    private func creditRow(_ balance: Double) -> some View {
+        HStack {
+            Text("Credits".localized)
+                .font(.caption2.weight(.medium))
+            Spacer()
+            Text(Self.creditsLeft(balance))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
     }
 
     private func placeholderRow(_ label: String, brand: String) -> some View {

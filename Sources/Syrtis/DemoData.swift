@@ -76,8 +76,8 @@ enum DemoData {
                 "activeDays": fixture.dates.count,
                 "averagePerDay": fixture.allTotals.cost / Double(fixture.dates.count),
                 "maxCostInSingleDay": fixture.maxDayCost,
-                "clients": ClientRegistry.allIds,
-                "models": ClientRegistry.allIds.map { "demo-\($0)" },
+                "clients": ClientRegistry.usageIds,
+                "models": ClientRegistry.usageIds.map { "demo-\($0)" },
             ],
             "years": fixture.yearMetadata,
             "contributions": fixture.contributionJSON,
@@ -89,7 +89,7 @@ enum DemoData {
         for year: String?, today: String = Format.todayKey()
     ) -> ModelReport {
         let fixture = makeFixture(year: year, today: today)
-        let entries = ClientRegistry.allIds.map { id in
+        let entries = ClientRegistry.usageIds.map { id in
             let totals = fixture.clientTotals[id]!
             return [
                 "client": id,
@@ -162,7 +162,7 @@ enum DemoData {
     ) -> AgentsReport {
         let fixture = makeFixture(year: year, today: today)
         let allowed = clientFilter(clients)
-        let entries = ClientRegistry.allIds.compactMap { id -> [String: Any]? in
+        let entries = ClientRegistry.usageIds.compactMap { id -> [String: Any]? in
             guard allowed.contains(id), let totals = fixture.clientTotals[id] else { return nil }
             return [
                 "agent": "Demo Main · \(id)",
@@ -195,7 +195,7 @@ enum DemoData {
     static func trace(windowSecs: Int64) -> [TraceBucket] {
         _ = windowSecs
         let fixture = makeFixture(year: nil, today: Format.todayKey())
-        let buckets = ClientRegistry.allIds.map { id in
+        let buckets = ClientRegistry.usageIds.map { id in
             let total = fixture.clientTotals[id]?.total ?? 1
             let tokens = max(1, total / 10)
             return [
@@ -330,7 +330,7 @@ enum DemoData {
 
     private static func makeFixture(year: String?, today: String) -> Fixture {
         let dates = dates(for: year, today: today)
-        let ids = ClientRegistry.allIds
+        let ids = ClientRegistry.usageIds
         var rowsByDay: [[ClientRow]] = []
         var clientTotals = Dictionary(uniqueKeysWithValues: ids.map { ($0, Totals()) })
         var allTotals = Totals()
@@ -496,6 +496,22 @@ enum DemoData {
                     "updatedAt": updated,
                     "identity": ["email": "demo@\(id).local", "plan": "Kiro Pro"],
                     "windows": windows,
+                ] as [String: Any]
+            }
+            // Perplexity's CLI reports one weekly allowance and a credit balance.
+            if id == "perplexity" {
+                windows = [
+                    learningHistoryWindow(
+                        cardId: "included.weekly.v1", label: "Weekly", used: 36,
+                        duration: weeklyDuration)
+                ]
+                return [
+                    "clientId": id,
+                    "source": "fixture",
+                    "updatedAt": updated,
+                    "identity": ["email": "demo@\(id).local", "plan": "Pro"],
+                    "windows": windows,
+                    "credits": ["remaining": 4_000, "unlimited": false],
                 ] as [String: Any]
             }
             // The `droid` client carries the Factory subscription quota: a
@@ -851,7 +867,7 @@ enum DemoData {
     }
 
     private static func clientFilter(_ clients: [String]?) -> Set<String> {
-        guard let clients, !clients.isEmpty else { return Set(ClientRegistry.allIds) }
+        guard let clients, !clients.isEmpty else { return Set(ClientRegistry.usageIds) }
         return Set(clients)
     }
 

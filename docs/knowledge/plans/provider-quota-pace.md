@@ -4,8 +4,8 @@ id: kb-plan-provider-quota-pace
 kind: plan
 scope: repository
 read_when: implementing or reviewing pace duration and historical pace for provider quota cards
-last_verified: 2026-12-23
-sources: ["crates/tb_core_ffi/src/agent_quota_history.rs", "crates/tb_core_ffi/src/agent_factory.rs", "Sources/Syrtis/FactoryAPIKey.swift", "crates/tb_core_ffi/src/agent_usage.rs", "crates/tb_core_ffi/src/agent_antigravity.rs", "crates/tb_core_ffi/src/agent_copilot.rs", "crates/tb_core_ffi/src/agent_grok.rs", "crates/tb_core_ffi/src/agent_opencode_go.rs", "crates/tb_core_ffi/src/agent_kiro.rs", "crates/tb_core_ffi/src/agent_grokbot.rs", "crates/tb_core_ffi/src/opencode_integrations.rs", "Sources/Syrtis/Views/AgentLimitsCard.swift", "Sources/TokenBarCore/UsageAttributionSettings.swift", "Sources/TokenBarCore/AgentUsage.swift", "Sources/TokenBarCore/UsagePace.swift", "Sources/Syrtis/TrayAnimator.swift", "Sources/Syrtis/DashboardModel.swift", "docs/knowledge/plans/codex-historical-pace-v2.md", "docs/knowledge/architecture.md", "docs/knowledge/verification.md", "public TokenBar-Windows PR #7", "public TokenBar PR #114", "public TokenBar-Windows PR #12", "official GitHub Copilot billing documentation", "official Claude usage credits documentation"]
+last_verified: 2026-12-27
+sources: ["crates/tb_core_ffi/src/agent_quota_history.rs", "crates/tb_core_ffi/src/agent_factory.rs", "crates/tb_core_ffi/src/agent_perplexity.rs", "Sources/Syrtis/FactoryAPIKey.swift", "crates/tb_core_ffi/src/agent_usage.rs", "crates/tb_core_ffi/src/agent_antigravity.rs", "crates/tb_core_ffi/src/agent_copilot.rs", "crates/tb_core_ffi/src/agent_grok.rs", "crates/tb_core_ffi/src/agent_opencode_go.rs", "crates/tb_core_ffi/src/agent_kiro.rs", "crates/tb_core_ffi/src/agent_grokbot.rs", "crates/tb_core_ffi/src/opencode_integrations.rs", "Sources/Syrtis/Views/AgentLimitsCard.swift", "Sources/TokenBarCore/UsageAttributionSettings.swift", "Sources/TokenBarCore/AgentUsage.swift", "Sources/TokenBarCore/UsagePace.swift", "Sources/Syrtis/TrayAnimator.swift", "Sources/Syrtis/DashboardModel.swift", "docs/knowledge/plans/codex-historical-pace-v2.md", "docs/knowledge/architecture.md", "docs/knowledge/verification.md", "public TokenBar-Windows PR #7", "public TokenBar PR #114", "public TokenBar-Windows PR #12", "official GitHub Copilot billing documentation", "official Claude usage credits documentation"]
 ---
 
 # Provider-wide quota pace plan
@@ -61,6 +61,8 @@ sources: ["crates/tb_core_ffi/src/agent_quota_history.rs", "crates/tb_core_ffi/s
 
 `droid` 過去只有本機用量，沒有 quota provider。**新增（2026-11-13）**：Factory 方案額度來自 `GET https://api.factory.ai/api/billing/limits`，以使用者在 Settings → Accounts → Factory 存入登入鑰匙圈（service `com.nyanako.tokenbar.factory-api-key`、account `factory`，讀寫刪都同時指定兩者）的 Factory API key 認證。Factory 公開的 Analytics API 只開放給 Enterprise，而且只有消耗量、沒有上限，所以不能作為來源；`/api/billing/limits` 不在 Factory 公開文件中（貢獻者回報 Droid CLI 啟動時會呼叫它，本 repo 未自行驗證），格式改變時 adapter 以 fail-closed 處理。此 quota 以 `client_id = "droid"` 掛在既有 `droid` client 與 tab，和 OpenCode Go 掛在 `opencode` 同一模式，不新增 tab。回應的 `standard` 與 `core` 兩個層級各有 5 小時、每週、每月 window，最多六張卡片；5 小時與每週 window 帶 contract duration，每月 window 跟隨帳單週期、長度不固定，走 learning-duration lifecycle。`windowEnd` 缺少或為 `null`（該 window 尚無用量）時保留 window、不帶 reset；`windowEnd` 存在但不是字串、或無法解析為日期時間時，丟棄該 window。
 
+**新增 `perplexity`（2026-12-27）**：額度來自 Perplexity 官方 CLI 的 `perplexity computer usage --json`，帳號來自 `perplexity account status --json`；兩個指令同時執行，都不讀 CLI 的登入檔、瀏覽器 cookie 或鑰匙圈。macOS 與 Windows 共用 `agent_perplexity.rs`。只執行官方安裝目錄裡的檔案（`<data>/perplexity/cli/current/`，或指向該目錄結構的 `~/.local/bin/perplexity`），不搜尋 `PATH`，因為其他工具也會安裝同名指令。每次執行都設定 `PERPLEXITY_CLI_LOG=off`、`DO_NOT_TRACK=1` 與 `PERPLEXITY_CLI_DISABLE`：CLI 每次執行會寫一個日誌檔且只保留最新 10 個，不關掉就會擠掉使用者自己的日誌。官方文件記載了指令與離開碼，沒有記載 JSON 欄位，欄位以 2026.12.26 版在 Pro 帳號的實際輸出為準。`included`（每週額度）是唯一的 window；用量大於 0 且週期已開始時才帶 contract duration。`balance` 只有餘額、沒有總額，所以是一行文字而不是進度條。`perplexity` 沒有本機用量（`ClientRegistry.quotaOnlyIds`），也不是用量歸屬的目標。沒裝 CLI 不顯示卡片；裝了但沒登入（離開碼 3、4）為 `unconfigured` 提示卡。
+
 ## 目前缺口
 
 現在的 nested `historicalPace` 只有 Codex refresh 會填入，而且 enrichment 只選 `Weekly`。其他 provider mapper 都把 `historicalPace` 初始化成 `nil`；Swift Historical mode 遇到 `nil` 便直接使用 Linear，因此 UI 看似支援 Historical，實際上 Claude、Grok、Antigravity 與 Copilot 永遠不會學到個人曲線。
@@ -89,7 +91,7 @@ Rust provider adapter 必須先把每個 emitted window 分類，分類結果是
 
 「不 record」對所有 provider 都成立：共用的 pace enrichment [`enrich_snapshot_with`](../../../crates/tb_core_ffi/src/agent_usage.rs) 在 `agent_usage.rs:4683` 遇到 `reset_at <= now` 就把 window 標成 `unavailable(invalidEvidence)`，不產生 observation，也不寫 history。
 
-卡片層沒有共用的 enforcement point。共用建構點 `UsageWindow::try_from_provider_used_percent`（`agent_usage.rs:746`）只檢查百分比，不看 `resets_at`，所以卡片怎麼處置由各 adapter 自己決定。目前明確處理過期 reset 的是這四個：
+卡片層沒有共用的 enforcement point。共用建構點 `UsageWindow::try_from_provider_used_percent`（`agent_usage.rs:746`）只檢查百分比，不看 `resets_at`，所以卡片怎麼處置由各 adapter 自己決定。目前明確處理過期 reset 的是這五個：
 
 | Provider | 位置 | 處置 | 對卡片與 last-good 的效果 |
 |---|---|---|---|
@@ -97,6 +99,7 @@ Rust provider adapter 必須先把每個 emitted window 分類，分類結果是
 | Grok Bot | [`agent_grokbot.rs`](../../../crates/tb_core_ffi/src/agent_grokbot.rs):321-335 | `map_response` 回錯誤，`:188` 包成 terminal | 同 Kiro：清掉 last-good，顯示錯誤卡 |
 | OpenCode Go | [`agent_opencode_go.rs`](../../../crates/tb_core_ffi/src/agent_opencode_go.rs):228 | 只丟掉過期的那個 window | 其餘 window 照常是 Success，依 `usable_success` 進 last-good，過期的那列從卡上消失；三個 window 全部丟光時，`:188-194` 回 terminal，效果同上 |
 | Factory | [`agent_factory.rs`](../../../crates/tb_core_ffi/src/agent_factory.rs) 的 `map_window` | 只丟掉過期的那個 window | 同 OpenCode Go：其餘 window 照常是 Success 並進 last-good；六個 window 全部丟光時，`decode_limits_response` 回 terminal |
+| Perplexity | [`agent_perplexity.rs`](../../../crates/tb_core_ffi/src/agent_perplexity.rs) 的 `included_window` | 只丟掉該 window | 還有點數餘額時照常是 Success 並進 last-good；兩者都沒有時，`decode_usage` 回 terminal |
 
 這份契約原本允許兩種處置：「保留 last good card」或「依既有 provider error contract 顯示錯誤」。實際上出現的是另外的組合：Kiro、Grok Bot、OpenCode Go 與 Factory 全部過期時是顯示錯誤，而且 terminal 會**清掉** last-good；OpenCode Go 與 Factory 只有部分 window 過期時是第三種——部分成功，少一列的卡照常寫進 last-good、覆寫前一筆。目前沒有任何 provider 保留 last good card。刻意不讓 adapter 把 reset 清成 `None` 保留整個 window：Kiro、OpenCode Go 與 Factory 的 `usable_success` 只看 window 是否非空，這樣的卡會被當成成功寫進 last-good，而且帶著過期週期的百分比蓋掉前一筆好的讀數。
 
@@ -163,6 +166,7 @@ Antigravity local IDE 的 email 來自 authenticated `GetUserStatus`，可走 au
 | Kiro | `getUsageLimits` response沒有 owner ID；kiro-cli SQLite entry與 Kiro IDE token file 兩個來源都走 credential lineage，history使用 provider-only 常數。IDE token file 的 `profileArn` 只用來 scope request，不作為 identity |
 | OpenCode Go | `/zen/go/v1/usage` response沒有 owner ID；`opencode-go` api key 走 credential lineage，history使用 provider-only 常數 |
 | Factory | `/api/billing/limits` response 沒有 owner ID；Syrtis 自有鑰匙圈項目中的 API key 走 credential lineage，history 使用 provider-only 常數 |
+| Perplexity | Authoritative：`account status` 回報的已登入 email；缺席時 fail closed（卡片照常顯示，不寫歷史、不進 last-good） |
 | Cursor | History 以 access token JWT `sub` 的 `user_…`（`OpaqueId`）走 authoritative；取自本機 token，在 request 之前，未與 server response 比對。Cache binding 走上表的 credential marker |
 
 #### Installation key and HMAC

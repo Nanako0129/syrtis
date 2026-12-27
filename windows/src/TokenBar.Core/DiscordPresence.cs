@@ -216,13 +216,13 @@ public static class DiscordPresence
     public static IReadOnlyList<string> SelectableClients(
         IReadOnlyList<string>? present, string hiddenRaw, string orderRaw, Selection selection)
     {
-        var registered = new HashSet<string>(ClientRegistry.AllIds, StringComparer.Ordinal);
+        var registered = new HashSet<string>(ClientRegistry.UsageIds, StringComparer.Ordinal);
         List<string> result;
         if (present is null)
         {
             var hidden = ClientRegistry.HiddenTabClients(ClientRegistry.ParseIdSet(hiddenRaw));
             result = [.. ClientRegistry.OrderedClients(
-                ClientRegistry.AllIds.Where(id => !hidden.Contains(id)).ToList(), orderRaw)];
+                ClientRegistry.UsageIds.Where(id => !hidden.Contains(id)).ToList(), orderRaw)];
         }
         else
         {
@@ -247,7 +247,7 @@ public static class DiscordPresence
     /// name, anything else the neutral constant, so the registry's title-case
     /// fallback is unreachable from here (DiscordPresence.swift :297-310).</summary>
     public static string SafeClientLabel(string? id) =>
-        id is not null && ClientRegistry.AllIds.Contains(id)
+        id is not null && ClientRegistry.UsageIds.Contains(id)
             ? ClientRegistry.Style(id).DisplayName
             : NeutralClientLabel;
 
@@ -331,12 +331,12 @@ public static class DiscordPresence
         switch (selection)
         {
             case Selection.MostUsed:
-                only = new HashSet<string>(ClientRegistry.AllIds, StringComparer.Ordinal);
+                only = new HashSet<string>(ClientRegistry.UsageIds, StringComparer.Ordinal);
                 break;
             case Selection.Only named:
                 // Not a fallback to most-used: an unknown selection must never
                 // widen "one agent" to "all of them".
-                if (!ClientRegistry.AllIds.Contains(named.Id))
+                if (!ClientRegistry.UsageIds.Contains(named.Id))
                 {
                     return null;
                 }
