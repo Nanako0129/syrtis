@@ -698,7 +698,7 @@ enum PhoneSyncSelfTest {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defaults = UserDefaults(suiteName: folder.appendingPathComponent("settings").path)!
             store = PhoneSyncStore(key: folder.lastPathComponent, domain: "test.phonesync")
-            source = FakeSource(try Fixtures.graph([("2026-12-25", [("claude", "claude-opus-5-5", 3.21, 4321)])]))
+            source = FakeSource(try Fixtures.graph([("2026-12-25", [("claude", "claude-opus-5-5", 3.21, 987_654_321)])]))
             defaults.set(isOn, forKey: PhoneSyncSettings.enabledKey)
             defaults.set("Desk", forKey: PhoneSyncSettings.computerNameKey)
             if isOn as? Bool == true, isOn is Bool, !cameFromAnotherMac { _ = store.save(PhoneSyncSaved()) }
@@ -853,7 +853,7 @@ enum PhoneSyncSelfTest {
         guard let saved = stage.store.load(), let sent = stage.sent else { return expect(false, "PHONESYNC the first write is kept") }
         expect(
             sent.source.id == saved.record.uuidString && sent.source.name == "Desk" && sent.cards.count == 1
-                && sent.usage.tokens == 4321 && sent.usage.devices.count == 1 && stage.asked == ["graph"]
+                && sent.usage.tokens == 987_654_321 && sent.usage.devices.count == 1 && stage.asked == ["graph"]
                 && stage.launches.value[0].command == .write(record: saved.record, writtenIn: []),
             "PHONESYNC with this Mac's own graph, and without asking for other computers")
         expect(saved.salt.count == 32 && saved.machine.writtenIn == [mine], "PHONESYNC the id, the salt and the account are kept")
@@ -987,7 +987,7 @@ enum PhoneSyncSelfTest {
         _ = stage.has(.synced(start))
         let input = stage.launches.value[0].input
         let bytes = String(decoding: input, as: UTF8.self)
-        let telling = ["Desk", "Max 5x", "claude-opus-5-5", "3.21", "4321", "2026-12-25", "Taipei", "session"]
+        let telling = ["Desk", "Max 5x", "claude-opus-5-5", "3.21", "987654321", "2026-12-25", "Taipei", "session"]
         let sent = telling.filter { bytes.contains($0) }
         stage.outcome.set(.lost)
         stage.coordinator.syncNow()
