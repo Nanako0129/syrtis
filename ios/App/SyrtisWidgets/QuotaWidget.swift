@@ -43,7 +43,7 @@ struct QuotaEntry: TimelineEntry {
     /// Until a Mac has ever written, sample data labelled as such. After that
     /// an empty widget says that it is waiting.
     static func current(_ scope: WidgetScope, _ theme: ThemeID, _ summary: CacheSummary?) -> QuotaEntry {
-        if PhoneSync.shared == nil || summary?.state == .nothing && summary?.problems.isEmpty == true {
+        if PhoneSync.shared == nil || summary?.isUntouched == true {
             return sample(theme)
         }
         // No summary: the phone was not unlocked yet since it started.

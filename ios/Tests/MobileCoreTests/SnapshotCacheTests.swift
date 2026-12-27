@@ -350,6 +350,12 @@ extension SnapshotCache {
         for late in [FetchResult.found(account: "B", records: [try record("b", 9)]), .empty(account: "B"), .failed(account: "B"), .noAccount] {
             #expect(fixture.other().apply(late, begunAt: at(1), now: at(3)).shown == value("a", 0))
         }
+        // One that began after the change counts, whether it failed or not.
+        let changed = Fixture()
+        changed.found([try record("a", 0)])
+        _ = changed.cache.apply(.failed(account: "A"), begunAt: at(2), now: at(2))
+        #expect(changed.cache.apply(.failed(account: "B"), begunAt: at(3), now: at(3)).macs.isEmpty)
+        #expect(changed.found([try record("b", 4)], "B", began: 4, now: at(4)).shown == value("b", 4))
         // An earlier answer of the same account is still worth having.
         #expect(fixture.found([try record("a", 1)], began: 1, now: at(3)).shown == value("a", 1))
         #expect(fixture.found([try record("b", 4)], "B", began: 4, now: at(4)).shown == value("b", 4))
@@ -483,6 +489,15 @@ extension SnapshotCache {
         #expect(fixture.other().summary() == before)
         fixture.found([try record("a", 0)], began: 1)
         #expect(!FileManager.default.fileExists(atPath: incoming.path))
+    }
+
+    @Test func aKnownMacWithoutItsFileIsWaitedFor() throws {
+        let fixture = Fixture()
+        #expect(fixture.cache.summary().isUntouched && !fixture.cache.summary().hasRecords)
+        fixture.found([try record("a", 0)])
+        for url in fixture.files() { try FileManager.default.removeItem(at: url) }
+        let summary = fixture.other().summary()
+        #expect(summary.state == .nothing && summary.shown == nil && !summary.isUntouched && summary.hasRecords)
     }
 
     @Test func aWholeEntryLeftBehindIsNotASnapshot() throws {

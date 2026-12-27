@@ -103,6 +103,13 @@ public struct CacheSummary: Equatable, Sendable {
         self.checkedAt = checkedAt
     }
 
+    /// No Mac has ever written, as far as is known. One that is known but whose
+    /// snapshot cannot be read is waited for, not replaced by sample data.
+    public var isUntouched: Bool { state == .nothing && problems.isEmpty && macs.isEmpty }
+
+    /// Something of the user's is in iCloud, shown or not.
+    public var hasRecords: Bool { !macs.isEmpty || !problems.isEmpty }
+
     /// Whether iCloud was asked so short a time ago that the answer would be the
     /// same. The app has just stored what a push told it of when it has the
     /// widgets drawn, and each of them would fetch that again.

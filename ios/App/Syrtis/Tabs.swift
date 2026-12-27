@@ -204,7 +204,10 @@ struct DevicesTab: View, Equatable {
                 }
                 .refreshable { await store.refresh() }
             } else {
-                Waiting(symbol: "laptopcomputer", palette: palette, openAppearance: openAppearance)
+                // What cannot be shown can still be deleted.
+                Waiting(
+                    symbol: "laptopcomputer", palette: palette, openAppearance: openAppearance,
+                    deleteAll: store.summary?.hasRecords == true ? { asksToDelete = true } : nil)
             }
         }
         .navigationTitle(Copy.devicesTab)
@@ -263,12 +266,14 @@ private struct Waiting: View {
     let symbol: String
     let palette: ThemePalette
     var openAppearance: (@MainActor () -> Void)?
+    var deleteAll: (() -> Void)?
 
     var body: some View {
         ContentUnavailableView {
             Label(Copy.headline(.empty, nil, source: "", now: .now), systemImage: symbol)
         } actions: {
             if let openAppearance { Button(Copy.themeAndAppearance, action: openAppearance) }
+            if let deleteAll { Button(Copy.deleteAll, role: .destructive, action: deleteAll) }
         }
         .background { palette.background.ignoresSafeArea() }
     }

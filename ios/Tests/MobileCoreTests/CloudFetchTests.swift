@@ -76,7 +76,35 @@ private func page(_ records: [SnapshotRecord], deleted: [String] = [], next: Int
 
     @Test func anAccountSwitchedMeanwhileSpoilsTheFetch() async {
         let cloud = FakeCloud([page([record("a")])], accounts: ["one", "two"])
-        #expect(await CloudFetch(cloud).run() == .failed())
+        #expect(await CloudFetch(cloud).run() == .failed(account: "two"))
+    }
+
+    @Test func theAccountIsKeptWhenThePagesNeverCome() async {
+        struct Slow: CloudDatabase {
+            func status() async throws -> CloudStatus { .available }
+            func account() async throws -> String { "two" }
+            func page(after cursor: Int?) async throws -> CloudPage<Int> {
+                await withCheckedContinuation { done in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 30) { done.resume() }
+                }
+                throw NoCloudRecords()
+            }
+            func deleteAll() async throws {}
+        }
+        #expect(await CloudFetch(Slow()).run(within: .milliseconds(300)) == .failed(account: "two"))
+    }
+
+    /// One that read before the deletion was done must lose to what was found after.
+    @Test func whatIsFoundAfterADeletionBeganAfterIt() async {
+        struct Slow: CloudDatabase {
+            func status() async throws -> CloudStatus { .available }
+            func account() async throws -> String { "one" }
+            func page(after cursor: Int?) async throws -> CloudPage<Int> { throw NoCloudRecords() }
+            func deleteAll() async throws { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        let begun = Date.now
+        let (result, at) = await CloudFetch(Slow()).erase()
+        #expect(result == .empty(account: "one") && at.timeIntervalSince(begun) >= 0.05)
     }
 
     @Test func aFetchThatHangsIsGivenUp() async {
@@ -100,16 +128,16 @@ private func page(_ records: [SnapshotRecord], deleted: [String] = [], next: Int
 
     @Test func deletedIsWhatALookAfterwardsFinds() async {
         let cloud = FakeCloud([page([record("a")])])
-        #expect(await CloudFetch(cloud).erase() == .empty(account: "one"))
+        #expect(await CloudFetch(cloud).erase().result == .empty(account: "one"))
         let stubborn = FakeCloud([page([record("a")])])
         await stubborn.keepsRecords()
-        #expect(await CloudFetch(stubborn).erase() == .found(account: "one", records: [record("a")]))
+        #expect(await CloudFetch(stubborn).erase().result == .found(account: "one", records: [record("a")]))
         let offline = FakeCloud([page([record("a")])])
         await offline.fails(Offline())
-        #expect(await CloudFetch(offline).erase() == .failed())
+        #expect(await CloudFetch(offline).erase().result == .failed())
         let already = FakeCloud([.failure(NoCloudRecords())])
         await already.fails(NoCloudRecords())
-        #expect(await CloudFetch(already).erase() == .empty(account: "one"))
-        #expect(await CloudFetch(FakeCloud(status: .signedOut)).erase() == .failed())
+        #expect(await CloudFetch(already).erase().result == .empty(account: "one"))
+        #expect(await CloudFetch(FakeCloud(status: .signedOut)).erase().result == .failed())
     }
 }
