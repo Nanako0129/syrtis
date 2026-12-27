@@ -244,7 +244,12 @@ public class DevicesCopyTests : IDisposable
     private static bool Eventually(Func<bool> condition)
     {
         var until = DateTime.UtcNow.AddSeconds(5);
-        while (DateTime.UtcNow < until && !condition()) { Thread.Sleep(5); }
+        while (DateTime.UtcNow < until)
+        {
+            if (condition()) { return true; }
+            Thread.Sleep(5);
+        }
+
         return condition();
     }
 
