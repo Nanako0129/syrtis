@@ -261,6 +261,17 @@ enum SnapshotExporterSelfTest {
             try export([balance("perplexity", 1e300), balance("perplexity", -1)], memory: &memory).cards.isEmpty,
             "PHONE a balance that is no amount is not sent")
 
+        // The Mac tells equal labels apart by adding words to them.
+        let files = [
+            window("model.a", "private.gguf", used: 5), window("model.b", "private.gguf", used: 5, seconds: 604_800),
+            window("model.c", "Fable", used: 5), window("model.d", "Fable", used: 5, seconds: 604_800),
+        ]
+        memory = .init()
+        let labels = try export([agent("claude", files)], memory: &memory).cards[0].windows.map(\.label)
+        expect(
+            labels.prefix(2) == [nil, nil] && Set(labels.suffix(2)).count == 2 && labels.suffix(2).allSatisfy { $0?.hasPrefix("Fable ") == true },
+            "PHONE the name of a model file does not leave when two windows carry it")
+
         // The consent sheet names whatever a card carries. A new field fails here until it does.
         let named = [
             "provider": "service", "plan": "plan", "label": "name", "kind": "name", "durationSeconds": "length",
@@ -285,6 +296,10 @@ enum SnapshotExporterSelfTest {
             sent == elsewhere.union(named.keys) && named.values.allSatisfy(PhoneSyncCopy.sentItems[0].contains)
                 && Mirror(reflecting: full).children.count == 10 && Mirror(reflecting: full.windows[0]).children.count == 7,
             "PHONE the consent sheet names everything a card carries")
+        expect(
+            PhoneSyncCopy.sentItems[1].contains("\(QuotaSnapshot.Limit.days) days")
+                && PhoneSyncCopy.includeNote.contains("\(SnapshotExporter.linkedDays) days"),
+            "PHONE the consent sheet says for how many days usage is sent, and that of linked devices with it")
     }
 
     private static func usage(_ expect: Expect) throws {
@@ -607,6 +622,13 @@ enum SnapshotExporterSelfTest {
         expect(
             PublishedText.name("a\u{1b}[31mb") == "a[31mb" && PublishedText.name(String(repeating: "字", count: 99))?.count == 60,
             "PHONE names lose control characters and end at sixty")
+        let long = String(repeating: "x", count: 61)
+        expect(
+            PublishedText.name(long + ".gguf") == nil && PublishedText.name(long + "me@x.org") == nil
+                && PublishedText.account(long + "@x.org") == nil && PublishedText.folder("/a/" + long + "me@x.org") == nil
+                && PublishedText.computer(long + ":4000") == nil && PublishedText.computer(long, address: "xxxx:4000") == nil
+                && PublishedText.name(long)?.count == 60 && PublishedText.computer(long)?.count == 60,
+            "PHONE a long name is judged whole and shortened after")
         let hosts = ["10.0.0.2", "10.0.0.2:4000", "[fe80::1]:4000", "fe80::1", "nas.local:4000"]
         expect(
             hosts.allSatisfy { PublishedText.computer($0) == nil } && PublishedText.computer("Office", address: "10.0.0.2:4000") == "Office"

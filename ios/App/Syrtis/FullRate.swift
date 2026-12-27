@@ -27,10 +27,10 @@ struct FullRate: View {
             .onChange(of: trigger) {
                 #if DEBUG
                     if let name {
-                        FrameLog.start()
+                        let run = FrameLog.start()
                         Task {
                             try? await Task.sleep(for: .seconds(seconds + 0.05))
-                            FrameLog.finish(name)
+                            FrameLog.finish(name, run)
                         }
                     }
                 #endif
@@ -44,12 +44,17 @@ struct FullRate: View {
     /// `devicectl device copy from`, Documents/frames.log.
     @MainActor
     enum FrameLog {
-        static func start() {
+        private static var run = 0
+        /// Another start ends this one: `finish` then has nothing to write.
+        static func start() -> Int {
+            run += 1
             // The wait for the first frame counts, too.
             FrameTimes.all = [ProcessInfo.processInfo.systemUptime]
             FrameTimes.isOn = true
+            return run
         }
-        static func finish(_ name: String) {
+        static func finish(_ name: String, _ run: Int) {
+            guard run == self.run else { return }
             FrameTimes.isOn = false
             // Several drawings on one page count as one frame.
             var frames: [Double] = []

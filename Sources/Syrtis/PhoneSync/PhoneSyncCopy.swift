@@ -27,7 +27,7 @@ enum PhoneSyncCopy {
     static let accounts = "Include account names"
     static let accountsNote = "The email address, or the name of the login folder. Without it, accounts are only numbered."
     static let include = "Include linked devices"
-    static let includeNote = "Their names and today's figures are then in your iCloud too. If one belongs to somebody else, ask them first."
+    static let includeNote = "Their names and today's figures, and their usage of up to 370 days as part of your totals, are then in your iCloud too. If one belongs to somebody else, ask them first."
     static let look = "See exactly what is sent"
     static let looking = "Reading…"
     static let nothingYet = "There is no reading yet. Try again in a minute."

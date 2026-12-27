@@ -74,7 +74,7 @@ struct HoursBanner: View {
                     // "Left at 13:05" already says when an old reading is from.
                     let isOld = hero.isStale && !hero.hasReset
                     Group {
-                        if isOld { Text(Copy.remainingLabel(hero, now: model.now)) }
+                        if isOld { Text(Copy.remainingLabel(hero, now: model.clock)) }
                         if !isOld || context.isDemo { Text(context.readingNote(hero.readAt)) }
                     }
                     .font(context.font(12)).foregroundStyle(ink.secondary).minimumScaleFactor(0.85)
@@ -90,7 +90,7 @@ struct HoursBanner: View {
                     Spacer(minLength: 6)
                     if hero.remaining != nil {
                         if !hero.isStale {
-                            Text(Copy.remainingLabel(hero, now: model.now)).font(context.font(12)).foregroundStyle(ink.secondary)
+                            Text(Copy.remainingLabel(hero, now: model.clock)).font(context.font(12)).foregroundStyle(ink.secondary)
                         }
                         Text(Copy.percent(hero)).font(context.font(25, .light)).tracking(-0.6)
                             .foregroundStyle(model.state.isUrgent ? ink.criticalText : ink.ink)
@@ -268,7 +268,7 @@ struct HoursCircularAccessory: View {
         .padding(.top, 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(Copy.title(reading)), \(Copy.percent(reading)) \(Copy.remainingLabel(reading, now: context.now))")
+        .accessibilityLabel("\(Copy.title(reading)), \(Copy.percent(reading)) \(Copy.remainingLabel(reading, now: context.now))\(context.spokenSample)")
     }
 }
 

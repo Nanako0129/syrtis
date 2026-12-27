@@ -204,13 +204,15 @@ extension WidgetContent {
         return home
     }
 
-    /// The main quota, then the most pressing one of every other service, then the
-    /// rest. A service must never look better than its worst quota.
+    /// The main quota, then the most pressing one of every service, then the rest.
+    /// A service must never look better than its worst quota, and that holds for
+    /// the main quota's service too.
     var onePerService: [WindowReading] {
         guard let first = home.hero else { return readings }
         var out = [first]
-        for reading in readings.sorted(by: { Self.urgency($0) < Self.urgency($1) }) where !out.contains(where: { $0.provider == reading.provider }) {
-            out.append(reading)
+        for reading in readings.sorted(by: { Self.urgency($0) < Self.urgency($1) }) {
+            let isWorse = reading.provider != first.provider || Self.urgency(reading) < Self.urgency(first)
+            if isWorse, !out.dropFirst().contains(where: { $0.provider == reading.provider }) { out.append(reading) }
         }
         return out + readings.filter { reading in !out.contains { $0.id == reading.id } }
     }

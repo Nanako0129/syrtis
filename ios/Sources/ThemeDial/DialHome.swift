@@ -51,7 +51,7 @@ struct DialHome: View {
             .buttonStyle(.plain)
             .zoomSource(hero, context)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(DialReadout.spoken(hero, now: model.now))
+            .accessibilityLabel(DialReadout.spoken(hero, now: model.clock))
             .accessibilityAddTraits(.isButton)
         } else {
             face.frame(width: context.size.width, height: 2 * radius + 16)

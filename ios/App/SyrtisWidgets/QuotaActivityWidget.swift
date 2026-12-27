@@ -21,7 +21,7 @@ struct QuotaActivityWidget: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    IslandFigure(model: model, palette: palette, size: 26)
+                    IslandFigure(model: model, palette: palette, size: 26, isDemo: activity.attributes.isDemo)
                         .padding(.trailing, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
@@ -32,9 +32,9 @@ struct QuotaActivityWidget: Widget {
                     ProviderIcon(hero.provider, size: 22).grayscale(hero.isStale ? 1 : 0)
                 }
             } compactTrailing: {
-                IslandFigure(model: model, palette: palette, size: 15)
+                IslandFigure(model: model, palette: palette, size: 15, isDemo: activity.attributes.isDemo)
             } minimal: {
-                IslandFigure(model: model, palette: palette, size: 11)
+                IslandFigure(model: model, palette: palette, size: 11, isDemo: activity.attributes.isDemo)
             }
             .keylineTint(palette.line)
         }
@@ -67,6 +67,7 @@ private struct IslandFigure: View {
     let model: HomeModel
     let palette: ThemePalette
     let size: CGFloat
+    let isDemo: Bool
 
     var body: some View {
         if let hero = model.hero {
@@ -75,7 +76,8 @@ private struct IslandFigure: View {
                 .foregroundStyle(hero.isStale ? palette.secondary : palette.headline(model.state))
                 .lineLimit(1).minimumScaleFactor(0.7)
                 .accessibilityLabel(
-                    "\(Copy.title(hero)), \(Copy.percent(hero)) \(Copy.remainingLabel(hero, now: model.now))")
+                    "\(Copy.title(hero)), \(Copy.percent(hero)) \(Copy.remainingLabel(hero, now: model.now))"
+                        + (isDemo ? ", " + Copy.demoNotice : ""))
         }
     }
 }

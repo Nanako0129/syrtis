@@ -25,7 +25,7 @@ final class Store {
             show(everything, at: .now)
             guard !isDemo else { return }
             WidgetCenter.shared.reloadAllTimelines()
-            if let snapshot { Task { await activities.update(snapshot, focus: chosen.focus, now: now) } }
+            Task { if let snapshot { await activities.update(snapshot, focus: chosen.focus, now: now) } }
             reminders.update(everything, chosen, marks(everything))
             tellWatch()
         }
@@ -169,16 +169,19 @@ final class Store {
             await take(sync.held())
         }
         await take(sync.refresh())
+        // Each time until it works: it can fail by itself, and nobody is told.
+        defer { if isSubscribed, !UIApplication.shared.isRegisteredForRemoteNotifications { UIApplication.shared.registerForRemoteNotifications() } }
         guard !isSubscribed, summary?.state == .showing || summary?.state == .nothing else { return }
         isSubscribed = (try? await sync.subscribe()) != nil
         #if DEBUG
             CloudLog.add("subscribed \(isSubscribed)")
         #endif
-        if isSubscribed { UIApplication.shared.registerForRemoteNotifications() }
     }
 
     /// For a widget of another computer's account: that computer comes on screen.
     func bring(_ cardID: String) async {
+        // A tap may be what started the app, before anything was read.
+        if !isDemo, summary == nil { await take(PhoneSync.shared?.held()) }
         guard !isDemo, everything?.cards.contains(where: { $0.id == cardID }) != true,
             let owner = summary?.snapshots.first(where: { $0.cards.contains { $0.id == cardID } })
         else { return }
@@ -186,12 +189,15 @@ final class Store {
     }
 
     /// Why an account that was asked for is not on its page.
-    func reason(_ cardID: String) -> (title: String, hint: String?)? {
+    func reason(_ cardID: String, _ reading: String?) -> (title: String, hint: String?)? {
         guard !isLoading else { return nil }
         guard !isDemo else { return (Copy.demoNotice, nil) }
         guard let everything else { return (Copy.headline(.empty, nil, source: "", now: now), nil) }
-        let source = WidgetSource(.login(cardID), shown: everything, snapshots: summary?.snapshots ?? [], defaults: PhoneSync.defaults)
-        return source.content(at: now).gap.map(Copy.gapText)
+        func gap(_ scope: WidgetScope) -> WidgetContent.Gap? {
+            WidgetSource(scope, shown: everything, snapshots: summary?.snapshots ?? [], defaults: PhoneSync.defaults).content(at: now).gap
+        }
+        // The account by its name, else the one quota of it that was asked for.
+        return (gap(.login(cardID)) ?? reading.flatMap { gap(.picked([$0])) }).map(Copy.gapText)
     }
 
     func show(source id: String) async { await take(PhoneSync.shared?.show(id)) }
@@ -206,6 +212,7 @@ final class Store {
 
     private func take(_ new: CacheSummary?) async {
         guard let new else { return }
+        let before = summary?.snapshots
         summary = new
         // Sample data stays on screen until the reader ends it.
         guard !isDemo else { return }
@@ -230,7 +237,7 @@ final class Store {
             reminders.update(shown, choice, marks(shown), all: all)
         }
         if let snapshot { await activities.update(snapshot, focus: chosen.focus, now: now) }
-        drawWidgets(new.shown, isNew: old != new.shown, isCleared: !cleared.isEmpty)
+        drawWidgets(new, isNew: old != new.shown || before != new.snapshots, isCleared: !cleared.isEmpty)
         if !cleared.isEmpty { summary = await PhoneSync.shared?.acknowledge(cleared) ?? summary }
         tellWatch()
     }
@@ -254,8 +261,8 @@ final class Store {
     }
 
     @ObservationIgnored private var isOwed = false
-    private func drawWidgets(_ shown: QuotaSnapshot?, isNew: Bool, isCleared: Bool) {
-        let next = WidgetDrawing(shown, at: .now)
+    private func drawWidgets(_ held: CacheSummary, isNew: Bool, isCleared: Bool) {
+        let next = WidgetDrawing(held.shown, others: held.snapshots, at: .now)
         let isInFront = UIApplication.shared.applicationState == .active
         // One that was put off is made up for as soon as it is due or free.
         let isNew = isNew || isOwed
@@ -300,7 +307,7 @@ final class Store {
             now = date
             home = snapshot.map { HomeModel($0, now: date, focus: choice.focus).lettered(marks(everything ?? $0)) }
             // Not the same as waiting for the computer.
-            if home?.state == .empty, everything?.cards.isEmpty == false { home?.state = .hidden }
+            if home?.hero == nil, everything?.isAllHidden(by: choice) == true { home?.state = .hidden }
         }
     }
 
@@ -310,9 +317,13 @@ final class Store {
         return min(minute, snapshot?.transitionDates(after: date).first ?? minute)
     }
 
+    /// Nil as well when `leading`, which a widget or a notice asked for, is not to
+    /// be seen: another quota in its place would pass for it.
     func detail(_ cardID: String, leading: String?) -> DetailModel? {
-        guard let snapshot else { return nil }
-        return DetailModel(snapshot, cardID: cardID, now: now, focus: leading ?? choice.focus)?.lettered(marks(everything ?? snapshot))
+        guard let snapshot, let model = DetailModel(snapshot, cardID: cardID, now: now, focus: leading ?? choice.focus),
+            leading == nil || leading == model.actual.id
+        else { return nil }
+        return model.lettered(marks(everything ?? snapshot))
     }
     /// Before a tab is shown, and once a choice has stood for a while.
     func settleTheme() {

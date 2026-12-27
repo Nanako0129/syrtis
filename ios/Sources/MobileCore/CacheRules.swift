@@ -103,6 +103,13 @@ public struct CacheSummary: Equatable, Sendable {
         self.checkedAt = checkedAt
     }
 
+    /// No Mac has ever written, as far as is known. One that is known but whose
+    /// snapshot cannot be read is waited for, not replaced by sample data.
+    public var isUntouched: Bool { state == .nothing && problems.isEmpty && macs.isEmpty }
+
+    /// Something of the user's is in iCloud, shown or not.
+    public var hasRecords: Bool { !macs.isEmpty || !problems.isEmpty }
+
     /// Whether iCloud was asked so short a time ago that the answer would be the
     /// same. The app has just stored what a push told it of when it has the
     /// widgets drawn, and each of them would fetch that again.
@@ -156,6 +163,9 @@ struct CacheState: Codable, Equatable {
     var hasFailed = false
     /// When the fetch behind this state began.
     var asOf = Date.distantPast
+    /// When a fetch that failed, and so did not move `asOf`, last found this
+    /// same account. Optional, for a state stored before it was kept.
+    var accountAsOf: Date?
     var macs: [Mac] = []
     var shownID: String?
     var problems: [RecordProblem] = []
@@ -177,6 +187,9 @@ struct CacheState: Codable, Equatable {
         // A fetch that began later has already answered: whatever this one
         // found, and whatever it missed, is out of date.
         guard !Self.isLate(begunAt, asOf: asOf, now: now) else { return .late }
+        // Nor may an earlier answer bring back an account that a later fetch no
+        // longer found, though that one failed. For the same account it is news.
+        if let accountAsOf, Self.isLate(begunAt, asOf: accountAsOf, now: now), !isForSameAccount(result) { return .late }
         switch result {
         case .noAccount:
             let outcome: Outcome = isSignedOut ? .kept : .cleared
@@ -188,11 +201,15 @@ struct CacheState: Codable, Equatable {
         case .failed(let known):
             var outcome = Outcome.kept
             if let known, known != account {
-                let wasLost = isIndexLost
+                let (wasLost, before) = (isIndexLost, asOf)
                 startOver(account: known)
                 isIndexLost = wasLost
-                asOf = begunAt
+                // It says whose account it is and nothing about the records: an
+                // earlier answer of this new account is still worth having.
+                (asOf, accountAsOf) = (before, begunAt)
                 outcome = .cleared
+            } else if known != nil {
+                accountAsOf = max(begunAt, accountAsOf.flatMap { $0 <= now ? $0 : nil } ?? begunAt)
             }
             hasFailed = true
             return outcome
@@ -200,6 +217,14 @@ struct CacheState: Codable, Equatable {
             return merge([], account, begunAt, now, unlisted)
         case .found(let account, let records):
             return merge(records, account, begunAt, now, unlisted)
+        }
+    }
+
+    private func isForSameAccount(_ result: FetchResult) -> Bool {
+        switch result {
+        case .noAccount: false
+        case .failed(let known): known == nil || known == account
+        case .empty(let other), .found(let other, _): other == account
         }
     }
 

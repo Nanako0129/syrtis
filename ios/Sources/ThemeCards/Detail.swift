@@ -55,13 +55,13 @@ struct CardsDetail: View {
     @ViewBuilder private var chart: some View {
         if let burn {
             BurnChart(
-                burn: burn, reading: model.hero, isUrgent: model.state.isUrgent, now: model.now, height: plotHeight,
+                burn: burn, reading: model.hero, isUrgent: model.state.isUrgent, now: model.clock, height: plotHeight,
                 context: context, palette: palette,
                 style: .app(DeckTone(model.state), context.scheme))
         } else {
             // No window to draw along: the same deck as the home screen.
             VStack(alignment: .leading, spacing: 10) {
-                Text(Copy.remainingLabel(model.hero, now: model.now)).font(context.font(13))
+                Text(Copy.remainingLabel(model.hero, now: model.clock)).font(context.font(13))
                     .foregroundStyle(palette.secondary)
                 Figure(reading: model.hero, size: context.scaled(56), color: palette.ink)
             }

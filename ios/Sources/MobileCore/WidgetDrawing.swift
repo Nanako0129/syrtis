@@ -16,7 +16,8 @@ public struct WidgetDrawing: Codable, Equatable, Sendable {
     private var windows: [String: Window] = [:]
     private var problems: [String: ReadProblem] = [:]
     private var source: String?
-    private var usd: Int?
+    /// By computer: one may go up by what another goes down.
+    private var usd: [String: Int] = [:]
     public var at: Date
 
     /// Never sooner than this, however urgent.
@@ -26,12 +27,15 @@ public struct WidgetDrawing: Codable, Equatable, Sendable {
     /// For the same figures read again. Well before they would pass for old.
     static let same: TimeInterval = 28 * 60
 
-    public init(_ snapshot: QuotaSnapshot?, at date: Date) {
+    /// `others` as well, since a widget may be set to an account of another
+    /// computer than the one shown.
+    public init(_ snapshot: QuotaSnapshot?, others: [QuotaSnapshot] = [], at date: Date) {
         at = date
         guard let snapshot else { return }
         source = snapshot.source.id
-        usd = Int(snapshot.usage.usd.rounded())
-        for card in snapshot.cards {
+        let all = [snapshot] + others.filter { $0.source.id != snapshot.source.id }
+        for one in all { usd[one.source.id] = Int(one.usage.usd.rounded()) }
+        for card in all.flatMap(\.cards) {
             problems[card.id] = card.problem
             for window in card.windows {
                 let early = window.pace?.runsOutAt.map { end in window.resetsAt.map { end < $0 } ?? true } ?? false

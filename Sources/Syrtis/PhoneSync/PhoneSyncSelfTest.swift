@@ -620,6 +620,8 @@ enum PhoneSyncSelfTest {
             var today: UsagePayload
             /// Runs while the graph is being read.
             var during: (@MainActor @Sendable () -> Void)?
+            /// Runs once, while the graph is being refreshed.
+            var duringRefresh: (@MainActor @Sendable () async -> Void)?
         }
         struct Unused: Error {}
         let state: Box<State>
@@ -638,7 +640,12 @@ enum PhoneSyncSelfTest {
             if let during = state.during { await during() }
             return state.today
         }
-        func refreshGraph(year: String?, priority: TaskPriority) async throws -> UsagePayload { ask("refreshGraph").today }
+        func refreshGraph(year: String?, priority: TaskPriority) async throws -> UsagePayload {
+            let state = ask("refreshGraph")
+            self.state.change { $0.duringRefresh = nil }
+            if let during = state.duringRefresh { await during() }
+            return state.today
+        }
         func remotePeers() throws -> [RemotePeer] { ask("peers").peers }
         func graphDevices(year: String?, selection: DeviceSelection, mode: DeviceFetchMode) throws -> DeviceAwarePayload<UsagePayload> {
             let who = (selection.local ? ["local"] : []) + selection.peers.map { String($0.prefix(2)) }
@@ -689,6 +696,7 @@ enum PhoneSyncSelfTest {
         var quotaReads = 0
         var optionReads = 0
         var zone = Fixtures.zone
+        let notices = NotificationCenter()
         var isPanelOpen = false
         var now = PhoneSyncSelfTest.start
         var coordinator: PhoneSyncCoordinator!
@@ -725,6 +733,7 @@ enum PhoneSyncSelfTest {
             }
             world.zone = { [unowned self] in zone }
             world.now = { [unowned self] in now }
+            world.notices = notices
             if hasHelper {
                 world.helper = { [launches, outcome, cloud] command, input in
                     launches.change { $0.append(Launch(command: command, input: input)) }
@@ -872,6 +881,26 @@ enum PhoneSyncSelfTest {
         expect(
             stage.ran(3) && stage.sent?.usage.day == "2026-12-26" && stage.sent?.usage.usd == 0,
             "PHONESYNC after midnight it is read again, and today is the new day")
+
+        // Abroad and back, while only the menu bar read the usage there.
+        let travelled = try Stage(isOn: true)
+        defer { travelled.clear() }
+        try travelled.launch()
+        let isSent = travelled.ran(1)
+        travelled.notices.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        travelled.coordinator.syncNow()
+        expect(
+            isSent && travelled.ran(2) && travelled.asked == ["graph", "refreshGraph"],
+            "PHONESYNC back in the zone of before, the days are cut again too")
+        // The user looks at what is sent while the days are being cut again.
+        travelled.source.state.change { [coordinator = travelled.coordinator!] in
+            $0.duringRefresh = { _ = await coordinator.preview(name: "Desk", includesAccounts: false, includesComputers: false) }
+        }
+        travelled.notices.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        travelled.coordinator.syncNow()
+        expect(
+            travelled.ran(3) && Array(travelled.asked.dropFirst(2)) == ["refreshGraph", "refreshGraph"],
+            "PHONESYNC another reading meanwhile does not take the days of before")
 
         // The phone deletes everything.
         stage.cloud.state.change { ($0.record, $0.hasZone) = (nil, false) }

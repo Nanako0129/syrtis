@@ -72,12 +72,33 @@ extension QuotaSnapshot {
         return shown
     }
 
+    /// Read, and nothing of it is a share of something: there are only balances,
+    /// or usage and no account at all. Not the same as waiting.
+    public var hasOnlyBalances: Bool {
+        guard !cards.isEmpty else { return usage.days.contains { $0.usd > 0 || $0.tokens > 0 } }
+        return cards.allSatisfy(\.windows.isEmpty) && cards.contains { $0.credits != nil }
+    }
+
+    /// Whether the choice is why there is no quota to show. An account may have
+    /// none by itself: it has only a balance, or could not be read. A balance
+    /// that is still there was not hidden along with another one.
+    public func isAllHidden(by choice: QuotaChoice) -> Bool {
+        let shown = showing(choice).cards
+        guard shown.allSatisfy(\.windows.isEmpty), shown != cards else { return false }
+        return !cards.allSatisfy(\.windows.isEmpty) || !shown.contains { $0.credits != nil }
+    }
+
     /// For the Lock Screen and widgets, which others can see.
     public var withoutAccountNames: QuotaSnapshot {
         var shown = self
         for index in cards.indices { (shown.cards[index].account, shown.cards[index].folder) = (nil, nil) }
         return shown
     }
+}
+
+extension UsageSummary {
+    /// With the sign for "at least" when something is known to be missing.
+    public func atLeast(_ text: String) -> String { (isIncomplete ? "\u{2265}" : "") + text }
 }
 
 extension QuotaCard {

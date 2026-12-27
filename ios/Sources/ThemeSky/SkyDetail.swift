@@ -55,7 +55,7 @@ struct SkyDetail: View {
     }
 
     private var spoken: String {
-        ["\(Copy.remainingLabel(model.hero, now: model.now)) \(Copy.percent(model.hero))", Copy.pace(model.hero)]
+        ["\(Copy.remainingLabel(model.hero, now: model.clock)) \(Copy.percent(model.hero))", Copy.pace(model.hero)]
             .compactMap(\.self).joined(separator: ", ")
     }
 

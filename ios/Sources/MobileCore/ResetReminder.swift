@@ -39,6 +39,15 @@ public struct ResetReminder: Codable, Equatable, Sendable, Identifiable {
         }
     }
 
+    /// The same for all of one computer's. What is hidden goes, also while its
+    /// account cannot be read.
+    public static func kept(
+        _ held: [ResetReminder], in everything: QuotaSnapshot, _ choice: QuotaChoice, _ marks: AccountMarks, now: Date
+    ) -> [ResetReminder] {
+        let unread = Set(everything.showing(choice).cards.filter { $0.windows.isEmpty }.map(\.id))
+        return kept(held.filter { !choice.hidden.contains($0.id) }, everything.named(choice, marks, now: now), unread: unread, now: now)
+    }
+
     // MARK: Kept by the app
 
     private static let key = "settings.reminders"

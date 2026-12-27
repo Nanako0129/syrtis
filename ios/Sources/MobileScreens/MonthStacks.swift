@@ -165,6 +165,8 @@ struct MonthList: View {
     let model: StatsModel
     let context: ThemeContext
     let palette: ThemePalette
+    var month: DayKey?
+    var choose: (DayKey) -> Void = { _ in }
 
     var body: some View {
         let months = model.months.suffix(mostMonths)
@@ -194,7 +196,10 @@ struct MonthList: View {
                     }
                     .frame(height: 1)
                 }
+                .opacity(self.month == nil || self.month == month.key ? 1 : 0.4)
+                .contentShape(Rectangle()).onTapGesture { choose(month.key) }
                 .accessibilityElement(children: .ignore).accessibilityLabel(spoken(month, model.unit))
+                .accessibilityAddTraits(self.month == month.key ? [.isButton, .isSelected] : .isButton)
             }
         }
     }

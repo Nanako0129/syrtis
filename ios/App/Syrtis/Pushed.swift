@@ -41,7 +41,7 @@ struct DetailPage: View {
             let palette = theme.palette(scheme)
             ZStack {
                 palette.background.ignoresSafeArea()
-                if let reason = store.reason(cardID) {
+                if let reason = store.reason(cardID, leading) {
                     VStack(spacing: 6) {
                         Text(reason.title).font(.headline).foregroundStyle(palette.ink)
                         if let hint = reason.hint { Text(hint).font(.subheadline).foregroundStyle(palette.secondary) }

@@ -59,7 +59,7 @@ struct CardsHome: View {
         Button { if let hero = model.actual { context.actions.openCard(hero) } } label: {
             VStack(alignment: .leading, spacing: 0) {
                 if let reading = model.hero {
-                    Text(Copy.remainingLabel(reading, now: model.now)).font(context.font(13))
+                    Text(Copy.remainingLabel(reading, now: model.clock)).font(context.font(13))
                         .foregroundStyle(palette.secondary)
                     Figure(reading: reading, size: figureSize, color: figureColor)
                         .padding(.leading, -figureSize * 0.03).padding(.top, 10)

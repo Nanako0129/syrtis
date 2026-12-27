@@ -59,8 +59,15 @@ public class DeviceOverlayStateTests : IDisposable
 
     private static bool Pump(Func<bool> condition, int timeoutMs = 5000)
     {
+        // The first success counts. Asked again after the loop, a condition that
+        // held could be false: a refresh may begin in between.
         var deadline = Environment.TickCount64 + timeoutMs;
-        while (!condition() && Environment.TickCount64 < deadline) { Thread.Sleep(2); }
+        while (Environment.TickCount64 < deadline)
+        {
+            if (condition()) { return true; }
+            Thread.Sleep(2);
+        }
+
         return condition();
     }
 

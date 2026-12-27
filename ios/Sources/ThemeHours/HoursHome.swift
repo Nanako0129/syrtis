@@ -77,7 +77,7 @@ struct HoursTimeline: View {
                 VStack(spacing: 6) {
                     HStack(alignment: .lastTextBaseline, spacing: 24) {
                         figure(
-                            hero, 44, Copy.remainingLabel(hero, now: model.now),
+                            hero, 44, Copy.remainingLabel(hero, now: model.clock),
                             model.state.isUrgent ? palette.critical : model.state == .stale ? palette.secondary : palette.ink
                         )
                         .frame(width: width)
@@ -99,7 +99,7 @@ struct HoursTimeline: View {
     }
 
     private func label(_ reading: WindowReading) -> String {
-        "\(Copy.title(reading)), \(Copy.percent(reading)) \(Copy.remainingLabel(reading, now: model.now))"
+        "\(Copy.title(reading)), \(Copy.percent(reading)) \(Copy.remainingLabel(reading, now: model.clock))"
     }
 
     private func caption(_ other: WindowReading, beside hero: WindowReading) -> String {

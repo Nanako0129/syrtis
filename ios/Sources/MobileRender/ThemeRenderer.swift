@@ -137,7 +137,7 @@ public enum ThemeRenderer {
                 ThemeContext(
                     size: screen, insets: EdgeInsets(top: top, leading: 0, bottom: bottom, trailing: 0),
                     scheme: scheme, now: now, typeScale: options.typeScale, isStatic: true,
-                    actions: ThemeActions(unit: .constant(options.unit), slowdown: .constant(options.slow), remind: { _ in .constant(true) }), motion: motion)
+                    actions: ThemeActions(unit: .constant(options.unit), slowdown: .constant(options.slow), remind: { ($0.resetsAt ?? now) > now ? .constant(true) : nil }), motion: motion)
             }
             // Pages the reader scrolls are drawn whole, without a tab bar.
             func whole(_ name: String, _ content: AnyView) {
@@ -327,7 +327,8 @@ public struct TitleBarMock: View {
                     .frame(width: 44, height: 44).background(Circle().fill(palette.ink.opacity(0.08)))
                 Spacer()
             }
-            DetailTitle(model, palette)
+            // As the navigation bar does: clear of the button, on both sides.
+            DetailTitle(model, palette).padding(.horizontal, 52)
         }
         .foregroundStyle(palette.ink).padding(.horizontal, 16).padding(.top, 59)
     }

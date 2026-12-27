@@ -216,7 +216,9 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
     }
 
     @Test func noWindowsIsEmpty() {
-        #expect(home([]).state == .empty)
+        #expect(HomeModel(.waiting(now: now), now: now).state == .empty)
+        // Usage and no account: the computer has answered.
+        #expect(home([]).state == .balanceOnly)
         #expect(home([(now, [])]).state == .empty)
     }
 
@@ -396,6 +398,25 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         #expect(later.hero.map { abs($0.remaining! - 40) < 0.5 } == true)
     }
 
+    @Test func waitingForAReadingDoesNotMakeThePaceSlower() throws {
+        // Read when half of five hours had gone. The same reading, drawn later.
+        let source = [(now, [window(left: 70, resets: minutes(150))])]
+        let first = try #require(home(source).hero), later = try #require(home(source, at: minutes(25)).hero)
+        #expect(try #require(first.rate(from: now)) == #require(later.rate(from: minutes(25))))
+        #expect(abs(try #require(first.leftAtReset(from: now)) - 40) < 0.5)
+        // The mark where it runs out and the figure there agree, to the minute.
+        let short = try #require(home([(now, [window(left: 50, resets: minutes(2), runsOut: minutes(1))])]).hero)
+        #expect(try #require(short.projected(0.5, from: now)).0.remaining! < 0.01)
+        // Looking ahead goes down the same line to the same end.
+        let (halfway, then) = try #require(first.projected(0.5, from: now))
+        #expect(abs(try #require(halfway.leftAtReset(from: then)) - 40) < 0.5)
+        // The computer says that it lasts, the average that it does not: no line.
+        #expect(model(20, runsOut: nil).hero?.leftAtReset(from: now) == nil)
+        #expect(home([(now, [window(left: 92, resets: minutes(295), pace: false)])]).hero?.leftAtReset(from: now) == nil)
+        let unused = home([(now, [window(left: 100, resets: minutes(300))])], at: minutes(5))
+        #expect(unused.hero?.leftAtReset(from: minutes(5)) == 100 && unused.hero?.canLookAhead(from: minutes(5)) == true)
+    }
+
     @Test func nothingIsForeseenWithoutAPaceOrAgainstTheComputer() {
         // The computer gives no pace.
         let bare = home([(now, [window(left: 92, resets: minutes(295), pace: false)])])
@@ -487,6 +508,12 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         #expect(track.move(to: CGPoint(x: 110, y: 100)) == 0.5)
         #expect(track.move(to: CGPoint(x: 390, y: 100)) == 1)
         #expect(track.move(to: CGPoint(x: 300, y: 100)) == 0.5)
+    }
+
+    @Test func leavingTheMiddleOfADialIsNoTurn() {
+        var track = LookAheadTrack(.turn(degrees: 180), in: size, from: CGPoint(x: size.width / 2, y: size.height / 2))
+        #expect(track.move(to: CGPoint(x: size.width / 2 + 60, y: size.height / 2)) == 0)
+        #expect(track.move(to: CGPoint(x: size.width / 2, y: size.height / 2 + 60)) == 0.5)
     }
 
     @Test func aHandFollowsTheFingerRoundTheDial() {

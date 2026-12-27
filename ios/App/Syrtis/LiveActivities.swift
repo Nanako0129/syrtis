@@ -49,10 +49,16 @@ final class LiveActivities {
         cards = []
     }
 
+    /// What was asked for last. An update waits for the system between two
+    /// activities, and must not end one that is wanted again by then.
+    @ObservationIgnored private var latest: (snapshot: QuotaSnapshot, focus: String?, now: Date)?
+
     /// `snapshot` holds what the reader wants to see. Ends the activity of a card
     /// it no longer has.
     func update(_ snapshot: QuotaSnapshot, focus: String?, now: Date) async {
+        latest = (snapshot, focus, now)
         for activity in QuotaActivity.activities {
+            let (snapshot, focus, now) = latest ?? (snapshot, focus, now)
             if let state = LiveQuota(snapshot, cardID: activity.attributes.cardID, focus: focus, now: now) {
                 await activity.update(ActivityContent(state: state, staleDate: state.staleDate))
             } else {

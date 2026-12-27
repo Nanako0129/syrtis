@@ -17,6 +17,8 @@ public struct WidgetContent: Equatable, Sendable {
     /// reader would take its figure for the one they chose.
     public enum Gap: Equatable, Sendable {
         case waiting
+        /// All there is has a balance and no percentage.
+        case balanceOnly
         case allHidden
         /// Hidden in the app, which holds for every widget.
         case hidden(name: String?)
@@ -236,18 +238,25 @@ public struct WidgetSource: Equatable, Sendable {
         }
         switch scope {
         case .automatic:
-            return everything.cards.contains { !$0.windows.isEmpty } ? .allHidden : unread(everything.cards) ?? .waiting
+            if everything.cards.contains(where: { !$0.windows.isEmpty }) { return .allHidden }
+            if let reason = unread(everything.cards) { return reason }
+            if everything.isAllHidden(by: choice) { return .allHidden }
+            return everything.hasOnlyBalances ? .balanceOnly : .waiting
         case .logins(let provider):
             let cards = everything.cards.filter { $0.provider == provider }
             let service = Copy.providerShort(provider)
             guard !cards.isEmpty else { return everything.cards.isEmpty ? .waiting : .gone(name: service) }
             if case .unread(_, let problem) = unread(cards) { return .unread(name: service, problem) }
+            if cards.contains(where: { $0.credits != nil && !choice.hidden.contains($0.id) }), cards.allSatisfy(\.windows.isEmpty) {
+                return .balanceOnly
+            }
             return .hidden(name: service)
         case .login(let id):
             guard let card = everything.cards.first(where: { $0.id == id }) else { return .gone(name: names[id]) }
             if choice.hidden.contains(id) { return .hidden(name: name(card)) }
             if let problem = card.problem, card.windows.isEmpty { return .unread(name: name(card), problem) }
-            return card.windows.isEmpty ? .waiting : .hidden(name: name(card))
+            guard card.windows.isEmpty else { return .hidden(name: name(card)) }
+            return card.credits == nil ? .waiting : .balanceOnly
         case .picked(let ids):
             let chosen = Set(ids.map(Self.cardID))
             if let reason = unread(everything.cards.filter { chosen.contains($0.id) }) { return reason }

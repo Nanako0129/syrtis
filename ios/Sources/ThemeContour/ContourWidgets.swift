@@ -99,19 +99,9 @@ struct ContourMediumWidget: View {
     let model: HomeModel
     let context: ThemeContext
 
-    /// The main window, then one window from each of the next providers.
-    private var readings: [WindowReading] {
-        guard let hero = model.hero else { return [] }
-        var picked = [hero]
-        for reading in model.others where !picked.contains(where: { $0.provider == reading.provider }) {
-            picked.append(reading)
-        }
-        // One provider alone still has other windows worth showing.
-        for reading in model.others where !picked.contains(where: { $0.id == reading.id }) {
-            picked.append(reading)
-        }
-        return Array(picked.prefix(3))
-    }
+    /// The main window, then the first ones as the widget has ordered them, by
+    /// service. See `WidgetContent.homePerService`.
+    private var readings: [WindowReading] { Array(([model.hero].compactMap(\.self) + model.others).prefix(3)) }
 
     var body: some View {
         if readings.count > 1 { columns } else { ContourLiveActivity(model: model, context: context) }
@@ -257,7 +247,7 @@ struct ContourCircularAccessory: View {
                 .lineLimit(1).minimumScaleFactor(0.7)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(Copy.title(reading)) \(Copy.percent(reading)) \(Copy.remainingLabel(reading, now: context.now))")
+        .accessibilityLabel("\(Copy.title(reading)) \(Copy.percent(reading)) \(Copy.remainingLabel(reading, now: context.now))\(context.spokenSample)")
     }
 }
 

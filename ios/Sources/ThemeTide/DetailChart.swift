@@ -25,15 +25,11 @@ struct FallingTide {
         readAt = min(max(isPresent ? model.clock : hero.readAt, start), reset)
         remaining = hero.remaining
         isStale = hero.isStale || hero.hasReset
-        guard let left = hero.remaining else { return }
+        guard hero.remaining != nil else { return }
         if let empty = hero.runsOutAt, empty > readAt, empty < reset {
             end = (empty, 0)
-        } else if let expected = hero.expectedAtReset {
+        } else if let expected = hero.leftAtReset(from: now) {
             end = (reset, expected)
-        } else if hero.runsOutAt == nil, hero.paceDelta != nil, readAt > start {
-            // The computer says it lasts, so the same slope must end above zero.
-            let burnt = (100 - left) / readAt.timeIntervalSince(start) * reset.timeIntervalSince(readAt)
-            if left - burnt >= 0 { end = (reset, left - burnt) }
         }
     }
 
@@ -86,7 +82,7 @@ struct DetailChart: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(Copy.percent(model.hero)) \(Copy.remainingLabel(model.hero, now: model.now))")
+        .accessibilityLabel("\(Copy.percent(model.hero)) \(Copy.remainingLabel(model.hero, now: model.clock))")
     }
 
     private func x(_ date: Date, _ plot: CGRect) -> Double {
@@ -232,7 +228,7 @@ struct DetailChart: View {
     /// water allows it to go there.
     private func figure(in canvas: inout GraphicsContext, _ plot: CGRect, _ tones: WaterTones) {
         let caption = canvas.resolve(
-            Text(Copy.remainingLabel(model.hero, now: model.now)).font(context.font(13))
+            Text(Copy.remainingLabel(model.hero, now: model.clock)).font(context.font(13))
                 .foregroundStyle(palette.secondary))
         let number = canvas.resolve(
             Text(Copy.percent(model.hero)).font(context.font(52, .thin)).tracking(-1.5)

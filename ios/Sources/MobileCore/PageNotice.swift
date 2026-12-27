@@ -19,11 +19,19 @@ public enum PageNotice: Equatable, Sendable {
         } else if unread.count > 1 {
             self = .severalUnread(unread.count)
         } else if let card = unread.first, let problem = card.problem {
-            // One of several accounts must not pass for the whole service.
-            let isOnly = shown.cards.filter { $0.provider == card.provider }.count == 1
-            let name = Copy.provider(card.provider)
-            self = .unread(
-                provider: isOnly ? name : name + " " + (card.accountName ?? Copy.account(1)), problem, source: source)
+            // One of several accounts must not pass for the whole service, nor
+            // for another login with the same address.
+            let others = shown.cards.filter { $0.provider == card.provider && $0.id != card.id }
+            var name = Copy.provider(card.provider)
+            if !others.isEmpty {
+                let account = card.accountName ?? Copy.account(1)
+                name += " " + account
+                if others.contains(where: { $0.accountName == account }) {
+                    let isOwnFolder = card.folder != nil && !others.contains { $0.folder == card.folder }
+                    name += " (" + (isOwnFolder ? card.folder! : Copy.account(card.accountNumber ?? 1)) + ")"
+                }
+            }
+            self = .unread(provider: name, problem, source: source)
         } else if summary.notices.contains(where: { if case .replaced = $0 { true } else { false } }) {
             self = .replaced(source: source)
         } else {

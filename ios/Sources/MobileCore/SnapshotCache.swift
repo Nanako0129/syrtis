@@ -152,7 +152,9 @@ public final class SnapshotCache: Sendable {
     }
 
     private func unlisted(_ account: String) -> [CacheState.Mac] {
-        files().compactMap { mac(at: $0, of: account) }
+        // A whole entry that was never put in its place would be shown as
+        // stored under a name that the next write takes.
+        files().filter { $0.lastPathComponent != Self.incoming }.compactMap { mac(at: $0, of: account) }
     }
 
     private func files() -> [URL] {
@@ -192,9 +194,11 @@ public final class SnapshotCache: Sendable {
         return (isIndexed, snapshots)
     }
 
+    private static let incoming = "incoming"
+
     /// The new file gets its attributes before it takes the old one's place.
     private func replace(_ url: URL, with value: some Encodable) -> Bool {
-        var incoming = macs.appending(path: "incoming")
+        var incoming = macs.appending(path: Self.incoming)
         do {
             try JSONEncoder().encode(value).write(
                 to: incoming, options: .completeFileProtectionUntilFirstUserAuthentication)
