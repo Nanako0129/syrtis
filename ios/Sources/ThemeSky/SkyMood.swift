@@ -31,7 +31,7 @@ struct SkyMood: Sendable {
         case .runsOutEarly: dark ? earlyDark : earlyLight
         case .critical, .likelyEmpty: dark ? lowDark : lowLight
         case .stale: dark ? overcastDark : overcastLight
-        case .reset, .empty: dark ? dawnDark : dawnLight
+        case .reset, .empty, .hidden: dark ? dawnDark : dawnLight
         }
     }
 

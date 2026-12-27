@@ -122,7 +122,9 @@ struct PhoneSyncMachine {
         memory.writtenIn = []
         if isOn { memory.wasRemoved = false }
         didDelete = false
-        isManual = false
+        // Whoever turns it on looks at the phone next. The pause since the last
+        // write of the time before would leave it empty for minutes.
+        isManual = isOn
         sent = nil
         isStale = true
         succeed()

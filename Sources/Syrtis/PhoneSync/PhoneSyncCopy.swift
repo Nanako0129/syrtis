@@ -13,17 +13,19 @@ enum PhoneSyncCopy {
     static let whereTo = "This Mac keeps one encrypted record in your own iCloud. Syrtis has no server and can't read it. Its developer sees only anonymous records of when apps sync and on which system version."
     static let sent = "What is sent"
     static let sentItems = [
-        "Quotas: service, plan, percent left, reset and run-out times, pace, and whether a login could be read",
+        "Quotas: service, plan, name and length of each quota, percent or credits left, times of reading, reset and running out, pace, and whether a login could be read",
         "Usage: cost and tokens per day, up to 400 days, and today's per model, by the names in your logs",
         "This Mac's name as written below, and its time zone",
         "Codes that tell accounts and computers apart and can't be turned back into names",
     ]
     static let kept = "What never leaves"
     static let keptItems = [
-        "Email addresses and login credentials", "Your projects, files and conversations", "Error messages",
+        "Passwords and login credentials", "Your projects, files and conversations", "Error messages",
     ]
     static let name = "This Mac's name"
     static let noName = "No name"
+    static let accounts = "Include account names"
+    static let accountsNote = "The email address, or the name of the login folder. Without it, accounts are only numbered."
     static let include = "Include linked devices"
     static let includeNote = "Their names and today's figures are then in your iCloud too. If one belongs to somebody else, ask them first."
     static let look = "See exactly what is sent"
@@ -54,7 +56,7 @@ enum PhoneSyncCopy {
 
     static let all =
         [
-            toggle, summary, unsupported, title, whereTo, sent, kept, name, noName, include, includeNote, look,
+            toggle, summary, unsupported, title, whereTo, sent, kept, name, noName, accounts, accountsNote, include, includeNote, look,
             looking, nothingYet, cancel, start, done, now, starting, synced, deleting, deleted, removed, notSent,
             notDeleted, noAccount, offline, full, denied, later, failed, noReading, tooLarge, earlierAccount,
         ] + sentItems + keptItems

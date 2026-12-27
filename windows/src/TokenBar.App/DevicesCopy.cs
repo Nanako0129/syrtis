@@ -55,7 +55,7 @@ internal static class DevicesCopy
     public const string Approve = "Approve";
     public const string Reject = "Reject";
     // The user-approved Windows sentence (plan §6): macOS's plus the Discord clause.
-    public const string ApproveEffect = "Approving lets that device read this PC's usage totals in the approved scan scope until you revoke it. That device may show them combined with its own, including on its Discord status.";
+    public const string ApproveEffect = "Approving lets that device read this PC's usage totals in the approved scan scope until you revoke it. That device may show them combined with its own, including on its Discord status. If it syncs with an iPhone and includes other computers, these totals are also stored in its user's iCloud.";
     public const string RequestExpired = "This request has expired.";
     public const string GrantsHeader = "Devices with access";
     public const string Revoke = "Revoke";

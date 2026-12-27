@@ -22,7 +22,7 @@ struct SkyUsage: View {
                     .rolling(model.figure)
                     .lineLimit(1).minimumScaleFactor(0.5).padding(.leading, -3)
                     .frame(height: context.scaled(60) * 1.02)
-                Text(model.figureNote).font(context.font(13))
+                Text(model.figureNote).contentTransition(.numericText()).font(context.font(13))
                     .foregroundStyle(mood.secondary.color()).padding(.top, 5).skySlot(.statement)
                 Spacer(minLength: 230)
                     .accessibilityElement(children: .ignore).speaksDays(model, context)

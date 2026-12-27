@@ -22,6 +22,7 @@ struct PhoneSyncSection: View {
             if let line = PhoneSyncCopy.line(status, time: { $0.formatted(date: .omitted, time: .shortened) }) {
                 Text(line.text).font(.caption2).foregroundStyle(line.isProblem ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
             }
             if isOn, status != .unsupported {
                 HStack {
@@ -41,7 +42,7 @@ struct PhoneSyncSection: View {
 /// it. Also where they are changed later.
 struct PhoneSyncConsent: View {
     /// What would be sent now, as text, with these choices. Sends nothing.
-    typealias Preview = @MainActor (_ name: String, _ includesComputers: Bool) async -> String?
+    typealias Preview = @MainActor (_ name: String, _ includesAccounts: Bool, _ includesComputers: Bool) async -> String?
 
     private enum Layout {
         static let width: CGFloat = 440
@@ -54,9 +55,20 @@ struct PhoneSyncConsent: View {
     let start: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name = PhoneSyncSettings.computerName(.standard) ?? ""
+    @State private var includesAccounts: Bool
     @State private var includesComputers = PhoneSyncSettings.includesComputers(.standard)
     @State private var content: String?
     @State private var isReading = false
+
+    init(isOn: Bool, hasLinkedDevices: Bool, preview: @escaping Preview, start: @escaping () -> Void) {
+        self.isOn = isOn
+        self.hasLinkedDevices = hasLinkedDevices
+        self.preview = preview
+        self.start = start
+        // Ticked for whoever is asked the first time, and then what they said.
+        let isFirst = !isOn && UserDefaults.standard.object(forKey: PhoneSyncSettings.includeAccountsKey) == nil
+        _includesAccounts = State(initialValue: isFirst || PhoneSyncSettings.includesAccounts(.standard))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -71,13 +83,8 @@ struct PhoneSyncConsent: View {
                 Spacer()
                 TextField(PhoneSyncCopy.noName.localized, text: $name).textFieldStyle(.roundedBorder).frame(width: 200)
             }
-            if hasLinkedDevices {
-                VStack(alignment: .leading, spacing: 3) {
-                    Toggle(PhoneSyncCopy.include.localized, isOn: $includesComputers)
-                    Text(PhoneSyncCopy.includeNote.localized).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            option(PhoneSyncCopy.accounts, PhoneSyncCopy.accountsNote, $includesAccounts)
+            if hasLinkedDevices { option(PhoneSyncCopy.include, PhoneSyncCopy.includeNote, $includesComputers) }
             if let content {
                 ScrollView {
                     Text(verbatim: content).font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
@@ -92,6 +99,7 @@ struct PhoneSyncConsent: View {
                 Button(PhoneSyncCopy.cancel.localized, role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button((isOn ? PhoneSyncCopy.done : PhoneSyncCopy.start).localized) {
                     UserDefaults.standard.set(name, forKey: PhoneSyncSettings.computerNameKey)
+                    UserDefaults.standard.set(includesAccounts, forKey: PhoneSyncSettings.includeAccountsKey)
                     UserDefaults.standard.set(includesComputers && hasLinkedDevices, forKey: PhoneSyncSettings.includeComputersKey)
                     if !isOn { start() }
                     dismiss()
@@ -102,12 +110,21 @@ struct PhoneSyncConsent: View {
         .padding(20).frame(width: Layout.width)
         // What was shown is no longer what would be sent.
         .onChange(of: name) { content = nil }
+        .onChange(of: includesAccounts) { content = nil }
         .onChange(of: includesComputers) { content = nil }
+    }
+
+    private func option(_ title: String, _ note: String, _ isOn: Binding<Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Toggle(title.localized, isOn: isOn)
+            Text(note.localized).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func look() async {
         isReading = true
-        content = await preview(name, includesComputers && hasLinkedDevices) ?? PhoneSyncCopy.nothingYet.localized
+        content = await preview(name, includesAccounts, includesComputers && hasLinkedDevices) ?? PhoneSyncCopy.nothingYet.localized
         isReading = false
     }
 

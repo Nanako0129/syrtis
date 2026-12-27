@@ -15,6 +15,7 @@ final class PhoneSyncCoordinator {
     /// Everything the user set that decides what is sent.
     struct Options: Equatable {
         var includesComputers: Bool
+        var includesAccounts: Bool
         var computerName: String?
         var mode: PaceMode
         var excluded: Set<String>
@@ -23,6 +24,7 @@ final class PhoneSyncCoordinator {
         static func current(_ defaults: UserDefaults) -> Options {
             Options(
                 includesComputers: PhoneSyncSettings.includesComputers(defaults),
+                includesAccounts: PhoneSyncSettings.includesAccounts(defaults),
                 computerName: PhoneSyncSettings.computerName(defaults),
                 mode: defaults.string(forKey: "tokenbar.limits.paceMode").flatMap(PaceMode.init) ?? .historical,
                 excluded: ClientRegistry.quotaExcludedClients(), hidden: ClientRegistry.hiddenTabClients())
@@ -177,7 +179,7 @@ final class PhoneSyncCoordinator {
     /// What would be sent now with these choices, for the user to read before
     /// they decide. It starts no helper, asks no linked computer and stores
     /// nothing. Nil without a reading.
-    func preview(name: String, includesComputers: Bool) async -> Data? {
+    func preview(name: String, includesAccounts: Bool, includesComputers: Bool) async -> Data? {
         var options = world.options(world.defaults)
         options.computerName = name
         options.includesComputers = includesComputers
@@ -185,7 +187,9 @@ final class PhoneSyncCoordinator {
         else { return nil }
         var memory = saved.exporter
         return try? SnapshotExporter.encode(
-            SnapshotExporter(salt: saved.salt, sourceID: saved.record.uuidString, computerName: name).snapshot(
+            SnapshotExporter(
+                salt: saved.salt, sourceID: saved.record.uuidString, computerName: name, includesAccounts: includesAccounts
+            ).snapshot(
                 .init(payload: payload, mode: options.mode, excluded: options.excluded), usage, memory: &memory,
                 now: world.now()))
     }
@@ -206,7 +210,8 @@ final class PhoneSyncCoordinator {
         guard let usage, let payload = world.quota() else { return machine.gatherFailed(.noReading) }
         let now = world.now()
         let snapshot = SnapshotExporter(
-            salt: saved.salt, sourceID: saved.record.uuidString, computerName: asked.computerName
+            salt: saved.salt, sourceID: saved.record.uuidString, computerName: asked.computerName,
+            includesAccounts: asked.includesAccounts
         ).snapshot(
             .init(payload: payload, mode: asked.mode, excluded: asked.excluded), usage, memory: &saved.exporter, now: now)
         guard let data = try? SnapshotExporter.encode(snapshot) else { return machine.gatherFailed(.tooLarge) }

@@ -7,6 +7,8 @@ import IOKit
 enum PhoneSyncSettings {
     static let enabledKey = "tokenbar.phoneSync.enabled"
     static let includeComputersKey = "tokenbar.phoneSync.includeComputers"
+    /// Absent is off, so a yes given before this was asked does not cover it.
+    static let includeAccountsKey = "tokenbar.phoneSync.includeAccounts"
     /// Absent: `model`. Empty: no name is sent.
     static let computerNameKey = "tokenbar.phoneSync.computerName"
 
@@ -18,6 +20,10 @@ enum PhoneSyncSettings {
 
     static func includesComputers(_ defaults: UserDefaults) -> Bool {
         DiscordPresence.strictBool(includeComputersKey, defaults: defaults)
+    }
+
+    static func includesAccounts(_ defaults: UserDefaults) -> Bool {
+        DiscordPresence.strictBool(includeAccountsKey, defaults: defaults)
     }
 
     static func computerName(_ defaults: UserDefaults) -> String? {

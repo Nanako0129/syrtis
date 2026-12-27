@@ -343,7 +343,20 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         #expect(value.readings(now: now).allSatisfy { $0.account == nil })
         let crowded = DemoData.snapshot(.crowded, now: now, zone: taipei).readings(now: now)
         #expect(crowded.filter { $0.provider == "claude" }.allSatisfy { $0.account != nil })
-        #expect(crowded.filter { $0.provider != "claude" }.allSatisfy { $0.account == nil })
+        #expect(crowded.filter { !["claude", "antigravity"].contains($0.provider) }.allSatisfy { $0.account == nil })
+    }
+
+    @Test func oneHugeDayDoesNotDarkenTheRest() throws {
+        let plain = try #require(StatsModel(value, unit: .cost))
+        #expect(!plain.isCapped && plain.brightest == plain.top?.value)
+        var spiky = value
+        spiky.usage.days[spiky.usage.days.count - 1].usd = 4100
+        let stats = try #require(StatsModel(spiky, unit: .cost))
+        // Too few days to call one of them the exception.
+        var short = spiky
+        short.usage.days = Array(spiky.usage.days.suffix(3))
+        #expect(StatsModel(short, unit: .cost)?.brightest == 4100)
+        #expect(stats.isCapped && stats.brightest < 500 && stats.brightest > 200)
     }
 
     @Test func aDayWithNoRecordBreaksAStreak() throws {
@@ -386,10 +399,11 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
     @Test func nothingIsForeseenWithoutAPaceOrAgainstTheComputer() {
         // The computer gives no pace.
         let bare = home([(now, [window(left: 92, resets: minutes(295), pace: false)])])
-        #expect(bare.hero?.canLookAhead(from: now) == false && bare.lookingAhead(0.5) == bare)
+        // The average so far will do for moving it.
+        #expect(bare.hero?.canLookAhead(from: now) == true && bare.lookingAhead(0.5) != bare)
         // It says the window lasts, though the average so far would not.
         let lasts = model(20, runsOut: nil)
-        #expect(lasts.hero?.canLookAhead(from: now) == false && lasts.lookingAhead(0.9) == lasts)
+        #expect(lasts.hero?.canLookAhead(from: now) == true && lasts.lookingAhead(1).hero!.shownPercent! >= 1)
     }
 
     @Test func aKnownRiskTakesThePlaceOfThePromise() {
@@ -427,6 +441,18 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         let old = home([(minutes(-40), [window(left: 48, runsOut: minutes(120))])])
         #expect(old.lookingAhead(0.5) == old)
         #expect(old.hero?.canLookAhead(from: now) == false)
+    }
+
+    @Test func theDetailPageLeadsWithTheMainQuotaOfItsCard() throws {
+        let value = snapshot([
+            (now, [window("a", left: 48), window("b", left: 90)]), (now, [window("c", left: 5), window("d", left: 60)]),
+        ])
+        let plain = try #require(DetailModel(value, cardID: "c0", now: now)).hero.id
+        let other = try #require(value.readings(now: now).first { $0.cardID == "c0" && $0.id != plain }).id
+        #expect(DetailModel(value, cardID: "c0", now: now, focus: other)?.hero.id == other)
+        #expect(DetailModel(value, cardID: "c0", now: now, focus: other)?.others.map(\.id) == [plain])
+        // Of another card, or gone: as if none was chosen.
+        #expect(DetailModel(value, cardID: "c0", now: now, focus: "c1\u{1F}d")?.hero.id == plain)
     }
 
     @Test func slowingDownEnoughLasts() throws {
@@ -600,7 +626,7 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         #expect(Copy.compact(999_500_000) == "1B")
     }
 
-    @Test(arguments: [QuotaState.stale, .reset, .empty, .plenty, .normal])
+    @Test(arguments: [QuotaState.stale, .reset, .empty, .hidden, .plenty, .normal])
     func calmStatesNeverMentionRunningOut(_ state: QuotaState) {
         for language in ["zh-Hant", "zh-Hans", "en"] {
             Copy.language = language

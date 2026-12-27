@@ -31,7 +31,7 @@ public struct ProviderIcon: View {
     }
 
     private static let cache = Dictionary(
-        uniqueKeysWithValues: ["claude", "codex", "cursor", "grok", "antigravity", "mark"].compactMap {
+        uniqueKeysWithValues: ["claude", "codex", "cursor", "grok", "antigravity", "perplexity", "mark"].compactMap {
             name -> (String, CGImage)? in
             guard let url = Bundle.module.url(forResource: name, withExtension: "png"),
                 let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -231,8 +231,7 @@ public struct OtherWindows: View {
         HStack(spacing: 10) {
             ProviderIcon(reading.provider, size: 22, edge: palette.hairline)
                 .grayscale(reading.isStale ? 1 : 0)
-            Text("\(Text(Copy.providerShort(reading.provider)).foregroundStyle(palette.ink)) \(rowDetail(reading))")
-                .font(context.font(15)).lineLimit(context.prefersList ? 2 : 1)
+            WindowRowName(reading, context, palette)
             Spacer(minLength: 8)
             Text(Copy.percent(reading)).font(context.font(17)).monospacedDigit().rolling(reading.remaining)
                 .foregroundStyle(ink(reading))
@@ -240,13 +239,39 @@ public struct OtherWindows: View {
         .frame(minHeight: 44).contentShape(Rectangle())
     }
 
-    private func rowDetail(_ reading: WindowReading) -> Text {
-        Text(([Copy.windowOrReset(reading)] + [reading.account].compactMap(\.self)).joined(separator: " · "))
-            .font(context.font(13)).foregroundStyle(palette.secondary)
-    }
-
     private func ink(_ reading: WindowReading) -> Color {
         reading.isStale || reading.hasReset ? palette.secondary : palette.ink
+    }
+}
+
+/// "Codex Weekly" on one line. With an account to tell apart or a long name,
+/// the quota takes a second line, or a row would cut off what it is about.
+public struct WindowRowName: View {
+    let reading: WindowReading
+    let context: ThemeContext
+    let palette: ThemePalette
+
+    public init(_ reading: WindowReading, _ context: ThemeContext, _ palette: ThemePalette) {
+        self.reading = reading
+        self.context = context
+        self.palette = palette
+    }
+
+    public var body: some View {
+        let provider = Text(Copy.providerShort(reading.provider)).foregroundStyle(palette.ink)
+        let window = Copy.windowOrReset(reading)
+        if reading.account != nil || window.count > 16 {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("\(provider) \(small(reading.account ?? ""))").font(context.font(15)).lineLimit(1)
+                small(window).lineLimit(1).minimumScaleFactor(0.85)
+            }
+        } else {
+            Text("\(provider) \(small(window))").font(context.font(15)).lineLimit(context.prefersList ? 2 : 1)
+        }
+    }
+
+    private func small(_ text: String) -> Text {
+        Text(text).font(context.font(13)).foregroundStyle(palette.secondary)
     }
 }
 
@@ -456,7 +481,7 @@ public struct UsageHeader: View {
             if showsTotal {
                 Text(model.figureText).font(context.font(44, .light)).tracking(-1.2)
                     .foregroundStyle(palette.ink).lineLimit(1).minimumScaleFactor(0.6).rolling(model.figure)
-                Text(model.figureNote).font(context.font(13)).foregroundStyle(palette.secondary)
+                Text(model.figureNote).contentTransition(.numericText()).font(context.font(13)).foregroundStyle(palette.secondary)
             }
         }
     }
@@ -633,15 +658,21 @@ public struct DetailTitle: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(Copy.title(model.hero)).font(.system(size: 16, weight: .medium))
                     .foregroundStyle(palette.ink)
-                Text(detail).font(.system(size: 12)).foregroundStyle(palette.secondary)
+                // Without room the address is shortened, never a figure.
+                HStack(spacing: 0) {
+                    if let who = model.accountLabel ?? model.plan { Text(who) }
+                    Text(figures).layoutPriority(1)
+                }
+                .font(.system(size: 12)).foregroundStyle(palette.secondary)
             }
             .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
     }
-    private var detail: String {
-        [model.accountLabel ?? model.plan, Copy.updated(model.hero.readAt, now: model.clock)]
-            .compactMap(\.self).joined(separator: " · ")
+    private var figures: String {
+        let who = model.accountLabel ?? model.plan
+        return [who.map { _ in "" }, model.credits.map(Copy.credits), Copy.updated(model.hero.readAt, now: model.clock)]
+            .compactMap(\.self).joined(separator: " \u{B7} ")
     }
 }
 
@@ -650,6 +681,9 @@ extension View {
     public func windowMenu(_ reading: WindowReading, _ context: ThemeContext) -> some View {
         contextMenu {
             Button(Copy.openDetails, systemImage: "chart.xyaxis.line") { context.actions.openCard(reading) }
+            if let isFirst = context.actions.comesFirst(reading) {
+                Toggle(Copy.comesFirst, systemImage: "star", isOn: isFirst)
+            }
             if let isShown = context.actions.lockScreen(reading.cardID) {
                 Toggle(Copy.showOnLockScreen, systemImage: "platter.filled.bottom.iphone", isOn: isShown)
             }

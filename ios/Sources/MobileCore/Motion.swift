@@ -116,38 +116,62 @@ extension View {
         modifier(Rolling(value: value ?? 0))
     }
 
-    /// Tells the figures in a page that a finger is moving them.
-    public func followsFinger(_ isHeld: Bool) -> some View { modifier(FollowsFinger(isHeld: isHeld)) }
+    /// Notes the time between frames for as long as a finger moves something.
+    /// Nothing in a release build.
+    @ViewBuilder public func countsFrames(while isHeld: Bool, _ name: String) -> some View {
+        #if DEBUG && os(iOS)
+            onChange(of: isHeld) { if isHeld { FrameMeter.shared.start() } else { FrameMeter.shared.stop(name) } }
+        #else
+            self
+        #endif
+    }
 }
 
-extension EnvironmentValues {
-    @Entry var followsFinger = false
-}
-
-/// The system blurs each digit it rolls, on the main thread. Under a finger
-/// that is a new blur for every step: more than half of all the work while a
-/// quota was dragged. There the digits just change.
+/// The system's own rolling digits.
 private struct Rolling: ViewModifier {
     let value: Double
-    @Environment(\.followsFinger) private var followsFinger
-    func body(content: Content) -> some View {
-        content.contentTransition(followsFinger ? .identity : .numericText(value: value))
-    }
+    func body(content: Content) -> some View { content.contentTransition(.numericText(value: value)) }
 }
 
-private struct FollowsFinger: ViewModifier {
-    let isHeld: Bool
-    /// Lasts a little longer than the hold, for the way back.
-    @State private var lingers = false
-    func body(content: Content) -> some View {
-        content.environment(\.followsFinger, isHeld || lingers)
-            .task(id: isHeld) {
-                if isHeld {
-                    lingers = true
-                } else if lingers {
-                    try? await Task.sleep(for: .milliseconds(600))
-                    if !Task.isCancelled { lingers = false }
-                }
-            }
+#if DEBUG && os(iOS)
+    /// Writes one line a hold to `holds.log`: how far apart the main thread's
+    /// frames came, and the drawings'.
+    @MainActor final class FrameMeter: NSObject {
+        static let shared = FrameMeter()
+        private var times: [Double] = []
+        private var link: CADisplayLink?
+
+        func start() {
+            guard link == nil else { return }
+            times = []
+            FrameTimes.all = []
+            FrameTimes.isOn = true
+            link = CADisplayLink(target: self, selector: #selector(tick))
+            link?.preferredFrameRateRange = .init(minimum: 80, maximum: 120, preferred: 120)
+            link?.add(to: .main, forMode: .common)
+        }
+
+        func stop(_ name: String) {
+            guard link != nil else { return }
+            link?.invalidate()
+            link = nil
+            FrameTimes.isOn = false
+            var drawn: [Double] = []
+            for time in FrameTimes.all where time - (drawn.last ?? 0) > 0.002 { drawn.append(time) }
+            let line = "\(Date.now.ISO8601Format()) \(name) | main \(Self.summary(times)) | drawn \(Self.summary(drawn))\n"
+            let file = URL.documentsDirectory.appending(path: "holds.log")
+            let old = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            try? (old.suffix(20_000) + line).write(to: file, atomically: true, encoding: .utf8)
+        }
+
+        @objc private func tick() { times.append(CACurrentMediaTime()) }
+
+        private static func summary(_ times: [Double]) -> String {
+            let gaps = zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }.sorted()
+            guard gaps.count > 10 else { return "-" }
+            return String(
+                format: "n=%d median=%.1f p95=%.1f over12=%d worst=%.1f", gaps.count, gaps[gaps.count / 2],
+                gaps[gaps.count * 95 / 100], gaps.count { $0 > 12 }, gaps.last!)
+        }
     }
-}
+#endif

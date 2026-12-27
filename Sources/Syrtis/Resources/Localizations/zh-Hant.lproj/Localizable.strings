@@ -784,7 +784,7 @@
 "Check that the other device shows the same code." = "請確認對方螢幕上的代碼相同。";
 "Approve" = "核准";
 "Reject" = "拒絕";
-"Approving lets that device read this Mac's usage totals in the approved scan scope until you revoke it. That device may show them combined with its own, including on its Discord status." = "核准後，該裝置可以讀取這台 Mac 在已核准掃描範圍內的用量彙總，直到你撤銷為止。該裝置可能會把它與自己的用量合併顯示，包括顯示在它的 Discord 狀態上。";
+"Approving lets that device read this Mac's usage totals in the approved scan scope until you revoke it. That device may show them combined with its own, including on its Discord status. If it syncs with an iPhone and includes other computers, these totals are also stored in its user's iCloud." = "核准後，該裝置可以讀取這台 Mac 在已核准掃描範圍內的用量彙總，直到你撤銷為止。該裝置可能會把它與自己的用量合併顯示，包括顯示在它的 Discord 狀態上。如果那台裝置開啟了 iPhone 同步並包含其他電腦，這些總計也會存進它使用者的 iCloud。";
 "This request has expired." = "這個請求已經過期。";
 "Devices with access" = "可存取的裝置";
 "Revoke" = "撤銷";
@@ -984,12 +984,11 @@
 "Sync to iPhone?" = "要同步到 iPhone 嗎？";
 "This Mac keeps one encrypted record in your own iCloud. Syrtis has no server and can't read it. Its developer sees only anonymous records of when apps sync and on which system version." = "這台 Mac 會在你自己的 iCloud 存一筆加密的資料。Syrtis 沒有伺服器，也讀不到內容。開發者只看得到匿名的同步時間與系統版本。";
 "What is sent" = "會送出的資料";
-"Quotas: service, plan, percent left, reset and run-out times, pace, and whether a login could be read" = "額度：服務、方案、剩餘百分比、重置與預計用盡時間、步調，以及登入是否讀得到";
+"Quotas: service, plan, name and length of each quota, percent or credits left, times of reading, reset and running out, pace, and whether a login could be read" = "額度：服務、方案、各額度的名稱與週期、剩餘百分比或點數、讀取、重置與預計用盡的時間、步調，以及登入是否讀得到";
 "Usage: cost and tokens per day, up to 400 days, and today's per model, by the names in your logs" = "用量：每天的花費與 Token（最多 400 天），以及今天各模型的用量，名稱照你的紀錄";
 "This Mac's name as written below, and its time zone" = "下方填寫的 Mac 名稱，以及時區";
 "Codes that tell accounts and computers apart and can't be turned back into names" = "用來分辨帳號與電腦、無法還原成名稱的代號";
 "What never leaves" = "絕不送出的資料";
-"Email addresses and login credentials" = "email 與登入憑證";
 "Your projects, files and conversations" = "你的專案、檔案與對話內容";
 "Error messages" = "錯誤訊息";
 "This Mac's name" = "這台 Mac 的名稱";
@@ -1018,3 +1017,6 @@
 "there is too much to send." = "資料太大。";
 "the data is in the iCloud account used before. Sign in to that one." = "資料在先前的 iCloud 帳號裡，請登入那個帳號。";
 "iPhone" = "iPhone";
+"Passwords and login credentials" = "密碼與登入憑證";
+"Include account names" = "包含帳號名稱";
+"The email address, or the name of the login folder. Without it, accounts are only numbered." = "email，或登入資料夾的名稱。不勾就只有編號。";

@@ -14,7 +14,7 @@ struct DetailPage: View {
     var body: some View {
         let theme = ThemeRegistry.theme(store.pageTheme)
         if let snapshot = store.snapshot,
-            let model = DetailModel(snapshot, cardID: cardID, now: store.now)
+            let model = DetailModel(snapshot, cardID: cardID, now: store.now, focus: store.choice.focus)
         {
             let palette = theme.palette(scheme)
             Page(
@@ -29,7 +29,7 @@ struct DetailPage: View {
             } content: {
                 theme.detail(model.slowed(by: slowdown).lookingAhead(ahead), $0)
             }
-            .followsFinger(ahead != nil)
+            .countsFrames(while: ahead != nil, "detail " + store.pageTheme.rawValue)
             .sensoryFeedback(.selection, trigger: ahead) { $1 != nil }
             .navigationTitle(Copy.title(model.hero))
             .navigationBarTitleDisplayMode(.inline)
@@ -70,5 +70,27 @@ struct AppearancePage: View {
         }
         .navigationTitle(Copy.themeAndAppearance)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct QuotasPage: View {
+    @Environment(Store.self) private var store
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        @Bindable var store = store
+        let palette = ThemeRegistry.theme(store.pageTheme).palette(scheme)
+        Group {
+            if let everything = store.everything {
+                Page(palette, now: store.now, moves: store.choice) {
+                    QuotasScreen(everything, palette, $0, choice: $store.choice)
+                }
+            } else {
+                palette.background.ignoresSafeArea()
+            }
+        }
+        .navigationTitle(Copy.quotasShown)
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(palette.accent)
     }
 }

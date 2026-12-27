@@ -8,7 +8,7 @@ enum AppTab: String { case home, statistics, devices }
 enum Route: Hashable {
     /// `source` is the reading the details zoom out of.
     case detail(cardID: String, source: String)
-    case appearance
+    case appearance, quotas
 }
 
 struct RootView: View {
@@ -30,7 +30,7 @@ struct RootView: View {
         let theme = ThemeRegistry.theme(store.theme)
         TabView(selection: $tab) {
             Tab(Copy.homeTab, systemImage: theme.tabSymbol, value: AppTab.home) {
-                stack($homePath) { HomeTab(openCard: openCard).equatable() }
+                stack($homePath) { HomeTab(openCard: openCard) { homePath.append(.quotas) }.equatable() }
             }
             Tab(Copy.statistics, systemImage: "chart.bar", value: AppTab.statistics) {
                 NavigationStack { StatisticsTab() }
@@ -72,6 +72,7 @@ struct RootView: View {
                     case .detail(let cardID, let source):
                         DetailPage(cardID: cardID).navigationTransition(.zoom(sourceID: source, in: zoom))
                     case .appearance: AppearancePage()
+                    case .quotas: QuotasPage()
                     }
                 }
             }

@@ -4,10 +4,13 @@ import Synchronization
 
 /// Reads iCloud into the cache that the app and its widgets share.
 struct PhoneSync: Sendable {
+    private static let group = "group.com.nyanako.syrtis"
+    /// Settings that the widgets follow too.
+    static var defaults: UserDefaults? { UserDefaults(suiteName: group) }
     /// Nil in a build without the App Group. Such a build has no iCloud either,
     /// and asking CloudKit for a container then ends the process.
     static let shared: PhoneSync? = FileManager.default
-        .containerURL(forSecurityApplicationGroupIdentifier: "group.com.nyanako.syrtis")
+        .containerURL(forSecurityApplicationGroupIdentifier: group)
         .map { PhoneSync(cache: SnapshotCache(directory: $0.appending(path: "Sync", directoryHint: .isDirectory))) }
 
     private let cache: SnapshotCache

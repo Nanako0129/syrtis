@@ -825,13 +825,15 @@ enum AntigravityDedup {
         guard primary.error == nil, primary.agyLoginMarker == marker else { return payload }
         guard primary.source == "agy" else { return payload }
         var merged = primary
-        if let label = captured.identity?.email {
+        // Google answers some sign-ins with a placeholder, which is refused and
+        // leaves no identity. The name kept at the capture is still right.
+        if let label = captured.identity?.email ?? AccountIdentity.antigravityLabel(key) {
             // The agy route carries no plan; the captured snapshot is the same
             // account (marker-bound above), so its plan labels the primary too.
             merged = merged.replacingIdentity(.make(
                 email: label, plan: primary.identity?.plan ?? captured.identity?.plan))
         }
-        agents[primaryIndex] = merged.adoptingHistory(of: captured)
+        agents[primaryIndex] = merged.adoptingHistory(of: captured).namingLogin(key)
         agents.remove(at: capturedIndex)
         return payload.replacingAgents(agents)
     }

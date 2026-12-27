@@ -11,7 +11,24 @@ enum HomeFocus: String, CaseIterable { case quota, usage }
 final class Store {
     static let shared = Store()
 
+    /// What the reader has chosen to see of `everything`, for every page.
     private(set) var snapshot: QuotaSnapshot? { didSet { loads += 1 } }
+    /// What the computer sent, for the page where that is chosen.
+    private(set) var everything: QuotaSnapshot?
+    /// Of the computer on screen. One made on sample data ends with it.
+    var choice: QuotaChoice {
+        get { chosen }
+        set {
+            guard newValue != chosen, let everything else { return }
+            chosen = newValue
+            if !isDemo { newValue.save(PhoneSync.defaults, source: everything.source.id) }
+            show(everything, at: .now)
+            guard !isDemo else { return }
+            WidgetCenter.shared.reloadAllTimelines()
+            if let snapshot { Task { await activities.update(snapshot, focus: chosen.focus, now: now) } }
+        }
+    }
+    private var chosen = QuotaChoice()
     /// Counts snapshots, so the redraw schedule restarts with each one.
     private(set) var loads = 0
     /// The moment every screen is drawn for. A view that reads this, or `home`,
@@ -69,7 +86,16 @@ final class Store {
     var isLoading: Bool { !isDemo && summary == nil && PhoneSync.shared != nil }
     var setupReason: SetupReason { summary.map(SetupReason.init) ?? .notStarted }
     /// The line above every page.
-    var label: String? { isDemo ? Copy.demoNotice : summary.flatMap(PageNotice.init)?.text }
+    var label: String? {
+        guard !isDemo, var summary else { return isDemo ? Copy.demoNotice : nil }
+        // A hidden account is not one to report on.
+        summary.shown = summary.shown?.showing(choice)
+        return PageNotice(summary)?.text
+    }
+    /// On the page with the button it speaks of.
+    var quotaLabel: String? {
+        snapshot?.cards.isEmpty == true && everything?.cards.isEmpty == false ? Copy.allHidden : label
+    }
     var macs: [KnownMac] { isDemo ? [] : summary?.macs ?? [] }
     /// The last try to delete everything did not get that far.
     var couldNotErase = false
@@ -111,7 +137,7 @@ final class Store {
             let now = Date.now
             let sample = DemoData.snapshot(scenario, now: now)
             show(sample, at: now)
-            await activities.update(sample, now: now)
+            if let snapshot { await activities.update(snapshot, focus: chosen.focus, now: now) }
             return
         }
         guard let sync = PhoneSync.shared else { return }
@@ -125,6 +151,9 @@ final class Store {
         await take(sync.refresh())
         guard !isSubscribed, summary?.state == .showing || summary?.state == .nothing else { return }
         isSubscribed = (try? await sync.subscribe()) != nil
+        #if DEBUG
+            CloudLog.add("subscribed \(isSubscribed)")
+        #endif
         if isSubscribed { UIApplication.shared.registerForRemoteNotifications() }
     }
 
@@ -142,11 +171,17 @@ final class Store {
         summary = new
         // Sample data stays on screen until the reader ends it.
         guard !isDemo else { return }
-        let old = snapshot
+        let old = everything
         show(new.shown, at: .now)
+        #if DEBUG
+            if let hero = home?.hero {
+                CloudLog.add(
+                    "main \(hero.kind) pinned=\(choice.focus == hero.id) pace=\(hero.paceDelta != nil) reset=\(hero.resetsAt != nil) length=\(hero.durationSeconds != nil) stale=\(hero.isStale) movable=\(hero.canLookAhead(from: now))")
+            }
+        #endif
         let cleared = new.notices.filter { if case .cleared = $0 { true } else { false } }
         if !cleared.isEmpty { await activities.stopAll() }
-        if let shown = new.shown { await activities.update(shown, now: now) }
+        if let snapshot { await activities.update(snapshot, focus: chosen.focus, now: now) }
         if old != new.shown || !cleared.isEmpty { WidgetCenter.shared.reloadAllTimelines() }
         if !cleared.isEmpty { summary = await PhoneSync.shared?.acknowledge(cleared) ?? summary }
     }
@@ -162,15 +197,24 @@ final class Store {
         }
     }
 
+    @ObservationIgnored private var wasDemo = false
+
     private func show(_ new: QuotaSnapshot?, at date: Date) {
-        snapshot = new
+        if let new, new.source.id != everything?.source.id || isDemo != wasDemo {
+            chosen = isDemo ? QuotaChoice() : QuotaChoice(PhoneSync.defaults, source: new.source.id)
+            wasDemo = isDemo
+        }
+        everything = new
+        snapshot = new?.showing(choice)
         draw(at: date)
     }
 
     private func draw(at date: Date) {
         withAnimation(.change) {
             now = date
-            home = snapshot.map { HomeModel($0, now: date) }
+            home = snapshot.map { HomeModel($0, now: date, focus: choice.focus) }
+            // Not the same as waiting for the computer.
+            if home?.state == .empty, everything?.cards.isEmpty == false { home?.state = .hidden }
         }
     }
 
@@ -186,6 +230,13 @@ final class Store {
         if pageTheme != theme { pageTheme = theme }
     }
 
+    /// Whether a reading was chosen to come first, and the way to change it.
+    func comesFirst(_ reading: WindowReading) -> Binding<Bool>? {
+        Binding { self.choice.focus == reading.id } set: { isOn in
+            withAnimation(.change) { self.choice.focus = isOn ? reading.id : nil }
+        }
+    }
+
     /// Whether a card is on the Lock Screen, and the way to change it. Nil when
     /// the reader has turned Live Activities off for the app.
     func lockScreen(_ cardID: String) -> Binding<Bool>? {
@@ -197,7 +248,7 @@ final class Store {
                 Task { await self.activities.stop(cardID: cardID) }
             } else if let snapshot = self.snapshot {
                 self.activities.start(
-                    snapshot, cardID: cardID, theme: self.theme, isDemo: self.isDemo, now: .now)
+                    snapshot, cardID: cardID, focus: self.chosen.focus, theme: self.theme, isDemo: self.isDemo, now: .now)
             }
         }
     }

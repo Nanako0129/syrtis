@@ -528,6 +528,11 @@ enum PhoneSyncSelfTest {
         removed.machine.set(isOn: true)
         let anew = try removed.offers(60)
         expect(anew && removed.machine.memory.writtenIn.isEmpty, "PHONESYNC turned on again by the user it starts anew")
+        var soon = try Drive.writing()
+        soon.ends(.removed)
+        soon.machine.set(isOn: true)
+        let atOnce = try soon.offers(60, after: 10)
+        expect(atOnce, "PHONESYNC and at once, not five minutes after the last write of the time before")
         var renewed = try Drive.writing()
         renewed.machine.set(isOn: false)
         renewed.machine.set(isOn: true)
@@ -693,7 +698,7 @@ enum PhoneSyncSelfTest {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defaults = UserDefaults(suiteName: folder.appendingPathComponent("settings").path)!
             store = PhoneSyncStore(key: folder.lastPathComponent, domain: "test.phonesync")
-            source = FakeSource(try Fixtures.graph([("2026-12-25", [("claude", "claude-opus-5-5", 3.21, 4321)])]))
+            source = FakeSource(try Fixtures.graph([("2026-12-25", [("claude", "claude-opus-5-5", 3.21, 987_654_321)])]))
             defaults.set(isOn, forKey: PhoneSyncSettings.enabledKey)
             defaults.set("Desk", forKey: PhoneSyncSettings.computerNameKey)
             if isOn as? Bool == true, isOn is Bool, !cameFromAnotherMac { _ = store.save(PhoneSyncSaved()) }
@@ -715,6 +720,7 @@ enum PhoneSyncSelfTest {
                 optionReads += 1
                 return .init(
                     includesComputers: PhoneSyncSettings.includesComputers(defaults),
+                    includesAccounts: PhoneSyncSettings.includesAccounts(defaults),
                     computerName: PhoneSyncSettings.computerName(defaults), mode: .linear, excluded: [], hidden: [])
             }
             world.zone = { [unowned self] in zone }
@@ -831,7 +837,7 @@ enum PhoneSyncSelfTest {
         defer { curious.clear() }
         try curious.launch()
         let looked = Box<Data?>(nil)
-        Task { looked.set(await curious.coordinator.preview(name: "Elsewhere", includesComputers: true)) }
+        Task { looked.set(await curious.coordinator.preview(name: "Elsewhere", includesAccounts: true, includesComputers: true)) }
         let isShown = pump { looked.value != nil }
         let shown = looked.value.flatMap { try? QuotaSnapshot.decode($0) }
         expect(
@@ -847,7 +853,7 @@ enum PhoneSyncSelfTest {
         guard let saved = stage.store.load(), let sent = stage.sent else { return expect(false, "PHONESYNC the first write is kept") }
         expect(
             sent.source.id == saved.record.uuidString && sent.source.name == "Desk" && sent.cards.count == 1
-                && sent.usage.tokens == 4321 && sent.usage.devices.count == 1 && stage.asked == ["graph"]
+                && sent.usage.tokens == 987_654_321 && sent.usage.devices.count == 1 && stage.asked == ["graph"]
                 && stage.launches.value[0].command == .write(record: saved.record, writtenIn: []),
             "PHONESYNC with this Mac's own graph, and without asking for other computers")
         expect(saved.salt.count == 32 && saved.machine.writtenIn == [mine], "PHONESYNC the id, the salt and the account are kept")
@@ -981,7 +987,7 @@ enum PhoneSyncSelfTest {
         _ = stage.has(.synced(start))
         let input = stage.launches.value[0].input
         let bytes = String(decoding: input, as: UTF8.self)
-        let telling = ["Desk", "Max 5x", "claude-opus-5-5", "3.21", "4321", "2026-12-25", "Taipei", "session"]
+        let telling = ["Desk", "Max 5x", "claude-opus-5-5", "3.21", "987654321", "2026-12-25", "Taipei", "session"]
         let sent = telling.filter { bytes.contains($0) }
         stage.outcome.set(.lost)
         stage.coordinator.syncNow()

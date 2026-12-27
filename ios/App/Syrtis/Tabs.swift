@@ -11,6 +11,7 @@ struct HomeTab: View, Equatable {
     nonisolated static func == (_: Self, _: Self) -> Bool { true }
 
     let openCard: @MainActor (WindowReading) -> Void
+    let openQuotas: @MainActor () -> Void
     @Environment(Store.self) private var store
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
@@ -48,6 +49,9 @@ struct HomeTab: View, Equatable {
                         }
                         .pickerStyle(.segmented).fixedSize()
                     }
+                    if store.focus == .quota {
+                        ToolbarItem(placement: .topBarTrailing) { Button(Copy.edit, action: openQuotas) }
+                    }
                 }
             } else if !store.isLoading {
                 Page(theme.palette(scheme), now: store.now) { context in
@@ -63,7 +67,8 @@ struct HomeTab: View, Equatable {
         }
         .navigationTitle(Copy.homeTab)
         .navigationBarTitleDisplayMode(.inline)
-        .followsFinger(ahead != nil || day != nil)
+        .countsFrames(while: ahead != nil, "home " + store.pageTheme.rawValue)
+        .countsFrames(while: day != nil, "usage " + store.pageTheme.rawValue)
         .sensoryFeedback(.selection, trigger: ahead) { $1 != nil }
         .sensoryFeedback(.selection, trigger: day) { $1 != nil }
         .onChange(of: store.scenario) { month = nil }
@@ -74,6 +79,8 @@ struct HomeTab: View, Equatable {
     private func letGo() {
         (ahead, day, isHeld) = (nil, nil, false)
     }
+
+    private var label: String? { store.focus == .quota ? store.quotaLabel : store.label }
 
     private func page(
         _ theme: any MobileTheme, now: Date, @ViewBuilder content: @escaping (ThemeContext) -> some View
@@ -94,7 +101,7 @@ struct HomeTab: View, Equatable {
                 holdCounts: { isHeld = true },
                 readDay: { new in
                     guard new != day else { return }
-                    withAnimation(.snappy(duration: 0.18)) { day = new }
+                    withAnimation(.snappy(duration: 0.25)) { day = new }
                 },
                 turnMonth: { months in
                     withAnimation(.change) {
@@ -108,11 +115,11 @@ struct HomeTab: View, Equatable {
                         month = next.year == latest.year && next.month == latest.month ? nil : next
                     }
                 },
-                unit: Bindable(store).unit.animation(.change), lockScreen: store.lockScreen),
-            bannerHeight: PageLabel.height(store.label),
+                unit: Bindable(store).unit.animation(.change), lockScreen: store.lockScreen, comesFirst: store.comesFirst),
+            bannerHeight: PageLabel.height(label),
             moves: [ahead, day, month, store.unit, store.focus, now] as [AnyHashable?]
         ) {
-            PageLabel(text: store.label)
+            PageLabel(text: label)
         } content: {
             content($0)
         }
