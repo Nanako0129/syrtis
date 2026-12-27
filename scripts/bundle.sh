@@ -172,6 +172,38 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+# The helper that writes to the user's iCloud for the iPhone app: a bundle of its
+# own, because only a bundle can hold the provisioning profile that iCloud
+# access needs. None is put here. Without one the app never starts it and the
+# settings say that this build can't sync; a release adds it while signing.
+SYNC="$APP/Contents/Helpers/SyrtisSync.app"
+mkdir -p "$SYNC/Contents/MacOS"
+cp .build/release/SyrtisSync "$SYNC/Contents/MacOS/SyrtisSync"
+cat > "$SYNC/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>SyrtisSync</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.nyanako.tokenbar.sync</string>
+    <key>CFBundleName</key>
+    <string>SyrtisSync</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$VERSION</string>
+    <key>CFBundleVersion</key>
+    <string>$BUILD_NUMBER</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+
 # Sparkle's XPC services exist for sandboxed apps. Syrtis is not sandboxed and
 # leaves SUEnableInstallerLauncherService off, so they never run; Sparkle's
 # docs allow removing them, which also spares signing Downloader.xpc with its
