@@ -1,11 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// Lets a plain vertical mouse wheel scroll a horizontal `ScrollView`. The
+/// Lets a mouse scroll a horizontal `ScrollView`, with either of its wheels. The
 /// client-tab row scrolls horizontally, but a mouse without a horizontal-scroll
 /// device only emits vertical wheel deltas, so those users otherwise can't move
-/// the row. A trackpad (which sends horizontal/precise deltas) is left
-/// untouched, and the redirect only fires while the cursor is over this row.
+/// the row. A side wheel is handled here too: smoothed by a tool such as Mos,
+/// it did not move the row in the dashboard panel. A trackpad (which sends
+/// gesture phases) is left untouched, and this only fires while the cursor is
+/// over this row.
 ///
 /// Place inside the horizontal ScrollView's content so `enclosingScrollView`
 /// resolves to that row's NSScrollView (the OverlayScroller pattern).
@@ -26,6 +28,14 @@ struct HorizontalWheelScroll: NSViewRepresentable {
     static func clampedScroll(originX: CGFloat, step: CGFloat, maxX: CGFloat) -> (newOriginX: CGFloat, moved: Bool) {
         let newOriginX = min(max(0, originX - step), maxX)
         return (newOriginX, newOriginX != originX)
+    }
+
+    /// How far a mouse wheel moves the row: the side wheel's own delta, or the
+    /// vertical wheel's when it is the only one. Nil leaves the event to the
+    /// views, as a mostly vertical one that also moves a little sideways.
+    static func wheelDelta(x: CGFloat, y: CGFloat) -> CGFloat? {
+        if x == 0 { return y == 0 ? nil : y }
+        return abs(x) >= abs(y) ? x : nil
     }
 
     @MainActor
@@ -56,11 +66,8 @@ struct HorizontalWheelScroll: NSViewRepresentable {
             // behavior. (hasPreciseScrollingDeltas can't tell them apart: a
             // high-res mouse reports precise deltas for smooth scrolling too.)
             guard event.phase.isEmpty, event.momentumPhase.isEmpty else { return false }
-            // The vertical wheel reports a clean vertical-only delta; the
-            // horizontal thumb wheel (deltaX != 0) is left to scroll natively.
-            guard event.scrollingDeltaX == 0 else { return false }
-            let dy = event.scrollingDeltaY
-            guard dy != 0 else { return false }
+            guard let delta = HorizontalWheelScroll.wheelDelta(x: event.scrollingDeltaX, y: event.scrollingDeltaY)
+            else { return false }
             // Only redirect while the pointer is over this row's scroll view.
             let point = scroll.convert(event.locationInWindow, from: nil)
             guard scroll.bounds.contains(point) else { return false }
@@ -70,7 +77,7 @@ struct HorizontalWheelScroll: NSViewRepresentable {
             guard maxX > 0 else { return false }
             // Precise (smooth) deltas are already in points; coarse wheel deltas
             // are in lines and need scaling for a comfortable step.
-            let step = event.hasPreciseScrollingDeltas ? dy : dy * 16
+            let step = event.hasPreciseScrollingDeltas ? delta : delta * 16
             let (newOriginX, moved) = HorizontalWheelScroll.clampedScroll(
                 originX: clip.bounds.origin.x, step: step, maxX: maxX)
             // Already at this edge — let the event fall through to the parent
