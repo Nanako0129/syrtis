@@ -10336,6 +10336,13 @@ enum SelfTest {
             let r = HorizontalWheelScroll.clampedScroll(originX: c.originX, step: c.step, maxX: 500)
             expect(r.newOriginX == c.newX && r.moved == c.moved, "wheel edge: \(c.name)")
         }
+        for (x, y, delta, name) in [
+            (0, 12, 12, "the vertical wheel moves the row"), (17, 0, 17, "the side wheel moves it by its own delta"),
+            (-17, 2, -17, "and also with a little of the other direction"), (2, 17, nil, "a mostly vertical scroll is left to the page"),
+            (0, 0, nil, "an empty event is left alone"),
+        ] as [(CGFloat, CGFloat, CGFloat?, String)] {
+            expect(HorizontalWheelScroll.wheelDelta(x: x, y: y) == delta, "wheel: \(name)")
+        }
         // C5 — layout/ring bounds. The hover ring reaches `hoverRingReach`
         // beyond its cell on every side; `gridLeading`/`gridTop`/
         // `contentWidth`/`contentHeight` reserve exactly that room, so a ring
@@ -23878,7 +23885,10 @@ enum SelfTest {
             /// Runs the main run loop until `condition` holds or 5 s pass.
             func pumpUntil(_ condition: () -> Bool) -> Bool {
                 let deadline = Date(timeIntervalSinceNow: 5)
-                while !condition(), Date() < deadline {
+                // The first success counts: a refresh on another thread may
+                // begin before the condition is asked again.
+                while Date() < deadline {
+                    if condition() { return true }
                     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
                 }
                 return condition()
@@ -24911,7 +24921,10 @@ enum SelfTest {
             }
             func pump(_ condition: () -> Bool) -> Bool {
                 let deadline = Date(timeIntervalSinceNow: 5)
-                while !condition(), Date() < deadline {
+                // The first success counts: a refresh on another thread may
+                // begin before the condition is asked again.
+                while Date() < deadline {
+                    if condition() { return true }
                     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
                 }
                 return condition()
