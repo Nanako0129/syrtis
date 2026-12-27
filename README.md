@@ -18,7 +18,7 @@
 
 <br>
 
-**Syrtis** is a free, open-source app for the macOS menu bar and the Windows system tray that reads the session logs your AI coding tools already write to disk and displays your tokens, costs, and subscription quotas. It supports 25+ tools—including Claude Code, Codex, Cursor, OpenCode, Gemini CLI, Copilot, Kiro, and Antigravity—completely on-device, with no telemetry and no user account. Your usage history stays on your computers unless you turn on a feature that shares it, such as sync for the iPhone app, which keeps a summary in your own iCloud.
+**Syrtis** is a free, open-source app for the macOS menu bar and the Windows system tray that reads the session logs your AI coding tools already write to disk and displays your tokens, costs, and subscription quotas. It supports 25+ tools—including Claude Code, Codex, Cursor, OpenCode, Gemini CLI, Copilot, Kiro, and Antigravity—with no telemetry and no Syrtis account. The logs are parsed on your computer. Syrtis goes online to ask your providers for quotas, with the sign-ins already on the computer, and for model prices and updates. Your usage history stays on your computers unless you turn on a feature that shares it, such as sync for the iPhone app, which keeps a summary in your own iCloud.
 
 Until version 2.0, the app was called TokenBar on macOS; upgrading preserves your settings, history, and login item unchanged. The Windows app is built on the same Rust core, lives in [`windows/`](windows/README.md), and is released together with the Mac app under one version number. The screenshots and keyboard shortcuts below are from the Mac app.
 
@@ -84,6 +84,10 @@ scoop install syrtis
 ```
 
 See [`windows/README.md`](windows/README.md) for the channels, supported providers, WSL, and known limitations.
+
+### iPhone and Apple Watch (beta)
+
+Join on [TestFlight](TODO-TESTFLIGHT-LINK). The app shows what Syrtis on a Mac keeps in your own iCloud, so it needs Syrtis 3.2.0 or later there, with "Sync to iPhone" turned on under Settings → Devices, and the same iCloud account. Requires iOS 26, and watchOS 26 for the Watch. Windows cannot sync to it yet. [What is kept, and how to delete it](https://syrtis.nyanako.com/privacy/).
 
 ## How it works
 

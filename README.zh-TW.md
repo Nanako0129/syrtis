@@ -18,7 +18,7 @@
 
 <br>
 
-**Syrtis** 是一款免費、MIT 授權的開源軟體，常駐在 macOS 選單列或 Windows 系統匣，直接讀取電腦上 AI 寫程式工具既有的工作階段紀錄，計算累積的 token、花費與訂閱額度。支援超過 25 款工具——包含 Claude Code、Codex、Cursor、OpenCode、Gemini CLI、Copilot、Kiro 與 Antigravity——全程於本機解析，不收集遙測資料、無需註冊帳號。用量紀錄只留在你的電腦上，除非你開啟會分享它的功能，例如 iPhone App 的同步（摘要存在你自己的 iCloud）。
+**Syrtis** 是一款免費、MIT 授權的開源軟體，常駐在 macOS 選單列或 Windows 系統匣，直接讀取電腦上 AI 寫程式工具既有的工作階段紀錄，計算累積的 token、花費與訂閱額度。支援超過 25 款工具——包含 Claude Code、Codex、Cursor、OpenCode、Gemini CLI、Copilot、Kiro 與 Antigravity——不收集遙測資料，也無需註冊 Syrtis 帳號。紀錄在你的電腦上解析。Syrtis 會連網做三件事：用電腦上既有的登入向各服務商查詢額度、取得模型價格，以及檢查更新。用量紀錄只留在你的電腦上，除非你開啟會分享它的功能，例如 iPhone App 的同步（摘要存在你自己的 iCloud）。
 
 在 2.0 版本之前，本軟體在 macOS 上名為 TokenBar；升級至 2.0 版會完整保留原有的偏好設定、歷史紀錄與開機啟動項目。Windows 版採用相同的 Rust 核心，程式碼位於 [`windows/`](windows/README.md)，與 Mac 版以同一個版號一起發布。以下的截圖與鍵盤快速鍵取自 Mac 版。
 
@@ -84,6 +84,10 @@ scoop install syrtis
 ```
 
 安裝通道、支援的供應商、WSL 設定與已知限制，請參閱 [`windows/README.md`](windows/README.md)（英文）。
+
+### iPhone 與 Apple Watch（測試版）
+
+從 [TestFlight](TODO-TESTFLIGHT-LINK) 加入。App 顯示的是 Mac 上的 Syrtis 存在你自己 iCloud 裡的資料，所以 Mac 需要 Syrtis 3.2.0 以上，在「設定 → 裝置」開啟「同步到 iPhone」，並使用同一個 iCloud 帳號。需要 iOS 26，手錶需要 watchOS 26。Windows 還不能同步過來。[存了哪些資料、怎麼刪除](https://syrtis.nyanako.com/zh-tw/privacy/)。
 
 ## 運作原理
 
