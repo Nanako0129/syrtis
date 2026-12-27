@@ -73,7 +73,11 @@ public struct WatchMoments: Equatable, Sendable {
     /// Now, running out, the reset, and now again.
     public func next(after ahead: Double?) -> Double? {
         let stops = [runsOut, 1].compactMap(\.self)
-        return stops.first { $0 > (ahead ?? 0) + 0.001 }
+        // The crown may leave it a hair before the stop it is on. Never as much
+        // as the way to the next one, which in a month's window can be short.
+        let end = runsOut ?? 1
+        let slack = min(0.001, end / 2, runsOut == nil ? 1 : (1 - end) / 2)
+        return stops.first { $0 > (ahead ?? 0) + slack }
     }
 }
 

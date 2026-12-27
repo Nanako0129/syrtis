@@ -16,6 +16,13 @@ struct WatchTests {
         #expect(abs(early.step * 154 - 5) < 0.001 && abs((early.runsOut ?? 0) - 135.0 / 154) < 0.001)
         #expect(early.next(after: nil) == early.runsOut && early.next(after: early.runsOut) == 1 && early.next(after: 1) == nil)
         #expect(early.next(after: 0.3) == early.runsOut)
+        // In a month's window it may run out half an hour before the reset.
+        var month = try hero(.runsOutEarly)
+        month.resetsAt = now.addingTimeInterval(30 * 86_400)
+        month.runsOutAt = now.addingTimeInterval(30 * 86_400 - 1800)
+        month.durationSeconds = 31 * 86_400
+        let long = try #require(WatchMoments(month, now: now))
+        #expect(long.next(after: nil) == long.runsOut && long.next(after: long.runsOut) == 1 && long.next(after: 1) == nil)
         // It lasts: now and the reset are all there is.
         let calm = try #require(WatchMoments(try hero(.plenty), now: now))
         #expect(calm.runsOut == nil && calm.next(after: nil) == 1 && calm.next(after: 1) == nil)

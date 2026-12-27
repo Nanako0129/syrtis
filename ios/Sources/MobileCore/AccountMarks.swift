@@ -12,7 +12,9 @@ public struct AccountMarks: Equatable, Sendable {
     /// are hidden.
     public init(_ snapshot: QuotaSnapshot, own: [String: String] = [:]) {
         for cards in Dictionary(grouping: snapshot.cards, by: \.provider).values {
-            var free = (1...cards.count + 64).map(Self.letter)
+            // The same ones however many logins there are, or one would change its
+            // mark when another goes. A third digit would not fit.
+            var free = (1...max(99, cards.count)).map(Self.letter)
             // In the order of the numbers, so that a later login never takes the
             // letter of an earlier one.
             for card in cards.sorted(by: { ($0.accountNumber ?? 1, $0.id) < ($1.accountNumber ?? 1, $1.id) }) {

@@ -281,8 +281,10 @@ extension WindowReading {
 
     func projected(_ fraction: Double, from now: Date) -> (WindowReading, Date)? {
         guard let remaining, let resetsAt, resetsAt > now, let rate = lookAheadRate(from: now) else { return nil }
-        // Stops a minute short, so that the reset itself never reads as 0%.
-        let span = max(0, resetsAt.timeIntervalSince(now) - 60) * min(max(fraction, 0), 1)
+        // Stops a minute short, so that the reset itself never reads as 0%. Up to
+        // there a share of the way is that share of the time, as for the marks.
+        let whole = resetsAt.timeIntervalSince(now)
+        let span = min(whole * min(max(fraction, 0), 1), max(0, whole - 60))
         var reading = self
         reading.remaining = max(0, remaining - rate * span)
         // The same slope from there on: this figure was never read.

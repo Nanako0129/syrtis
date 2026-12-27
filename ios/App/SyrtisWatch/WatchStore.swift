@@ -48,9 +48,10 @@ final class WatchStore {
         if summary == nil { take(await sync.held()) }
         if isTold || summary?.isRecent(.now) != true { take(await sync.refresh()) }
         await follow()
+        // Each time until it works: it can fail by itself, and nobody is told.
+        defer { if isSubscribed, !WKApplication.shared().isRegisteredForRemoteNotifications { WKApplication.shared().registerForRemoteNotifications() } }
         guard !isSubscribed, summary?.state == .showing || summary?.state == .nothing else { return }
         isSubscribed = (try? await sync.subscribe()) != nil
-        if isSubscribed { WKApplication.shared().registerForRemoteNotifications() }
     }
 
     /// The computer that the phone shows.
@@ -59,10 +60,13 @@ final class WatchStore {
         take(await PhoneSync.shared?.show(wanted))
     }
 
+    /// A drawing that was put off: made up for as soon as it is due.
+    @ObservationIgnored private var isOwed = false
+
     private func take(_ new: CacheSummary?) {
         guard let new else { return }
         let cleared = new.notices.filter { if case .cleared = $0 { true } else { false } }
-        let isNew = summary?.shown != new.shown
+        let isNew = isOwed || summary?.shown != new.shown || summary?.snapshots != new.snapshots
         summary = new
         if !cleared.isEmpty {
             WidgetNames.forget(PhoneSync.defaults)
@@ -74,9 +78,10 @@ final class WatchStore {
         if !cleared.isEmpty {
             Task { _ = await PhoneSync.shared?.acknowledge(cleared) }
         }
-        let next = WidgetDrawing(new.shown, at: .now)
+        let next = WidgetDrawing(new.shown, others: new.snapshots, at: .now)
         let isInFront = WKApplication.shared().applicationState == .active
         let isDue = isNew && WidgetDrawing.last(PhoneSync.defaults)?.isOutdated(by: next, isFree: isInFront) ?? true
+        isOwed = isNew && !isDue && cleared.isEmpty
         guard isDue || !cleared.isEmpty else { return }
         next.save(PhoneSync.defaults)
         WidgetCenter.shared.reloadAllTimelines()

@@ -216,7 +216,9 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
     }
 
     @Test func noWindowsIsEmpty() {
-        #expect(home([]).state == .empty)
+        #expect(HomeModel(.waiting(now: now), now: now).state == .empty)
+        // Usage and no account: the computer has answered.
+        #expect(home([]).state == .balanceOnly)
         #expect(home([(now, [])]).state == .empty)
     }
 
@@ -402,6 +404,9 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         let first = try #require(home(source).hero), later = try #require(home(source, at: minutes(25)).hero)
         #expect(try #require(first.rate(from: now)) == #require(later.rate(from: minutes(25))))
         #expect(abs(try #require(first.leftAtReset(from: now)) - 40) < 0.5)
+        // The mark where it runs out and the figure there agree, to the minute.
+        let short = try #require(home([(now, [window(left: 50, resets: minutes(2), runsOut: minutes(1))])]).hero)
+        #expect(try #require(short.projected(0.5, from: now)).0.remaining! < 0.01)
         // Looking ahead goes down the same line to the same end.
         let (halfway, then) = try #require(first.projected(0.5, from: now))
         #expect(abs(try #require(halfway.leftAtReset(from: then)) - 40) < 0.5)

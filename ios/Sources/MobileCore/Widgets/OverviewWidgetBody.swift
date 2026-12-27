@@ -118,8 +118,8 @@ public struct OverviewWidgetBody: View {
     private func usage(_ paint: WidgetPaint) -> some View {
         let model = UsageModel(snapshot, now: context.now, unit: unit)
         let figure = snapshot.usage.figure(now: context.now, freshFor: Freshness.widgetLimit)
-        let main = (snapshot.usage.isIncomplete ? "\u{2265}" : "") + (isCost ? Copy.usd(figure.usd) : Copy.compact(figure.tokens))
-        let other = isCost ? Copy.tokens(figure.tokens) : Copy.usd(figure.usd)
+        let main = snapshot.usage.atLeast(isCost ? Copy.usd(figure.usd) : Copy.compact(figure.tokens))
+        let other = snapshot.usage.atLeast(isCost ? Copy.tokens(figure.tokens) : Copy.usd(figure.usd))
         let number = HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(main).font(.system(size: isTall ? 34 : 20, weight: isTall ? .light : .regular)).monospacedDigit().foregroundStyle(paint.ink).widgetAccentable().wholeFigure()
             if !isCost { Text("tokens").font(.system(size: 11)).foregroundStyle(paint.secondary) }

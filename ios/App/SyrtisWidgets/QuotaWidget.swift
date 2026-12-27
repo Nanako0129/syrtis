@@ -90,7 +90,8 @@ struct QuotaWidgetView: View {
         Group {
             if family == .accessoryInline {
                 // One line of the system's own.
-                QuotaWidgetBody(content, theme, .inline, context(.zero))
+                let quota = QuotaWidgetBody(content, theme, .inline, context(.zero))
+                quota.widgetURL(quota.link)
             } else {
                 GeometryReader { proxy in
                     let quota = QuotaWidgetBody(content, theme, size, context(proxy.size))

@@ -39,7 +39,7 @@ public struct UsageWidgetBody: View {
             case .large: large(model, figure)
             case .circular: circular(figure)
             case .rectangular: rectangular(model, figure)
-            case .inline: Text("\(Copy.today(figure)) \(isCost ? Copy.usd(figure.usd) : Copy.tokens(figure.tokens))")
+            case .inline: Text("\(Copy.today(figure)) \(atLeast(isCost ? Copy.usd(figure.usd) : Copy.tokens(figure.tokens)))")
             }
             }
         }
@@ -49,12 +49,13 @@ public struct UsageWidgetBody: View {
     }
 
     private var isCost: Bool { unit == .cost }
-    /// "at least" when the computer knows that something is missing.
+    /// When the computer knows that something is missing.
+    private func atLeast(_ text: String) -> String { snapshot.usage.atLeast(text) }
     private func amount(_ value: Double, _ size: CGFloat) -> some View {
         let text = isCost ? (value >= 1000 ? Copy.usdRound(value.rounded()) : Copy.usd(value)) : Copy.count(value)
         func row(_ size: CGFloat, isTight: Bool = false) -> some View {
             HStack(alignment: .firstTextBaseline, spacing: isTight ? 3 : 4) {
-            Text((snapshot.usage.isIncomplete ? "\u{2265}" : "") + text).font(.system(size: size, weight: .light)).monospacedDigit()
+            Text(atLeast(text)).font(.system(size: size, weight: .light)).monospacedDigit()
                 .foregroundStyle(paint.ink).widgetAccentable()
             if !isCost { small("tokens", isTight ? 11 : 12) }
             if swap != nil {
@@ -87,7 +88,7 @@ public struct UsageWidgetBody: View {
             small(Copy.todayShort(figure), size)
         }
     }
-    private func other(_ figure: TodayFigure) -> String { isCost ? Copy.tokens(figure.tokens) : Copy.usd(figure.usd) }
+    private func other(_ figure: TodayFigure) -> String { atLeast(isCost ? Copy.tokens(figure.tokens) : Copy.usd(figure.usd)) }
     private func main(_ figure: TodayFigure) -> Double { isCost ? figure.usd : Double(figure.tokens) }
     private var stamp: some View { small(paint.context.readingNote(snapshot.usage.readAt), 11) }
 
@@ -218,7 +219,7 @@ public struct UsageWidgetBody: View {
         return VStack(spacing: 0) {
             Image(systemName: "chart.bar.fill").font(.system(size: side * 0.2)).foregroundStyle(paint.secondary)
             // The unit stands below, so the figure keeps the width.
-            Text(isCost ? Copy.usdRound(figure.usd.rounded()) : Copy.compact(figure.tokens))
+            Text(atLeast(isCost ? Copy.usdRound(figure.usd.rounded()) : Copy.compact(figure.tokens)))
                 .font(.system(size: side * 0.27, weight: .semibold)).monospacedDigit().foregroundStyle(paint.ink).widgetAccentable()
             Text(isCost || isPast ? Copy.todayShort(figure) : "tokens").font(.system(size: max(9, side * 0.145), weight: .medium))
                 .foregroundStyle(paint.secondary)
@@ -229,7 +230,7 @@ public struct UsageWidgetBody: View {
     private func rectangular(_ model: UsageModel, _ figure: TodayFigure) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(isCost ? Copy.usd(figure.usd) : Copy.tokens(figure.tokens)).font(.system(size: 17, weight: .semibold)).monospacedDigit()
+                Text(atLeast(isCost ? Copy.usd(figure.usd) : Copy.tokens(figure.tokens))).font(.system(size: 17, weight: .semibold)).monospacedDigit()
                     .foregroundStyle(paint.ink).widgetAccentable().wholeFigure()
                 Spacer(minLength: 0)
                 small(Copy.todayShort(figure))
