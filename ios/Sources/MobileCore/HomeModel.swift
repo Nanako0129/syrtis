@@ -20,6 +20,8 @@ public enum QuotaState: String, CaseIterable, Sendable {
     case empty
     /// There are some, and the reader hid every one.
     case hidden
+    /// Accounts were read, and all they have is a balance without a percentage.
+    case balanceOnly
 
     public var isUrgent: Bool { self == .critical || self == .likelyEmpty }
     public var warns: Bool { self == .runsOutEarly || isUrgent }
@@ -156,7 +158,7 @@ public struct HomeModel: Equatable, Sendable {
         let card = snapshot.cards.first { $0.id == hero?.cardID }
         self.now = now
         self.clock = now
-        self.state = state
+        self.state = state == .empty && snapshot.hasOnlyBalances ? .balanceOnly : state
         self.hero = hero?.settled
         self.actual = hero?.settled
         self.plan = card?.plan

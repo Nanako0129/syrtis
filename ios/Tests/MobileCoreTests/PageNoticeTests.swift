@@ -52,6 +52,18 @@ private func summary(
         #expect(unread(value, .other)?.hasSuffix(" 1") == true)
     }
 
+    @Test func twoLoginsOfOneAddressAreToldApart() {
+        var value = summary()
+        value.shown!.cards[0].problem = nil
+        var second = value.shown!.cards[0]
+        (second.id, second.folder, second.accountNumber, second.problem) = ("second", "work", 2, .signedOut)
+        value.shown!.cards.append(second)
+        #expect(unread(value, .signedOut)?.hasSuffix(" me@example.com (work)") == true)
+        // Without a folder of its own, the number.
+        value.shown!.cards[value.shown!.cards.count - 1].folder = value.shown!.cards[0].folder
+        #expect(unread(value, .signedOut)?.hasSuffix(" 2)") == true)
+    }
+
     @Test func anEmptyPageAsksForTheRightThing() {
         #expect(SetupReason(summary(.nothing, hasData: false)) == .notStarted)
         #expect(SetupReason(summary(.failed, hasData: false)) == .offline)

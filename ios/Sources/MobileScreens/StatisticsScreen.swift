@@ -167,6 +167,8 @@ private struct StatsTotal: View {
     /// The control beside the title is the system's, and costly to build: it
     /// stays out of the parts that change with the day.
     var body: some View {
+        // Another Mac may have nothing of the month that was chosen.
+        let month = model.months.first { $0.key == month }?.key
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 8) {
                 StatsTitle(model: model, context: context, month: month, reading: reading)

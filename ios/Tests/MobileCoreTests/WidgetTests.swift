@@ -138,6 +138,12 @@ struct WidgetTests {
             // Everything hidden is not waiting, though one account has nothing to hide.
             QuotaChoice(hidden: ["a", "c", "d"]).save(defaults, source: "mac")
             #expect(gap(.automatic, out) == .allHidden)
+            // Nor is a balance something that was hidden.
+            var balance = card("p", windows: [])
+            balance.credits = 12
+            #expect(gap(.automatic, snapshot([balance])) == .balanceOnly && gap(.login("p"), snapshot([balance])) == .balanceOnly)
+            #expect(gap(.logins(provider: balance.provider), snapshot([balance])) == .balanceOnly)
+            #expect(gap(.automatic, snapshot([card("p", windows: [])])) == .waiting)
         }
     }
 

@@ -149,6 +149,7 @@
 "Use automatic" = "改回自动";
 "Tap a star to keep one quota there" = "点星号可以固定其中一个";
 "Every quota is hidden" = "额度全部隐藏了";
+"No percentage quotas to show" = "没有百分比额度可以显示";
 "%@ credits left" = "剩 %@ 点";
 "Out %@" = "%@ 用尽";
 "%lld more" = "另有 %lld 个";

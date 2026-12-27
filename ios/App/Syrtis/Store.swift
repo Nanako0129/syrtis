@@ -25,7 +25,7 @@ final class Store {
             show(everything, at: .now)
             guard !isDemo else { return }
             WidgetCenter.shared.reloadAllTimelines()
-            if let snapshot { Task { await activities.update(snapshot, focus: chosen.focus, now: now) } }
+            Task { if let snapshot { await activities.update(snapshot, focus: chosen.focus, now: now) } }
             reminders.update(everything, chosen, marks(everything))
             tellWatch()
         }
@@ -300,7 +300,7 @@ final class Store {
             now = date
             home = snapshot.map { HomeModel($0, now: date, focus: choice.focus).lettered(marks(everything ?? $0)) }
             // Not the same as waiting for the computer.
-            if home?.state == .empty, everything?.cards.isEmpty == false { home?.state = .hidden }
+            if home?.hero == nil, everything?.isAllHidden(by: choice) == true { home?.state = .hidden }
         }
     }
 

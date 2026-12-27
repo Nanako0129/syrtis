@@ -37,7 +37,7 @@ struct QuotaChoiceTests {
         #expect(model.credits == 4_000 && Copy.credits(1_234_567).contains("1,234,567"))
         var source = snapshot
         source.cards = [QuotaCard(id: "p", provider: "perplexity", readAt: now, windows: [], credits: 12)]
-        #expect(source.showing(QuotaChoice()).cards.count == 1 && HomeModel(source, now: now).state == .empty)
+        #expect(source.showing(QuotaChoice()).cards.count == 1 && HomeModel(source, now: now).state == .balanceOnly)
     }
 
     @Test func anAccountWithEveryWindowHiddenIsGoneAndOneNeverReadStays() throws {
@@ -46,6 +46,20 @@ struct QuotaChoiceTests {
         let grok = try reading("c3", .weekly)
         let shown = source.showing(QuotaChoice(hidden: [grok.id]))
         #expect(!shown.cards.contains { $0.id == "c3" } && shown.cards.contains { $0.id == "out" })
+    }
+
+    @Test func onlyWhatTheReaderHidIsCalledHidden() throws {
+        var source = snapshot
+        source.cards = [
+            snapshot.cards[0], QuotaCard(id: "balance", provider: "perplexity", readAt: now, windows: [], problem: nil),
+        ]
+        #expect(!source.isAllHidden(by: QuotaChoice()))
+        #expect(source.isAllHidden(by: QuotaChoice(hidden: [source.cards[0].id])))
+        source.cards.removeFirst()
+        #expect(!source.isAllHidden(by: QuotaChoice(hidden: ["gone"])))
+        #expect(source.isAllHidden(by: QuotaChoice(hidden: ["balance"])))
+        source.cards = []
+        #expect(!source.isAllHidden(by: QuotaChoice()))
     }
 
     @Test func hidingTheLastQuotaHidesTheAccount() throws {
