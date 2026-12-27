@@ -327,7 +327,8 @@ public struct TitleBarMock: View {
                     .frame(width: 44, height: 44).background(Circle().fill(palette.ink.opacity(0.08)))
                 Spacer()
             }
-            DetailTitle(model, palette)
+            // As the navigation bar does: clear of the button, on both sides.
+            DetailTitle(model, palette).padding(.horizontal, 52)
         }
         .foregroundStyle(palette.ink).padding(.horizontal, 16).padding(.top, 59)
     }
