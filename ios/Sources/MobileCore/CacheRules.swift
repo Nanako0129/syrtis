@@ -201,10 +201,12 @@ struct CacheState: Codable, Equatable {
         case .failed(let known):
             var outcome = Outcome.kept
             if let known, known != account {
-                let wasLost = isIndexLost
+                let (wasLost, before) = (isIndexLost, asOf)
                 startOver(account: known)
                 isIndexLost = wasLost
-                asOf = begunAt
+                // It says whose account it is and nothing about the records: an
+                // earlier answer of this new account is still worth having.
+                (asOf, accountAsOf) = (before, begunAt)
                 outcome = .cleared
             } else if known != nil {
                 accountAsOf = max(begunAt, accountAsOf.flatMap { $0 <= now ? $0 : nil } ?? begunAt)

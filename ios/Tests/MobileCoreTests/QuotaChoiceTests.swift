@@ -58,6 +58,9 @@ struct QuotaChoiceTests {
         source.cards.removeFirst()
         #expect(!source.isAllHidden(by: QuotaChoice(hidden: ["gone"])))
         #expect(source.isAllHidden(by: QuotaChoice(hidden: ["balance"])))
+        // Of two balances one is left.
+        source.cards = ["one", "two"].map { QuotaCard(id: $0, provider: "perplexity", readAt: now, windows: [], credits: 12) }
+        #expect(!source.isAllHidden(by: QuotaChoice(hidden: ["one"])) && source.isAllHidden(by: QuotaChoice(hidden: ["one", "two"])))
         source.cards = []
         #expect(!source.isAllHidden(by: QuotaChoice()))
     }

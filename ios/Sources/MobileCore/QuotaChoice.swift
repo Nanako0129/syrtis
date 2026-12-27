@@ -80,10 +80,12 @@ extension QuotaSnapshot {
     }
 
     /// Whether the choice is why there is no quota to show. An account may have
-    /// none by itself: it has only a balance, or could not be read.
+    /// none by itself: it has only a balance, or could not be read. A balance
+    /// that is still there was not hidden along with another one.
     public func isAllHidden(by choice: QuotaChoice) -> Bool {
         let shown = showing(choice).cards
-        return shown.allSatisfy(\.windows.isEmpty) && shown != cards
+        guard shown.allSatisfy(\.windows.isEmpty), shown != cards else { return false }
+        return !cards.allSatisfy(\.windows.isEmpty) || !shown.contains { $0.credits != nil }
     }
 
     /// For the Lock Screen and widgets, which others can see.

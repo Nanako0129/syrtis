@@ -16,8 +16,8 @@ public struct WidgetDrawing: Codable, Equatable, Sendable {
     private var windows: [String: Window] = [:]
     private var problems: [String: ReadProblem] = [:]
     private var source: String?
-    /// Of all computers together: it only has to tell that something changed.
-    private var usd: Int?
+    /// By computer: one may go up by what another goes down.
+    private var usd: [String: Int] = [:]
     public var at: Date
 
     /// Never sooner than this, however urgent.
@@ -34,7 +34,7 @@ public struct WidgetDrawing: Codable, Equatable, Sendable {
         guard let snapshot else { return }
         source = snapshot.source.id
         let all = [snapshot] + others.filter { $0.source.id != snapshot.source.id }
-        usd = all.reduce(0) { $0 + Int($1.usage.usd.rounded()) }
+        for one in all { usd[one.source.id] = Int(one.usage.usd.rounded()) }
         for card in all.flatMap(\.cards) {
             problems[card.id] = card.problem
             for window in card.windows {

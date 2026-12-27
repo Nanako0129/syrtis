@@ -340,6 +340,8 @@ extension SnapshotCache {
         let late = fixture.other().apply(
             .found(account: "A", records: [try record("a", 1)]), begunAt: at(1), now: at(3))
         #expect(late.shown == nil && late.macs.isEmpty)
+        // One of the new account, which began before the one that failed, counts.
+        #expect(fixture.found([try record("b", 1)], "B", began: 1, now: at(3)).shown == value("b", 1))
     }
 
     @Test func aLaterFailureStillSaysWhoseAccountItIs() throws {

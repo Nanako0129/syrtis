@@ -620,6 +620,8 @@ enum PhoneSyncSelfTest {
             var today: UsagePayload
             /// Runs while the graph is being read.
             var during: (@MainActor @Sendable () -> Void)?
+            /// Runs once, while the graph is being refreshed.
+            var duringRefresh: (@MainActor @Sendable () async -> Void)?
         }
         struct Unused: Error {}
         let state: Box<State>
@@ -638,7 +640,12 @@ enum PhoneSyncSelfTest {
             if let during = state.during { await during() }
             return state.today
         }
-        func refreshGraph(year: String?, priority: TaskPriority) async throws -> UsagePayload { ask("refreshGraph").today }
+        func refreshGraph(year: String?, priority: TaskPriority) async throws -> UsagePayload {
+            let state = ask("refreshGraph")
+            self.state.change { $0.duringRefresh = nil }
+            if let during = state.duringRefresh { await during() }
+            return state.today
+        }
         func remotePeers() throws -> [RemotePeer] { ask("peers").peers }
         func graphDevices(year: String?, selection: DeviceSelection, mode: DeviceFetchMode) throws -> DeviceAwarePayload<UsagePayload> {
             let who = (selection.local ? ["local"] : []) + selection.peers.map { String($0.prefix(2)) }
@@ -885,6 +892,15 @@ enum PhoneSyncSelfTest {
         expect(
             isSent && travelled.ran(2) && travelled.asked == ["graph", "refreshGraph"],
             "PHONESYNC back in the zone of before, the days are cut again too")
+        // The user looks at what is sent while the days are being cut again.
+        travelled.source.state.change { [coordinator = travelled.coordinator!] in
+            $0.duringRefresh = { _ = await coordinator.preview(name: "Desk", includesAccounts: false, includesComputers: false) }
+        }
+        travelled.notices.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        travelled.coordinator.syncNow()
+        expect(
+            travelled.ran(3) && Array(travelled.asked.dropFirst(2)) == ["refreshGraph", "refreshGraph"],
+            "PHONESYNC another reading meanwhile does not take the days of before")
 
         // The phone deletes everything.
         stage.cloud.state.change { ($0.record, $0.hasZone) = (nil, false) }

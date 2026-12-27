@@ -308,6 +308,12 @@ struct WidgetTests {
         let both = WidgetDrawing(several, others: [several, other(60)], at: now)
         #expect(both.isOutdated(by: WidgetDrawing(several, others: [several, other(5)], at: minutes(5)), isFree: false))
         #expect(!both.isOutdated(by: WidgetDrawing(several, others: [several, other(60)], at: minutes(5)), isFree: false))
+        // A dollar more here and one less there is a change.
+        var (here, there) = (several, other(60))
+        here.usage.usd += 1
+        there.usage.usd -= 1
+        #expect(both.isOutdated(by: WidgetDrawing(here, others: [here, there], at: minutes(20)), isFree: false))
+        #expect(!both.isOutdated(by: WidgetDrawing(several, others: [several, other(60)], at: minutes(20)), isFree: false))
     }
 
     @Test func aDayOfWritesStaysWithinWhatTheSystemAllows() {

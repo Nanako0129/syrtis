@@ -68,6 +68,7 @@ final class PhoneSyncCoordinator {
     /// a new one. Nil once the zone has changed: others read the same graph, and
     /// may have cut its days anew before this Mac came back to the zone it had.
     @ObservationIgnored private var graphZone: TimeZone?
+    @ObservationIgnored private var zoneChanges = 0
 
     /// Nil in a run that shows made-up figures or is a check.
     static func make(
@@ -98,7 +99,10 @@ final class PhoneSyncCoordinator {
         status = world.helper == nil ? .unsupported : .phase(machine.phase)
         guard world.helper != nil else { return }
         _ = world.notices.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.graphZone = nil }
+            MainActor.assumeIsolated {
+                self?.graphZone = nil
+                self?.zoneChanges += 1
+            }
         }
         // A computer that was unlinked must not be sent from what was read before.
         _ = NotificationCenter.default.addObserver(
@@ -231,12 +235,11 @@ final class PhoneSyncCoordinator {
         let readAt = world.now()
         var graph: UsagePayload?
         if zone != graphZone {
-            // Before the read, so that a change during it is not forgotten.
-            graphZone = zone
-            do { graph = try await source.refreshGraph(year: nil, priority: .utility) } catch {
-                graphZone = nil
-                throw error
-            }
+            // Only once it is done, or another read meanwhile would take the days
+            // of before; and not if the zone changed again during it.
+            let changes = zoneChanges
+            graph = try await source.refreshGraph(year: nil, priority: .utility)
+            if changes == zoneChanges { graphZone = zone }
         }
         if options.includesComputers {
             // As for Discord: the computers are asked every five minutes at
