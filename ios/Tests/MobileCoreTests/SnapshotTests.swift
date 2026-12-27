@@ -392,6 +392,18 @@ private func home(_ cards: [(readAt: Date, windows: [QuotaWindow])], at moment: 
         #expect(lasts.hero?.canLookAhead(from: now) == false && lasts.lookingAhead(0.9) == lasts)
     }
 
+    @Test func aKnownRiskTakesThePlaceOfThePromise() {
+        var risky = window(left: 60)
+        risky.pace!.runOutRisk = 49
+        let model = home([(now, [risky])])
+        #expect(!Copy.headline(model.state, model.actual, source: "", now: now).contains(Copy.lasts))
+        #expect(Copy.headline(model.state, model.actual, source: "", now: now).contains("49"))
+        var other = window("w", .weekly, left: 90)
+        other.pace!.runOutRisk = 1
+        #expect(home([(now, [window(left: 60), other])]).othersSummary == .readAt(now))
+        #expect(home([(now, [window(left: 60), window("w", .weekly, left: 90)])]).othersSummary == .allLast)
+    }
+
     @Test func aTriedPaceIsDroppedWithItsControl() throws {
         func detail(_ left: Double, _ runsOut: Date?) throws -> DetailModel {
             try #require(

@@ -1,0 +1,277 @@
+import Foundation
+
+/// One record as the cloud returned it. Both values are untrusted.
+public struct SnapshotRecord: Equatable, Sendable {
+    /// The record's own opaque name. It is what ties a payload that cannot be
+    /// read, and so has no readable `source.id`, to the Mac it belongs to.
+    public var name: String
+    /// Empty when the record exists but its contents could not be opened.
+    public var payload: Data
+    public init(name: String, payload: Data) {
+        self.name = name
+        self.payload = payload
+    }
+}
+
+/// What one fetch learned. `account` is an opaque hash of the iCloud account.
+public enum FetchResult: Equatable, Sendable {
+    /// EVERY record there is: a Mac missing from the list is taken as deleted.
+    /// A fetch that got only some of them is `failed`.
+    case found(account: String, records: [SnapshotRecord])
+    /// The fetch succeeded and there is no record.
+    case empty(account: String)
+    /// Nobody is signed in to iCloud. Not for "could not be determined".
+    case noAccount
+    /// Network, timeout, temporarily unavailable. Pass the account when it was
+    /// learned before the failure: another account's data must go even so.
+    case failed(account: String? = nil)
+}
+
+public struct KnownMac: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    /// When its snapshot was made, by that Mac's clock.
+    public var writtenAt: Date
+    public init(id: String, name: String, writtenAt: Date) {
+        self.id = id
+        self.name = name
+        self.writtenAt = writtenAt
+    }
+}
+
+/// A record of the last successful fetch that could not be used.
+public struct RecordProblem: Codable, Equatable, Sendable {
+    public enum Reason: Codable, Equatable, Sendable {
+        case newerSchema(Int)
+        case unreadable
+    }
+    /// Nil when no snapshot from that record was ever held.
+    public var macID: String?
+    public var reason: Reason
+
+    var needsUpdate: Bool {
+        // Compared when asked, so it stops being true once this app is updated.
+        if case .newerSchema(let schema) = reason { schema > QuotaSnapshot.currentSchema } else { false }
+    }
+}
+
+/// Something the app must act on once. It is kept until acknowledged because
+/// the widget may be the process that finds out.
+public enum CacheNotice: Codable, Hashable, Sendable {
+    /// Everything held before was dropped: redraw the widgets, end the Live
+    /// Activities. Also raised by the first sync, when there is nothing to end.
+    case cleared(UUID)
+    /// The Mac on screen is gone from iCloud and the newest other one took its place.
+    case replaced(UUID)
+}
+
+/// All a screen or widget needs to know about what is held.
+public struct CacheSummary: Equatable, Sendable {
+    public enum State: Equatable, Sendable {
+        case nothing
+        case showing
+        case noAccount
+        /// The shown Mac, or the only one, writes a format this app cannot read.
+        /// `shown` is its earlier snapshot, if there is one.
+        case needsUpdate
+        /// The last fetch failed. `shown` is what was held before, if anything.
+        case failed
+    }
+    public var state: State
+    /// In an order that does not change as they take turns writing.
+    public var macs: [KnownMac]
+    public var shown: QuotaSnapshot?
+    /// Includes Macs that are not shown, which `state` says nothing about.
+    public var problems: [RecordProblem]
+    public var notices: [CacheNotice]
+    /// False when this could not be stored, so the other process does not see it.
+    public var isSaved = true
+    public init(
+        state: State, macs: [KnownMac], shown: QuotaSnapshot?, problems: [RecordProblem], notices: [CacheNotice]
+    ) {
+        self.state = state
+        self.macs = macs
+        self.shown = shown
+        self.problems = problems
+        self.notices = notices
+    }
+}
+
+/// What is held, and the rules for changing it. No files here.
+struct CacheState: Codable, Equatable {
+    struct Mac: Codable, Equatable {
+        struct Content: Equatable {
+            var payload: Data
+            var snapshot: QuotaSnapshot
+            var isStored: Bool
+        }
+        var id: String
+        var name: String
+        var record: String
+        var writtenAt: Date
+        /// Nil when its file is damaged. The Mac is still known: only a
+        /// successful fetch can say that it is gone.
+        var content: Content?
+        private enum CodingKeys: CodingKey { case id, name, record, writtenAt }
+
+        init(record: String, content: Content) {
+            self.record = record
+            self.content = content
+            id = content.snapshot.source.id
+            name = content.snapshot.source.name
+            writtenAt = content.snapshot.generatedAt
+        }
+
+        /// A clock that is ahead must neither win a comparison nor hold its
+        /// place until the time it claims has come.
+        func isAhead(_ now: Date) -> Bool { writtenAt > now.addingTimeInterval(Freshness.clockSkew) }
+
+        func isOlder(than other: Mac, now: Date) -> Bool {
+            let ahead = (isAhead(now), other.isAhead(now))
+            if ahead.0 != ahead.1 { return ahead.0 }
+            return (writtenAt, id) < (other.writtenAt, other.id)
+        }
+    }
+
+    enum Outcome { case late, kept, cleared }
+    static let most = 16
+
+    var account: String?
+    var isSignedOut = false
+    var hasFailed = false
+    /// When the fetch behind this state began.
+    var asOf = Date.distantPast
+    var macs: [Mac] = []
+    var shownID: String?
+    var problems: [RecordProblem] = []
+    var notices: [CacheNotice] = []
+    /// The stored state was missing or damaged, so snapshots may lie in files
+    /// that nothing lists. They are not shown until a fetch confirms them.
+    var isIndexLost = false
+
+    static func isLate(_ begunAt: Date, asOf: Date, now: Date) -> Bool {
+        // If the phone's clock was set back, `asOf` is in the future and says
+        // nothing; obeying it would refuse every fetch until then.
+        begunAt < asOf && asOf <= now
+    }
+
+    /// `unlisted` finds the account's snapshots that no index lists.
+    mutating func take(
+        _ result: FetchResult, begunAt: Date, now: Date, unlisted: (_ account: String) -> [Mac] = { _ in [] }
+    ) -> Outcome {
+        // A fetch that began later has already answered: whatever this one
+        // found, and whatever it missed, is out of date.
+        guard !Self.isLate(begunAt, asOf: asOf, now: now) else { return .late }
+        switch result {
+        case .noAccount:
+            let outcome: Outcome = isSignedOut ? .kept : .cleared
+            if !isSignedOut { startOver(account: nil) }
+            isSignedOut = true
+            hasFailed = false
+            asOf = begunAt
+            return outcome
+        case .failed(let known):
+            var outcome = Outcome.kept
+            if let known, known != account {
+                let wasLost = isIndexLost
+                startOver(account: known)
+                isIndexLost = wasLost
+                asOf = begunAt
+                outcome = .cleared
+            }
+            hasFailed = true
+            return outcome
+        case .empty(let account):
+            return merge([], account, begunAt, now, unlisted)
+        case .found(let account, let records):
+            return merge(records, account, begunAt, now, unlisted)
+        }
+    }
+
+    private mutating func merge(
+        _ records: [SnapshotRecord], _ account: String, _ begunAt: Date, _ now: Date,
+        _ unlisted: (String) -> [Mac]
+    ) -> Outcome {
+        var outcome = Outcome.kept
+        var held = macs
+        if isIndexLost || account != self.account {
+            held = isIndexLost ? unlisted(account) : []
+            startOver(account: account)
+            outcome = .cleared
+        }
+        var found: [String: Mac] = [:]
+        var refused: [String: RecordProblem.Reason] = [:]
+        for record in records {
+            do {
+                let snapshot = try QuotaSnapshot.decode(record.payload)
+                let mac = Mac(
+                    record: record.name,
+                    content: .init(payload: record.payload, snapshot: snapshot, isStored: false))
+                if let other = found[mac.id], !other.isOlder(than: mac, now: now) { continue }
+                found[mac.id] = mac
+            } catch SnapshotError.newerSchema(let schema) {
+                refused[record.name] = .newerSchema(schema)
+            } catch {
+                refused[record.name] = .unreadable
+            }
+        }
+        macs = held.compactMap { old in
+            guard let new = found.removeValue(forKey: old.id) else {
+                return refused[old.record] == nil ? nil : old
+            }
+            // The cloud may answer with an earlier copy than it did before.
+            guard old.content != nil, !old.isAhead(now), new.writtenAt < old.writtenAt else { return new }
+            var kept = old
+            kept.record = new.record
+            return kept
+        }
+        macs += found.values
+        // Far more than anybody has. It bounds what a widget has to read.
+        if macs.count > Self.most {
+            let newest = macs.sorted { $1.isOlder(than: $0, now: now) }
+            let shown = newest.filter { $0.id == shownID }
+            macs = shown + newest.filter { $0.id != shownID }.prefix(Self.most - shown.count)
+        }
+        if macs.isEmpty, !held.isEmpty {
+            startOver(account: account)
+            outcome = .cleared
+        }
+        problems = refused.sorted { $0.key < $1.key }.map { name, reason in
+            RecordProblem(macID: macs.first { $0.record == name }?.id, reason: reason)
+        }
+        if !macs.contains(where: { $0.id == shownID }) {
+            if shownID != nil {
+                notices.removeAll { if case .replaced = $0 { true } else { false } }
+                notices.append(.replaced(UUID()))
+            }
+            shownID = macs.max { $0.isOlder(than: $1, now: now) }?.id
+        }
+        hasFailed = false
+        asOf = begunAt
+        return outcome
+    }
+
+    private mutating func startOver(account: String?) {
+        self = CacheState(account: account, notices: [.cleared(UUID())])
+    }
+
+    var summary: CacheSummary {
+        let shown = macs.first { $0.id == shownID }?.content?.snapshot
+        let problems = problems.filter { $0.reason == .unreadable || $0.needsUpdate }
+        let state: CacheSummary.State =
+            if isSignedOut {
+                .noAccount
+            } else if problems.contains(where: { $0.needsUpdate && $0.macID == shownID }) {
+                .needsUpdate
+            } else if hasFailed {
+                .failed
+            } else {
+                shown == nil ? .nothing : .showing
+            }
+        return CacheSummary(
+            state: state,
+            macs: macs.map { KnownMac(id: $0.id, name: $0.name, writtenAt: $0.writtenAt) }
+                .sorted { ($0.name, $0.id) < ($1.name, $1.id) },
+            shown: shown, problems: problems, notices: notices)
+    }
+}

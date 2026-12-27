@@ -44,6 +44,9 @@ public struct WindowReading: Equatable, Sendable, Identifiable {
     /// Positive is reserve, negative is ahead of pace. Nil with `runsOutAt`'s
     /// rules, or when the computer had no pace.
     public var paceDelta: Double?
+    /// The chance in percent of not lasting, when the computer knows one. No
+    /// sentence may promise that such a window lasts.
+    public var runOutRisk: Int?
     public var readAt: Date
     public var isStale: Bool
     public var hasReset: Bool
@@ -96,7 +99,7 @@ public enum OthersSummary: Equatable, Sendable {
     case none
     case runOutEarly(Int)
     case nearlyGone(Int)
-    /// Something is stale, has reset or has no pace, so no promise is made.
+    /// Something is stale, has reset, has no pace or may not last, so no promise is made.
     case readAt(Date)
     case allLast
 }
@@ -146,11 +149,11 @@ public struct HomeModel: Equatable, Sendable {
         self.hero = hero?.settled
         self.actual = hero?.settled
         self.plan = card?.plan
-        self.accountLabel = card?.accountLabel
+        self.accountLabel = card?.accountNumber.map(Copy.account)
         self.others = others.map(\.settled)
         self.othersSummary = Self.summarise(others)
         self.today = snapshot.usage.figure(now: now)
-        self.sourceName = snapshot.source.name
+        self.sourceName = Copy.computer(snapshot.source.name)
     }
 
     /// The page as it may be `fraction` of the way from now to the reset, at
@@ -197,7 +200,7 @@ public struct HomeModel: Equatable, Sendable {
         if early > 0 { return .runOutEarly(early) }
         let low = others.filter { !$0.isStale && !$0.hasReset && $0.isLow }.count
         if low > 0 { return .nearlyGone(low) }
-        if others.contains(where: { $0.isStale || $0.hasReset || $0.paceDelta == nil }) {
+        if others.contains(where: { $0.isStale || $0.hasReset || $0.paceDelta == nil || $0.runOutRisk != nil }) {
             return .readAt(others.map(\.readAt).min()!)
         }
         return .allLast
@@ -282,12 +285,13 @@ extension QuotaSnapshot {
                 let known = !stale && !reset
                 var reading = WindowReading(
                     cardID: card.id, windowID: window.id, provider: card.provider,
-                    account: cardsPerProvider[card.provider]! > 1 ? card.accountLabel ?? card.plan : nil,
+                    account: cardsPerProvider[card.provider]! > 1 ? card.accountNumber.map(Copy.account) ?? card.plan : nil,
                     kind: window.kind, label: window.label,
                     remaining: reset ? nil : window.remaining, resetsAt: window.resetsAt,
                     durationSeconds: window.durationSeconds,
                     runsOutAt: known ? window.pace?.runsOutAt : nil,
                     paceDelta: known ? window.pace?.deltaPercent : nil,
+                    runOutRisk: known ? window.pace?.runOutRisk : nil,
                     readAt: card.readAt, isStale: stale, hasReset: reset)
                 reading.isPastRunOut = reading.runsOutAt.map { $0 <= now } ?? false
                 return reading
