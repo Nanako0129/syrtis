@@ -697,15 +697,21 @@ public struct DetailTitle: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(Copy.title(model.hero)).font(.system(size: 16, weight: .medium))
                     .foregroundStyle(palette.ink)
-                Text(detail).font(.system(size: 12)).foregroundStyle(palette.secondary)
+                // Without room the address is shortened, never a figure.
+                HStack(spacing: 0) {
+                    if let who = model.accountLabel ?? model.plan { Text(who) }
+                    Text(figures).layoutPriority(1)
+                }
+                .font(.system(size: 12)).foregroundStyle(palette.secondary)
             }
             .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
     }
-    private var detail: String {
-        [model.accountLabel ?? model.plan, model.credits.map(Copy.credits), Copy.updated(model.hero.readAt, now: model.clock)]
-            .compactMap(\.self).joined(separator: " · ")
+    private var figures: String {
+        let who = model.accountLabel ?? model.plan
+        return [who.map { _ in "" }, model.credits.map(Copy.credits), Copy.updated(model.hero.readAt, now: model.clock)]
+            .compactMap(\.self).joined(separator: " \u{B7} ")
     }
 }
 
