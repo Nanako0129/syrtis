@@ -22,6 +22,7 @@ struct PhoneSyncSection: View {
             if let line = PhoneSyncCopy.line(status, time: { $0.formatted(date: .omitted, time: .shortened) }) {
                 Text(line.text).font(.caption2).foregroundStyle(line.isProblem ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
             }
             if isOn, status != .unsupported {
                 HStack {
