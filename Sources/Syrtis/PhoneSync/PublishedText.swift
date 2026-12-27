@@ -10,15 +10,20 @@ import SyrtisSnapshot
 /// that carry a path, an address or an account.
 enum PublishedText {
     /// The name to send, or nil when it must not leave.
-    static func name(_ raw: String?) -> String? { clean(raw).flatMap { isModelFileOrAccount($0) ? nil : $0 } }
+    static func name(_ raw: String?) -> String? { whole(raw).flatMap { isModelFileOrAccount($0) ? nil : shortened($0) } }
 
-    private static func clean(_ raw: String?) -> String? {
+    /// What is judged is the whole text: much of what gives a name away stands
+    /// at its end, which `shortened` may cut off.
+    private static func whole(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let kept = raw.unicodeScalars.filter {
             ![.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
         }
         let text = String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isRevealing(text) else { return nil }
+        return text.isEmpty || isRevealing(text) ? nil : text
+    }
+
+    private static func shortened(_ text: String) -> String {
         // The format also limits the bytes, for names of many combining marks.
         var short = String(text.prefix(QuotaSnapshot.Limit.text))
         while short.utf8.count > 8 * QuotaSnapshot.Limit.text { short.removeLast() }
@@ -35,18 +40,18 @@ enum PublishedText {
     }
 
     /// The last part of a path, which is all that may leave of it.
-    static func folder(_ path: String) -> String? { clean((path as NSString).lastPathComponent) }
+    static func folder(_ path: String) -> String? { whole((path as NSString).lastPathComponent).map(shortened) }
 
     /// A computer's name. A linked one without a name of its own arrives
     /// labelled with its address, so that is refused in every form.
     static func computer(_ raw: String?, address: String? = nil) -> String? {
-        guard let raw, raw != address, let text = clean(raw) else { return nil }
+        guard let raw, raw != address, let text = whole(raw) else { return nil }
         if let address {
             let host = address.replacing(/:\d+$/, with: "").trimmingCharacters(in: ["[", "]"])
             if !host.isEmpty, text.localizedCaseInsensitiveContains(host) { return nil }
         }
         let isAddress = text.contains(/^\[?[0-9a-fA-F:.%]+\]?(:\d+)?$/) && text.contains(/[.:]/)
-        return isAddress || text.contains(/:\d{2,5}$/) ? nil : text
+        return isAddress || text.contains(/:\d{2,5}$/) ? nil : shortened(text)
     }
 
     private static func isRevealing(_ text: String) -> Bool {

@@ -342,6 +342,19 @@ extension SnapshotCache {
         #expect(late.shown == nil && late.macs.isEmpty)
     }
 
+    @Test func aLaterFailureStillSaysWhoseAccountItIs() throws {
+        let fixture = Fixture()
+        fixture.found([try record("a", 0)])
+        // The one that began at 2 found the account of before, and then failed.
+        _ = fixture.cache.apply(.failed(account: "A"), begunAt: at(2), now: at(2))
+        for late in [FetchResult.found(account: "B", records: [try record("b", 9)]), .empty(account: "B"), .failed(account: "B"), .noAccount] {
+            #expect(fixture.other().apply(late, begunAt: at(1), now: at(3)).shown == value("a", 0))
+        }
+        // An earlier answer of the same account is still worth having.
+        #expect(fixture.found([try record("a", 1)], began: 1, now: at(3)).shown == value("a", 1))
+        #expect(fixture.found([try record("b", 4)], "B", began: 4, now: at(4)).shown == value("b", 4))
+    }
+
     @Test func anOlderReadingDoesNotReplaceANewerOne() throws {
         let fixture = Fixture()
         fixture.found([try record("a", 0)])
@@ -470,6 +483,18 @@ extension SnapshotCache {
         #expect(fixture.other().summary() == before)
         fixture.found([try record("a", 0)], began: 1)
         #expect(!FileManager.default.fileExists(atPath: incoming.path))
+    }
+
+    @Test func aWholeEntryLeftBehindIsNotASnapshot() throws {
+        let fixture = Fixture()
+        fixture.found([try record("a", 0)])
+        let stored = try #require(fixture.files().first)
+        try FileManager.default.moveItem(at: stored, to: stored.deletingLastPathComponent().appending(path: "incoming"))
+        try FileManager.default.removeItem(at: fixture.index)
+        // It cannot be read, so only what is held could be shown.
+        #expect(fixture.found([broken("record-a")], began: 1).shown == nil)
+        #expect(fixture.found([try record("a", 2)], began: 2).shown == value("a", 2))
+        #expect(fixture.other().summary().shown == value("a", 2) && fixture.files().count == 1)
     }
 
     @Test func aDirectoryThatCannotBeUsedNeverThrows() throws {

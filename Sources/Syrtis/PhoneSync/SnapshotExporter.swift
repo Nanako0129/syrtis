@@ -210,8 +210,11 @@ struct SnapshotExporter {
 
     private func windows(_ agent: AgentUsageSnapshot, of account: String, readAt: Date, mode: PaceMode) -> [QuotaWindow] {
         var kinds = Set<WindowKind>()
+        // Judged as the provider sent it: a repeated label gets words added at
+        // its end, where the end is what gives a file away.
+        let sent = Dictionary(agent.rawCardWindows.map { ($0.cardId, $0.label) }) { first, _ in first }
         return agent.uniqueCardWindows.prefix(QuotaSnapshot.Limit.windows).map { window in
-            let label = PublishedText.name(window.label)
+            let label = PublishedText.name(sent[window.cardId]).flatMap { _ in PublishedText.name(window.label) }
             var kind = Self.kind(window, hasLabel: label != nil)
             // Two windows may not both be "the" weekly one: the later keeps its name.
             if [.session, .weekly, .monthly].contains(kind), !kinds.insert(kind).inserted, label != nil {

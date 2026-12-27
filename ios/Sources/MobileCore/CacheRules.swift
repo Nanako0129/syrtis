@@ -156,6 +156,9 @@ struct CacheState: Codable, Equatable {
     var hasFailed = false
     /// When the fetch behind this state began.
     var asOf = Date.distantPast
+    /// When a fetch that failed, and so did not move `asOf`, last found this
+    /// same account. Optional, for a state stored before it was kept.
+    var accountAsOf: Date?
     var macs: [Mac] = []
     var shownID: String?
     var problems: [RecordProblem] = []
@@ -177,6 +180,9 @@ struct CacheState: Codable, Equatable {
         // A fetch that began later has already answered: whatever this one
         // found, and whatever it missed, is out of date.
         guard !Self.isLate(begunAt, asOf: asOf, now: now) else { return .late }
+        // Nor may an earlier answer bring back an account that a later fetch no
+        // longer found, though that one failed. For the same account it is news.
+        if let accountAsOf, Self.isLate(begunAt, asOf: accountAsOf, now: now), !isForSameAccount(result) { return .late }
         switch result {
         case .noAccount:
             let outcome: Outcome = isSignedOut ? .kept : .cleared
@@ -193,6 +199,8 @@ struct CacheState: Codable, Equatable {
                 isIndexLost = wasLost
                 asOf = begunAt
                 outcome = .cleared
+            } else if known != nil {
+                accountAsOf = max(begunAt, accountAsOf.flatMap { $0 <= now ? $0 : nil } ?? begunAt)
             }
             hasFailed = true
             return outcome
@@ -200,6 +208,14 @@ struct CacheState: Codable, Equatable {
             return merge([], account, begunAt, now, unlisted)
         case .found(let account, let records):
             return merge(records, account, begunAt, now, unlisted)
+        }
+    }
+
+    private func isForSameAccount(_ result: FetchResult) -> Bool {
+        switch result {
+        case .noAccount: false
+        case .failed(let known): known == nil || known == account
+        case .empty(let other), .found(let other, _): other == account
         }
     }
 
