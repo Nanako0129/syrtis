@@ -41,6 +41,7 @@ final class PhoneSyncCoordinator {
         var isPanelOpen: @MainActor () -> Bool
         var zone: @MainActor () -> TimeZone = { .current }
         var now: @MainActor () -> Date = { Date() }
+        var notices = NotificationCenter.default
         /// Nil in a build that cannot sync. Blocking.
         var helper: (@Sendable (SyncCommand, Data) -> PhoneSyncHelper.Outcome)?
     }
@@ -64,8 +65,10 @@ final class PhoneSyncCoordinator {
     @ObservationIgnored private var peers = 0
     @ObservationIgnored private var lastRefresh: Date?
     /// The zone the core's kept graph has its days in. The core does not notice
-    /// a new one.
-    @ObservationIgnored private var graphZone: TimeZone
+    /// a new one. Nil once the zone has changed: others read the same graph, and
+    /// may have cut its days anew before this Mac came back to the zone it had.
+    @ObservationIgnored private var graphZone: TimeZone?
+    @ObservationIgnored private var zoneChanges = 0
 
     /// Nil in a run that shows made-up figures or is a check.
     static func make(
@@ -95,6 +98,12 @@ final class PhoneSyncCoordinator {
         options = machine.isOn ? world.options(world.defaults) : nil
         status = world.helper == nil ? .unsupported : .phase(machine.phase)
         guard world.helper != nil else { return }
+        _ = world.notices.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.graphZone = nil
+                self?.zoneChanges += 1
+            }
+        }
         // A computer that was unlinked must not be sent from what was read before.
         _ = NotificationCenter.default.addObserver(
             forName: DevicesModel.peersChanged, object: nil, queue: .main
@@ -226,8 +235,11 @@ final class PhoneSyncCoordinator {
         let readAt = world.now()
         var graph: UsagePayload?
         if zone != graphZone {
+            // Only once it is done, or another read meanwhile would take the days
+            // of before; and not if the zone changed again during it.
+            let changes = zoneChanges
             graph = try await source.refreshGraph(year: nil, priority: .utility)
-            graphZone = zone
+            if changes == zoneChanges { graphZone = zone }
         }
         if options.includesComputers {
             // As for Discord: the computers are asked every five minutes at

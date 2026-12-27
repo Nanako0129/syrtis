@@ -20,6 +20,8 @@ public enum QuotaState: String, CaseIterable, Sendable {
     case empty
     /// There are some, and the reader hid every one.
     case hidden
+    /// Accounts were read, and all they have is a balance without a percentage.
+    case balanceOnly
 
     public var isUrgent: Bool { self == .critical || self == .likelyEmpty }
     public var warns: Bool { self == .runsOutEarly || isUrgent }
@@ -62,7 +64,8 @@ public struct WindowReading: Equatable, Sendable, Identifiable {
     /// What the pace the reader has assumed leaves at the reset. Nil when it
     /// does not last that long, or when no pace is assumed.
     public var expectedAtReset: Double?
-    /// Percent used per second, when the reader has assumed another pace.
+    /// Percent used per second, when the reader has assumed another pace or
+    /// looks ahead.
     var assumedRate: Double?
 
     /// Rounded for display, and the figure every "10% or less" rule uses, so a
@@ -155,7 +158,7 @@ public struct HomeModel: Equatable, Sendable {
         let card = snapshot.cards.first { $0.id == hero?.cardID }
         self.now = now
         self.clock = now
-        self.state = state
+        self.state = state == .empty && snapshot.hasOnlyBalances ? .balanceOnly : state
         self.hero = hero?.settled
         self.actual = hero?.settled
         self.plan = card?.plan
@@ -238,9 +241,26 @@ extension WindowReading {
         if let assumedRate { return assumedRate }
         guard let remaining, paceDelta != nil, !isStale, !hasReset else { return nil }
         if let runsOutAt { return runsOutAt > now ? remaining / runsOutAt.timeIntervalSince(now) : nil }
-        guard let startsAt, now > startsAt, let resetsAt else { return nil }
-        let average = (100 - remaining) / now.timeIntervalSince(startsAt)
-        return remaining - average * resetsAt.timeIntervalSince(now) >= 0 ? average : nil
+        guard let average, let resetsAt else { return nil }
+        return remaining - average * resetsAt.timeIntervalSince(min(readAt, now)) >= 0 ? average : nil
+    }
+
+    /// Percent used per second from the start to the reading. What is left was
+    /// true then, so waiting for the next reading does not make it slower.
+    private var average: Double? {
+        guard let remaining, let startsAt else { return nil }
+        // A window nobody has used can begin with its first reading.
+        if remaining >= 100 { return 0 }
+        guard readAt > startsAt else { return nil }
+        return (100 - remaining) / readAt.timeIntervalSince(startsAt)
+    }
+
+    /// What the pace leaves at the reset, for a drawing that goes on to it. Nil
+    /// when it runs out before, or when there is nothing to go by.
+    public func leftAtReset(from now: Date) -> Double? {
+        if let expectedAtReset { return expectedAtReset }
+        guard let remaining, paceDelta != nil, runsOutAt == nil, let resetsAt, let rate = rate(from: now) else { return nil }
+        return max(0, remaining - rate * resetsAt.timeIntervalSince(now))
     }
 
     /// What looking ahead goes by. The reader may put any quota first and expects
@@ -248,12 +268,10 @@ extension WindowReading {
     /// never more than lasts: that it runs out is for the computer to say.
     private func lookAheadRate(from now: Date) -> Double? {
         if let rate = rate(from: now) { return rate }
-        guard let remaining, !isStale, !hasReset, runsOutAt == nil, let startsAt, now > startsAt, let resetsAt,
-            resetsAt > now
+        guard let remaining, !isStale, !hasReset, runsOutAt == nil, let average, let resetsAt, resetsAt > now
         else { return nil }
         // Short of nothing by one, or the figure would say what no sentence does.
-        return min(
-            (100 - remaining) / now.timeIntervalSince(startsAt), max(0, remaining - 1) / resetsAt.timeIntervalSince(now))
+        return min(average, max(0, remaining - 1) / resetsAt.timeIntervalSince(now))
     }
 
     /// Whether there is a reset to look ahead to, and something to go by.
@@ -263,10 +281,14 @@ extension WindowReading {
 
     func projected(_ fraction: Double, from now: Date) -> (WindowReading, Date)? {
         guard let remaining, let resetsAt, resetsAt > now, let rate = lookAheadRate(from: now) else { return nil }
-        // Stops a minute short, so that the reset itself never reads as 0%.
-        let span = max(0, resetsAt.timeIntervalSince(now) - 60) * min(max(fraction, 0), 1)
+        // Stops a minute short, so that the reset itself never reads as 0%. Up to
+        // there a share of the way is that share of the time, as for the marks.
+        let whole = resetsAt.timeIntervalSince(now)
+        let span = min(whole * min(max(fraction, 0), 1), max(0, whole - 60))
         var reading = self
         reading.remaining = max(0, remaining - rate * span)
+        // The same slope from there on: this figure was never read.
+        reading.assumedRate = rate
         reading.projectedAt = now.addingTimeInterval(span)
         return (reading, now.addingTimeInterval(span))
     }

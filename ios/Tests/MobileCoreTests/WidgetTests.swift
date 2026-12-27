@@ -54,6 +54,9 @@ struct WidgetTests {
         let twice = AccountMarks(snapshot([card("x", windows: []), card("y", windows: []), card("b", "claude", 2, windows: [])]))
         #expect(Set([twice["x"], twice["y"], twice["b"]]).count == 3)
         #expect(AccountMarks.letter(26) == "Z" && AccountMarks.letter(27) == "27")
+        // A high number stays when another login goes.
+        let high = [card("a", windows: []), card("g", "claude", 67, windows: []), card("h", "claude", 68, windows: [])]
+        #expect(AccountMarks(snapshot(high))["g"] == "67" && AccountMarks(snapshot(Array(high.prefix(2))))["g"] == "67")
     }
 
     @Test func theReadersOwnMarkIsShortAndNoAddress() throws {
@@ -130,7 +133,8 @@ struct WidgetTests {
             #expect(gap(.login("b"), without) == .gone(name: "Claude B"))
             #expect(gap(.picked([id("b", "s")]), without) == .gone(name: "Claude B"))
             #expect(gap(.logins(provider: "codex"), snapshot([card("a", windows: [window("s", .session, 1)])])) == .gone(name: "Codex"))
-            #expect(gap(.automatic, snapshot([])) == .waiting)
+            // No account at all, and usage: that computer has answered.
+            #expect(gap(.automatic, snapshot([])) == .balanceOnly && gap(.automatic, .waiting(now: now)) == .waiting)
             var out = several
             out.cards[2].windows = []
             out.cards[2].problem = .signedOut
@@ -138,6 +142,12 @@ struct WidgetTests {
             // Everything hidden is not waiting, though one account has nothing to hide.
             QuotaChoice(hidden: ["a", "c", "d"]).save(defaults, source: "mac")
             #expect(gap(.automatic, out) == .allHidden)
+            // Nor is a balance something that was hidden.
+            var balance = card("p", windows: [])
+            balance.credits = 12
+            #expect(gap(.automatic, snapshot([balance])) == .balanceOnly && gap(.login("p"), snapshot([balance])) == .balanceOnly)
+            #expect(gap(.logins(provider: balance.provider), snapshot([balance])) == .balanceOnly)
+            #expect(gap(.automatic, snapshot([card("p", windows: [])])) == .waiting)
         }
     }
 
@@ -245,8 +255,7 @@ struct WidgetTests {
         let asked = try #require(ResetReminder(weekly, now: now))
         #expect(asked.at == minutes(200) && asked.name.hasPrefix("Claude B ") && !asked.name.contains("@"))
         func kept(_ snapshot: QuotaSnapshot, _ choice: QuotaChoice = .init(), at: Date? = nil) -> [ResetReminder] {
-            let unread = Set(snapshot.cards.filter { $0.windows.isEmpty }.map(\.id))
-            return ResetReminder.kept([asked], snapshot.named(choice, marks, now: at ?? now), unread: unread, now: at ?? now)
+            ResetReminder.kept([asked], in: snapshot, choice, marks, now: at ?? now)
         }
         // Not the name: another test may change the language of `Copy` meanwhile.
         func isAsAsked(_ all: [ResetReminder]) -> Bool { all.map(\.id) == [asked.id] && all.map(\.at) == [asked.at] }
@@ -262,6 +271,8 @@ struct WidgetTests {
         var out = several
         out.cards[2].windows = []
         #expect(isAsAsked(kept(out)))
+        // Hidden while it could not be read, as an account or by itself.
+        #expect(kept(out, QuotaChoice(hidden: ["b"])).isEmpty && kept(out, QuotaChoice(hidden: [asked.id])).isEmpty)
         out.cards.remove(at: 2)
         #expect(kept(out).isEmpty && kept(several, at: minutes(201)).isEmpty)
     }
@@ -292,6 +303,17 @@ struct WidgetTests {
         #expect(!isDue({ $0.cards.removeLast() }, after: 4) && !isDue({ $0.cards[0].windows = [] }, after: 4))
         // The phone's clock was set back.
         #expect(isDue({ _ in }, after: -60))
+        // A widget may show an account of a computer that is not on screen.
+        func other(_ left: Double) -> QuotaSnapshot { snapshot([card("z", windows: [window("s", .session, left)])], source: "other") }
+        let both = WidgetDrawing(several, others: [several, other(60)], at: now)
+        #expect(both.isOutdated(by: WidgetDrawing(several, others: [several, other(5)], at: minutes(5)), isFree: false))
+        #expect(!both.isOutdated(by: WidgetDrawing(several, others: [several, other(60)], at: minutes(5)), isFree: false))
+        // A dollar more here and one less there is a change.
+        var (here, there) = (several, other(60))
+        here.usage.usd += 1
+        there.usage.usd -= 1
+        #expect(both.isOutdated(by: WidgetDrawing(here, others: [here, there], at: minutes(20)), isFree: false))
+        #expect(!both.isOutdated(by: WidgetDrawing(several, others: [several, other(60)], at: minutes(20)), isFree: false))
     }
 
     @Test func aDayOfWritesStaysWithinWhatTheSystemAllows() {
@@ -335,6 +357,18 @@ struct WidgetTests {
         // Whichever theme draws it takes the first ones it finds.
         #expect(content.homePerService.others.first?.id == id("e", "s"))
         #expect(content.homePerService.others.count == content.home.others.count)
+        // The main quota's own service is no exception: its week is nearly gone.
+        func bare(_ id: String, _ kind: WindowKind, _ left: Double) -> QuotaWindow {
+            var window = window(id, kind, left)
+            window.pace = nil
+            return window
+        }
+        let crowded = snapshot([
+            card("a", windows: [bare("s", .session, 60), bare("w", .weekly, 20)]), card("d", "codex", windows: [bare("s", .session, 70)]),
+            card("e", "cursor", windows: [bare("s", .session, 80)]), card("f", "gemini", windows: [bare("s", .session, 90)]),
+        ])
+        let order = WidgetSource(.automatic, shown: crowded).content(at: now).onePerService.map(\.id)
+        #expect(order == [id("a", "s"), id("a", "w"), id("d", "s"), id("e", "s"), id("f", "s")])
         // With nothing else in trouble the next one is the emptiest, not the next in the list.
         let calm = snapshot([
             card("a", windows: [window("s", .session, 48, resets: 154, out: 135), window("w", .weekly, 93)]),

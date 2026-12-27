@@ -56,7 +56,8 @@ struct HeatMap: View {
                 .modifier(SpokenDay(model: model, reading: reading))
                 .accessibilityAdjustableAction { direction in
                     let next = reading.day?.adding(days: direction == .increment ? 1 : -1) ?? model.lastDay
-                    if next >= model.firstDay, next <= model.lastDay { reading.read(next) }
+                    // Past either end is the whole period again.
+                    reading.read(next >= model.firstDay && next <= model.lastDay ? next : nil)
                 }
                 .contentShape(Rectangle())
                 .onHold { point in

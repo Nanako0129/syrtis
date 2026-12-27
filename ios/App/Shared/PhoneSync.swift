@@ -33,13 +33,12 @@ struct PhoneSync: Sendable {
         return await use { $0.apply(result, begunAt: begun) }
     }
 
-    /// True only when a look afterwards found nothing.
+    /// True only when a look afterwards found nothing, and nothing is left here.
     func erase() async -> (isGone: Bool, summary: CacheSummary?) {
-        let begun = Date.now
-        let result = await CloudFetch(CloudKitDatabase(timeout: 30)).erase()
-        let summary = await use { $0.apply(result, begunAt: begun) }
-        if case .empty = result { return (true, summary) }
-        return (false, summary)
+        let (result, begunAt) = await CloudFetch(CloudKitDatabase(timeout: 30)).erase()
+        let summary = await use { $0.apply(result, begunAt: begunAt) }
+        guard case .empty = result, let summary else { return (false, summary) }
+        return (summary.isSaved && summary.macs.isEmpty, summary)
     }
 
     func show(_ id: String) async -> CacheSummary? { await use { $0.show(id) } }

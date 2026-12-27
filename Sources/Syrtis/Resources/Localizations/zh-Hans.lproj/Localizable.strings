@@ -993,7 +993,7 @@
 "This Mac's name" = "这台 Mac 的名称";
 "No name" = "不填名称";
 "Include linked devices" = "包含已连接的设备";
-"Their names and today's figures are then in your iCloud too. If one belongs to somebody else, ask them first." = "它们的名称和今天的数字也会存进你的 iCloud。如果是别人的电脑，请先问过对方。";
+"Their names and today's figures, and their usage of up to 370 days as part of your totals, are then in your iCloud too. If one belongs to somebody else, ask them first." = "它们的名称、今天的数字，以及最多 370 天的用量（算在你的总计里），也会存进你的 iCloud。如果是别人的电脑，请先问过对方。";
 "See exactly what is sent" = "查看实际会发送的内容";
 "Reading…" = "读取中…";
 "There is no reading yet. Try again in a minute." = "还没有读到数据，请过一分钟再试。";

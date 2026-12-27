@@ -191,11 +191,13 @@ public struct WatchRow: View {
 /// Today's tokens and the month so far.
 public struct WatchUsage: View {
     let model: UsageModel
+    let usage: UsageSummary
     let look: WatchLook
 
     /// Counted in tokens; the cost stands below.
     public init(_ snapshot: QuotaSnapshot, now: Date, _ look: WatchLook) {
         model = UsageModel(snapshot, now: now, unit: .tokens)
+        usage = snapshot.usage
         self.look = look
     }
 
@@ -214,12 +216,12 @@ public struct WatchUsage: View {
                     Text([Copy.today(model.today), Copy.ofUsual(model)].compactMap(\.self).joined(separator: " \u{B7} ")).font(.system(size: 13))
                         .foregroundStyle(palette.secondary)
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(Copy.compact(model.today.tokens)).font(.system(size: 36, weight: .light)).monospacedDigit().foregroundStyle(palette.ink)
+                        Text(usage.atLeast(Copy.compact(model.today.tokens))).font(.system(size: 36, weight: .light)).monospacedDigit().foregroundStyle(palette.ink)
                             .wholeFigure()
                         Text("tokens").font(.system(size: 13)).foregroundStyle(palette.secondary)
                     }
                     // On a line of its own: beside the tokens it cut their figure.
-                    Text(Copy.usd(model.today.usd)).font(.system(size: 13)).monospacedDigit().foregroundStyle(palette.secondary)
+                    Text(usage.atLeast(Copy.usd(model.today.usd))).font(.system(size: 13)).monospacedDigit().foregroundStyle(palette.secondary)
                         .privacySensitive().padding(.top, -3)
                     if look.scenic == nil {
                         UsageBars(model, look.theme, look.context(size, model.now)).padding(.top, 8)

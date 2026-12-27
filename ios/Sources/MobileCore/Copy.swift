@@ -256,6 +256,7 @@ public enum Copy {
         case .reset: return t("Quota has reset")
         case .empty: return t("Waiting for your Mac")
         case .hidden: return allHiddenShort
+        case .balanceOnly: return balanceOnly
         }
     }
     private static func percentText(_ hero: WindowReading?) -> String { hero.map(percent) ?? "—" }
@@ -420,12 +421,13 @@ public enum Copy {
         switch gap {
         case .hidden, .allHidden: t("Hidden")
         case .gone: t("Not found")
-        case .waiting, .unread: "\u{2014}"
+        case .waiting, .balanceOnly, .unread: "\u{2014}"
         }
     }
     static func gap(_ gap: WidgetContent.Gap) -> (title: String, hint: String?) {
         switch gap {
         case .waiting: (t("Waiting for your Mac"), nil)
+        case .balanceOnly: (balanceOnly, nil)
         case .allHidden: (allHiddenShort, t("Turn some on under Edit in the app"))
         case .hidden(let name):
             (name.map { t("%@ is hidden", $0) } ?? t("What you chose is hidden"), t("Turn it on under Edit in the app"))
@@ -518,6 +520,7 @@ public enum Copy {
     public static var allHidden: String { t("Every quota is hidden. Tap Edit to show one") }
     /// For a widget, which has no such button.
     public static var allHiddenShort: String { t("Every quota is hidden") }
+    static var balanceOnly: String { t("No percentage quotas to show") }
     public static var show: String { t("Show") }
     public static var openDetails: String { t("Show details") }
     public static var homeTab: String { t("Home") }

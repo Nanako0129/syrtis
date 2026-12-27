@@ -157,7 +157,7 @@ struct SkyWidgetSmall: View {
             if words.isAlert || (hero.paceDelta == nil && model.state != .stale) { return nil }
             return Copy.headline(model.state, hero, source: model.sourceName, now: model.clock)
         }
-        return "\(namesBelow(words) ? Copy.window(hero) : Copy.remainingLabel(hero, now: model.now)) \(Copy.percent(hero))"
+        return "\(namesBelow(words) ? Copy.window(hero) : Copy.remainingLabel(hero, now: model.clock)) \(Copy.percent(hero))"
     }
 
     @ViewBuilder private func footer(_ colour: WidgetInk) -> some View {
@@ -277,7 +277,7 @@ struct SkyLiveActivity: View {
     }
 
     private func reading(_ hero: WindowReading) -> String {
-        var parts = [Copy.window(hero), Copy.remainingLabel(hero, now: model.now)]
+        var parts = [Copy.window(hero), Copy.remainingLabel(hero, now: model.clock)]
         if !hero.hasReset { parts.append(Copy.percent(hero)) }
         return parts.joined(separator: " ")
     }

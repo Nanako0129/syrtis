@@ -34,17 +34,7 @@ struct Flow {
         isStale = reading.isStale
         isLow = (reading.shownPercent ?? 100) <= 10
 
-        if let expected = reading.expectedAtReset {
-            endLevel = expected / 100
-        } else if let level, reading.paceDelta != nil, runsOutAt == nil, let start = startsAt, let reset = resetsAt,
-            anchor > start
-        {
-            // Only the slope of a line: the computer already says it lasts.
-            let burn = (1 - level) / anchor.timeIntervalSince(start)
-            endLevel = max(0, level - burn * reset.timeIntervalSince(anchor))
-        } else {
-            endLevel = nil
-        }
+        endLevel = runsOutAt == nil ? reading.leftAtReset(from: now).map { $0 / 100 } : nil
     }
 
     var isPastRunOut: Bool { runsOutAt.map { $0 <= now } ?? false }

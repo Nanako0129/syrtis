@@ -120,12 +120,12 @@ struct Page<Banner: View, Content: View>: View {
             guard isVisible, !isRevealed else { return }
             do { try await Task.sleep(for: revealDelay) } catch { return }
             #if DEBUG
-                FrameLog.start()
+                let run = FrameLog.start()
             #endif
             withAnimation(reduceMotion ? nil : .reveal) { isRevealed = true }
             #if DEBUG
                 try? await Task.sleep(for: .seconds(1))
-                FrameLog.finish("reveal")
+                FrameLog.finish("reveal", run)
             #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: RunLoop.main)) { _ in

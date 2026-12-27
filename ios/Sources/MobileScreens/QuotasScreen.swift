@@ -79,7 +79,8 @@ public struct QuotasScreen: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if chosen != nil {
+                // Also while the chosen one has no reading: it comes back with it.
+                if choice.focus != nil {
                     Button { withAnimation(.change) { choice.focus = nil } } label: {
                         Text(Copy.backToAutomatic).font(context.font(15)).foregroundStyle(palette.accent)
                             .frame(minHeight: 44).contentShape(Rectangle())

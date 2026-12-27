@@ -34,11 +34,11 @@ public struct StatisticsScreen: View {
                 Text(Copy.byMonth(model.unit)).font(context.font(13)).foregroundStyle(palette.secondary)
                     .accessibilityAddTraits(.isHeader).padding(.top, 32).padding(.bottom, 14)
                 if context.prefersList {
-                    MonthList(model: model, context: context, palette: palette)
+                    MonthList(model: model, context: context, palette: palette, month: month, choose: choose)
                 } else {
                     MonthStacks(
-                        model: model, context: context, palette: palette, width: width, month: month
-                    ) { new in withAnimation(.snappy(duration: 0.25)) { month = month == new ? nil : new } }
+                        model: model, context: context, palette: palette, width: width, month: month, choose: choose
+                    )
                         .fillsPage(190...280)
                 }
             } else {
@@ -46,6 +46,13 @@ public struct StatisticsScreen: View {
             }
         }
         .sensoryFeedback(.selection, trigger: month)
+    }
+
+    /// A second time takes it back. A day still chosen, which only VoiceOver
+    /// leaves behind, would keep its figure in the month's place.
+    private func choose(_ new: DayKey) {
+        reading.read(nil)
+        withAnimation(.snappy(duration: 0.25)) { month = month == new ? nil : new }
     }
 
     @ViewBuilder private func figures(_ model: StatsModel) -> some View {
@@ -160,6 +167,8 @@ private struct StatsTotal: View {
     /// The control beside the title is the system's, and costly to build: it
     /// stays out of the parts that change with the day.
     var body: some View {
+        // Another Mac may have nothing of the month that was chosen.
+        let month = model.months.first { $0.key == month }?.key
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 8) {
                 StatsTitle(model: model, context: context, month: month, reading: reading)

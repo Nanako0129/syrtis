@@ -33,10 +33,8 @@ struct Burn: Equatable {
         runsOutAt = reading.runsOutAt.flatMap { $0 < reset ? $0 : nil }
         if let runsOutAt {
             ahead = (max(place(runsOutAt), at), 0)
-        } else if let expected = reading.expectedAtReset {
-            ahead = (1, expected)
-        } else if reading.paceDelta != nil, at > 0, level > 0 {
-            ahead = (1, max(0, level - (100 - level) / at * (1 - at)))
+        } else if let left = reading.leftAtReset(from: date) {
+            ahead = (1, left)
         }
     }
 
@@ -53,6 +51,7 @@ struct BurnChart: View {
     let reading: WindowReading
     /// Of the present reading, whatever is being looked ahead to.
     let isUrgent: Bool
+    /// The real time, for the words.
     let now: Date
     let height: CGFloat
     let context: ThemeContext

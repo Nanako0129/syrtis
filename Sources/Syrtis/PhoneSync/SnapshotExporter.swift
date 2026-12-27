@@ -80,6 +80,9 @@ struct SnapshotExporter {
         throw SnapshotError.tooLarge
     }
 
+    /// The linked computers answer for this many days and no more.
+    static let linkedDays = 370
+
     // MARK: Quota
 
     private func cards(_ quota: Quota, _ memory: inout Memory) -> [QuotaCard] {
@@ -210,8 +213,11 @@ struct SnapshotExporter {
 
     private func windows(_ agent: AgentUsageSnapshot, of account: String, readAt: Date, mode: PaceMode) -> [QuotaWindow] {
         var kinds = Set<WindowKind>()
+        // Judged as the provider sent it: a repeated label gets words added at
+        // its end, where the end is what gives a file away.
+        let sent = Dictionary(agent.rawCardWindows.map { ($0.cardId, $0.label) }) { first, _ in first }
         return agent.uniqueCardWindows.prefix(QuotaSnapshot.Limit.windows).map { window in
-            let label = PublishedText.name(window.label)
+            let label = PublishedText.name(sent[window.cardId]).flatMap { _ in PublishedText.name(window.label) }
             var kind = Self.kind(window, hasLabel: label != nil)
             // Two windows may not both be "the" weekly one: the later keeps its name.
             if [.session, .weekly, .monthly].contains(kind), !kinds.insert(kind).inserted, label != nil {
@@ -279,9 +285,8 @@ struct SnapshotExporter {
         // 00:02, it is still about the day before.
         let today = DayKey(usage.readAt, in: usage.zone)
         var isExact = true
-        // The others answer for this many days and no more. Before that, the sum
-        // would be of this Mac alone.
-        let most = usage.computers.isEmpty ? QuotaSnapshot.Limit.days : 370
+        // Before that, the sum would be of this Mac alone.
+        let most = usage.computers.isEmpty ? QuotaSnapshot.Limit.days : Self.linkedDays
         let days = Array(
             Self.days(usage.graph, upTo: today, hidden: usage.hidden, isExact: &isExact)
                 .drop { $0.day < today.adding(days: 1 - most).text })

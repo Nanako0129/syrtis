@@ -34,8 +34,7 @@ final class Reminders {
         // Another computer's quotas are not in this snapshot and say nothing.
         let known = Set(everything.cards.map(\.id))
         let mine = all.filter { known.contains($0.cardID) || $0.at <= .now || held?.contains($0.cardID) == false }
-        let unread = Set(everything.cards.filter { $0.windows.isEmpty }.map(\.id))
-        let kept = ResetReminder.kept(mine, everything.named(choice, marks, now: .now), unread: unread, now: .now)
+        let kept = ResetReminder.kept(mine, in: everything, choice, marks, now: .now)
         set(all.filter { reminder in !mine.contains { $0.id == reminder.id } } + kept)
     }
 

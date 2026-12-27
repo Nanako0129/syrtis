@@ -199,7 +199,7 @@ struct WidgetTank: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(model.hero.map { "\(Copy.percent($0)) \(Copy.remainingLabel($0, now: model.now))" } ?? "")
+        .accessibilityLabel(model.hero.map { "\(Copy.percent($0)) \(Copy.remainingLabel($0, now: model.clock))" } ?? "")
     }
 }
 
@@ -257,7 +257,7 @@ struct TideCircular: View {
             }
             .aspectRatio(1, contentMode: .fit)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(Copy.title(reading)), \(Copy.percent(reading))")
+            .accessibilityLabel("\(Copy.title(reading)), \(Copy.percent(reading))\(context.spokenSample)")
     }
 }
 

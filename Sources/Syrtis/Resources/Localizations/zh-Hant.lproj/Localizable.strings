@@ -994,7 +994,7 @@
 "This Mac's name" = "這台 Mac 的名稱";
 "No name" = "不填名稱";
 "Include linked devices" = "包含已連結的裝置";
-"Their names and today's figures are then in your iCloud too. If one belongs to somebody else, ask them first." = "它們的名稱和今天的數字也會存進你的 iCloud。如果是別人的電腦，請先問過對方。";
+"Their names and today's figures, and their usage of up to 370 days as part of your totals, are then in your iCloud too. If one belongs to somebody else, ask them first." = "它們的名稱、今天的數字，以及最多 370 天的用量（算在你的總計裡），也會存進你的 iCloud。如果是別人的電腦，請先問過對方。";
 "See exactly what is sent" = "看實際會送出的內容";
 "Reading…" = "讀取中…";
 "There is no reading yet. Try again in a minute." = "還沒有讀到資料，請過一分鐘再試。";

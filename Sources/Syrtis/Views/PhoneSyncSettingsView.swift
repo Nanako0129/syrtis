@@ -124,8 +124,12 @@ struct PhoneSyncConsent: View {
 
     private func look() async {
         isReading = true
-        content = await preview(name, includesAccounts, includesComputers && hasLinkedDevices) ?? PhoneSyncCopy.nothingYet.localized
-        isReading = false
+        defer { isReading = false }
+        let asked = (name, includesAccounts, includesComputers)
+        let read = await preview(name, includesAccounts, includesComputers && hasLinkedDevices)
+        // Of other choices than those on screen now.
+        guard asked == (name, includesAccounts, includesComputers) else { return }
+        content = read ?? PhoneSyncCopy.nothingYet.localized
     }
 
     private func list(_ title: String, _ items: [String], _ symbol: String) -> some View {

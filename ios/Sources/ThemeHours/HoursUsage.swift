@@ -65,6 +65,8 @@ struct HoursCalendar: View {
         var days: [UsageModel.DayPoint?]
         /// Where the bottom line sits.
         var base: CGFloat = 0
+        /// Where the next week begins, stacks and all.
+        var end: CGFloat = 0
     }
 
     /// 0 = Monday, as in `DayKey`.
@@ -91,6 +93,7 @@ struct HoursCalendar: View {
             let most = ceil((days.compactMap(\.value).max() ?? 0) / unit)
             week.base = y + max(0, CGFloat(most) - 1) * Self.pitch
             y = week.base + 4 + numberHeight + (days.contains(where: isLabelled) ? numberHeight : 0) + 13
+            week.end = y - 6.5
             weeks.append(week)
         }
         return (weeks, y - 13)
@@ -105,7 +108,7 @@ struct HoursCalendar: View {
             .readsDays(context) { point in
                 let step = (context.size.width - 2 * ThemeContext.margin - Self.line) / 6
                 let column = min(6, max(0, Int((point.x + (step - Self.line) / 2) / step)))
-                let week = weeks.first { point.y < $0.base + 4 + 2 * numberHeight } ?? weeks.last
+                let week = weeks.first { point.y < $0.end } ?? weeks.last
                 return week?.days[column]?.day
             }
     }

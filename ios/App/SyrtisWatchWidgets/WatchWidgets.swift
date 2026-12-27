@@ -143,7 +143,7 @@ struct WatchQuotaProvider: AppIntentTimelineProvider {
 
     private func entry(_ configuration: WatchQuotaIntent, _ summary: CacheSummary?) -> WatchQuotaEntry {
         let theme = configuration.theme.id
-        if PhoneSync.shared == nil || summary?.state == .nothing && summary?.problems.isEmpty == true { return sample(theme) }
+        if PhoneSync.shared == nil || summary?.isUntouched == true { return sample(theme) }
         guard let summary, let shown = summary.shown else {
             return WatchQuotaEntry(date: .now, source: WidgetSource(.automatic, shown: .waiting(now: .now)), theme: theme)
         }
@@ -238,7 +238,7 @@ struct WatchUsageProvider: AppIntentTimelineProvider {
     }
     private func entry(_ configuration: WatchUsageIntent, _ summary: CacheSummary?) -> WatchUsageEntry {
         let (unit, theme) = (configuration.unit.unit, configuration.theme.id)
-        if PhoneSync.shared == nil || summary?.state == .nothing && summary?.problems.isEmpty == true { return sample(unit, theme) }
+        if PhoneSync.shared == nil || summary?.isUntouched == true { return sample(unit, theme) }
         return WatchUsageEntry(date: .now, snapshot: summary?.shown, unit: unit, theme: theme)
     }
 }

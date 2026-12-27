@@ -79,7 +79,7 @@ private struct FigureDeck: View {
                     if namesWindow {
                         ProviderIcon(hero.provider, size: 13).grayscale(hero.isStale ? 1 : 0)
                     }
-                    WholeName([namesWindow ? Copy.windowOrReset(hero) : Copy.remainingLabel(hero, now: model.now)], 11) { look.font($0) }
+                    WholeName([namesWindow ? Copy.windowOrReset(hero) : Copy.remainingLabel(hero, now: model.clock)], 11) { look.font($0) }
                         .foregroundStyle(look.secondary)
                 }
                 Figure(reading: hero, size: 30, color: look.ink, signScale: 0.58)
@@ -301,7 +301,7 @@ struct CircularAccessory: View {
                 .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(Copy.title(reading)) \(Copy.percent(reading))")
+        .accessibilityLabel("\(Copy.title(reading)) \(Copy.percent(reading))\(look.context.spokenSample)")
     }
 }
 
@@ -333,6 +333,6 @@ struct RectangularAccessory: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(Copy.title(reading)) \(Copy.percent(reading))")
+        .accessibilityLabel("\(Copy.title(reading)) \(Copy.percent(reading))\(look.context.spokenSample)")
     }
 }

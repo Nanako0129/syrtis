@@ -19,7 +19,8 @@ enum ScreenRenderer {
                 ThemeContext(
                     size: ThemeRenderer.screen,
                     insets: EdgeInsets(top: top, leading: 0, bottom: bottom, trailing: 0),
-                    scheme: scheme, now: now, typeScale: options.typeScale, isStatic: true)
+                    scheme: scheme, now: now, typeScale: options.typeScale, isStatic: true,
+                    actions: ThemeActions(unit: .constant(options.unit)))
             }
             func draw(_ name: String, tab: Int? = nil, _ view: some View) {
                 guard options.wants(name) else { return }
@@ -32,11 +33,11 @@ enum ScreenRenderer {
                     .frame(width: 390, height: 844).environment(\.colorScheme, scheme)
                 ThemeRenderer.write(page, "\(name)-\(suffix)", options)
             }
-            draw("statistics", StatisticsScreen(StatsModel(source), theme, context(top: 103, bottom: 34)))
+            draw("statistics", StatisticsScreen(StatsModel(source, unit: options.unit), theme, context(top: 103, bottom: 34)))
             var spiky = source
             for index in spiky.usage.days.indices.suffix(60) { spiky.usage.days[index].usd *= 1.8 }
             spiky.usage.days[spiky.usage.days.count - 1].usd = 4100
-            draw("statistics-spike", StatisticsScreen(StatsModel(spiky), theme, context(top: 103, bottom: 34)))
+            draw("statistics-spike", StatisticsScreen(StatsModel(spiky, unit: options.unit), theme, context(top: 103, bottom: 34)))
             draw("devices", tab: 2,
                 DevicesScreen(DevicesModel(source, now: now), theme, context(top: 59, bottom: 100)) {})
             var linked = source

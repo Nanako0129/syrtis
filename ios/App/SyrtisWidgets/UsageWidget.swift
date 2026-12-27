@@ -74,7 +74,7 @@ struct UsageProvider: AppIntentTimelineProvider {
         let (unit, theme) = (configuration.unit.unit, configuration.theme.id)
         // The Lock Screen has no room for a button, so it keeps to its setting.
         let shownUnit = isLockScreen ? unit : UnitSwap.shown(unit, kind: UsageWidget.kind, PhoneSync.defaults)
-        if PhoneSync.shared == nil || summary?.state == .nothing && summary?.problems.isEmpty == true {
+        if PhoneSync.shared == nil || summary?.isUntouched == true {
             var entry = sample(unit, theme)
             entry.shownUnit = shownUnit
             return entry
