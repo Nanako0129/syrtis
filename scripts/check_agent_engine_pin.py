@@ -168,7 +168,8 @@ def gather(root: Path) -> tuple[list[str], str, str, list[dict], str]:
     commit, errors = engine_commit(staged[1], checkout_head(root / "vendor/tokscale-core"))
     metadata = json.loads(subprocess.run(
         ["cargo", "metadata", "--locked", "--format-version", "1"],
-        cwd=root, check=True, capture_output=True, text=True,
+        # Not captured: when cargo fails, its message is all that tells why.
+        cwd=root, check=True, stdout=subprocess.PIPE, text=True,
     ).stdout)
     agents = [p for p in metadata["packages"] if p["name"] == AGENT]
     if len(agents) != 1:
