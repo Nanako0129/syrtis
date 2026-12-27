@@ -1,0 +1,14 @@
+---
+// The privacy policy page: the reading column of the naming essay, plain.
+import { policy } from '../i18n/policy'
+import type { Locale } from '../i18n/copy'
+const { locale = 'en' } = Astro.props as { locale?: Locale }
+const p = policy[locale]
+const html = p.html.replaceAll('__BASE__', import.meta.env.BASE_URL)
+---
+
+<article class="essay" id="top">
+  <h1>{p.title}</h1>
+  <p class="essay-dek">{p.dek}</p>
+  <div class="essay-body" set:html={html} />
+</article>
