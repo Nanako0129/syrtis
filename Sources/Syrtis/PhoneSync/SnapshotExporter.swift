@@ -80,6 +80,9 @@ struct SnapshotExporter {
         throw SnapshotError.tooLarge
     }
 
+    /// The linked computers answer for this many days and no more.
+    static let linkedDays = 370
+
     // MARK: Quota
 
     private func cards(_ quota: Quota, _ memory: inout Memory) -> [QuotaCard] {
@@ -282,9 +285,8 @@ struct SnapshotExporter {
         // 00:02, it is still about the day before.
         let today = DayKey(usage.readAt, in: usage.zone)
         var isExact = true
-        // The others answer for this many days and no more. Before that, the sum
-        // would be of this Mac alone.
-        let most = usage.computers.isEmpty ? QuotaSnapshot.Limit.days : 370
+        // Before that, the sum would be of this Mac alone.
+        let most = usage.computers.isEmpty ? QuotaSnapshot.Limit.days : Self.linkedDays
         let days = Array(
             Self.days(usage.graph, upTo: today, hidden: usage.hidden, isExact: &isExact)
                 .drop { $0.day < today.adding(days: 1 - most).text })

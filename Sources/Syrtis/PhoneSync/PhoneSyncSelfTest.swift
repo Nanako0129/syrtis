@@ -689,6 +689,7 @@ enum PhoneSyncSelfTest {
         var quotaReads = 0
         var optionReads = 0
         var zone = Fixtures.zone
+        let notices = NotificationCenter()
         var isPanelOpen = false
         var now = PhoneSyncSelfTest.start
         var coordinator: PhoneSyncCoordinator!
@@ -725,6 +726,7 @@ enum PhoneSyncSelfTest {
             }
             world.zone = { [unowned self] in zone }
             world.now = { [unowned self] in now }
+            world.notices = notices
             if hasHelper {
                 world.helper = { [launches, outcome, cloud] command, input in
                     launches.change { $0.append(Launch(command: command, input: input)) }
@@ -872,6 +874,17 @@ enum PhoneSyncSelfTest {
         expect(
             stage.ran(3) && stage.sent?.usage.day == "2026-12-26" && stage.sent?.usage.usd == 0,
             "PHONESYNC after midnight it is read again, and today is the new day")
+
+        // Abroad and back, while only the menu bar read the usage there.
+        let travelled = try Stage(isOn: true)
+        defer { travelled.clear() }
+        try travelled.launch()
+        let isSent = travelled.ran(1)
+        travelled.notices.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        travelled.coordinator.syncNow()
+        expect(
+            isSent && travelled.ran(2) && travelled.asked == ["graph", "refreshGraph"],
+            "PHONESYNC back in the zone of before, the days are cut again too")
 
         // The phone deletes everything.
         stage.cloud.state.change { ($0.record, $0.hasZone) = (nil, false) }

@@ -296,6 +296,10 @@ enum SnapshotExporterSelfTest {
             sent == elsewhere.union(named.keys) && named.values.allSatisfy(PhoneSyncCopy.sentItems[0].contains)
                 && Mirror(reflecting: full).children.count == 10 && Mirror(reflecting: full.windows[0]).children.count == 7,
             "PHONE the consent sheet names everything a card carries")
+        expect(
+            PhoneSyncCopy.sentItems[1].contains("\(QuotaSnapshot.Limit.days) days")
+                && PhoneSyncCopy.includeNote.contains("\(SnapshotExporter.linkedDays) days"),
+            "PHONE the consent sheet says for how many days usage is sent, and that of linked devices with it")
     }
 
     private static func usage(_ expect: Expect) throws {
