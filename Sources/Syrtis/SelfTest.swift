@@ -23885,7 +23885,10 @@ enum SelfTest {
             /// Runs the main run loop until `condition` holds or 5 s pass.
             func pumpUntil(_ condition: () -> Bool) -> Bool {
                 let deadline = Date(timeIntervalSinceNow: 5)
-                while !condition(), Date() < deadline {
+                // The first success counts: a refresh on another thread may
+                // begin before the condition is asked again.
+                while Date() < deadline {
+                    if condition() { return true }
                     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
                 }
                 return condition()
@@ -24918,7 +24921,10 @@ enum SelfTest {
             }
             func pump(_ condition: () -> Bool) -> Bool {
                 let deadline = Date(timeIntervalSinceNow: 5)
-                while !condition(), Date() < deadline {
+                // The first success counts: a refresh on another thread may
+                // begin before the condition is asked again.
+                while Date() < deadline {
+                    if condition() { return true }
                     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
                 }
                 return condition()
