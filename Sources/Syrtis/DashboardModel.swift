@@ -3464,7 +3464,7 @@ extension DeviceOverlayResult {
     static func clientsArgument(singleClient: String?, hidden: Set<String>) -> [String]? {
         if let singleClient { return ClientRegistry.tabSlice(singleClient) }
         let hiddenAll = ClientRegistry.hiddenTabClients(hidden)
-        return hiddenAll.isEmpty ? nil : ClientRegistry.allIds.filter { !hiddenAll.contains($0) }
+        return hiddenAll.isEmpty ? nil : ClientRegistry.usageIds.filter { !hiddenAll.contains($0) }
     }
 
     func key(

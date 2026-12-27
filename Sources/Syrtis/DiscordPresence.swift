@@ -422,10 +422,10 @@ enum DiscordPresence {
     static func selectableClients(
         present: [String]?, hiddenRaw: String, orderRaw: String, selection: ClientSelection
     ) -> [String] {
-        let registered = Set(ClientRegistry.allIds)
+        let registered = Set(ClientRegistry.usageIds)
         guard let present else {
             return ClientRegistry.orderedClients(
-                ClientRegistry.allIds.filter {
+                ClientRegistry.usageIds.filter {
                     !ClientRegistry.hiddenTabClients(ClientRegistry.parseIdSet(hiddenRaw)).contains($0)
                 }, orderRaw: orderRaw)
         }
@@ -488,7 +488,7 @@ enum DiscordPresence {
     /// employer or internal-tool name on a public Discord profile. Gating first
     /// means `style()`'s title-case fallback branch is unreachable from here.
     static func safeClientLabel(_ id: String?) -> String {
-        guard let id, ClientRegistry.allIds.contains(id) else { return neutralClientLabel }
+        guard let id, ClientRegistry.usageIds.contains(id) else { return neutralClientLabel }
         return ClientRegistry.style(id).displayName
     }
 
@@ -622,14 +622,14 @@ enum DiscordPresence {
         let only: Set<String>
         switch selection {
         case .mostUsed:
-            only = Set(ClientRegistry.allIds)
+            only = Set(ClientRegistry.usageIds)
         case .only(let id):
             // Not a fallback to most-used. A selection the registry no longer
             // knows — a rename, a typo written from the command line — would
             // otherwise silently widen "one agent" to "all of them", which is
             // the wrong direction; and if it matched an unregistered id it
             // would target exactly that client's figures under a neutral label.
-            guard ClientRegistry.allIds.contains(id) else { return nil }
+            guard ClientRegistry.usageIds.contains(id) else { return nil }
             only = [id]
         case .malformed:
             return nil

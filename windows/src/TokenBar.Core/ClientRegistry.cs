@@ -108,6 +108,11 @@ public static class ClientRegistry
     public static IReadOnlyList<string> AllIds =>
         [.. Entries.Keys.OrderBy(k => k, StringComparer.Ordinal)];
 
+    /// <summary><see cref="AllIds"/> without the clients that only have a quota:
+    /// the list for anything about usage, such as a request to another device or
+    /// the Discord client picker (macOS <c>usageIds</c>).</summary>
+    public static IReadOnlyList<string> UsageIds => [.. AllIds.Where(id => !QuotaOnlyIds.Contains(id))];
+
     private static readonly HashSet<string> RegisteredNames =
         [.. Entries.Values.Select(e => e.DisplayName)];
 

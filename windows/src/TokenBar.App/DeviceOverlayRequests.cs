@@ -41,6 +41,6 @@ public static class DeviceOverlayRequests
         if (singleClient is not null) { return ClientRegistry.TabSlice(singleClient); }
         var hiddenAll = ClientRegistry.HiddenTabClients(hidden);
         if (hiddenAll.Count == 0) { return null; }
-        return [.. ClientRegistry.AllIds.Where(id => !hiddenAll.Contains(id))];
+        return [.. ClientRegistry.UsageIds.Where(id => !hiddenAll.Contains(id))];
     }
 }

@@ -102,6 +102,24 @@ public class ClientRegistryTests : IDisposable
         Assert.Equal(["perplexity"], ClientRegistry.QuotaOnlyIds);
     }
 
+    // Nothing about usage names it: not the Discord picker before the first
+    // scan, not a selection stored for it, not a request to another device.
+    [Theory]
+    [InlineData("")]
+    [InlineData("perplexity")]
+    public void AClientThatOnlyHasAQuotaIsInNoListAboutUsage(string stored)
+    {
+        DiscordPresence.Selection selection =
+            stored.Length == 0 ? new DiscordPresence.Selection.MostUsed() : new DiscordPresence.Selection.Only(stored);
+        var picker = DiscordPresence.SelectableClients(null, "", "", selection);
+        Assert.Contains("kiro", picker);
+        Assert.DoesNotContain("perplexity", picker);
+
+        var request = global::TokenBar.App.DeviceOverlayRequests.ClientsArgument(null, new HashSet<string> { "claude" })!;
+        Assert.Contains("kiro", request);
+        Assert.DoesNotContain("perplexity", request);
+    }
+
     // Each carries its own brand color, unlike the grey the unregistered
     // fallback uses, so removing an entry changes Style() even where the
     // fallback's title-casing would reproduce the name ("kimchi" → "Kimchi").

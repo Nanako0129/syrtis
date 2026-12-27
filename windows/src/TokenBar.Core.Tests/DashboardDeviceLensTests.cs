@@ -219,7 +219,7 @@ public class DashboardDeviceLensTests : IDisposable
         Assert.True(sync.Sync(AppView.Hourly, null, null, "claude"));
         Assert.True(Pump(() => source.Calls.Count == 2) && Idle(overlay));
         var hidden = ClientRegistry.HiddenTabClients(ClientRegistry.ParseIdSet("claude"));
-        var expected = string.Join(",", ClientRegistry.AllIds.Where(id => !hidden.Contains(id)).Order(StringComparer.Ordinal));
+        var expected = string.Join(",", ClientRegistry.UsageIds.Where(id => !hidden.Contains(id)).Order(StringComparer.Ordinal));
         Assert.All(source.Calls, c => Assert.Equal(expected, c.Clients));
         Assert.Contains("codex", expected.Split(',')); // not this PC's present clients: a remote-only one is asked for
         Assert.DoesNotContain("claude", expected.Split(','));

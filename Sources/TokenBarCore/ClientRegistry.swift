@@ -97,8 +97,10 @@ public enum ClientRegistry {
     /// what they spent.
     static let quotaOnlyIds: Set<String> = ["perplexity"]
 
-    /// `allIds` without the clients that only have a quota. Demo fixtures use
-    /// it so every usage surface renders the same client set.
+    /// `allIds` without the clients that only have a quota: the list for
+    /// anything about usage, such as a request to another device or the Discord
+    /// client picker. Demo fixtures use it so every usage surface renders the
+    /// same client set.
     public static var usageIds: [String] { allIds.filter { !quotaOnlyIds.contains($0) } }
 
     /// Every registered client id, sorted.

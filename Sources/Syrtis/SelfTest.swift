@@ -2455,9 +2455,23 @@ enum SelfTest {
             quotaOnlyPayload.agents.map(AgentLimitsCard.showsPlaceholders) == [false, true, true],
             "a balance without windows is a whole card, with no empty rows under it")
         expect(
-            AgentLimitsCard.creditsLeft(4000.9).filter(\.isNumber) == "4000"
-                && AgentLimitsCard.creditsLeft(0.9).filter(\.isNumber) == "0",
+            [4000.9, 0.9].map { AgentLimitsCard.creditsLeft($0).compactMap(\.wholeNumberValue) }
+                == [[4, 0, 0, 0], [0]],
             "a balance is rounded down, so it never says more than is left")
+        // Nothing about usage names it: not the Discord picker before the first
+        // scan, not a selection stored for it, not a request to another device.
+        expect(
+            ["", "perplexity"].allSatisfy { stored in
+                !DiscordPresence.selectableClients(
+                    present: nil, hiddenRaw: "", orderRaw: "",
+                    selection: stored.isEmpty ? .mostUsed : .only(stored)
+                ).contains("perplexity")
+            }
+                && DiscordPresence.selectableClients(
+                    present: nil, hiddenRaw: "", orderRaw: "", selection: .mostUsed).contains("kiro")
+                && DeviceOverlayState.clientsArgument(singleClient: nil, hidden: ["claude"])
+                    .map { $0.contains("kiro") && !$0.contains("perplexity") } == true,
+            "a client that only has a quota is in no list about usage")
         // Kiro sells a deepseek plan, so a kiro row logged against deepseek is
         // its own spend — the owning-source rule resolves it to kiro.
         expect(
@@ -25419,7 +25433,7 @@ enum SelfTest {
             fake3.set { $0.calls = [] }
             let hiddenClientsArgument = DeviceOverlayState.clientsArgument(
                 singleClient: nil, hidden: ["claude"])
-            let expectedHidden = ClientRegistry.allIds.filter {
+            let expectedHidden = ClientRegistry.usageIds.filter {
                 !ClientRegistry.hiddenTabClients(["claude"]).contains($0)
             }
             expect(DeviceOverlayState.clientsArgument(singleClient: nil, hidden: []) == nil

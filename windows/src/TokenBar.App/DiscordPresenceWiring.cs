@@ -66,7 +66,7 @@ internal static class DiscordClassifiers
     internal static HashSet<string> EffectivePublished(
         Selection selection, IReadOnlySet<string> hidden, IReadOnlySet<string>? contributors = null)
     {
-        var registered = ClientRegistry.AllIds;
+        var registered = ClientRegistry.UsageIds;
         IEnumerable<string> selected = selection switch
         {
             Selection.MostUsed => registered,
