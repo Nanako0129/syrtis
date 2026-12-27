@@ -51,7 +51,7 @@ const en = {
     brand: 'Syrtis',
     gloss: 'From σύρω, to drag: sand carried along until it settles into shoals.',
     h1: 'Where your tokens settle.',
-    lede: 'Syrtis (formerly TokenBar) is a free, open-source macOS menu-bar app, with a tray version for Windows, that reads the session logs already on your computer to show what your AI coding tools cost. It tallies tokens and spend across 25+ agents on-device, with no account and no telemetry. Nothing is uploaded unless you turn on iPhone sync, which uses your own iCloud.',
+    lede: 'Syrtis (formerly TokenBar) is a free, open-source macOS menu-bar app, with a tray version for Windows, that reads the session logs already on your computer to show what your AI coding tools cost. It tallies tokens and spend across 25+ agents on-device, with no account and no telemetry. Sync for the iPhone app is off until you turn it on, and uses your own iCloud.',
     works: 'Reads session logs from 25+ tools, including Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot, Kiro, and Antigravity.',
     canvasLabel: 'Sand settling into strata and rising above the waterline, reshaped by the current',
   },
