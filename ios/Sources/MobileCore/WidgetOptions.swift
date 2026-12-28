@@ -44,7 +44,7 @@ public struct WidgetOptions: Sendable {
                             name: name + " \u{B7} " + Copy.window(kind: $0.kind, label: $0.label), provider: card.provider)
                     })
             }
-            computers.append(Computer(name: Copy.computer(snapshot.source.name, index + 1), accounts: accounts))
+            computers.append(Computer(name: Copy.computer(snapshot.source.name), accounts: accounts))
             if index == 0 {
                 for account in accounts where accounts.filter({ $0.provider == account.provider }).count > 1 {
                     if !shared.contains(account.provider) { shared.append(account.provider) }

@@ -6,15 +6,19 @@ import Testing
 private let now = Date(timeIntervalSince1970: 1_798_183_200)
 private func at(_ minutes: Double) -> Date { now.addingTimeInterval(minutes * 60) }
 
-private func value(_ id: String, _ minutes: Double) -> QuotaSnapshot {
+private func value(_ id: String, _ minutes: Double, called: String? = nil) -> QuotaSnapshot {
     var value = DemoData.snapshot(now: now, zone: TimeZone(identifier: "Asia/Taipei")!)
-    value.source = .init(id: id, name: "Mac")
+    value.source = .init(id: id, name: called ?? "Mac \(id.prefix(8))")
     value.generatedAt = at(minutes)
+    // One login has another id on each Mac.
+    for index in value.cards.indices { value.cards[index].id += "-\(id.prefix(8))" }
     return value
 }
 
-private func record(_ id: String, _ minutes: Double, name: String? = nil) throws -> SnapshotRecord {
-    SnapshotRecord(name: name ?? "record-\(id)", payload: try value(id, minutes).encoded())
+private func record(
+    _ id: String, _ minutes: Double, name: String? = nil, called: String? = nil
+) throws -> SnapshotRecord {
+    SnapshotRecord(name: name ?? "record-\(id)", payload: try value(id, minutes, called: called).encoded())
 }
 
 private func newer(_ name: String) -> SnapshotRecord {
@@ -142,6 +146,92 @@ extension SnapshotCache {
     }
 }
 
+/// A Mac sends its model for a name, so two are easily called the same.
+@Suite struct MacsOfOneName {
+    private func names(_ summary: CacheSummary) -> [String: String] {
+        Dictionary(uniqueKeysWithValues: summary.macs.map { ($0.id, $0.name) })
+    }
+
+    @Test func theSecondStaysTheSecond() throws {
+        let expected = ["a": "MacBook Pro", "b": "MacBook Pro 2"]
+        let fixture = Fixture()
+        // The one that was here first, and is shown, has the later id.
+        #expect(names(fixture.found([try record("b", 0, called: "MacBook Pro")])) == ["b": "MacBook Pro"])
+        for turn in 1...4 {
+            let minute = Double(turn)
+            let first = try record("a", turn.isMultiple(of: 2) ? minute : minute - 1, called: "MacBook Pro")
+            let second = try record("b", turn.isMultiple(of: 2) ? minute - 1 : minute, called: "MacBook Pro")
+            let records = turn < 3 ? [first, second] : [second, first]
+            let summary = fixture.found(records, began: minute, now: at(minute))
+            #expect(names(summary) == expected && summary.shown?.source.id == "b")
+            #expect(names(fixture.other().summary()) == expected)
+        }
+        // The Watch, which saw them in another order.
+        #expect(names(Fixture().found([try record("a", 0, called: "MacBook Pro"), try record("b", 0, called: "MacBook Pro")])) == expected)
+    }
+
+    @Test func everyPlaceSaysTheSame() throws {
+        let fixture = Fixture()
+        fixture.found([try record("a", 0, called: "MacBook Pro"), try record("b", -1, called: "MacBook Pro")])
+        let summary = fixture.cache.show("b")
+        let shown = try #require(summary.shown)
+        let card = try #require(shown.cards.first)
+        #expect(HomeModel(shown, now: now).sourceName == "MacBook Pro 2")
+        #expect(DetailModel(shown, cardID: card.id, now: now)?.sourceName == "MacBook Pro 2")
+        let devices = DevicesModel(shown, now: now)
+        #expect(devices.sourceName == "MacBook Pro 2")
+        #expect(devices.devices.first(where: \.isSource)?.name == "MacBook Pro 2")
+        #expect(Set(WidgetOptions(summary.snapshots, defaults: nil).computers.map(\.name)) == ["MacBook Pro", "MacBook Pro 2"])
+
+        var notice = summary
+        notice.shown?.cards = []
+        notice.notices = [.replaced(UUID())]
+        #expect(PageNotice(notice) == .replaced(source: "MacBook Pro 2"))
+        notice.state = .needsUpdate
+        #expect(PageNotice(notice) == .needsUpdate(source: "MacBook Pro 2"))
+    }
+
+    @Test func aTypedNumberIsNotGivenTwice() throws {
+        let called = ["a": "MacBook Pro", "b": "MacBook Pro", "c": "MacBook Pro 2", "d": "MacBook Pro"]
+        let summary = Fixture().found(try called.map { try record($0.key, 0, called: $0.value) })
+        #expect(names(summary) == ["a": "MacBook Pro", "b": "MacBook Pro 3", "c": "MacBook Pro 2", "d": "MacBook Pro 4"])
+    }
+
+    @Test func thoseWithoutANameAreToldApart() throws {
+        let called = ["a": "", "b": "", "c": "Mac"]
+        let summary = Fixture().found(try called.map { try record($0.key, 0, called: $0.value) })
+        #expect(names(summary) == ["a": "Mac", "b": "Mac 2", "c": "Mac 3"])
+        #expect(names(Fixture().found([try record("a", 0, called: "")])) == ["a": ""])
+    }
+
+    /// The menu had numbered an unnamed one by its place, which may be the
+    /// number that another Mac was given.
+    @Test func theMenuOfAWidgetNumbersNothingItself() throws {
+        func menu(_ called: [String: String]) throws -> [String] {
+            let summary = Fixture().found(try called.map { try record($0.key, 0, called: $0.value) })
+            return WidgetOptions(summary.snapshots, defaults: nil).computers.map(\.name).sorted()
+        }
+        #expect(try menu(["a": "", "b": "Studio"]) == ["Mac", "Studio"])
+        #expect(try menu(["a": "", "b": "Computer", "c": "Computer"]) == ["Computer", "Computer 2", "Mac"])
+    }
+
+    @Test func theNumberGoesWithTheOtherMacAndAWidgetStays() throws {
+        let fixture = Fixture()
+        let two = fixture.found([try record("a", 0, called: "MacBook Pro"), try record("b", -1, called: "MacBook Pro")])
+        let login = try #require(two.snapshots.first { $0.source.id == "b" }?.cards.first).id
+        func source(_ summary: CacheSummary) throws -> QuotaSnapshot.Source {
+            WidgetSource(.login(login), shown: try #require(summary.shown), snapshots: summary.snapshots).everything.source
+        }
+        // Set to the one that the app does not show.
+        #expect(two.shown?.source.id == "a")
+        #expect(try source(two) == .init(id: "b", name: "MacBook Pro 2"))
+        let one = fixture.found([try record("b", 1, called: "MacBook Pro")], began: 1, now: at(1))
+        #expect(names(one) == ["b": "MacBook Pro"])
+        #expect(try source(one) == .init(id: "b", name: "MacBook Pro"))
+        #expect(one.shown == value("b", 1, called: "MacBook Pro"))
+    }
+}
+
 @Suite struct Clearing {
     static let definite: [FetchResult] = [.noAccount, .empty(account: "A"), .found(account: "A", records: [])]
 
@@ -180,6 +270,40 @@ extension SnapshotCache {
         #expect(summary.state == .failed && summary.shown == nil && summary.macs.isEmpty && isCleared(summary))
         #expect(fixture.other().summary() == summary)
         #expect(fixture.files().isEmpty)
+    }
+
+    /// A failed fetch knew the account at minute 3. What began before it may
+    /// still bring that account's records, but not say that nobody is signed in.
+    @Test(arguments: [true, false]) func startingOverForTheSameAccountKeepsItKnown(_ isIndexLost: Bool) throws {
+        let fixture = Fixture()
+        if isIndexLost {
+            fixture.found([try record("b", -5)], "B")
+            try Data("{".utf8).write(to: fixture.index)
+        } else {
+            fixture.found([try record("a", -5)])
+        }
+        func apply(_ result: FetchResult, _ began: Double) -> CacheSummary {
+            fixture.cache.apply(result, begunAt: at(began), now: at(4))
+        }
+        _ = apply(.failed(account: "B"), 3)
+        #expect(apply(.found(account: "B", records: [try record("b", -4)]), 1).macs.map(\.id) == ["b"])
+        // The last Mac is gone, which starts over too.
+        if !isIndexLost { #expect(apply(.empty(account: "B"), 1.5).macs.isEmpty) }
+        let late = apply(.noAccount, 2)
+        #expect(late.state != .noAccount && late.macs.map(\.id) == (isIndexLost ? ["b"] : []))
+        #expect(apply(.found(account: "A", records: [try record("a", -4)]), 2.5).macs.allSatisfy { $0.id != "a" })
+        // A sign-out that began later counts.
+        #expect(apply(.noAccount, 3.5).state == .noAccount)
+    }
+
+    @Test func aConfirmationYetToComeIsDroppedWhenStartingOver() throws {
+        let fixture = Fixture()
+        fixture.found([try record("b", -5)], "B")
+        try Data("{".utf8).write(to: fixture.index)
+        _ = fixture.cache.apply(.failed(account: "B"), begunAt: at(3), now: at(4))
+        // The clock was set back before the records were found again.
+        #expect(fixture.found([try record("b", -4)], "B", began: -1, now: at(0)).macs.map(\.id) == ["b"])
+        #expect(fixture.cache.apply(.noAccount, begunAt: at(2), now: at(4)).state == .noAccount)
     }
 
     @Test func aFileThatCannotBeDeletedIsNeverReturned() throws {
