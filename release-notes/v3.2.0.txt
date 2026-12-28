@@ -1,0 +1,9 @@
+Before you update:
+- Antigravity: the main card is now read with agy only. The switches "Read from running Antigravity IDE" and "Use OAuth direct internal API" are gone, because Antigravity's terms list what they did among the things that can suspend an account. If the card asks for agy, install it and sign in (#689, #688).
+
+Features:
+- Mac: your quotas and usage on the iPhone, with widgets and an Apple Watch app, through your own iCloud. The app is a beta on TestFlight: https://testflight.apple.com/join/BPZwHyYJ . Turn on "Sync to iPhone" under Settings > Devices. It is off by default and can show exactly what is sent (#678, #680, #692).
+- Perplexity: a card with the weekly quota and the credits left. It needs a Pro, Max or Enterprise plan and Perplexity's own CLI, signed in with "perplexity login" (#693).
+
+Fixes:
+- Mac: the side wheel of a mouse did not move the row of client tabs while a tool such as Mos smoothed the scrolling (#696).
