@@ -23,6 +23,8 @@ final class WatchStore {
         WidgetCenter.shared.reloadAllTimelines()
     }
     @ObservationIgnored private var refreshing: Task<Void, Never>?
+    /// How many full ones have begun.
+    @ObservationIgnored private var refreshes = 0
     @ObservationIgnored private var isSubscribed = false
 
     /// Why there is nothing to show.
@@ -35,12 +37,36 @@ final class WatchStore {
             await refreshing.value
             if !isTold { return }
         }
+        refreshes += 1
         let work = Task {
             await load(isTold)
             refreshing = nil
         }
         refreshing = work
         await work.value
+    }
+
+    /// The system ends an app that takes more than a few seconds of its time in
+    /// the background. Five leave some for storing and for the widgets. No task
+    /// of its own, so that it stops when the system says so.
+    private static let brief: TimeInterval = 5
+
+    /// It gives way to a full refresh, which must not wait for it: whatever that
+    /// has found is newer, even when it began and ended in between. Nor does it
+    /// look which computer the phone shows; that waits for the next full one.
+    func refreshBriefly() async {
+        guard refreshing == nil, let sync = PhoneSync.shared else { return }
+        let before = refreshes
+        func isOvertaken() -> Bool { Task.isCancelled || refreshes != before }
+        if summary == nil {
+            // Nil when the time is up.
+            guard let held = await sync.held(), !isOvertaken() else { return }
+            take(held)
+        }
+        guard summary?.isRecent(.now) != true, !isOvertaken() else { return }
+        let new = await sync.refresh(timeout: Self.brief)
+        guard !isOvertaken() else { return }
+        take(new)
     }
 
     private func load(_ isTold: Bool) async {

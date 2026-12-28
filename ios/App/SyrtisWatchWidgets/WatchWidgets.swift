@@ -112,16 +112,20 @@ struct WatchQuotaProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: WatchQuotaIntent, in context: Context) async -> Timeline<WatchQuotaEntry> {
-        let first = entry(configuration, await PhoneSync.shared?.recent(timeout: 10))
+        #if DEBUG
+            CloudLog.add("face \(context.family) asked")
+        #endif
+        let answer = await PhoneSync.shared?.answer("watch.quota", timeout: 10)
+        let first = entry(configuration, answer?.summary)
         #if DEBUG
             let age = first.source.content(at: .now).readAt.map { Int(Date.now.timeIntervalSince($0) / 60) } ?? -1
-            CloudLog.add("face \(context.family) demo=\(first.isDemo) age=\(age) size=\(Int(context.displaySize.width))x\(Int(context.displaySize.height))")
+            CloudLog.add("face \(context.family) held=\(answer?.again != nil) demo=\(first.isDemo) age=\(age) size=\(Int(context.displaySize.width))x\(Int(context.displaySize.height))")
         #endif
         if !first.isDemo { first.source.remember(PhoneSync.defaults) }
         let dates = first.source.dates(from: first.date)
         return Timeline(
             entries: dates.map { WatchQuotaEntry(date: $0, source: first.source, theme: first.theme, isDemo: first.isDemo) },
-            policy: .after(WidgetSource.reload(dates, now: first.date, every: WidgetSource.watchRefresh)))
+            policy: .after(WidgetSource.reload(dates, now: first.date, every: answer?.again ?? WidgetSource.watchRefresh)))
     }
 
     /// Up while something will not last, so that the card comes up by itself then
@@ -221,7 +225,8 @@ struct WatchUsageProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: WatchUsageIntent, in context: Context) async -> Timeline<WatchUsageEntry> {
-        let first = entry(configuration, await PhoneSync.shared?.recent(timeout: 10))
+        let answer = await PhoneSync.shared?.answer("watch.usage", timeout: 10)
+        let first = entry(configuration, answer?.summary)
         var alone = first.snapshot
         alone?.cards = []
         let dates = [first.date] + (alone?.transitionDates(after: first.date, freshFor: Freshness.widgetLimit) ?? [])
@@ -229,7 +234,7 @@ struct WatchUsageProvider: AppIntentTimelineProvider {
             entries: dates.map {
                 WatchUsageEntry(date: $0, snapshot: first.snapshot, unit: first.unit, theme: first.theme, isDemo: first.isDemo)
             },
-            policy: .after(WidgetSource.reload([], now: first.date, every: WidgetSource.watchRefresh)))
+            policy: .after(WidgetSource.reload([], now: first.date, every: answer?.again ?? WidgetSource.watchRefresh)))
     }
 
     private func sample(_ unit: UsageUnit, _ theme: ThemeID) -> WatchUsageEntry {

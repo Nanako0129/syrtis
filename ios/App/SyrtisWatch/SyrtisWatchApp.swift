@@ -16,11 +16,31 @@ struct SyrtisWatchApp: App {
                 PhoneLink.shared.ask()
                 Task { await WatchStore.shared.refresh() }
             }
+            .backgroundTask(.appRefresh(WatchRefresh.name)) {
+                await WatchRefresh.ask()
+                #if DEBUG
+                    CloudLog.add("background refresh")
+                #endif
+                await WatchStore.shared.refreshBriefly()
+            }
+    }
+}
+
+/// Now and then, so that the widgets find something new without asking iCloud
+/// themselves. The system decides when, and may not at all.
+enum WatchRefresh {
+    static let name = "refresh"
+    @MainActor static func ask() {
+        WKApplication.shared().scheduleBackgroundRefresh(
+            withPreferredDate: .now.addingTimeInterval(WidgetSource.watchRefresh), userInfo: name as NSString) { _ in }
     }
 }
 
 final class WatchDelegate: NSObject, WKApplicationDelegate {
-    func applicationDidFinishLaunching() { PhoneLink.shared.start() }
+    func applicationDidFinishLaunching() {
+        PhoneLink.shared.start()
+        WatchRefresh.ask()
+    }
 
     /// iCloud says that something changed.
     func didReceiveRemoteNotification(_ userInfo: [AnyHashable: Any]) async -> WKBackgroundFetchResult {

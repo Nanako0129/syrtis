@@ -23,6 +23,21 @@ struct PhoneSync: Sendable {
         return await refresh(timeout: timeout)
     }
 
+    #if os(watchOS)
+        /// For a widget, which must not stay blank: see `WidgetPatience`. The
+        /// second is how soon to ask again, when this is not the last word.
+        func answer(_ kind: String, timeout: TimeInterval) async -> (summary: CacheSummary?, again: TimeInterval?) {
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+            defer { WidgetPatience.answered(kind, build: build, Self.defaults) }
+            let held = await held()
+            if let held, held.isRecent(.now) { return (held, nil) }
+            if !WidgetPatience.mayWait(kind, build: build, holds: held?.shown != nil, Self.defaults) {
+                return (held, WidgetPatience.soon)
+            }
+            return (await refresh(timeout: timeout) ?? held, nil)
+        }
+    #endif
+
     /// Nil when the system would not let the cache be touched.
     func refresh(timeout: TimeInterval = 30) async -> CacheSummary? {
         let begun = Date.now

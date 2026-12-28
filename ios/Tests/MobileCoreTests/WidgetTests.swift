@@ -277,6 +277,51 @@ struct WidgetTests {
         #expect(kept(out).isEmpty && kept(several, at: minutes(201)).isEmpty)
     }
 
+    // MARK: Answering
+
+    @Test func aWatchWidgetThatWasEndedAnswersAtOnceTheNextTime() throws {
+        try withDefaults { defaults in
+            func mayWait(_ build: String = "1", _ kind: String = "watch.quota") -> Bool {
+                WidgetPatience.mayWait(kind, build: build, holds: true, defaults)
+            }
+            func answered(_ build: String = "1") { WidgetPatience.answered("watch.quota", build: build, defaults) }
+            // The first answer of a build.
+            #expect(!mayWait())
+            answered()
+            #expect(mayWait())
+            answered()
+            #expect(mayWait() && !mayWait("1", "watch.usage"))
+            // Ended while it waited: nobody said `answered`.
+            #expect(!mayWait())
+            answered()
+            #expect(mayWait())
+            answered()
+            // An update.
+            #expect(!mayWait("2"))
+            answered("2")
+            #expect(mayWait("2"))
+        }
+        #expect(!WidgetPatience.mayWait("watch.quota", build: "1", holds: true, nil))
+    }
+
+    /// Just installed, and the app never opened: only iCloud has something.
+    @Test func aWatchWidgetWithNothingAsksFirstButNotTwiceInVain() throws {
+        try withDefaults { defaults in
+            func mayWait(_ holds: Bool = false, _ build: String = "1") -> Bool {
+                WidgetPatience.mayWait("watch.quota", build: build, holds: holds, defaults)
+            }
+            #expect(mayWait())
+            // Ended while it waited, and then it says that it has nothing.
+            #expect(!mayWait())
+            WidgetPatience.answered("watch.quota", build: "1", defaults)
+            #expect(mayWait())
+            // An update in between: that build has not tried yet.
+            #expect(mayWait(false, "2"))
+            // The app was opened meanwhile.
+            #expect(!mayWait(true, "2"))
+        }
+    }
+
     // MARK: Redrawing
 
     @Test func aWriteThatSaysNothingNewIsNotWorthADrawing() {
