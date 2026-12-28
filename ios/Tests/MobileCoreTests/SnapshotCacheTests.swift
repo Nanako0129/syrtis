@@ -256,6 +256,30 @@ extension SnapshotCache {
         #expect(fixture.files().isEmpty)
     }
 
+    /// A failed fetch knew the account at minute 3. What began before it may
+    /// still bring that account's records, but not say that nobody is signed in.
+    @Test(arguments: [true, false]) func startingOverForTheSameAccountKeepsItKnown(_ isIndexLost: Bool) throws {
+        let fixture = Fixture()
+        if isIndexLost {
+            fixture.found([try record("b", -5)], "B")
+            try Data("{".utf8).write(to: fixture.index)
+        } else {
+            fixture.found([try record("a", -5)])
+        }
+        func apply(_ result: FetchResult, _ began: Double) -> CacheSummary {
+            fixture.cache.apply(result, begunAt: at(began), now: at(4))
+        }
+        _ = apply(.failed(account: "B"), 3)
+        #expect(apply(.found(account: "B", records: [try record("b", -4)]), 1).macs.map(\.id) == ["b"])
+        // The last Mac is gone, which starts over too.
+        if !isIndexLost { #expect(apply(.empty(account: "B"), 1.5).macs.isEmpty) }
+        let late = apply(.noAccount, 2)
+        #expect(late.state != .noAccount && late.macs.map(\.id) == (isIndexLost ? ["b"] : []))
+        #expect(apply(.found(account: "A", records: [try record("a", -4)]), 2.5).macs.allSatisfy { $0.id != "a" })
+        // A sign-out that began later counts.
+        #expect(apply(.noAccount, 3.5).state == .noAccount)
+    }
+
     @Test func aFileThatCannotBeDeletedIsNeverReturned() throws {
         let fixture = Fixture()
         fixture.found([try record("a", 0)])

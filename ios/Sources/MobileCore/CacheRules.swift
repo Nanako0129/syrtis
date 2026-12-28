@@ -292,7 +292,10 @@ struct CacheState: Codable, Equatable {
     }
 
     private mutating func startOver(account: String?) {
-        self = CacheState(account: account, notices: [.cleared(UUID())])
+        // For the same account it stays known when that was last confirmed: an
+        // earlier answer about another account, or none, is still out of date.
+        let confirmed = account != nil && account == self.account ? accountAsOf : nil
+        self = CacheState(account: account, accountAsOf: confirmed, notices: [.cleared(UUID())])
     }
 
     /// What each Mac is called on every page, in the widgets and on the Watch. A
