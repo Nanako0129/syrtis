@@ -86,3 +86,29 @@ public struct WidgetDrawing: Codable, Equatable, Sendable {
         defaults?.set(try? JSONEncoder().encode(self), forKey: Self.key)
     }
 }
+
+/// Whether a widget on the Watch may wait for iCloud before it answers.
+///
+/// The system shows a blank card until the first answer of a new build has
+/// come, and ends a widget that takes too long without telling anybody. One
+/// that begins with iCloud each time could so stay blank until the app was
+/// opened. So the first answer of a build is what is held, and so is the one
+/// after an attempt that never came to its end.
+public enum WidgetPatience {
+    private static func key(_ kind: String) -> String { "widget.answered." + kind }
+
+    /// Call `answered` when the answer is ready, waited for or not.
+    public static func mayWait(_ kind: String, build: String, _ defaults: UserDefaults?) -> Bool {
+        guard defaults?.string(forKey: key(kind)) == build else { return false }
+        // Missing for as long as it waits, and for good if it is ended.
+        defaults?.removeObject(forKey: key(kind))
+        return true
+    }
+    public static func answered(_ kind: String, build: String, _ defaults: UserDefaults?) {
+        defaults?.set(build, forKey: key(kind))
+    }
+
+    /// How soon to ask again after an answer that asked nobody. The least time
+    /// between two that the system grants.
+    public static let soon: TimeInterval = 5 * 60
+}

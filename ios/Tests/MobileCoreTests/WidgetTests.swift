@@ -277,6 +277,33 @@ struct WidgetTests {
         #expect(kept(out).isEmpty && kept(several, at: minutes(201)).isEmpty)
     }
 
+    // MARK: Answering
+
+    @Test func aWatchWidgetThatWasEndedAnswersAtOnceTheNextTime() throws {
+        try withDefaults { defaults in
+            func mayWait(_ build: String = "1", _ kind: String = "watch.quota") -> Bool {
+                WidgetPatience.mayWait(kind, build: build, defaults)
+            }
+            func answered(_ build: String = "1") { WidgetPatience.answered("watch.quota", build: build, defaults) }
+            // The first answer of a build.
+            #expect(!mayWait())
+            answered()
+            #expect(mayWait())
+            answered()
+            #expect(mayWait() && !mayWait("1", "watch.usage"))
+            // Ended while it waited: nobody said `answered`.
+            #expect(!mayWait())
+            answered()
+            #expect(mayWait())
+            answered()
+            // An update.
+            #expect(!mayWait("2"))
+            answered("2")
+            #expect(mayWait("2"))
+        }
+        #expect(!WidgetPatience.mayWait("watch.quota", build: "1", nil))
+    }
+
     // MARK: Redrawing
 
     @Test func aWriteThatSaysNothingNewIsNotWorthADrawing() {
