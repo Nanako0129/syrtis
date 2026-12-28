@@ -43,12 +43,44 @@ enum BackgroundRefresh {
     }
 }
 
+/// For the app switcher the system pictures an app that has just gone away once
+/// in light and once in dark. The pages take their colours from `colorScheme`
+/// when their bodies run, which these pictures do not wait for: one came out
+/// with a light page between dark bars, and no chart. A window that keeps the
+/// appearance it had has nothing to draw again.
+@MainActor final class SwitcherPicture {
+    static let shared = SwitcherPicture()
+    /// Only windows that followed the system.
+    private let held = NSHashTable<UIWindow>.weakObjects()
+
+    func start() {
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(hold), name: UIScene.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(letGo), name: UIScene.willEnterForegroundNotification, object: nil)
+    }
+
+    @objc private func hold(_ note: Notification) {
+        for window in (note.object as? UIWindowScene)?.windows ?? [] where window.overrideUserInterfaceStyle == .unspecified {
+            window.overrideUserInterfaceStyle = window.traitCollection.userInterfaceStyle
+            held.add(window)
+        }
+    }
+
+    @objc private func letGo(_ note: Notification) {
+        for window in held.allObjects where window.windowScene === note.object as? UIScene {
+            window.overrideUserInterfaceStyle = .unspecified
+            held.remove(window)
+        }
+    }
+}
+
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(
         _ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         Store.shared.watch.start()
+        SwitcherPicture.shared.start()
         return true
     }
 
