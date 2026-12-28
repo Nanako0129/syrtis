@@ -90,18 +90,21 @@ public struct WidgetDrawing: Codable, Equatable, Sendable {
 /// Whether a widget on the Watch may wait for iCloud before it answers.
 ///
 /// The system shows a blank card until the first answer of a new build has
-/// come, and ends a widget that takes too long without telling anybody. One
+/// come, and may end a widget that takes too long without telling anybody. One
 /// that begins with iCloud each time could so stay blank until the app was
-/// opened. So the first answer of a build is what is held, and so is the one
-/// after an attempt that never came to its end.
+/// opened. So the first answer of a build is what is held, and whatever there
+/// is, be it nothing, follows an attempt that never came to its end.
 public enum WidgetPatience {
     private static func key(_ kind: String) -> String { "widget.answered." + kind }
+    private static func waiting(_ build: String) -> String { "waiting " + build }
 
-    /// Call `answered` when the answer is ready, waited for or not.
-    public static func mayWait(_ kind: String, build: String, _ defaults: UserDefaults?) -> Bool {
-        guard defaults?.string(forKey: key(kind)) == build else { return false }
-        // Missing for as long as it waits, and for good if it is ended.
-        defaults?.removeObject(forKey: key(kind))
+    /// `holds` says whether there are figures to show without iCloud. Call
+    /// `answered` when the answer is ready, waited for or not.
+    public static func mayWait(_ kind: String, build: String, holds: Bool, _ defaults: UserDefaults?) -> Bool {
+        let last = defaults?.string(forKey: key(kind))
+        guard holds ? last == build : last != waiting(build) else { return false }
+        // Stays if the widget is ended before it has answered.
+        defaults?.set(waiting(build), forKey: key(kind))
         return true
     }
     public static func answered(_ kind: String, build: String, _ defaults: UserDefaults?) {

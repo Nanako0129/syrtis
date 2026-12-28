@@ -21,7 +21,7 @@ struct SyrtisWatchApp: App {
                 #if DEBUG
                     CloudLog.add("background refresh")
                 #endif
-                await WatchStore.shared.refresh()
+                await WatchStore.shared.refreshBriefly()
             }
     }
 }

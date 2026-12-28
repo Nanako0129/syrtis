@@ -31,7 +31,7 @@ struct PhoneSync: Sendable {
             defer { WidgetPatience.answered(kind, build: build, Self.defaults) }
             let held = await held()
             if let held, held.isRecent(.now) { return (held, nil) }
-            if let held, held.shown != nil, !WidgetPatience.mayWait(kind, build: build, Self.defaults) {
+            if !WidgetPatience.mayWait(kind, build: build, holds: held?.shown != nil, Self.defaults) {
                 return (held, WidgetPatience.soon)
             }
             return (await refresh(timeout: timeout) ?? held, nil)

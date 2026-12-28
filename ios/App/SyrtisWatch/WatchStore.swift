@@ -43,6 +43,18 @@ final class WatchStore {
         await work.value
     }
 
+    /// The system ends an app that takes more than a few seconds of its time in
+    /// the background. Five leave some for storing and for the widgets. No task
+    /// of its own, so that it stops when the system says so.
+    private static let brief: TimeInterval = 5
+
+    func refreshBriefly() async {
+        guard refreshing == nil, let sync = PhoneSync.shared else { return }
+        if summary == nil { take(await sync.held()) }
+        if summary?.isRecent(.now) != true { take(await sync.refresh(timeout: Self.brief)) }
+        await follow()
+    }
+
     private func load(_ isTold: Bool) async {
         guard let sync = PhoneSync.shared else { return }
         if summary == nil { take(await sync.held()) }
