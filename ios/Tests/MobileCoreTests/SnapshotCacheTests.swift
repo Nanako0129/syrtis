@@ -6,15 +6,17 @@ import Testing
 private let now = Date(timeIntervalSince1970: 1_798_183_200)
 private func at(_ minutes: Double) -> Date { now.addingTimeInterval(minutes * 60) }
 
-private func value(_ id: String, _ minutes: Double) -> QuotaSnapshot {
+private func value(_ id: String, _ minutes: Double, called: String? = nil) -> QuotaSnapshot {
     var value = DemoData.snapshot(now: now, zone: TimeZone(identifier: "Asia/Taipei")!)
-    value.source = .init(id: id, name: "Mac")
+    value.source = .init(id: id, name: called ?? "Mac \(id.prefix(8))")
     value.generatedAt = at(minutes)
     return value
 }
 
-private func record(_ id: String, _ minutes: Double, name: String? = nil) throws -> SnapshotRecord {
-    SnapshotRecord(name: name ?? "record-\(id)", payload: try value(id, minutes).encoded())
+private func record(
+    _ id: String, _ minutes: Double, name: String? = nil, called: String? = nil
+) throws -> SnapshotRecord {
+    SnapshotRecord(name: name ?? "record-\(id)", payload: try value(id, minutes, called: called).encoded())
 }
 
 private func newer(_ name: String) -> SnapshotRecord {
@@ -139,6 +141,78 @@ extension SnapshotCache {
         let summary = fixture.found([try record("a", 0)], began: 1)
         #expect(summary.shown?.source.id == "a" && !isReplaced(summary))
         #expect(summary.macs.map(\.id) == ["a"])
+    }
+}
+
+/// A Mac sends its model for a name, so two are easily called the same.
+@Suite struct MacsOfOneName {
+    private func names(_ summary: CacheSummary) -> [String: String] {
+        Dictionary(uniqueKeysWithValues: summary.macs.map { ($0.id, $0.name) })
+    }
+
+    @Test func theSecondStaysTheSecond() throws {
+        let expected = ["a": "MacBook Pro", "b": "MacBook Pro 2"]
+        let fixture = Fixture()
+        // The one that was here first, and is shown, has the later id.
+        #expect(names(fixture.found([try record("b", 0, called: "MacBook Pro")])) == ["b": "MacBook Pro"])
+        for turn in 1...4 {
+            let minute = Double(turn)
+            let first = try record("a", turn.isMultiple(of: 2) ? minute : minute - 1, called: "MacBook Pro")
+            let second = try record("b", turn.isMultiple(of: 2) ? minute - 1 : minute, called: "MacBook Pro")
+            let records = turn < 3 ? [first, second] : [second, first]
+            let summary = fixture.found(records, began: minute, now: at(minute))
+            #expect(names(summary) == expected && summary.shown?.source.id == "b")
+            #expect(names(fixture.other().summary()) == expected)
+        }
+        // The Watch, which saw them in another order.
+        #expect(names(Fixture().found([try record("a", 0, called: "MacBook Pro"), try record("b", 0, called: "MacBook Pro")])) == expected)
+    }
+
+    @Test func everyPlaceSaysTheSame() throws {
+        let fixture = Fixture()
+        fixture.found([try record("a", 0, called: "MacBook Pro"), try record("b", -1, called: "MacBook Pro")])
+        let summary = fixture.cache.show("b")
+        let shown = try #require(summary.shown)
+        let card = try #require(shown.cards.first)
+        #expect(HomeModel(shown, now: now).sourceName == "MacBook Pro 2")
+        #expect(DetailModel(shown, cardID: card.id, now: now)?.sourceName == "MacBook Pro 2")
+        let devices = DevicesModel(shown, now: now)
+        #expect(devices.sourceName == "MacBook Pro 2")
+        #expect(devices.devices.first(where: \.isSource)?.name == "MacBook Pro 2")
+        #expect(Set(WidgetOptions(summary.snapshots, defaults: nil).computers.map(\.name)) == ["MacBook Pro", "MacBook Pro 2"])
+
+        var notice = summary
+        notice.shown?.cards = []
+        notice.notices = [.replaced(UUID())]
+        #expect(PageNotice(notice) == .replaced(source: "MacBook Pro 2"))
+        notice.state = .needsUpdate
+        #expect(PageNotice(notice) == .needsUpdate(source: "MacBook Pro 2"))
+    }
+
+    @Test func aTypedNumberIsNotGivenTwice() throws {
+        let called = ["a": "MacBook Pro", "b": "MacBook Pro", "c": "MacBook Pro 2", "d": "MacBook Pro"]
+        let summary = Fixture().found(try called.map { try record($0.key, 0, called: $0.value) })
+        #expect(names(summary) == ["a": "MacBook Pro", "b": "MacBook Pro 3", "c": "MacBook Pro 2", "d": "MacBook Pro 4"])
+    }
+
+    @Test func thoseWithoutANameAreToldApart() throws {
+        let called = ["a": "", "b": "", "c": "Mac"]
+        let summary = Fixture().found(try called.map { try record($0.key, 0, called: $0.value) })
+        #expect(names(summary) == ["a": "Mac", "b": "Mac 2", "c": "Mac 3"])
+        #expect(names(Fixture().found([try record("a", 0, called: "")])) == ["a": ""])
+    }
+
+    @Test func theNumberGoesWithTheOtherMacAndAWidgetStays() throws {
+        let fixture = Fixture()
+        let two = fixture.found([try record("a", 0, called: "MacBook Pro"), try record("b", -1, called: "MacBook Pro")])
+        let login = try #require(two.snapshots.first { $0.source.id == "b" }?.cards.first).id
+        func source(_ summary: CacheSummary) throws -> QuotaSnapshot.Source {
+            WidgetSource(.login(login), shown: try #require(summary.shown), snapshots: summary.snapshots).everything.source
+        }
+        let one = fixture.found([try record("b", 1, called: "MacBook Pro")], began: 1, now: at(1))
+        #expect(names(one) == ["b": "MacBook Pro"])
+        #expect(try source(one) == .init(id: "b", name: "MacBook Pro"))
+        #expect(one.shown == value("b", 1, called: "MacBook Pro"))
     }
 }
 

@@ -295,8 +295,33 @@ struct CacheState: Codable, Equatable {
         self = CacheState(account: account, notices: [.cleared(UUID())])
     }
 
+    /// What each Mac is called on every page, in the widgets and on the Watch. A
+    /// Mac sends its model unless its owner typed a name, so two of them easily
+    /// have the same one, and those get a number. By id: which one is the second
+    /// may not depend on who wrote last or on what this device saw first.
+    var shownNames: [String: String] {
+        func plain(_ mac: Mac) -> String { Copy.computer(mac.name) }
+        let shared = Dictionary(grouping: macs, by: plain).filter { $1.count > 1 }
+        var taken = Set(macs.map(plain))
+        var names = Dictionary(macs.map { ($0.id, $0.name) }) { first, _ in first }
+        for (name, group) in shared.sorted(by: { $0.key < $1.key }) {
+            var number = 1
+            for (index, mac) in group.sorted(by: { $0.id < $1.id }).enumerated() {
+                var own = name
+                while index > 0, !taken.insert(own).inserted {
+                    number += 1
+                    own = "\(name) \(number)"
+                }
+                names[mac.id] = own
+            }
+        }
+        return names
+    }
+
     var summary: CacheSummary {
-        let shown = macs.first { $0.id == shownID }?.content?.snapshot
+        let names = shownNames
+        let snapshots = macs.compactMap { mac in mac.content?.snapshot.called(names[mac.id] ?? mac.name) }
+        let shown = snapshots.first { $0.source.id == shownID }
         let problems = problems.filter { $0.reason == .unreadable || $0.needsUpdate }
         let state: CacheSummary.State =
             if isSignedOut {
@@ -310,9 +335,22 @@ struct CacheState: Codable, Equatable {
             }
         return CacheSummary(
             state: state,
-            macs: macs.map { KnownMac(id: $0.id, name: $0.name, writtenAt: $0.writtenAt) }
+            macs: macs.map { KnownMac(id: $0.id, name: names[$0.id] ?? $0.name, writtenAt: $0.writtenAt) }
                 .sorted { ($0.name, $0.id) < ($1.name, $1.id) },
-            shown: shown, problems: problems, notices: notices, snapshots: macs.compactMap { $0.content?.snapshot },
+            shown: shown, problems: problems, notices: notices, snapshots: snapshots,
             checkedAt: asOf == .distantPast ? nil : asOf)
+    }
+}
+
+extension QuotaSnapshot {
+    /// The same snapshot, of a computer that is shown under this name.
+    fileprivate func called(_ name: String) -> QuotaSnapshot {
+        guard name != source.name else { return self }
+        var copy = self
+        copy.source.name = name
+        for index in copy.usage.devices.indices where copy.usage.devices[index].isSource {
+            copy.usage.devices[index].name = name
+        }
+        return copy
     }
 }
