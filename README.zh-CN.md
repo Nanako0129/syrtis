@@ -87,7 +87,7 @@ scoop install syrtis
 
 ### iPhone 与 Apple Watch（测试版）
 
-从 [TestFlight](TODO-TESTFLIGHT-LINK) 加入。App 显示的是 Mac 上的 Syrtis 存在你自己 iCloud 里的数据，所以 Mac 需要 Syrtis 3.2.0 或更高版本，在“设置 → 设备”中打开“同步到 iPhone”，并使用同一个 iCloud 账户。需要 iOS 26，手表需要 watchOS 26。Windows 还不能同步过来。[保存了哪些数据、如何删除（英文）](https://syrtis.nyanako.com/privacy/)。
+从 [TestFlight](https://testflight.apple.com/join/BPZwHyYJ) 加入。App 显示的是 Mac 上的 Syrtis 存在你自己 iCloud 里的数据，所以 Mac 需要 Syrtis 3.2.0 或更高版本，在“设置 → 设备”中打开“同步到 iPhone”，并使用同一个 iCloud 账户。需要 iOS 26，手表需要 watchOS 26。Windows 还不能同步过来。[保存了哪些数据、如何删除（英文）](https://syrtis.nyanako.com/privacy/)。
 
 ## 工作原理
 

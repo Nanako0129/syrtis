@@ -87,7 +87,7 @@ See [`windows/README.md`](windows/README.md) for the channels, supported provide
 
 ### iPhone and Apple Watch (beta)
 
-Join on [TestFlight](TODO-TESTFLIGHT-LINK). The app shows what Syrtis on a Mac keeps in your own iCloud, so it needs Syrtis 3.2.0 or later there, with "Sync to iPhone" turned on under Settings → Devices, and the same iCloud account. Requires iOS 26, and watchOS 26 for the Watch. Windows cannot sync to it yet. [What is kept, and how to delete it](https://syrtis.nyanako.com/privacy/).
+Join on [TestFlight](https://testflight.apple.com/join/BPZwHyYJ). The app shows what Syrtis on a Mac keeps in your own iCloud, so it needs Syrtis 3.2.0 or later there, with "Sync to iPhone" turned on under Settings → Devices, and the same iCloud account. Requires iOS 26, and watchOS 26 for the Watch. Windows cannot sync to it yet. [What is kept, and how to delete it](https://syrtis.nyanako.com/privacy/).
 
 ## How it works
 
