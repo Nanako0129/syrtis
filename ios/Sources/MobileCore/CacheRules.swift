@@ -193,7 +193,7 @@ struct CacheState: Codable, Equatable {
         switch result {
         case .noAccount:
             let outcome: Outcome = isSignedOut ? .kept : .cleared
-            if !isSignedOut { startOver(account: nil) }
+            if !isSignedOut { startOver(account: nil, now: now) }
             isSignedOut = true
             hasFailed = false
             asOf = begunAt
@@ -202,7 +202,7 @@ struct CacheState: Codable, Equatable {
             var outcome = Outcome.kept
             if let known, known != account {
                 let (wasLost, before) = (isIndexLost, asOf)
-                startOver(account: known)
+                startOver(account: known, now: now)
                 isIndexLost = wasLost
                 // It says whose account it is and nothing about the records: an
                 // earlier answer of this new account is still worth having.
@@ -236,7 +236,7 @@ struct CacheState: Codable, Equatable {
         var held = macs
         if isIndexLost || account != self.account {
             held = isIndexLost ? unlisted(account) : []
-            startOver(account: account)
+            startOver(account: account, now: now)
             outcome = .cleared
         }
         var found: [String: Mac] = [:]
@@ -273,7 +273,7 @@ struct CacheState: Codable, Equatable {
             macs = shown + newest.filter { $0.id != shownID }.prefix(Self.most - shown.count)
         }
         if macs.isEmpty, !held.isEmpty {
-            startOver(account: account)
+            startOver(account: account, now: now)
             outcome = .cleared
         }
         problems = refused.sorted { $0.key < $1.key }.map { name, reason in
@@ -291,10 +291,11 @@ struct CacheState: Codable, Equatable {
         return outcome
     }
 
-    private mutating func startOver(account: String?) {
+    private mutating func startOver(account: String?, now: Date) {
         // For the same account it stays known when that was last confirmed: an
         // earlier answer about another account, or none, is still out of date.
-        let confirmed = account != nil && account == self.account ? accountAsOf : nil
+        // Not a time yet to come, from before the clock was set back.
+        let confirmed = account != nil && account == self.account ? accountAsOf.flatMap { $0 <= now ? $0 : nil } : nil
         self = CacheState(account: account, accountAsOf: confirmed, notices: [.cleared(UUID())])
     }
 

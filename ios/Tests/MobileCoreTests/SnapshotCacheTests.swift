@@ -10,6 +10,8 @@ private func value(_ id: String, _ minutes: Double, called: String? = nil) -> Qu
     var value = DemoData.snapshot(now: now, zone: TimeZone(identifier: "Asia/Taipei")!)
     value.source = .init(id: id, name: called ?? "Mac \(id.prefix(8))")
     value.generatedAt = at(minutes)
+    // One login has another id on each Mac.
+    for index in value.cards.indices { value.cards[index].id += "-\(id.prefix(8))" }
     return value
 }
 
@@ -202,6 +204,17 @@ extension SnapshotCache {
         #expect(names(Fixture().found([try record("a", 0, called: "")])) == ["a": ""])
     }
 
+    /// The menu had numbered an unnamed one by its place, which may be the
+    /// number that another Mac was given.
+    @Test func theMenuOfAWidgetNumbersNothingItself() throws {
+        func menu(_ called: [String: String]) throws -> [String] {
+            let summary = Fixture().found(try called.map { try record($0.key, 0, called: $0.value) })
+            return WidgetOptions(summary.snapshots, defaults: nil).computers.map(\.name).sorted()
+        }
+        #expect(try menu(["a": "", "b": "Studio"]) == ["Mac", "Studio"])
+        #expect(try menu(["a": "", "b": "Computer", "c": "Computer"]) == ["Computer", "Computer 2", "Mac"])
+    }
+
     @Test func theNumberGoesWithTheOtherMacAndAWidgetStays() throws {
         let fixture = Fixture()
         let two = fixture.found([try record("a", 0, called: "MacBook Pro"), try record("b", -1, called: "MacBook Pro")])
@@ -209,6 +222,9 @@ extension SnapshotCache {
         func source(_ summary: CacheSummary) throws -> QuotaSnapshot.Source {
             WidgetSource(.login(login), shown: try #require(summary.shown), snapshots: summary.snapshots).everything.source
         }
+        // Set to the one that the app does not show.
+        #expect(two.shown?.source.id == "a")
+        #expect(try source(two) == .init(id: "b", name: "MacBook Pro 2"))
         let one = fixture.found([try record("b", 1, called: "MacBook Pro")], began: 1, now: at(1))
         #expect(names(one) == ["b": "MacBook Pro"])
         #expect(try source(one) == .init(id: "b", name: "MacBook Pro"))
@@ -278,6 +294,16 @@ extension SnapshotCache {
         #expect(apply(.found(account: "A", records: [try record("a", -4)]), 2.5).macs.allSatisfy { $0.id != "a" })
         // A sign-out that began later counts.
         #expect(apply(.noAccount, 3.5).state == .noAccount)
+    }
+
+    @Test func aConfirmationYetToComeIsDroppedWhenStartingOver() throws {
+        let fixture = Fixture()
+        fixture.found([try record("b", -5)], "B")
+        try Data("{".utf8).write(to: fixture.index)
+        _ = fixture.cache.apply(.failed(account: "B"), begunAt: at(3), now: at(4))
+        // The clock was set back before the records were found again.
+        #expect(fixture.found([try record("b", -4)], "B", began: -1, now: at(0)).macs.map(\.id) == ["b"])
+        #expect(fixture.cache.apply(.noAccount, begunAt: at(2), now: at(4)).state == .noAccount)
     }
 
     @Test func aFileThatCannotBeDeletedIsNeverReturned() throws {
