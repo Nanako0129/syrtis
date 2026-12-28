@@ -52,7 +52,8 @@ final class WatchStore {
     private static let brief: TimeInterval = 5
 
     /// It gives way to a full refresh, which must not wait for it: whatever that
-    /// has found is newer, even when it began and ended in between.
+    /// has found is newer, even when it began and ended in between. Nor does it
+    /// look which computer the phone shows; that waits for the next full one.
     func refreshBriefly() async {
         guard refreshing == nil, let sync = PhoneSync.shared else { return }
         let before = refreshes
@@ -62,12 +63,10 @@ final class WatchStore {
             guard let held = await sync.held(), !isOvertaken() else { return }
             take(held)
         }
-        if summary?.isRecent(.now) != true {
-            let new = await sync.refresh(timeout: Self.brief)
-            guard !isOvertaken() else { return }
-            take(new)
-        }
-        await follow()
+        guard summary?.isRecent(.now) != true, !isOvertaken() else { return }
+        let new = await sync.refresh(timeout: Self.brief)
+        guard !isOvertaken() else { return }
+        take(new)
     }
 
     private func load(_ isTold: Bool) async {
