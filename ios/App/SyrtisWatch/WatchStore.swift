@@ -23,6 +23,8 @@ final class WatchStore {
         WidgetCenter.shared.reloadAllTimelines()
     }
     @ObservationIgnored private var refreshing: Task<Void, Never>?
+    /// How many full ones have begun.
+    @ObservationIgnored private var refreshes = 0
     @ObservationIgnored private var isSubscribed = false
 
     /// Why there is nothing to show.
@@ -35,6 +37,7 @@ final class WatchStore {
             await refreshing.value
             if !isTold { return }
         }
+        refreshes += 1
         let work = Task {
             await load(isTold)
             refreshing = nil
@@ -48,26 +51,28 @@ final class WatchStore {
     /// of its own, so that it stops when the system says so.
     private static let brief: TimeInterval = 5
 
+    /// It gives way to a full refresh, which must not wait for it: whatever that
+    /// has found is newer, even when it began and ended in between.
     func refreshBriefly() async {
         guard refreshing == nil, let sync = PhoneSync.shared else { return }
+        let before = refreshes
+        func isOvertaken() -> Bool { Task.isCancelled || refreshes != before }
         if summary == nil {
             // Nil when the time is up.
-            guard let held = await sync.held() else { return }
-            // The app may have been opened meanwhile, and know better.
-            if summary == nil { take(held) }
+            guard let held = await sync.held(), !isOvertaken() else { return }
+            take(held)
         }
-        guard !Task.isCancelled, refreshing == nil else { return }
-        if summary?.isRecent(.now) != true { take(await sync.refresh(timeout: Self.brief)) }
-        guard !Task.isCancelled else { return }
+        if summary?.isRecent(.now) != true {
+            let new = await sync.refresh(timeout: Self.brief)
+            guard !isOvertaken() else { return }
+            take(new)
+        }
         await follow()
     }
 
     private func load(_ isTold: Bool) async {
         guard let sync = PhoneSync.shared else { return }
-        if summary == nil {
-            let held = await sync.held()
-            if summary == nil { take(held) }
-        }
+        if summary == nil { take(await sync.held()) }
         if isTold || summary?.isRecent(.now) != true { take(await sync.refresh()) }
         await follow()
         // Each time until it works: it can fail by itself, and nobody is told.
