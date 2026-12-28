@@ -50,14 +50,24 @@ final class WatchStore {
 
     func refreshBriefly() async {
         guard refreshing == nil, let sync = PhoneSync.shared else { return }
-        if summary == nil { take(await sync.held()) }
+        if summary == nil {
+            // Nil when the time is up.
+            guard let held = await sync.held() else { return }
+            // The app may have been opened meanwhile, and know better.
+            if summary == nil { take(held) }
+        }
+        guard !Task.isCancelled, refreshing == nil else { return }
         if summary?.isRecent(.now) != true { take(await sync.refresh(timeout: Self.brief)) }
+        guard !Task.isCancelled else { return }
         await follow()
     }
 
     private func load(_ isTold: Bool) async {
         guard let sync = PhoneSync.shared else { return }
-        if summary == nil { take(await sync.held()) }
+        if summary == nil {
+            let held = await sync.held()
+            if summary == nil { take(held) }
+        }
         if isTold || summary?.isRecent(.now) != true { take(await sync.refresh()) }
         await follow()
         // Each time until it works: it can fail by itself, and nobody is told.
