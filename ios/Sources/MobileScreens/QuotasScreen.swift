@@ -24,6 +24,8 @@ public struct QuotasScreen: View {
     }
 
     private var readings: [WindowReading] { snapshot.readings(now: context.now) }
+    /// With text this large a name does not fit on one line beside its figure.
+    private var wrapsNames: Bool { context.typeScale > 1.3 }
 
     public var body: some View {
         let readings = readings
@@ -47,20 +49,24 @@ public struct QuotasScreen: View {
 
     /// The letter that stands for this account on widgets, and the way to
     /// another. Beside the address, since this is where one is matched to the other.
-    @ViewBuilder private func mark(_ card: QuotaCard) -> some View {
+    @ViewBuilder private func markButton(_ card: QuotaCard) -> some View {
         if let mark = AccountMarks(snapshot, own: ownMarks)[card.id] {
             Button {
                 draft = ownMarks[card.id] ?? ""
                 marking = card
             } label: {
-                Text(mark).font(context.font(15, .semibold)).foregroundStyle(palette.accent)
-                    .padding(.horizontal, 8).frame(minWidth: 30, minHeight: 28)
-                    .background(palette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .frame(minHeight: 44).padding(.trailing, 10).contentShape(Rectangle())
+                // The space beside it as well: a near miss must not hide the account.
+                badge(mark).frame(minHeight: 44).padding(.trailing, Self.gap).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Copy.ownMark).accessibilityValue(mark)
         }
+    }
+
+    private func badge(_ mark: String) -> some View {
+        Text(mark).font(context.font(15, .semibold)).foregroundStyle(palette.accent)
+            .padding(.horizontal, 8).frame(minWidth: 30, minHeight: 28)
+            .background(palette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     // MARK: The main one
@@ -111,6 +117,7 @@ public struct QuotasScreen: View {
 
     private func group(_ card: QuotaCard, _ readings: [WindowReading]) -> some View {
         let isOn = !choice.hidden.contains(card.id)
+        let mark = AccountMarks(snapshot, own: ownMarks)[card.id]
         return VStack(alignment: .leading, spacing: 0) {
             row(isOn, Copy.provider(card.provider) + (card.accountName.map { ", " + $0 } ?? "")) { choice.toggle(card.id) } label: {
                 ProviderIcon(card.provider, size: 28, edge: palette.hairline).grayscale(isOn ? 0 : 1)
@@ -118,19 +125,26 @@ public struct QuotasScreen: View {
                     Text(Copy.provider(card.provider)).font(context.font(17, .medium))
                     account(card)
                 }
-                .padding(.trailing, 44)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let mark { badge(mark).hidden() }
             }
-            // Over the row, for a button cannot stand inside another.
-            .overlay(alignment: .trailing) { mark(card).padding(.trailing, 24) }
+            // Over the room that the row keeps for it, for a button cannot stand
+            // inside another. Both grow with the text.
+            .overlay(alignment: .trailing) {
+                HStack(spacing: 0) {
+                    markButton(card)
+                    check(isOn).hidden()
+                }
+            }
             if isOn {
                 ForEach(readings) { reading in
                     Rectangle().fill(palette.hairline).frame(height: 0.5).padding(.leading, 38)
                     HStack(spacing: 0) {
                         star(reading)
                         row(!choice.hidden.contains(reading.id), Copy.title(reading)) { choice.toggle(reading, of: card) } label: {
-                            Text(Copy.window(reading)).font(context.font(15)).lineLimit(1).minimumScaleFactor(0.8)
+                            windowName(Copy.window(reading))
                             Spacer(minLength: 0)
-                            Text(Copy.percent(reading)).font(context.font(15)).monospacedDigit()
+                            Text(Copy.percent(reading)).font(context.font(15)).monospacedDigit().fixedSize()
                                 .foregroundStyle(palette.secondary)
                         }
                     }
@@ -144,28 +158,63 @@ public struct QuotasScreen: View {
         }
     }
 
+    /// "Claude/GPT · Weekly" goes on two lines at its dot, not within a word.
+    @ViewBuilder private func windowName(_ name: String) -> some View {
+        let whole = Text(name).font(context.font(15)).lineLimit(1)
+        if wrapsNames {
+            ViewThatFits(in: .horizontal) {
+                whole
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(name.components(separatedBy: " \u{B7} "), id: \.self) { line($0, 15) }
+                }
+            }
+        } else {
+            whole.minimumScaleFactor(0.8)
+        }
+    }
+
+    /// A little smaller before a word or an address is broken.
+    private func line(_ text: String, _ size: CGFloat) -> some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach([1, 0.92, 0.85], id: \.self) { Text(text).font(context.font(size * $0)).lineLimit(1) }
+            Text(text).font(context.font(size)).lineLimit(3).multilineTextAlignment(.leading)
+        }
+    }
+
     /// The address and the folder both: the folder is what tells two logins
     /// with one address apart. Without room the plan is cut off first.
     @ViewBuilder private func account(_ card: QuotaCard) -> some View {
         let more = [card.account == nil ? nil : card.folder, card.plan].compactMap(\.self)
-        if card.accountName != nil || !more.isEmpty { HStack(spacing: 0) {
-            if let name = card.accountName {
-                Text(name + (more.isEmpty ? "" : " \u{B7} ")).layoutPriority(1)
+        if wrapsNames {
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach([card.accountName].compactMap(\.self) + more, id: \.self) { line($0, 13) }
             }
-            Text(more.joined(separator: " \u{B7} "))
+            .foregroundStyle(palette.secondary)
+        } else if card.accountName != nil || !more.isEmpty {
+            HStack(spacing: 0) {
+                if let name = card.accountName {
+                    Text(name + (more.isEmpty ? "" : " \u{B7} ")).layoutPriority(1)
+                }
+                Text(more.joined(separator: " \u{B7} "))
+            }
+            .font(context.font(13)).foregroundStyle(palette.secondary).lineLimit(1)
         }
-        .font(context.font(13)).foregroundStyle(palette.secondary).lineLimit(1) }
+    }
+
+    private static let gap: CGFloat = 10
+    private func check(_ isOn: Bool) -> some View {
+        Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+            .font(context.font(20)).foregroundStyle(isOn ? palette.accent : palette.dim)
+            .contentTransition(.symbolEffect(.replace))
     }
 
     private func row(
         _ isOn: Bool, _ name: String, _ toggle: @escaping () -> Void, @ViewBuilder label: () -> some View
     ) -> some View {
         Button { withAnimation(.change) { toggle() } } label: {
-            HStack(spacing: 10) {
-                HStack(spacing: 10) { label() }.frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-                    .font(context.font(20)).foregroundStyle(isOn ? palette.accent : palette.dim)
-                    .contentTransition(.symbolEffect(.replace))
+            HStack(spacing: Self.gap) {
+                HStack(spacing: Self.gap) { label() }.frame(maxWidth: .infinity, alignment: .leading)
+                check(isOn)
             }
             .foregroundStyle(isOn ? palette.ink : palette.secondary)
             .frame(minHeight: 44).contentShape(Rectangle())
