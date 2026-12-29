@@ -3,6 +3,30 @@
     <channel>
         <title>TokenBar updates</title>
         <item>
+            <title>3.2.0</title>
+            <pubDate>Tue, 29 Dec 2026 02:41:24 +0000</pubDate>
+            <link>https://github.com/Nanako0129/syrtis/releases/tag/v3.2.0</link>
+            <sparkle:version>3973</sparkle:version>
+            <sparkle:shortVersionString>3.2.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<b>Before you update:</b>
+<ul>
+<li>Antigravity: the main card is now read with agy only. The switches "Read from running Antigravity IDE" and "Use OAuth direct internal API" are gone, because Antigravity's terms list what they did among the things that can suspend an account. If the card asks for agy, install it and sign in (#689, #688).</li>
+</ul>
+<b>Features:</b>
+<ul>
+<li>Mac: your quotas and usage on the iPhone, with widgets and an Apple Watch app, through your own iCloud. The app is a beta on TestFlight: https://testflight.apple.com/join/BPZwHyYJ . Turn on "Sync to iPhone" under Settings &gt; Devices. It is off by default and can show exactly what is sent (#678, #680, #692).</li>
+<li>Perplexity: a card with the weekly quota and the credits left. It needs a Pro, Max or Enterprise plan and Perplexity's own CLI, signed in with "perplexity login" (#693).</li>
+</ul>
+<b>Fixes:</b>
+<ul>
+<li>Mac: the side wheel of a mouse did not move the row of client tabs while a tool such as Mos smoothed the scrolling (#696).</li>
+</ul>
+]]></description>
+            <enclosure url="https://github.com/Nanako0129/syrtis/releases/download/v3.2.0/Syrtis.app.tar.gz" length="22099696" type="application/octet-stream" sparkle:edSignature="TlkNSuZ3mGJWD01a9sjfIjQfMeHDypC53mX4K46DATuO9YE7iGdZZjvQd3u0AlfCK5JZ+j3vFI2dkEcvdYraDA=="/>
+        </item>
+        <item>
             <title>3.1.2</title>
             <pubDate>Sat, 26 Dec 2026 19:20:21 +0000</pubDate>
             <link>https://github.com/Nanako0129/syrtis/releases/tag/v3.1.2</link>
@@ -93,23 +117,6 @@
 <p>What is new on Windows is on the release page.</p>
 ]]></description>
             <enclosure url="https://github.com/Nanako0129/syrtis/releases/download/v3.0.0/Syrtis.app.tar.gz" length="21321226" type="application/octet-stream" sparkle:edSignature="tA8lHPTppFzZb8CxQKxuz3VchK3jPB4Al1ssLADPAxqVs5kQSINbM9k8FMNvJ7p4CUBZOjqidSjHpIaumw7bCw=="/>
-        </item>
-        <item>
-            <title>2.13.2</title>
-            <pubDate>Mon, 14 Dec 2026 01:17:42 +0000</pubDate>
-            <link>https://github.com/Nanako0129/syrtis/releases/tag/v2.13.2</link>
-            <sparkle:version>2129</sparkle:version>
-            <sparkle:shortVersionString>2.13.2</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description><![CDATA[<b>Fixes &amp; Performance:</b>
-<ul>
-<li>Eliminate idle Antigravity WAL -shm SSD write amplification (#629, tokscale-core#105; thanks @olilllioli287 for reporting #626 and contributing the fix): advances tokscale-core to 1f1048f4 and embedded syrtis-agent to 5ca78d66 (Syrtis-Agent#47). Unchanged Antigravity SQLite conversation databases are memoized in a 4,096-entry LRU keyed by (path, client) and gated by main-database and -wal file fingerprints so repeated scans stop reopening unchanged databases and recreating -shm files while idle, cold WAL opens leaving a 0-byte -wal file are reconciled for warm hits, and operational SQLite errors fail closed without pinning empty results.</li>
-<li>Refresh a re-captured Antigravity account immediately (#624; thanks @olilllioli287): re-capturing an already-listed Antigravity account with an unchanged label now triggers an immediate quota refresh in Swift and clears its cached access token in Rust after overwriting Keychain, with per-account async locking pairing Keychain reads and writes with generation checks (releasing the lock before network requests) and scoped eviction on terminal quota errors.</li>
-<li>Engine memory and CPU optimizations (tokscale-core wave 3, 3a293a98 to e4d3f990 then 1f1048f4; syrtis-agent 6f758389 to 6e633219 then 5ca78d66) and single-pass live usage tail (#628; thanks @sin6626 for reporting #614): no cache format change (CACHE_FORMAT_VERSION = 4) and no forced re-parse on upgrade; zero-clone single-use clean cache replay and O(1) skipped Claude checkpoint bincode bytes; zero-DOM custom Deserialize visitors in codex, byte/string pre-filtering in claude, and &gt;1 MiB JSONL line buffers shrunk back to 64 KiB; UsageTailer::tick wired to single-pass incremental scanning with modified_after pruning, incremental Codex tail caching, unlocked disk I/O, saturating window clamps, and clean fallback. Verified through automated Rust and Swift tests, isolated FFI smoke, ephemeral CI smoke, and 119-case CrossCheck parity; whole-app live desktop memory and idle measurements were not run before release.</li>
-</ul>
-]]></description>
-            <enclosure url="https://github.com/Nanako0129/syrtis/releases/download/v2.13.2/Syrtis.app.tar.gz" length="21181299" type="application/octet-stream" sparkle:edSignature="OQO71VkfzpfFCVeG17qCY3QWGRgiT3C8J/SfdZrpwWSoEimhBYwe8svCpd/sR1htb059IdoVyTBHJVX0d2LNAA=="/>
         </item>
         <item>
             <title>1.1.1</title>
