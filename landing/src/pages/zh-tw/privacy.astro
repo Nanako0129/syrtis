@@ -1,0 +1,15 @@
+---
+// Same reason as zh-tw/index.astro: Noto Serif TC for zh headings on phones.
+import '@fontsource/noto-serif-tc/400.css'
+import Base from '../../layouts/Base.astro'
+import Bar from '../../components/Bar.astro'
+import Policy from '../../components/Policy.astro'
+import Footer from '../../components/Footer.astro'
+import { policy } from '../../i18n/policy'
+---
+
+<Base path="privacy/" locale="zh-tw" title={policy['zh-tw'].title} description={policy['zh-tw'].description}>
+  <Bar locale="zh-tw" tail="privacy/" />
+  <Policy locale="zh-tw" />
+  <Footer locale="zh-tw" tail="privacy/" />
+</Base>

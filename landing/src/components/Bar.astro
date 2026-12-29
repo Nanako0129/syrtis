@@ -1,19 +1,19 @@
 ---
 import { t, type Locale } from '../i18n/copy'
-// `essay` renders the bar on the naming essay page: the section links and the
-// brand point back into the landing page, and the language switch keeps the
-// reader on the essay.
-const { locale = 'en', essay = false } = Astro.props as { locale?: Locale; essay?: boolean }
+// `tail` is the path of a page of its own, e.g. 'why-syrtis/': the section links
+// and the brand point back into the landing page, and the language switch keeps
+// the reader on that page.
+const { locale = 'en', tail = '' } = Astro.props as { locale?: Locale; tail?: string }
 const c = t(locale)
 const base = import.meta.env.BASE_URL
 const home = locale === 'en' ? base : `${base}zh-tw/`
-const sec = essay ? home : ''
-const enHref = essay ? `${base}why-syrtis/` : base
-const zhHref = essay ? `${base}zh-tw/why-syrtis/` : `${base}zh-tw/`
+const sec = tail ? home : ''
+const enHref = `${base}${tail}`
+const zhHref = `${base}zh-tw/${tail}`
 ---
 
 <header class="bar">
-  <a class="brand" href={essay ? home : '#top'}><img src={`${base}favicon.png`} alt="" width="28" height="28" />Syrtis</a>
+  <a class="brand" href={tail ? home : '#top'}><img src={`${base}favicon.png`} alt="" width="28" height="28" />Syrtis</a>
   <nav aria-label={c.bar.sections}>
     <a href={`${sec}#dashboard`}>{c.nav.dash}</a>
     <a href={`${sec}#limits`}>{c.nav.limits}</a>

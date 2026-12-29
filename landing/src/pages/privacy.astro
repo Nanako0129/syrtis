@@ -1,0 +1,13 @@
+---
+import Base from '../layouts/Base.astro'
+import Bar from '../components/Bar.astro'
+import Policy from '../components/Policy.astro'
+import Footer from '../components/Footer.astro'
+import { policy } from '../i18n/policy'
+---
+
+<Base path="privacy/" locale="en" title={policy.en.title} description={policy.en.description}>
+  <Bar locale="en" tail="privacy/" />
+  <Policy locale="en" />
+  <Footer locale="en" tail="privacy/" />
+</Base>
