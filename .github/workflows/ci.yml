@@ -31,13 +31,27 @@ jobs:
     # out instead would ship a release without it (see #343 in
     # GlassBackground.swift). `xcode-27` is a GitHub public-preview image as of
     # 2026-09 — expect occasional queueing.
-    # With the repository variable MACOS_TRUSTED_RUNNER set, pushes to main use a
-    # throwaway VM on the maintainer's Mac: GitHub's xcode-27 machines are too
-    # few (14 of 38 jobs got none on 2026-12-23). Unset, all is as before.
+    # With the repository variable MACOS_TRUSTED_RUNNER set, pushes to main and
+    # pull requests from this repository's own branches use a throwaway VM on the
+    # maintainer's Mac: GitHub's xcode-27 machines are too few (from 2026-12-22 to
+    # 12-29, 69 of 197 pull request jobs and 14 of 52 on main waited 14 minutes or
+    # more and got none). Unset, all is as before. Both move together because a
+    # cache entry is tied to the machine's paths and compression tool: with main
+    # alone on the VM, pull requests on GitHub's machines would find none.
     # ci-release.yml and release.yml have a variable each, so that switching this
     # job over never sends a release to a machine that does not take it.
-    # Pull requests never use it: they can hold anybody's code.
-    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Nanako0129/syrtis' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt) || 'xcode-27' }}
+    # Pull requests from forks stay on GitHub's machines. The condition only
+    # routes them; a fork can edit its copy of this file. What keeps them out is
+    # the approval that outside contributors' runs need, and the runner's own
+    # check of the job.
+    runs-on: >-
+      ${{ github.repository == 'Nanako0129/syrtis' && vars.MACOS_TRUSTED_RUNNER
+      && (github.event_name == 'push' && github.ref == 'refs/heads/main'
+      || github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == 'Nanako0129/syrtis'
+      && github.event.pull_request.head.repo.fork == false)
+      && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt)
+      || 'xcode-27' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
