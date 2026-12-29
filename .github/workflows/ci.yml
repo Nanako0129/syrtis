@@ -34,6 +34,8 @@ jobs:
     # With the repository variable MACOS_TRUSTED_RUNNER set, pushes to main use a
     # throwaway VM on the maintainer's Mac: GitHub's xcode-27 machines are too
     # few (14 of 38 jobs got none on 2026-12-23). Unset, all is as before.
+    # ci-release.yml and release.yml have a variable each, so that switching this
+    # job over never sends a release to a machine that does not take it.
     # Pull requests never use it: they can hold anybody's code.
     runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Nanako0129/syrtis' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt) || 'xcode-27' }}
     steps:
@@ -172,9 +174,10 @@ jobs:
       #
       # Key inputs: the root manifest (it carries [profile.release]), the lock
       # file, the FFI crate, .cargo/ (MACOSX_DEPLOYMENT_TARGET), this workflow
-      # (how cargo is invoked), the engine submodule's commit, and the exact
-      # rustc, and the runner image version, which carries the clang that
-      # compiles rusqlite's bundled C. Pushes never read this cache and always
+      # (how cargo is invoked), the engine submodule's commit, the exact rustc,
+      # and the clang and macOS SDK that compile rusqlite's bundled C. Those two
+      # are asked for directly: the runner image version changes without them,
+      # and a self-hosted VM has none. Pushes never read this cache and always
       # build in full, so a stale library cannot survive past the merge.
       #
       # A hit also skips the Rust unit tests below, so the key covers what they
@@ -193,8 +196,12 @@ jobs:
           set -euo pipefail
           rustc_id=$(rustc -V | shasum | cut -c1-12)
           engine=$(git rev-parse HEAD:vendor/tokscale-core)
-          image="${ImageOS:?}-${ImageVersion:?}"
-          echo "key=rustlib-v1-${RUNNER_OS}-${RUNNER_ARCH}-${image}-${rustc_id}-${engine}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**', '.cargo/**', '.github/workflows/ci.yml', 'Fixtures/**', 'Tests/fixtures/**') }}" >> "$GITHUB_OUTPUT"
+          clang=$(xcrun clang --version | sed -n 1p)
+          sdk=$(xcrun --sdk macosx --show-sdk-version)
+          : "${clang:?}" "${sdk:?}"
+          cc_id=$(printf '%s\n' "$clang" "$sdk" | shasum | cut -c1-12)
+          echo "$clang, macOS SDK $sdk"
+          echo "key=rustlib-v2-${RUNNER_OS}-${RUNNER_ARCH}-${cc_id}-${rustc_id}-${engine}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**', '.cargo/**', '.github/workflows/ci.yml', 'Fixtures/**', 'Tests/fixtures/**') }}" >> "$GITHUB_OUTPUT"
 
       # PR-only. Main always builds from source: it is the only writer of this
       # cache, so reading it there would carry an entry forward instead of
