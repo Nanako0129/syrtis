@@ -388,7 +388,7 @@ Retention completeness 與 fit eligibility 是兩個不同判斷。`retention_cy
 | Decision | Formula |
 |---|---|
 | Retained completed groups | `R = clamp(max(8, ceil(28d / nominalDuration)), 8, 128)`；time horizon `H = clamp(max(56d, R * nominalDuration), 56d, 400d)` |
-| Per-series sample cap | 最多 `R` 個 retention-complete groups，加一個 active incomplete group；每 group 最多 48 samples |
+| Per-series sample cap | 最多 `R` 個 retention-complete groups、8 個 record groups，加一個 active incomplete group；每 group 最多 48 samples，超過 2 天的窗 192 |
 | Recency basis | `ageSeconds = max(0, currentResetAt - historicalResetAt)`；`ageCycles = ageSeconds / nominalDuration`；`tauCycles = clamp(max(3, 7d / nominalDuration), 3, 64)`；`weight = exp(-ageCycles / tauCycles)` |
 | Effective samples | `nEff = sum(weight)^2 / sum(weight^2)`；只保留作 actual `< 100` 的 completed risk confidence，不再作 expected availability hard gate |
 | Expected quality gate | Completed history的 out-of-sample `fitRmse <= 6 pp + EPSILON`；沒有合格 completed history時，可由 active current group的 walk-forward `fitRmse <= 6 pp + EPSILON`通過 |
@@ -399,14 +399,14 @@ Retention 在每次 locked v3-family（schema 4）transaction 內執行。交易
 | Group or state | Deterministic retention |
 |---|---|
 | Retention-complete group | 同時滿足「依 `resetAt` 最新的 `R` 個」以及 `resetAt >= now - H` 才保留；mixed-duration group也占同一 slot，超額時依相同順序整組刪除 |
-| Current incomplete group | 只保留一組：每筆 sample必須通過 validity，且以自己的 persisted duration正規化後符合 persisted `activeResetAt`。最多 48 samples |
+| Current incomplete group | 只保留一組：每筆 sample必須通過 validity，且以自己的 persisted duration正規化後符合 persisted `activeResetAt`。最多 48 samples，超過 2 天的窗 192 |
 | Other incomplete groups | 至少 6 個 distinct buckets 且 `resetAt >= now - H` 的 group 可佔 8 個 record 名額（`RETENTION_RECORD_GROUPS`，與 `R` 分開計）：有用量的窗優先，其次由新到舊，整窗 0% 的只用剩下的名額。其餘不完整的 group 立即整組刪除，包括 expired、future fragment與 repeated partial-reset churn；不得為已 prune 的缺口發明 cycle，也不得放寬 completeness 去保留 8-minute pulse 這類樣本過少的碎片。`activeResetAt`缺失時不猜最近或sample最多的group |
 | `watching`／`candidate`／`ready` | Tracked old reset超過 boundary 15 minutes仍未完成合法 adjacent transition即清除；candidate也必須在 `oldResetAt + 15m` 前由 next poll確認。下一個 reading從 fresh `watching` 開始 |
-| Rollover-only series | 沒有 samples／retention-complete groups且 `lastActivityAt < now - 56d` 時刪除；空 series立即刪除 |
+| Rollover-only series | 沒有任何 samples且 `lastActivityAt < now - 56d` 時刪除；空 series立即刪除 |
 
 Persisted `activeResetAt` 由最近一次 provider／contract route驗證成功的 normalized reset更新；observed route只有 ready後才可設定，因此 learning-duration readings不會留下 incomplete sample group。每次取得 accepted current duration後、寫入新 sample前，Rust會刪除同一 active incomplete group中 duration不相容的舊 evidence；completed groups不受影響。Evaluator只接受 normalized active reset、normalized current reset與每筆 exact current duration三者一致的 current samples，任何矛盾都 fail closed並重新學習。
 
-Store 另有兩個全域 hard bounds：最多 512 個 series、65,536 個 samples。Pruning 先套用 invalid／incomplete／stale state與 per-series規則；sample仍超額時，按 `(resetAt, providerId, accountScope, windowKey)` 升冪整批刪除全域最舊 retention-complete groups，直到回到上限。Current incomplete group不是這個全域 sample eviction的候選。
+Store 另有兩個全域 hard bounds：最多 512 個 series、65,536 個 samples。Pruning 先套用 invalid／incomplete／stale state與 per-series規則；sample仍超額時，按 `(resetAt, providerId, accountScope, windowKey)` 升冪整批刪除全域最舊的非 active groups（retention-complete 與 record 都算），直到回到上限。Current incomplete group不是這個全域 sample eviction的候選。
 
 新增 series將超過 512 時，先移除 inactive series；排序固定為 `(lastActivityAt, providerId, accountScope, windowKey)` 升冪。Active 定義為本次 provider snapshot有 emit，或仍持有 future／15-minute grace內的唯一 current incomplete reset或 rollover reset；目前 active series不得被 eviction。若同一 transaction 的 active candidates仍超過剩餘容量，既有 active series優先，new candidates依完整 `SeriesKey`升冪依序 admission；其餘 cards回傳 `unavailable(storeCapacity)`，且不得 mutate v3。若只剩 current incomplete samples仍無法降到 65,536，也拒絕本次 offending sample並保留 transaction 前的最後有效 store；不得為了寫入而 eviction current active data。
 
@@ -445,7 +445,7 @@ Risk／ETA 對每條completed curve沿用current-actual shift與uncapped demand 
 
 Weighted median沿用v2的deterministic tie rule：依value升冪排序，累積weight第一次 `>= totalWeight / 2`就取該值，因此exact half選lower value；total weight為零時同樣排序並取index `len / 2`。Expected grid、LOCO curve與ETA candidates都使用此規則。
 
-單一production calculation只定位exact `SeriesKey`一次，且只讀target series。最多讀取128個retention-complete historical groups加1個active partial group，共 `129 * 48 = 6,192` samples；partial最多45次walk-forward fits，completed最多6,144個LOBO folds與128個LOCO folds。不得對其他series建profile、curve或fold，也不得persist fit cache。
+單一production calculation只定位exact `SeriesKey`一次，且只讀target series。最多讀取128個retention-complete historical groups加1個active partial group，共 `129 * 48 = 6,192` samples；record groups不進fit；partial最多45次walk-forward fits，completed最多6,144個LOBO folds與128個LOCO folds。不得對其他series建profile、curve或fold，也不得persist fit cache。
 
 ## Storage and migration
 
