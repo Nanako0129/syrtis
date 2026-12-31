@@ -28,8 +28,16 @@ REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY (owner/repo) required}"
 [[ -s "$MD" ]] || { echo "error: $MD is missing or empty" >&2; exit 1; }
 OWNER="${REPO%%/*}"
 
-# Named explicitly: left out, GitHub picks the previous release itself.
-PREV="$(git describe --tags --abbrev=0 "${TAG}^")"
+# Named explicitly: left out, GitHub picks the previous release itself. A tag
+# that was never published is passed over (v3.2.1 was stopped before its files
+# went public): the range would start there and leave its changes out.
+RELEASED="$(gh api --paginate "repos/${REPO}/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')"
+PREV="$TAG"
+while :; do
+  PREV="$(git describe --tags --abbrev=0 "${PREV}^")"
+  if grep -qxF -- "$PREV" <<< "$RELEASED"; then break; fi
+  echo "passed over $PREV: it has no release"
+done
 AUTO="$(gh api "repos/${REPO}/releases/generate-notes" \
   -f tag_name="$TAG" -f previous_tag_name="$PREV" --jq .body)"
 

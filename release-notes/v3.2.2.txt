@@ -1,0 +1,3 @@
+Fixes:
+- Grok: usage from Grok Build 2.x was not counted, because that version keeps it in a new folder. 2.x sessions are counted now, including those from before this update. Usage from Grok Build 1.x stays the same (#707, thanks @gaolaogui2 for reporting #704 with the file format).
+- Window history: a quota window that ended while Syrtis was closed was stretched to the start of the next one and lost part of its readings. Windows now keep their own length and readings. Windows already recorded wrongly stay that way. Current quotas and token counts were not affected (#709).
