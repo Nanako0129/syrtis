@@ -10,8 +10,8 @@ app consumer advances its reviewed pin.
 |---|---|
 | Path | `vendor/tokscale-core` |
 | Repository | `https://github.com/Nanako0129/tokscale-core.git` |
-| Reviewed pin | `6c4f9f221a735c1d7cfa8d07580dd235abe6ada7` |
-| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/6c4f9f221a735c1d7cfa8d07580dd235abe6ada7/UPSTREAM.md) |
+| Reviewed pin | `c336ad605f8ecc1bf06fed178cfbf750fccd82b2` |
+| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/c336ad605f8ecc1bf06fed178cfbf750fccd82b2/UPSTREAM.md) |
 
 > **Warning:** Do not edit shared source on a consumer branch. Engine changes
 > must pass review in `tokscale-core`; this repository then advances only the
@@ -22,7 +22,13 @@ What each pin advance changed in the engine is recorded once, for both apps, in
 This file keeps only what was measured or observed on Windows, under the pin it
 was measured with. The longer text it held before 2026-12-23 is in git history.
 
-## Current pin: `6c4f9f22`, engine PR #126 (the saved scan is kept across an update)
+## Current pin: `c336ad60`, engine PR #127 (Grok Build 2.x sessions)
+
+No consumer change. Grok Build 2.x usage is read from
+`%USERPROFILE%\.grok\agent-host\sessions` as well. Not measured on Windows: no
+Grok Build 2.x data was available there.
+
+## Pin `6c4f9f22`, engine PR #126 (the saved scan is kept across an update)
 
 No consumer change. `held-sources.bin` is still used after an update. All saved
 databases are dropped only when the engine parses a database differently
