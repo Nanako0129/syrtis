@@ -4,7 +4,7 @@ id: kb-release
 kind: canonical
 scope: repository
 read_when: changing release scripts, code signing, appcast, Sparkle, Homebrew, Pages, packaged Info.plist, or post-release notes
-last_verified: 2026-12-26
+last_verified: 2026-12-31
 sources: [".github/workflows/release.yml", "scripts/check_ci_gate.sh", ".github/workflows/ci.yml", ".github/workflows/ci-release.yml", ".github/workflows/pages.yml", ".github/workflows/update-install-count.yml", "scripts/bundle.sh", "scripts/build-sparkle.sh", "scripts/make_appcast.sh", "scripts/render_notes_html.sh", "appcast.xml", "Makefile", "docs/knowledge/plans/provider-quota-pace.md", "Sources/Syrtis/SelfTest.swift", "public release history"]
 ---
 
@@ -64,7 +64,7 @@ Either form triggers the workflow identically — `push: tags: ["v*"]`, with the
 |---|---|---|
 | Native app bundle | `.github/workflows/release.yml` (`build` → `sign`) with `scripts/bundle.sh`, `codesign_app.sh`, `notarize_app.sh` | `scripts/verify_signed_app.sh` passes on the app extracted from the final archive: Developer ID of the expected team, hardened runtime, no entitlements, stapled, Gatekeeper `Notarized Developer ID` |
 | Sparkle archive/signature | Release workflow and Sparkle tools | EdDSA signature verifies against the published archive |
-| GitHub Release body | Hand-written `release-notes/<tag>.md`, copied by `release_notes.sh` in `build`; `release_credit.sh` appends the table of installers, a plain-mention `Contributors:` line and GitHub's changelog tail in `publish` | Body has accurate changes, links, contribution credit, and a `Full Changelog` compare link from the previous tag |
+| GitHub Release body | Hand-written `release-notes/<tag>.md`, copied by `release_notes.sh` in `build`; `release_credit.sh` appends the table of installers, a plain-mention `Contributors:` line and GitHub's changelog tail in `publish` | Body has accurate changes, links, contribution credit, and a `Full Changelog` compare link from the previous published tag (a tag without a release, such as v3.2.1, is passed over) |
 | Sparkle / appcast text | Hand-written `release-notes/<tag>.txt`, copied by `release_notes.sh`; credit is written into it by hand | Same change set as the body, no markdown, figures agree with it |
 | `appcast.xml` | `scripts/make_appcast.sh` and generated feed | XML parses, old items remain, channel semantics are correct |
 | Homebrew cask | Release workflow generator plus tap repository | Version, URL, checksum, and style match the published asset |

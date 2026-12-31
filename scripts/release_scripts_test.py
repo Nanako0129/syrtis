@@ -387,6 +387,57 @@ class ResolveRelease(GitCase):
         self.check(self.resolve("push", "refs/tags/v3.0.0"), 1, "but this run was started for")
 
 
+class ReleaseCredit(GitCase):
+    """The compare range starts at the newest earlier tag that was published."""
+
+    def setUp(self):
+        super().setUp()
+        for version in ("3.0.1", "3.0.2"):
+            self.commit("x", version)
+            self.git("tag", "-a", f"v{version}", "-m", f"Syrtis {version}")
+        self.notes = self.tmp / "notes.md"
+        self.notes.write_text("## Fixes\n\n- One. Thanks [@reporter](https://github.com/reporter)\n")
+        self.released = self.tmp / "released"
+        gh = self.tmp / "bin" / "gh"
+        gh.parent.mkdir()
+        gh.write_text('''#!/bin/bash
+case "$*" in
+  "api --paginate repos/o/r/releases?per_page=100 --jq "*) cat "$RELEASED_FILE" ;;
+  "api repos/o/r/releases/generate-notes -f tag_name=v3.0.2 -f previous_tag_name="*)
+    prev=${6#previous_tag_name=}; echo "**Full Changelog**: https://example.invalid/compare/$prev...v3.0.2" ;;
+  *) echo "unexpected: $*" >&2; exit 9 ;;
+esac
+''')
+        gh.chmod(0o755)
+
+    def credit(self):
+        return run(["bash", SCRIPTS / "release_credit.sh", self.notes],
+                   {**self.extra, "GITHUB_REF_NAME": "v3.0.2", "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t",
+                    "RELEASED_FILE": str(self.released),
+                    "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}"}, self.repo)
+
+    def test_previous_release(self):
+        self.released.write_text("v3.0.1\nv3.0.0\n")
+        self.check(self.credit(), 0, "previous tag: v3.0.1\n")
+        body = self.notes.read_text()
+        self.assertIn("compare/v3.0.1...v3.0.2", body)
+        self.assertIn("Contributors: @reporter\n", body)
+
+    def test_a_tag_without_a_release_is_passed_over(self):
+        self.released.write_text("v3.0.0\n")
+        done = self.credit()
+        self.check(done, 0, "passed over v3.0.1: it has no release")
+        self.assertIn("compare/v3.0.0...v3.0.2", self.notes.read_text())
+
+    def test_no_earlier_release_or_no_list_stops(self):
+        before = self.notes.read_text()
+        for listed in ("v2.0.0\n", None):
+            with self.subTest(listed=listed):
+                self.released.write_text(listed) if listed else self.released.unlink()
+                self.assertNotEqual(self.credit().returncode, 0)
+                self.assertEqual(self.notes.read_text(), before)
+
+
 class PublishAppcast(GitCase):
     def setUp(self):
         super().setUp()
