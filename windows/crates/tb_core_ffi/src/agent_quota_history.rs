@@ -2141,27 +2141,10 @@ fn successor_duration_from_series(series: &SeriesState, successor_reset: i64) ->
         .and_then(|(_, samples)| cycle_duration(&samples))
 }
 
-/// Whether an irregular reset ended a window well before its advertised length.
-/// Such a window is kept as history and left out of the pace fit.
-fn is_cut_short(duration_seconds: i64, advertised_seconds: i64) -> bool {
-    duration_seconds.saturating_mul(10) < advertised_seconds.saturating_mul(9)
-}
-
-fn dedupe_restamped_group(
-    samples: Vec<QuotaSample>,
-    duration_seconds: i64,
-    keep_leading_zeros: bool,
-) -> Vec<QuotaSample> {
+fn dedupe_restamped_group(samples: Vec<QuotaSample>, duration_seconds: i64) -> Vec<QuotaSample> {
     let cap = phase_bucket_count(duration_seconds);
     let mut ordered = samples;
     ordered.sort_by(|left, right| left.sampled_at.cmp(&right.sampled_at));
-    // 0% readings from before the window was first used are its own beginning. A
-    // later one belongs to the successor.
-    let first_used = ordered.iter().position(|sample| sample.used_percent != 0.0);
-    let leading_zeros = match first_used {
-        Some(first_used) if keep_leading_zeros => ordered[..first_used].to_vec(),
-        _ => Vec::new(),
-    };
     let mut kept = Vec::new();
     let mut keys = BTreeMap::new();
     if let Some(zero) = ordered
@@ -2186,21 +2169,11 @@ fn dedupe_restamped_group(
         keys.insert(key, kept.len());
         kept.push(sample);
     }
-    // Last, and only into free buckets, so they never displace a used reading.
-    for zero in leading_zeros {
-        let key = sample_key(&zero);
-        if keys.contains_key(&key) || kept.len() >= cap {
-            continue;
-        }
-        keys.insert(key, kept.len());
-        kept.push(zero);
-    }
     kept
 }
 
 /// Restamp remaining points of a superseded group onto its observed duration.
-/// A 0% reading after the first use belongs to the new cycle and is never a fake
-/// end cap here.
+/// A 0% reading belongs to the new cycle and is never a fake end cap here.
 fn close_superseded_cycle(
     series: &mut SeriesState,
     old_reset: i64,
@@ -2285,11 +2258,7 @@ fn close_superseded_cycle(
             validate_sample(&restamped).then_some(restamped)
         })
         .collect::<Vec<_>>();
-    // The pace fit refuses a whole series over one 0% reading in a window it uses,
-    // so the extra ones stay only where the fit leaves the window out.
-    let never_fitted = advertised_nominal_duration(series)
-        .is_some_and(|nominal| is_cut_short(observed_duration, nominal));
-    let restamped = dedupe_restamped_group(restamped, observed_duration, never_fitted);
+    let restamped = dedupe_restamped_group(restamped, observed_duration);
     if restamped.is_empty() {
         return false;
     }
@@ -3441,14 +3410,19 @@ fn retain_series(series: &mut SeriesState, now: i64) -> bool {
                 && *reset_at >= cutoff
                 && group_holds_substance(samples)
         })
-        .map(|(reset_at, _)| reset_at)
+        .map(|(reset_at, samples)| {
+            let used = samples.iter().any(|sample| sample.used_percent > 0.0);
+            (used, reset_at)
+        })
         .collect::<Vec<_>>();
+    // Used windows first, then the newest: an unused one is worth a place only
+    // while no used one needs it.
     keep_records.sort_unstable_by(|left, right| right.cmp(left));
     keep_records.truncate(RETENTION_RECORD_GROUPS);
 
     let keep_completed = keep_completed
         .into_iter()
-        .chain(keep_records)
+        .chain(keep_records.into_iter().map(|(_, reset_at)| reset_at))
         .collect::<BTreeSet<_>>();
     let active_reset = series.active_reset_at;
     let before_len = series.samples.len();
@@ -4192,7 +4166,9 @@ fn evaluate_current_from_series(
         Some(nominal) => {
             full_length = cycles
                 .iter()
-                .filter(|cycle| !is_cut_short(cycle.duration_seconds, nominal))
+                .filter(|cycle| {
+                    cycle.duration_seconds.saturating_mul(10) >= nominal.saturating_mul(9)
+                })
                 .cloned()
                 .collect::<Vec<_>>();
             full_length.as_slice()
@@ -11078,131 +11054,31 @@ mod tests {
         }
     }
 
-    /// The provider reset a weekly window 30 hours in, while the app was closed.
-    /// The window really is 30 hours long, and the 0% readings from before its
-    /// first use are its own: dropping all but one left three readings, too few
-    /// for a record, and the window vanished.
+    /// Records have eight places. An unused window is worth one only while no used
+    /// window needs it: with the app closed every night, a week of unused windows
+    /// would otherwise push out the days that were worked.
     #[test]
-    fn an_early_reset_keeps_the_zero_readings_from_before_the_first_use() {
-        let (directory, path) = temp_path("early-reset-leading-zeros");
-        let duration = 7 * DAY;
-        let start = 10_080_000;
-        let mut values = vec![0.0; 14];
-        values.extend([5.0, 5.0]);
-        let before = seed_window(&path, start + duration, duration, HOUR, &values);
-        let new_start = start + 30 * HOUR;
-        let new_reset = new_start + duration;
-        let now = start + 60 * HOUR;
-        record(
-            &path,
-            "acct",
-            Some(new_reset),
-            14.0,
-            now,
-            provider(new_reset, duration),
-            None,
-        );
-        let store = read_store(&path);
-        let closed = closed_observed_groups(&store.series[0], now);
-        assert_eq!(closed.len(), 1);
-        assert_eq!(closed[0].0, new_start);
-        assert!(closed[0]
-            .1
-            .iter()
-            .all(|sample| sample.duration_seconds == 30 * HOUR));
-        let readings = |samples: Vec<&QuotaSample>| {
-            samples
-                .iter()
-                .map(|sample| (sample.sampled_at, sample.used_percent))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            readings(closed[0].1.clone()),
-            readings(before.iter().collect())
-        );
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    /// A 0% reading after the window was used belongs to its successor. Only the
-    /// first 0% of a group is exempt, as before.
-    #[test]
-    fn a_zero_after_the_first_use_is_still_not_kept_when_closing() {
+    fn unused_windows_do_not_push_used_ones_out_of_the_records() {
         let duration = 5 * HOUR;
-        let reset = 10_080_000 + duration;
-        let values = [0.0, 0.0, 5.0, 0.0, 6.0, 0.0];
-        let samples = values
-            .iter()
-            .enumerate()
-            .map(|(index, used)| {
-                let phase = 0.1 * (index as f64 + 1.0);
-                quota_sample(reset, duration, phase, *used, SampleOrigin::LiveV3)
-            })
-            .collect::<Vec<_>>();
-        for (keep_leading_zeros, expected) in [(true, vec![0, 1, 2, 4]), (false, vec![0, 2, 4])] {
-            let mut kept = dedupe_restamped_group(samples.clone(), duration, keep_leading_zeros);
-            kept.sort_by_key(|sample| sample.sampled_at);
-            let expected = expected
-                .into_iter()
-                .map(|index: usize| samples[index].clone())
-                .collect::<Vec<_>>();
-            assert_eq!(kept, expected);
+        let now = 60 * DAY;
+        let mut series = SeriesState::new(&key("acct"), now);
+        let resets =
+            |days: std::ops::Range<i64>| days.map(|day| now - day * DAY).collect::<Vec<_>>();
+        let (unused, used) = (resets(1..11), resets(11..14));
+        for (resets, percent) in [(&unused, 0.0), (&used, 30.0)] {
+            for reset in resets {
+                series.samples.extend((1..13).map(|step| {
+                    let phase = f64::from(step) * 0.05;
+                    quota_sample(*reset, duration, phase, percent, SampleOrigin::LiveV3)
+                }));
+            }
         }
-    }
-
-    /// Closing a week after 47 hours makes its buckets coarser, and the last 0%
-    /// can land in the bucket of the first use. The used reading stays.
-    #[test]
-    fn a_leading_zero_never_displaces_a_used_reading() {
-        let duration = 47 * HOUR;
-        let reset = 10_080_000 + duration;
-        let samples = [(10, 0.0), (1_000, 0.0), (1_055, 5.0)]
-            .map(|(minute, used)| {
-                let phase = f64::from(minute * 60) / duration as f64;
-                quota_sample(reset, duration, phase, used, SampleOrigin::LiveV3)
-            })
-            .to_vec();
-        assert_eq!(sample_key(&samples[1]), sample_key(&samples[2]));
-        let kept = dedupe_restamped_group(samples.clone(), duration, true);
-        assert_eq!(kept, [samples[0].clone(), samples[2].clone()]);
-    }
-
-    /// Closing a window early must not cost the series its pace. The fit refuses
-    /// every window over one 0% reading, so a closed window that the fit would
-    /// use keeps no more of them than before: one closed in its last tenth, and
-    /// any window of a provider that never states a length.
-    #[test]
-    fn an_early_reset_leaves_the_pace_available() {
-        let duration = 7 * DAY;
-        let start = 60 * DAY;
-        for (label, source, zeros, closed_after) in [
-            ("last-tenth", DurationSource::Provider, 24, 156 * HOUR),
-            ("no-stated-length", DurationSource::Observed, 12, 84 * HOUR),
-        ] {
-            let (directory, path) = temp_path(label);
-            let mut values = vec![0.0; zeros];
-            values.extend([5.0, 5.0]);
-            seed_window(&path, start + duration, duration, 6 * HOUR, &values);
-            let mut store = read_store(&path);
-            let series = &mut store.series[0];
-            for index in 0..5 {
-                let reset = start - index * duration;
-                series.samples.extend(complete_cycle(reset, duration, 80.0));
-            }
-            for sample in &mut series.samples {
-                sample.duration_source = source;
-            }
-            series.samples.sort_by(sample_order);
-            let new_reset = start + closed_after + duration;
-            let now = start + closed_after + HOUR;
-            let old_reset = start + duration;
-            assert!(
-                close_superseded_cycle(series, old_reset, new_reset, Some(duration), now),
-                "{label}"
-            );
-            series.active_reset_at = Some(new_reset);
-            let target = calculate_target(&store, &key("acct"), new_reset, duration, 1.0, now);
-            assert!(target.pace.is_some(), "{label}");
-            fs::remove_dir_all(directory).unwrap();
+        retain_series(&mut series, now);
+        let kept = grouped_samples(&series.samples);
+        assert_eq!(kept.len(), RETENTION_RECORD_GROUPS);
+        let places_left = RETENTION_RECORD_GROUPS - used.len();
+        for reset in used.iter().chain(&unused[..places_left]) {
+            assert_eq!(kept[&normalize_reset(*reset, duration)].len(), 12);
         }
     }
 
