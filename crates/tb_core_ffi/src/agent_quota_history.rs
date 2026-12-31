@@ -1876,18 +1876,19 @@ fn reset_superseded(left: i64, right: i64, duration_seconds: i64) -> bool {
         >= supersede_threshold(duration_seconds)
 }
 
-fn group_already_closed(samples: &[QuotaSample], now: i64, handover_was_on_time: bool) -> bool {
+fn group_already_closed(samples: &[QuotaSample], now: i64, handover_is_undatable: bool) -> bool {
     if samples.is_empty() {
         return true;
     }
     let reset = normalize_reset(samples[0].reset_at, samples[0].duration_seconds);
     // Coverage becomes satisfiable once the newest sample reaches `1 - b`,
     // which on a weekly window is 90% elapsed, so on its own it cannot tell a
-    // window that finished from one still running with most of a day to go.
-    // Paired with an on-time handover it can, and the pair stays independent of
-    // the caller's clock — which is the property a stale observation needs, and
-    // which no comparison against `now` can offer.
-    if handover_was_on_time && cycle_meets_retention_coverage(reset, samples) {
+    // window that finished from one still running with most of a day to go. It
+    // counts only where nothing dates the handover: a dated one was decided
+    // before this call, on time or early. It does not depend on the caller's
+    // clock — which is the property a stale observation needs, and which no
+    // comparison against `now` can offer.
+    if handover_is_undatable && cycle_meets_retention_coverage(reset, samples) {
         return true;
     }
     let quantum = cycle_duration(samples).map(duration_quantum).unwrap_or(60);
@@ -1995,19 +1996,25 @@ fn close_superseded_cycle_with_hook(
     // `repair_closed_cycles` walks every adjacent pair of groups, so a window
     // that simply finished and handed over to the next one arrives here too.
     // What separates that from an irregular reset is where the successor
-    // *began*: on time it begins at the old window's advertised end, and an
-    // irregular reset begins before it. Reading the distinction from the
+    // *began*: on time it begins at the old window's advertised end or later,
+    // and an irregular reset begins before it. Reading the distinction from the
     // successor rather than from `now` is what lets a stale caller be wrong
     // about the time without re-opening a cycle that already finished.
-    let handover_was_on_time =
-        match successor_duration.and_then(|duration| successor_reset.checked_sub(duration)) {
-            Some(start) => start >= old_reset.saturating_sub(duration_quantum(old_duration)),
-            // Nothing says where the successor began, so the conservative reading
-            // stands and a coverage-complete group counts as finished. Closing on
-            // a guess would restamp healthy cycles.
-            None => true,
-        };
-    if group_already_closed(&old_samples, now, handover_was_on_time) {
+    //
+    // It does not matter how far the readings reach. A window that ended while
+    // the app was closed has a gap at its end and still lasted exactly as long
+    // as it advertised; restamping it to its successor's start recorded a
+    // five-hour window as two days long.
+    let ran_to_its_end = |at: i64| at >= old_reset.saturating_sub(duration_quantum(old_duration));
+    let inferred_new_start =
+        successor_duration.and_then(|duration| successor_reset.checked_sub(duration));
+    if inferred_new_start.is_some_and(ran_to_its_end) {
+        return false;
+    }
+    // With nothing to say where the successor began, the conservative reading
+    // stands and a coverage-complete group counts as finished. Closing on a
+    // guess would restamp healthy cycles.
+    if group_already_closed(&old_samples, now, inferred_new_start.is_none()) {
         return false;
     }
     if !reset_superseded(old_reset, successor_reset, old_duration) {
@@ -2019,8 +2026,6 @@ fn close_superseded_cycle_with_hook(
     let Some(advertised_start) = old_reset.checked_sub(old_duration) else {
         return false;
     };
-    let inferred_new_start =
-        successor_duration.and_then(|duration| successor_reset.checked_sub(duration));
     let last_sampled_at = old_samples
         .iter()
         .map(|sample| sample.sampled_at)
@@ -2030,6 +2035,10 @@ fn close_superseded_cycle_with_hook(
         .unwrap_or(now)
         .min(now)
         .max(last_sampled_at);
+    // The undatable case falls back to `now`, which may be long after the end.
+    if ran_to_its_end(close_at) {
+        return false;
+    }
     let Some(observed_duration) = close_at.checked_sub(advertised_start) else {
         return false;
     };
@@ -3233,14 +3242,19 @@ fn retain_series(series: &mut SeriesState, now: i64) -> bool {
         .filter(|(reset_at, samples)| {
             !modelable.contains(reset_at) && *reset_at >= cutoff && group_holds_substance(samples)
         })
-        .map(|(reset_at, _)| reset_at)
+        .map(|(reset_at, samples)| {
+            let used = samples.iter().any(|sample| sample.used_percent > 0.0);
+            (used, reset_at)
+        })
         .collect::<Vec<_>>();
+    // Used windows first, then the newest: an unused one is worth a place only
+    // while no used one needs it.
     keep_records.sort_unstable_by(|left, right| right.cmp(left));
     keep_records.truncate(RETENTION_RECORD_GROUPS);
 
     let keep_completed = keep_completed
         .into_iter()
-        .chain(keep_records)
+        .chain(keep_records.into_iter().map(|(_, reset_at)| reset_at))
         .collect::<BTreeSet<_>>();
     let active_reset = series.active_reset_at;
     let before_len = series.samples.len();
@@ -9578,6 +9592,180 @@ mod tests {
         assert_eq!(store.series[0].samples[0].used_percent, 0.0);
         assert!(closed_observed_groups(&store.series[0], now).is_empty());
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// Seeds one series whose only group is `values`, one reading every `step`
+    /// seconds from `step` after the window's start, and returns its samples.
+    fn seed_window(
+        path: &Path,
+        reset: i64,
+        duration: i64,
+        step: i64,
+        values: &[f64],
+    ) -> Vec<QuotaSample> {
+        let start = reset - duration;
+        let samples = values
+            .iter()
+            .enumerate()
+            .map(|(index, used)| {
+                let elapsed = step * (index as i64 + 1);
+                quota_sample(
+                    reset,
+                    duration,
+                    elapsed as f64 / duration as f64,
+                    *used,
+                    SampleOrigin::LiveV3,
+                )
+            })
+            .collect::<Vec<_>>();
+        let last = start + step * values.len() as i64;
+        let mut series = SeriesState::new(&key("acct"), last);
+        series.active_reset_at = Some(reset);
+        series.last_activity_at = last;
+        series.samples = samples.clone();
+        let store = Store {
+            schema_version: HISTORY_SCHEMA_VERSION,
+            series: vec![series],
+        };
+        assert!(validate_store_at(&store, last));
+        fs::write(path, serde_json::to_vec_pretty(&store).unwrap()).unwrap();
+        samples
+    }
+
+    fn samples_before(path: &Path, limit: i64) -> Vec<QuotaSample> {
+        read_store(path).series[0]
+            .samples
+            .iter()
+            .filter(|sample| sample.sampled_at < limit)
+            .cloned()
+            .collect()
+    }
+
+    /// The app was closed when the window ended: the last reading stops at 84%
+    /// and the next one comes two days later, from a window that began long
+    /// after. That is a gap in the readings, not an irregular reset. Restamping
+    /// the old window up to its successor's start recorded a five-hour window
+    /// as two days long and thinned its readings to the longer window's buckets.
+    #[test]
+    fn a_window_that_ended_while_the_app_was_closed_keeps_its_length_and_readings() {
+        let (directory, path) = temp_path("ended-while-closed");
+        let duration = 5 * HOUR;
+        let reset = 10_080_000 + duration;
+        let values = (0..36)
+            .map(|i| 2.0 + f64::from(i) / 2.0)
+            .collect::<Vec<_>>();
+        let before = seed_window(&path, reset, duration, 420, &values);
+        for elapsed in [0, 10 * 60] {
+            let now = reset + 2 * DAY + elapsed;
+            let new_reset = reset + 2 * DAY + 4 * HOUR;
+            record(
+                &path,
+                "acct",
+                Some(new_reset),
+                9.0,
+                now,
+                provider(new_reset, duration),
+                None,
+            );
+            assert_eq!(samples_before(&path, reset), before);
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// The same gap on a weekly window that was never used. Restamping kept one
+    /// 0% reading, and a one-reading group is not worth a record, so retention
+    /// deleted the whole week.
+    #[test]
+    fn an_unused_week_that_ended_while_the_app_was_closed_is_kept() {
+        let (directory, path) = temp_path("unused-week-while-closed");
+        let duration = 7 * DAY;
+        let reset = 10_080_000 + duration;
+        let before = seed_window(&path, reset, duration, 2 * HOUR, &[0.0; 72]);
+        let new_reset = reset + duration;
+        record(
+            &path,
+            "acct",
+            Some(new_reset),
+            0.0,
+            reset + DAY,
+            provider(new_reset, duration),
+            None,
+        );
+        assert_eq!(samples_before(&path, reset), before);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// With no evidence of the successor's length the close falls back to `now`,
+    /// which may be days past the end the old window advertised.
+    #[test]
+    fn an_undatable_handover_does_not_stretch_a_window_past_its_reset() {
+        let (directory, path) = temp_path("undatable-after-reset");
+        let duration = 5 * HOUR;
+        let reset = 10_080_000 + duration;
+        let before = seed_window(&path, reset, duration, 900, &[10.0; 12]);
+        let now = reset + DAY;
+        record(&path, "acct", Some(now + duration), 5.0, now, None, None);
+        assert_eq!(samples_before(&path, reset), before);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// Direct calls for what the recorded sequences above do not reach: a window
+    /// that ran to its end is left alone whatever the clock, a small jitter of
+    /// the reset, or missing evidence of the successor's length suggest.
+    #[test]
+    fn a_finished_window_is_left_alone_whatever_the_clock_or_jitter_says() {
+        let duration = 5 * HOUR;
+        let reset = 10_080_000 + duration;
+        let next = reset + duration;
+        for (label, readings, successor_reset, successor_duration, now) in [
+            ("stale-clock", 12, next, Some(duration), reset - HOUR),
+            ("jitter", 12, next - 120, Some(duration), reset + HOUR),
+            ("undatable-stale-clock", 19, next, None, reset - 1_000),
+        ] {
+            let (directory, path) = temp_path(label);
+            let before = seed_window(&path, reset, duration, 900, &vec![10.0; readings]);
+            let mut series = read_store(&path).series.remove(0);
+            assert!(
+                !close_superseded_cycle(
+                    &mut series,
+                    reset,
+                    successor_reset,
+                    successor_duration,
+                    now,
+                ),
+                "{label}"
+            );
+            assert_eq!(series.samples, before, "{label}");
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    /// Records have eight places. An unused window is worth one only while no used
+    /// window needs it: with the app closed every night, a week of unused windows
+    /// would otherwise push out the days that were worked.
+    #[test]
+    fn unused_windows_do_not_push_used_ones_out_of_the_records() {
+        let duration = 5 * HOUR;
+        let now = 60 * DAY;
+        let mut series = SeriesState::new(&key("acct"), now);
+        let resets =
+            |days: std::ops::Range<i64>| days.map(|day| now - day * DAY).collect::<Vec<_>>();
+        let (unused, used) = (resets(1..11), resets(11..14));
+        for (resets, percent) in [(&unused, 0.0), (&used, 30.0)] {
+            for reset in resets {
+                series.samples.extend((1..13).map(|step| {
+                    let phase = f64::from(step) * 0.05;
+                    quota_sample(*reset, duration, phase, percent, SampleOrigin::LiveV3)
+                }));
+            }
+        }
+        retain_series(&mut series, now);
+        let kept = grouped_samples(&series.samples);
+        assert_eq!(kept.len(), RETENTION_RECORD_GROUPS);
+        let places_left = RETENTION_RECORD_GROUPS - used.len();
+        for reset in used.iter().chain(&unused[..places_left]) {
+            assert_eq!(kept[&normalize_reset(*reset, duration)].len(), 12);
+        }
     }
 
     #[test]

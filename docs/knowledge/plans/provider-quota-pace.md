@@ -4,7 +4,7 @@ id: kb-plan-provider-quota-pace
 kind: plan
 scope: repository
 read_when: implementing or reviewing pace duration and historical pace for provider quota cards
-last_verified: 2026-12-27
+last_verified: 2026-12-31
 sources: ["crates/tb_core_ffi/src/agent_quota_history.rs", "crates/tb_core_ffi/src/agent_factory.rs", "crates/tb_core_ffi/src/agent_perplexity.rs", "Sources/Syrtis/FactoryAPIKey.swift", "crates/tb_core_ffi/src/agent_usage.rs", "crates/tb_core_ffi/src/agent_antigravity.rs", "crates/tb_core_ffi/src/agent_copilot.rs", "crates/tb_core_ffi/src/agent_grok.rs", "crates/tb_core_ffi/src/agent_opencode_go.rs", "crates/tb_core_ffi/src/agent_kiro.rs", "crates/tb_core_ffi/src/agent_grokbot.rs", "crates/tb_core_ffi/src/opencode_integrations.rs", "Sources/Syrtis/Views/AgentLimitsCard.swift", "Sources/TokenBarCore/UsageAttributionSettings.swift", "Sources/TokenBarCore/AgentUsage.swift", "Sources/TokenBarCore/UsagePace.swift", "Sources/Syrtis/TrayAnimator.swift", "Sources/Syrtis/DashboardModel.swift", "docs/knowledge/plans/codex-historical-pace-v2.md", "docs/knowledge/architecture.md", "docs/knowledge/verification.md", "public TokenBar-Windows PR #7", "public TokenBar PR #114", "public TokenBar-Windows PR #12", "official GitHub Copilot billing documentation", "official Claude usage credits documentation"]
 ---
 
@@ -375,7 +375,7 @@ u = clamp(1 - (resetAt - sampledAt) / durationSeconds, 0, 1)
 | Fit-eligible completed cycle | 先符合 retention completeness，且所有 validated samples的 `durationSeconds` exact相同；再者其 `durationSeconds` 不得短於 `advertised_nominal_duration` 的九成 |
 | 被提前重置切短的 cycle | **保留、計數、顯示，但不進擬合**。過濾點在 `evaluate_current_from_series` 內，不在 `historical_cycles`——後者的長度即 `complete_cycles`，會經 FFI 進 Swift 與 cross-check fixture，在那裡過濾等於改動顯示面。判準用 `advertised_nominal_duration`（只取 `duration_source != Observed` 的樣本中位數）而非 `DurationSource::Observed` 本身：`Observed` 同時由 close 與正常的 duration 學習路徑寫入，無法分辨。理由是這種 cycle 結束在 provider 選擇重置之處而非額度耗盡之處（15 次真實重置有 12 次落在 5%–64%），餵進擬合等於把該值當成 `u = 1.0`，教會曲線「跑完一個週期只用掉三成」，估計系統性偏低——實測甚至會把 RMSE 推過品質閘、讓估計整個消失。無任何樣本宣告過 duration 時不過濾 |
 | Supersede 門檻 | 判定「這是另一個窗」用 `supersede_threshold = max(duration × 30min ÷ 7d, duration quantum)`，比較為 `>=`。**不可沿用 normalize 的 duration quantum**：那個量子是用來收斂單一窗內的 provider jitter，週窗上限 300 秒，拿來當窗界判準會把 rolling reset 的漂移全判成重置。10,911 筆真實 Codex 週窗樣本、以「持續性 used% 下降」為獨立基準（15 次真實重置）實測：300 秒觸發 1268 次／誤判 1253；1800 秒觸發 17 次／全中／誤判 2。28 小時以下的窗由 floor 統治，行為與量子時代完全相同。`successor_duration_from_series` 的身分比對**維持量子**，它是 BTreeMap first-match，放寬會取到鍵值最小而非最近的 group |
-| Early / irregular reset | 當 sample group 的 normalized reset 與後繼 reset（live 新 `resetAt`、檔內較新 group、或已寫入的 `activeResetAt`）相差達到 supersede 門檻，且不是 backward reset 時，在更新 `activeResetAt` 與第一次 `retain_store` **之前**，把剩餘樣本 restamp 成 observed duration 關閉舊 window。`close_at = max(min(now, inferred_new_start.unwrap_or(now)), last_old_sample)`，`observed_duration = close_at - advertised_start`；無效 duration 不 restamp。「已關閉」的判定**不可只看 coverage**：coverage 在 `1 - b` 就成立（週窗＝已過 90%），單獨使用會把「還在跑、reset 尚未到達」的窗誤判為完成，close 被當成多餘而略過，緊接著的 `retain_store` 又因 `retention_cycle_descriptor` 擋 `reset_at > now + quantum` 而整組刪除——窗從兩個判準的縫隙掉出去。正確條件是 coverage **且** handover 準時，後者定義為 `successor_start >= old_reset - quantum`（`successor_start = successor_reset - successor_duration`）：正常交接的後繼窗起點就是舊窗的結束，不定期重置的起點在它之前。用後繼而非 `now` 判定，過期的呼叫者才不會重新打開已完成的 cycle。`successor_duration` 為 `None`（`apply_observed_duration` 的 duration-unavailable 路徑）時無法定出 handover 時間，維持保守讀法視為已完成，否則會 restamp 健康週期。已經是 Observed 且 `resetAt <= now` 的 group 同樣不 restamp。升級路徑對**每一條** series 做 store-wide `repair_closed_cycles`；舊點已 prune 則不發明 cycle |
+| Early / irregular reset | 當 sample group 的 normalized reset 與後繼 reset（live 新 `resetAt`、檔內較新 group、或已寫入的 `activeResetAt`）相差達到 supersede 門檻，且不是 backward reset、舊窗也沒有跑到自己的終點時，在更新 `activeResetAt` 與第一次 `retain_store` **之前**，把剩餘樣本 restamp 成 observed duration 關閉舊 window。`close_at = max(min(now, inferred_new_start.unwrap_or(now)), last_old_sample)`，`observed_duration = close_at - advertised_start`；無效 duration 不 restamp。**跑到終點的窗一律不動**：`successor_start >= old_reset - quantum`（`successor_start = successor_reset - successor_duration`，含比舊 reset 晚任意久），或後繼長度不明而 `close_at >= old_reset - quantum`，都不 restamp，不論讀數停在哪裡。App 關閉期間到期的窗就是這種情形；舊規則還要求 coverage，結果把五小時的窗記成兩天、整窗 0% 的則整組消失（#709）。其餘「已關閉」的判定**不可只看 coverage**：coverage 在 `1 - b` 就成立（週窗＝已過 90%），單獨使用會把「還在跑、reset 尚未到達」的窗誤判為完成，close 被當成多餘而略過，緊接著的 `retain_store` 又因 `retention_cycle_descriptor` 擋 `reset_at > now + quantum` 而整組刪除——窗從兩個判準的縫隙掉出去。能由後繼起點判定的先判定完（準時或更晚＝跑到終點，更早＝不定期重置）。用後繼而非 `now` 判定，過期的呼叫者才不會重新打開已完成的 cycle。`successor_duration` 為 `None`（`apply_observed_duration` 的 duration-unavailable 路徑）時無法定出 handover 時間，只有這時 coverage 才算數：讀數已到尾端就視為已完成，否則會 restamp 健康週期。已經是 Observed 且 `resetAt <= now` 的 group 同樣不 restamp。升級路徑對**每一條** series 做 store-wide `repair_closed_cycles`；舊點已 prune 則不發明 cycle |
 
 Coverage boundary 使用 `b = min(0.10, 24h / duration)`；retention-complete group 必須滿足 `uMin <= b` 與 `uMax >= 1 - b`。最大 gap 在排序後的 `[0, distinct observed phases..., 1]` 上計算。這讓 5h、7d 與 monthly window 都用相同比例規則，又不要求 monthly app 在 reset 後數分鐘內一定在線。Mixed-duration group仍受同一 retention bounds管理，但不進fit。
 
@@ -388,7 +388,7 @@ Retention completeness 與 fit eligibility 是兩個不同判斷。`retention_cy
 | Decision | Formula |
 |---|---|
 | Retained completed groups | `R = clamp(max(8, ceil(28d / nominalDuration)), 8, 128)`；time horizon `H = clamp(max(56d, R * nominalDuration), 56d, 400d)` |
-| Per-series sample cap | 最多 `R` 個 retention-complete groups，加一個 active incomplete group；每 group 最多 48 samples |
+| Per-series sample cap | 最多 `R` 個 retention-complete groups、8 個 record groups，加一個 active incomplete group；每 group 最多 48 samples，超過 2 天的窗 192 |
 | Recency basis | `ageSeconds = max(0, currentResetAt - historicalResetAt)`；`ageCycles = ageSeconds / nominalDuration`；`tauCycles = clamp(max(3, 7d / nominalDuration), 3, 64)`；`weight = exp(-ageCycles / tauCycles)` |
 | Effective samples | `nEff = sum(weight)^2 / sum(weight^2)`；只保留作 actual `< 100` 的 completed risk confidence，不再作 expected availability hard gate |
 | Expected quality gate | Completed history的 out-of-sample `fitRmse <= 6 pp + EPSILON`；沒有合格 completed history時，可由 active current group的 walk-forward `fitRmse <= 6 pp + EPSILON`通過 |
@@ -399,14 +399,14 @@ Retention 在每次 locked v3-family（schema 4）transaction 內執行。交易
 | Group or state | Deterministic retention |
 |---|---|
 | Retention-complete group | 同時滿足「依 `resetAt` 最新的 `R` 個」以及 `resetAt >= now - H` 才保留；mixed-duration group也占同一 slot，超額時依相同順序整組刪除 |
-| Current incomplete group | 只保留一組：每筆 sample必須通過 validity，且以自己的 persisted duration正規化後符合 persisted `activeResetAt`。最多 48 samples |
-| Other incomplete groups | close／repair 之後仍不完整的 group 立即整組刪除，包括 expired、future fragment與 repeated partial-reset churn；不得為已 prune 的缺口發明 cycle，也不得放寬 completeness 去保留 8-minute pulse 這類樣本過少的碎片。`activeResetAt`缺失時不猜最近或sample最多的group |
+| Current incomplete group | 只保留一組：每筆 sample必須通過 validity，且以自己的 persisted duration正規化後符合 persisted `activeResetAt`。最多 48 samples，超過 2 天的窗 192 |
+| Other incomplete groups | 至少 6 個 distinct buckets 且 `resetAt >= now - H` 的 group 可佔 8 個 record 名額（`RETENTION_RECORD_GROUPS`，與 `R` 分開計）：有用量的窗優先，其次由新到舊，整窗 0% 的只用剩下的名額。其餘不完整的 group 立即整組刪除，包括 expired、future fragment與 repeated partial-reset churn；不得為已 prune 的缺口發明 cycle，也不得放寬 completeness 去保留 8-minute pulse 這類樣本過少的碎片。`activeResetAt`缺失時不猜最近或sample最多的group |
 | `watching`／`candidate`／`ready` | Tracked old reset超過 boundary 15 minutes仍未完成合法 adjacent transition即清除；candidate也必須在 `oldResetAt + 15m` 前由 next poll確認。下一個 reading從 fresh `watching` 開始 |
-| Rollover-only series | 沒有 samples／retention-complete groups且 `lastActivityAt < now - 56d` 時刪除；空 series立即刪除 |
+| Rollover-only series | 沒有任何 samples且 `lastActivityAt < now - 56d` 時刪除；空 series立即刪除 |
 
 Persisted `activeResetAt` 由最近一次 provider／contract route驗證成功的 normalized reset更新；observed route只有 ready後才可設定，因此 learning-duration readings不會留下 incomplete sample group。每次取得 accepted current duration後、寫入新 sample前，Rust會刪除同一 active incomplete group中 duration不相容的舊 evidence；completed groups不受影響。Evaluator只接受 normalized active reset、normalized current reset與每筆 exact current duration三者一致的 current samples，任何矛盾都 fail closed並重新學習。
 
-Store 另有兩個全域 hard bounds：最多 512 個 series、65,536 個 samples。Pruning 先套用 invalid／incomplete／stale state與 per-series規則；sample仍超額時，按 `(resetAt, providerId, accountScope, windowKey)` 升冪整批刪除全域最舊 retention-complete groups，直到回到上限。Current incomplete group不是這個全域 sample eviction的候選。
+Store 另有兩個全域 hard bounds：最多 512 個 series、65,536 個 samples。Pruning 先套用 invalid／incomplete／stale state與 per-series規則；sample仍超額時，按 `(resetAt, providerId, accountScope, windowKey)` 升冪整批刪除全域最舊的非 active groups（retention-complete 與 record 都算），直到回到上限。Current incomplete group不是這個全域 sample eviction的候選。
 
 新增 series將超過 512 時，先移除 inactive series；排序固定為 `(lastActivityAt, providerId, accountScope, windowKey)` 升冪。Active 定義為本次 provider snapshot有 emit，或仍持有 future／15-minute grace內的唯一 current incomplete reset或 rollover reset；目前 active series不得被 eviction。若同一 transaction 的 active candidates仍超過剩餘容量，既有 active series優先，new candidates依完整 `SeriesKey`升冪依序 admission；其餘 cards回傳 `unavailable(storeCapacity)`，且不得 mutate v3。若只剩 current incomplete samples仍無法降到 65,536，也拒絕本次 offending sample並保留 transaction 前的最後有效 store；不得為了寫入而 eviction current active data。
 
@@ -445,7 +445,7 @@ Risk／ETA 對每條completed curve沿用current-actual shift與uncapped demand 
 
 Weighted median沿用v2的deterministic tie rule：依value升冪排序，累積weight第一次 `>= totalWeight / 2`就取該值，因此exact half選lower value；total weight為零時同樣排序並取index `len / 2`。Expected grid、LOCO curve與ETA candidates都使用此規則。
 
-單一production calculation只定位exact `SeriesKey`一次，且只讀target series。最多讀取128個retention-complete historical groups加1個active partial group，共 `129 * 48 = 6,192` samples；partial最多45次walk-forward fits，completed最多6,144個LOBO folds與128個LOCO folds。不得對其他series建profile、curve或fold，也不得persist fit cache。
+單一production calculation只定位exact `SeriesKey`一次，且只讀target series。最多讀取128個retention-complete historical groups加1個active partial group，共 `129 * 48 = 6,192` samples；record groups不進fit；partial最多45次walk-forward fits，completed最多6,144個LOBO folds與128個LOCO folds。不得對其他series建profile、curve或fold，也不得persist fit cache。
 
 ## Storage and migration
 
