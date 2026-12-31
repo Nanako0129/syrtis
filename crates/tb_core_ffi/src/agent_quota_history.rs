@@ -1926,16 +1926,29 @@ fn successor_duration_from_series(series: &SeriesState, successor_reset: i64) ->
         .and_then(|(_, samples)| cycle_duration(&samples))
 }
 
-fn dedupe_restamped_group(samples: Vec<QuotaSample>, duration_seconds: i64) -> Vec<QuotaSample> {
+/// Whether an irregular reset ended a window well before its advertised length.
+/// Such a window is kept as history and never reaches the pace fit.
+fn is_cut_short(duration_seconds: i64, advertised_seconds: i64) -> bool {
+    duration_seconds.saturating_mul(10) < advertised_seconds.saturating_mul(9)
+}
+
+fn dedupe_restamped_group(
+    samples: Vec<QuotaSample>,
+    duration_seconds: i64,
+    advertised_seconds: i64,
+) -> Vec<QuotaSample> {
     let cap = phase_bucket_count(duration_seconds);
     let mut ordered = samples;
     ordered.sort_by_key(|sample| sample.sampled_at);
     // 0% readings from before the window was first used are its own beginning. A
-    // later one belongs to the successor.
+    // later one belongs to the successor. Only a window cut short keeps them all:
+    // the pace fit refuses a series with a 0% reading in any window it uses, so
+    // one that is long enough for the fit keeps the first alone, as before.
     let first_used_at = ordered
         .iter()
         .find(|sample| sample.used_percent != 0.0)
-        .map(|sample| sample.sampled_at);
+        .map(|sample| sample.sampled_at)
+        .filter(|_| is_cut_short(duration_seconds, advertised_seconds));
     let mut kept = Vec::new();
     let mut keys = BTreeMap::new();
     if let Some(zero) = ordered
@@ -2070,7 +2083,7 @@ fn close_superseded_cycle_with_hook(
             validate_sample(&restamped).then_some(restamped)
         })
         .collect::<Vec<_>>();
-    let restamped = dedupe_restamped_group(restamped, observed_duration);
+    let restamped = dedupe_restamped_group(restamped, observed_duration, old_duration);
     if restamped.is_empty() {
         return false;
     }
@@ -4003,9 +4016,7 @@ fn evaluate_current_from_series(
         Some(nominal) => {
             full_length = cycles
                 .iter()
-                .filter(|cycle| {
-                    cycle.duration_seconds.saturating_mul(10) >= nominal.saturating_mul(9)
-                })
+                .filter(|cycle| !is_cut_short(cycle.duration_seconds, nominal))
                 .cloned()
                 .collect::<Vec<_>>();
             full_length.as_slice()
@@ -9712,24 +9723,35 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
-    /// A caller whose clock is behind must not cut short a window whose
-    /// successor is known to have begun on time.
+    /// Direct calls for what the recorded sequences above do not reach: a window
+    /// that ran to its end is left alone whatever the clock, a small jitter of
+    /// the reset, or missing evidence of the successor's length suggest.
     #[test]
-    fn a_stale_clock_does_not_cut_an_incomplete_on_time_window_short() {
-        let (directory, path) = temp_path("stale-clock-on-time");
+    fn a_finished_window_is_left_alone_whatever_the_clock_or_jitter_says() {
         let duration = 5 * HOUR;
         let reset = 10_080_000 + duration;
-        let before = seed_window(&path, reset, duration, 900, &[10.0; 12]);
-        let mut series = read_store(&path).series.remove(0);
-        assert!(!close_superseded_cycle(
-            &mut series,
-            reset,
-            reset + duration,
-            Some(duration),
-            reset - HOUR,
-        ));
-        assert_eq!(series.samples, before);
-        fs::remove_dir_all(directory).unwrap();
+        let next = reset + duration;
+        for (label, readings, successor_reset, successor_duration, now) in [
+            ("stale-clock", 12, next, Some(duration), reset - HOUR),
+            ("jitter", 12, next - 120, Some(duration), reset + HOUR),
+            ("undatable-stale-clock", 19, next, None, reset - 1_000),
+        ] {
+            let (directory, path) = temp_path(label);
+            let before = seed_window(&path, reset, duration, 900, &vec![10.0; readings]);
+            let mut series = read_store(&path).series.remove(0);
+            assert!(
+                !close_superseded_cycle(
+                    &mut series,
+                    reset,
+                    successor_reset,
+                    successor_duration,
+                    now,
+                ),
+                "{label}"
+            );
+            assert_eq!(series.samples, before, "{label}");
+            fs::remove_dir_all(directory).unwrap();
+        }
     }
 
     /// The provider reset a weekly window 30 hours in, while the app was closed.
@@ -9792,10 +9814,60 @@ mod tests {
                 quota_sample(reset, duration, phase, *used, SampleOrigin::LiveV3)
             })
             .collect::<Vec<_>>();
-        let mut kept = dedupe_restamped_group(samples.clone(), duration);
-        kept.sort_by_key(|sample| sample.sampled_at);
-        let expected = [0, 1, 2, 4].map(|index: usize| samples[index].clone());
-        assert_eq!(kept, expected);
+        // Cut short, it keeps both 0% readings from before the first use. Long
+        // enough for the pace fit, it keeps only the first.
+        for (advertised, expected) in [
+            (2 * duration, vec![0, 1, 2, 4]),
+            (duration * 10 / 9, vec![0, 2, 4]),
+        ] {
+            let mut kept = dedupe_restamped_group(samples.clone(), duration, advertised);
+            kept.sort_by_key(|sample| sample.sampled_at);
+            let expected = expected
+                .into_iter()
+                .map(|index: usize| samples[index].clone())
+                .collect::<Vec<_>>();
+            assert_eq!(kept, expected);
+        }
+    }
+
+    /// An early reset in the last tenth of a window must not cost the pace: the
+    /// closed window is long enough for the fit, and the fit refuses the whole
+    /// series over one 0% reading.
+    #[test]
+    fn an_early_reset_near_the_end_leaves_the_pace_available() {
+        let (directory, path) = temp_path("early-reset-near-end");
+        let duration = 7 * DAY;
+        let start = 60 * DAY;
+        let mut values = vec![0.0; 24];
+        values.extend([5.0, 5.0]);
+        seed_window(&path, start + duration, duration, 6 * HOUR, &values);
+        let mut store = read_store(&path);
+        for index in 0..5 {
+            store.series[0].samples.extend(complete_cycle(
+                start - index * duration,
+                duration,
+                80.0,
+            ));
+        }
+        store.series[0].samples.sort_by(sample_order);
+        fs::write(&path, serde_json::to_vec_pretty(&store).unwrap()).unwrap();
+        let new_start = start + 156 * HOUR;
+        let now = new_start + HOUR;
+        let results = record_observations_at_path_and_evaluate(
+            std::slice::from_ref(&key("acct")),
+            &[observation(
+                key("acct"),
+                new_start + duration,
+                1.0,
+                duration,
+            )],
+            now,
+            &path,
+        )
+        .unwrap();
+        let (_, pace, _) = results[0].as_ref().unwrap();
+        assert!(pace.is_some(), "the closed window disabled the pace");
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
