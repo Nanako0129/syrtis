@@ -1,0 +1,2 @@
+Fixes:
+- Grok: usage from Grok Build 2.x was not counted, because that version keeps it in a new folder. 2.x sessions are counted now, including those from before this update. Usage from Grok Build 1.x stays the same (#707, thanks @gaolaogui2 for reporting #704 with the file format).
