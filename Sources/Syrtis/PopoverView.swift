@@ -38,6 +38,7 @@ struct PopoverView: View {
     @AppStorage(ClientTray.activeViewKey) private var activeViewRaw = AppView.overview.rawValue
     @AppStorage("tokenbar.views.hidden") private var hiddenViewsRaw = ""
     @AppStorage("tokenbar.projects.range") private var projectsRange = ProjectsRange.week
+    @AppStorage("tokenbar.projects.splitWorktrees") private var splitWorktrees = false
     /// The window card's own selection. Rebuilding on change is what makes the
     /// buttons feel like buttons — the quota poll is a minute apart.
     @AppStorage(WindowCardLoader.selectionKey) private var windowSelectionRaw = ""
@@ -307,9 +308,10 @@ struct PopoverView: View {
         // "overview" (same onChange pass), which changes this task's id and
         // cancels the in-flight fetch before it commits. Self-correcting;
         // switching to effectiveView here isn't needed for correctness.
-        .task(id: "\(activeViewRaw)|\(projectsRange)|\(model.year ?? "")|\(lazyClientIds.joined(separator: ","))") {
+        .task(id: "\(activeViewRaw)|\(projectsRange)|\(splitWorktrees)|\(model.year ?? "")|\(lazyClientIds.joined(separator: ","))") {
             await model.ensureData(
-                for: activeView.wrappedValue, clients: lazyClientIds, projectsRange: projectsRange)
+                for: activeView.wrappedValue, clients: lazyClientIds, projectsRange: projectsRange,
+                splitWorktrees: splitWorktrees)
         }
         // SA-3d: the selected devices' pages for the lens on screen. Keyed on
         // everything the request depends on, including the selection; it only
@@ -1008,7 +1010,7 @@ struct PopoverView: View {
                     ProjectsView(
                         report: model.projects, failed: model.projectsFailed, colors: model.colors,
                         year: model.year,
-                        range: $projectsRange,
+                        range: $projectsRange, splitWorktrees: $splitWorktrees,
                         onExpand: { Task { await model.ensureModelColors() } })
                 }
             }

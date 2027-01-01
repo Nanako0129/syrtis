@@ -9,6 +9,7 @@ public sealed record ProjectModelEntry(string Model, string Provider, long Total
 /// itself) or "none" (the client recorded no folder).</param>
 /// <param name="Path">Null for a project known only by a name.</param>
 /// <param name="Worktrees">Linked worktrees counted into this project.</param>
+/// <param name="WorktreeOf">The project's name, where the row is one worktree of it.</param>
 public sealed record ProjectEntry(
     string Key,
     string Kind,
@@ -19,8 +20,11 @@ public sealed record ProjectEntry(
     long Total,
     double Cost,
     int Messages,
-    IReadOnlyList<ProjectModelEntry> Models)
+    IReadOnlyList<ProjectModelEntry> Models,
+    string? WorktreeOf = null)
 {
+    public string Title => WorktreeOf is { } project ? $"{project} / {Name}" : Name;
+
     public bool IsProject => Kind == "project";
 }
 

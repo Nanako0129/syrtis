@@ -70,7 +70,8 @@ enum Smoke {
             // Counts only: the names and folders are the user's own.
             let report = try TBCore.projectsReport(since: Format.dayKey(daysAgo: 6))
             let cost = report.entries.reduce(0) { $0 + $1.cost }
-            return "\(report.entries.count) rows in 7 days, total cost $\(String(format: "%.2f", cost))"
+            let split = try TBCore.projectsReport(since: Format.dayKey(daysAgo: 6), splitWorktrees: true)
+            return "\(report.entries.count) rows (\(split.entries.count) with worktrees) in 7 days, total cost $\(String(format: "%.2f", cost))"
         }
 
         summarize("extra-scan-paths") {

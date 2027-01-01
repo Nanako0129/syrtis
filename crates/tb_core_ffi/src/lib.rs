@@ -1574,7 +1574,8 @@ pub unsafe extern "C" fn tb_agents_report(
 /// Usage per project folder on this computer (`projects_report.rs`) for `year`
 /// (NULL/empty = all time) or from the day `since` on (`YYYY-MM-DD`, NULL/empty
 /// = no first day), restricted to `clients` (NULL/empty = all clients;
-/// comma-joined canonical ids otherwise).
+/// comma-joined canonical ids otherwise). A linked worktree counts into its
+/// project, or is a row of its own where `split_worktrees` is not 0.
 ///
 /// # Safety
 /// `year`, `since` and `clients` must each be NULL or a valid NUL-terminated
@@ -1584,6 +1585,7 @@ pub unsafe extern "C" fn tb_projects_report(
     year: *const c_char,
     since: *const c_char,
     clients: *const c_char,
+    split_worktrees: i32,
 ) -> *mut c_char {
     guarded("tb_projects_report", || {
         let context = LocalSourceContext::current();
@@ -1592,7 +1594,10 @@ pub unsafe extern "C" fn tb_projects_report(
             let clients = unsafe { clients_from(clients) }?;
             projects_report::run(&context, &year, &since, clients, |options| {
                 run_with_allocator_relief(|| {
-                    block_on_shared_runtime(tokscale_core::get_projects_report(options))?
+                    block_on_shared_runtime(tokscale_core::get_projects_report(
+                        options,
+                        split_worktrees != 0,
+                    ))?
                 })
             })
         })())

@@ -169,8 +169,11 @@ Step("tb_projects_report", () =>
         throw new InvalidOperationException($"the projects have {messages} messages, the agents another number");
     if (TbCore.ProjectsReport(since: "9999-12-31").Entries.Count != 0)
         throw new InvalidOperationException("a first day in the future still lists projects");
+    var split = TbCore.ProjectsReport(splitWorktrees: true);
+    if (expectedClient is not null && split.Entries.Sum(e => (long)e.Messages) != messages)
+        throw new InvalidOperationException("worktrees on their own change the number of messages");
     // Counts only: the names and folders are the user's own.
-    return $"ok rows={r.Entries.Count} messages={messages}";
+    return $"ok rows={r.Entries.Count} withWorktrees={split.Entries.Count} messages={messages}";
 });
 
 Step("tb_filter_parity", () => TbCore.FilterParityProbe().SmokeSummary);

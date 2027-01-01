@@ -193,8 +193,14 @@ enum DemoData {
     }
 
     static func projectsReport(
-        for year: String?, since: String?, clients: [String]?, today: String = Format.todayKey()
+        for year: String?, since: String?, clients: [String]?, splitWorktrees: Bool = false,
+        today: String = Format.todayKey()
     ) -> ProjectsReport {
+        struct Row: Hashable {
+            let place: Int
+            /// 0 is the main checkout.
+            let worktree: Int
+        }
         struct Place {
             let name: String
             let worktrees: Int
@@ -206,27 +212,31 @@ enum DemoData {
             Place(name: "", worktrees: 0, kind: "none"),
         ]
         let allowed = clientFilter(clients)
-        var usage: [Int: (totals: Totals, clients: [String: Int64], models: [String: Totals])] = [:]
+        var usage: [Row: (totals: Totals, clients: [String: Int64], models: [String: Totals])] = [:]
         for (day, rows) in makeFixture(year: year, today: today).rowsByDay.enumerated() {
             for (index, row) in rows.enumerated()
             where allowed.contains(row.client) && row.date >= since ?? "" {
                 // The first projects get more days than the last ones.
                 let place = [0, 1, 0, 2, 0, 1, 3, 0, 1, 2, 4][(day + index) % 11]
-                var held = usage[place] ?? (Totals(), [:], [:])
+                let key = Row(place: place, worktree: splitWorktrees ? index % (places[place].worktrees + 1) : 0)
+                var held = usage[key] ?? (Totals(), [:], [:])
                 held.totals.add(row)
                 held.clients[row.client, default: 0] += row.total
                 held.models[row.model, default: Totals()].add(row)
-                usage[place] = held
+                usage[key] = held
             }
         }
-        let entries = usage.map { index, held -> [String: Any] in
-            let place = places[index]
+        let entries = usage.map { row, held -> [String: Any] in
+            let place = places[row.place]
+            let worktree = row.worktree > 0 ? "\(place.name)-worktrees/fix-\(row.worktree)" : nil
+            let path: String? = place.name.isEmpty ? nil : "/Users/demo/code/\(worktree ?? place.name)"
             return [
-                "key": place.name.isEmpty ? place.kind : "/Users/demo/code/\(place.name)",
+                "key": path ?? place.kind,
                 "kind": place.kind,
-                "name": place.name,
-                "path": place.name.isEmpty ? NSNull() : "/Users/demo/code/\(place.name)",
-                "worktrees": place.worktrees,
+                "name": row.worktree > 0 ? "fix-\(row.worktree)" : place.name,
+                "path": path ?? NSNull(),
+                "worktrees": splitWorktrees ? 0 : place.worktrees,
+                "worktreeOf": row.worktree > 0 ? place.name : NSNull(),
                 "clients": held.clients.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.map(\.key),
                 "total": held.totals.total,
                 "cost": held.totals.cost,

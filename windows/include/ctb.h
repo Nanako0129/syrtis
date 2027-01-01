@@ -92,8 +92,10 @@ char *tb_hourly_report(const char *year, const char *clients);
 char *tb_agents_report(const char *year, const char *clients);
 // Usage per project folder on this computer (ProjectsReport), for `year` or from
 // the day `since` on (YYYY-MM-DD). NULL/empty = no limit; `clients` as in
-// tb_hourly_report.
-char *tb_projects_report(const char *year, const char *since, const char *clients);
+// tb_hourly_report. A linked worktree counts into its project, or is a row of
+// its own where split_worktrees is not 0.
+char *tb_projects_report(const char *year, const char *since, const char *clients,
+                         int32_t split_worktrees);
 
 // Source configuration identity. Stable while the scan roots are; it changes
 // when tb_set_extra_scan_paths replaces them, so read it again after that

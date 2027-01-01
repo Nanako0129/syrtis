@@ -26905,7 +26905,7 @@ enum SelfTest {
 
             // The Projects lens: what it asks for, and which answer it shows.
             final class ProjectsSource: UsageDataSource, @unchecked Sendable {
-                struct Ask: Equatable { let year: String?; let since: String?; let clients: [String]? }
+                struct Ask: Equatable { let year: String?; let since: String?; let clients: [String]?; var splits = false }
                 let allowsQuotaCachePersistence = false
                 var asked: [Ask] = []
                 var fails = false
@@ -26919,9 +26919,9 @@ enum SelfTest {
                 func agentUsage() async throws -> AgentUsagePayload { DemoData.publishedAgentUsage }
                 func tokensPerMin() async throws -> Double { DemoData.tokensPerMin }
                 func usageTrace(windowSecs: Int64) async throws -> [TraceBucket] { [] }
-                func projectsReport(year: String?, since: String?, clients: [String]?, priority: TaskPriority) async throws -> ProjectsReport {
-                    asked.append(Ask(year: year, since: since, clients: clients?.sorted()))
-                    let key = since ?? year ?? "all"
+                func projectsReport(year: String?, since: String?, clients: [String]?, splitWorktrees: Bool, priority: TaskPriority) async throws -> ProjectsReport {
+                    asked.append(Ask(year: year, since: since, clients: clients?.sorted(), splits: splitWorktrees))
+                    let key = (since ?? year ?? "all") + (splitWorktrees ? " split" : "")
                     if let run = meanwhile { meanwhile = nil; await run() }
                     if fails { throw TraceProbeError.boom }
                     return try JSONDecoder().decode(ProjectsReport.self, from: Data("""
@@ -26945,6 +26945,9 @@ enum SelfTest {
                 await model.ensureData(for: .projects, clients: both, projectsRange: .year)
                 check(source.asked.last == .init(year: "2025", since: nil, clients: both) && shown() == "2025",
                     "the third range is the dashboard's year")
+                await model.ensureData(for: .projects, clients: both, projectsRange: .year, splitWorktrees: true)
+                check(source.asked.last == .init(year: "2025", since: nil, clients: both, splits: true)
+                    && shown() == "2025 split", "worktrees on their own are another report")
                 source.meanwhile = { [weak model] in
                     await model?.ensureData(for: .projects, clients: both, projectsRange: .month)
                 }
@@ -26995,6 +26998,13 @@ enum SelfTest {
                 demoProjects.entries.reduce(Int64(0)) { $0 + $1.total } == demoModels.entries.reduce(Int64(0)) { $0 + $1.total }
                     && Set(demoProjects.entries.map(\.kind)) == [.project, .none],
                 "demo projects add up to the demo model report")
+            let demoSplit = DemoData.projectsReport(for: nil, since: nil, clients: nil, splitWorktrees: true)
+            expect(
+                demoSplit.entries.reduce(Int64(0)) { $0 + $1.total } == demoModels.entries.reduce(Int64(0)) { $0 + $1.total }
+                    && Set(demoSplit.entries.map(\.key)).count == demoSplit.entries.count
+                    && demoSplit.entries.contains { $0.title == "storefront / fix-1" }
+                    && demoSplit.entries.contains { $0.title == "storefront" },
+                "demo worktrees on their own add up to the same")
 
             // 3. Unhidden derivedTokensPerMin matches tb_tokens_per_min integer-sum + Float/10.0
             //    rounding on cross-bucket .5 boundaries and saturates without trapping on large counts.

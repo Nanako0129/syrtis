@@ -10,8 +10,8 @@ app consumer advances its reviewed pin.
 |---|---|
 | Path | `vendor/tokscale-core` |
 | Repository | `https://github.com/Nanako0129/tokscale-core.git` |
-| Reviewed pin | `6158b341d36066f0b123afc0f654c2d98792822b` |
-| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/6158b341d36066f0b123afc0f654c2d98792822b/UPSTREAM.md) |
+| Reviewed pin | `d7e181f83e164e198a55d3587624ee50ba3a664f` |
+| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/d7e181f83e164e198a55d3587624ee50ba3a664f/UPSTREAM.md) |
 
 > **Warning:** Do not edit shared source on a consumer branch. Engine changes
 > must pass review in `tokscale-core`; this repository then advances only the
@@ -22,7 +22,7 @@ What each pin advance changed in the engine is recorded once, for both apps, in
 This file keeps only what was measured or observed on Windows, under the pin it
 was measured with. The longer text it held before 2026-12-23 is in git history.
 
-## Current pin: `6158b341`, engine PRs #129 and #130 (summed records, projects)
+## Current pin: `d7e181f8`, engine PRs #129 to #131 (summed records, projects)
 
 Estimated cost goes down where one record sums several requests (Hermes, Zed,
 Goose, Mux, Copilot Desktop, some Reasonix and Droid rows): it is priced at the

@@ -18,12 +18,15 @@ struct Model {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Entry {
     key: String,
     kind: ProjectKind,
     name: String,
     path: Option<String>,
     worktrees: u32,
+    /// The project's name, where the row is one worktree of it.
+    worktree_of: Option<String>,
     clients: Vec<String>,
     total: i64,
     cost: f64,
@@ -77,6 +80,7 @@ fn map(report: ProjectReport) -> Report {
         name: entry.name,
         path: entry.path,
         worktrees: entry.worktrees,
+        worktree_of: entry.worktree_of,
         clients: entry.clients,
         total: entry.usage.total(),
         cost: entry.usage.cost,
@@ -144,6 +148,7 @@ mod tests {
                 name: "app".to_string(),
                 path: Some("/code/app".to_string()),
                 worktrees: 2,
+                worktree_of: Some("main".to_string()),
                 clients: vec!["claude".to_string()],
                 usage: usage.clone(),
                 models: vec![ProjectModelUsage {
@@ -158,7 +163,7 @@ mod tests {
             serde_json::to_value(map(report)).unwrap(),
             serde_json::json!({"entries": [{
                 "key": "/code/app", "kind": "project", "name": "app", "path": "/code/app",
-                "worktrees": 2, "clients": ["claude"], "total": i64::MAX, "cost": 2.5, "messages": 3,
+                "worktrees": 2, "worktreeOf": "main", "clients": ["claude"], "total": i64::MAX, "cost": 2.5, "messages": 3,
                 "models": [{"model": "claude-opus-5-6", "provider": "anthropic",
                     "total": i64::MAX, "cost": 2.5}]
             }]})
