@@ -621,6 +621,11 @@
 "Perplexity CLI is too old. Run `perplexity update`." = "Perplexity CLI 版本太舊。請執行 `perplexity update`。";
 "Perplexity CLI usage could not be read." = "無法讀取 Perplexity CLI 的用量。";
 "Perplexity usage request failed. Retrying automatically." = "Perplexity 用量查詢失敗，會自動重試。";
+"Grok usage request failed. Retrying automatically." = "Grok 用量查詢失敗，會自動重試。";
+"Grok is not signed in. Run `grok login`." = "Grok 尚未登入。請執行 `grok login`。";
+"Grok reports no plan quota for this account." = "Grok 回報這個帳號沒有方案額度。";
+"Grok usage could not be read." = "無法讀取 Grok 的用量。";
+"This version of Grok Build cannot report its quota. Run `/usage` in Grok instead." = "這個版本的 Grok Build 無法回報額度。請在 Grok 裡執行 `/usage` 查看。";
 "Included" = "方案內含";
 "Credits" = "點數";
 "%@ left" = "剩餘 %@";

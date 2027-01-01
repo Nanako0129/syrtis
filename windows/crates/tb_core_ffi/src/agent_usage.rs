@@ -1115,6 +1115,11 @@ impl UsageWindow {
     }
 
     #[cfg(test)]
+    pub(crate) fn card_id_for_test(&self) -> &str {
+        &self.card_id
+    }
+
+    #[cfg(test)]
     pub(crate) fn pace_reason_for_test(&self) -> Option<&str> {
         self.pace_status.reason.as_deref()
     }
@@ -1460,10 +1465,12 @@ fn usable_success(snapshot: &AgentUsageSnapshot) -> bool {
                     .and_then(|credits| credits.remaining)
                     .is_some_and(f64::is_finite)
         }
+        // Grok's own CLI (2.x) names one period, which can be a month.
+        "grok" if snapshot.source == "cli" => !snapshot.windows.is_empty(),
         "grok" => snapshot
             .windows
             .iter()
-            .any(|window| window.card_id == "billing.weekly.v1"),
+            .any(|window| window.card_id == agent_grok::WEEKLY_WINDOW_KEY),
         // Grok Bot is stricter than the rest: a response can carry windows
         // while omitting the weekly meter, and only that meter is the card
         // (macOS `usable_success`).
@@ -2544,12 +2551,13 @@ async fn fetch_grok_pending() -> PendingOutcome {
                 agy_login_marker: None,
                 merge_scope: None,
                 client_id: "grok".to_string(),
-                source: "oauth".to_string(),
+                source: data.source.to_string(),
                 updated_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
                 identity: data.identity,
                 account_scope: data.account_scope,
-                // Grok has no authoritative owner ID in anything TokenBar fetches.
-                history_scope: agent_account_scope::resolve_history_scope("grok", None),
+                history_scope: data.history_scope.unwrap_or_else(|| {
+                    agent_account_scope::resolve_history_scope("grok", None)
+                }),
                 windows: data.windows,
                 credits: None,
                 error: None,
@@ -9808,6 +9816,27 @@ mod tests {
             assert_eq!(after.account_key.as_deref(), Some(account.as_str()));
         }
         scope.cleanup();
+    }
+
+    /// Grok's own CLI may name a month; the 1.x meters need their week.
+    /// Mutation: drop the `source == "cli"` arm and the first case fails.
+    #[test]
+    fn a_monthly_grok_card_is_usable_only_from_its_own_cli() {
+        let now = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        for (source, usable) in [("cli", true), ("oauth", false)] {
+            let mut monthly =
+                cache_test_snapshot("grok", Err(AccountScopeError::NoTrustedEvidence), now);
+            monthly.source = source.to_string();
+            monthly.windows = vec![monthly.windows[0].clone().with_identity(
+                agent_grok::MONTHLY_WINDOW_KEY,
+                None,
+                None,
+                None,
+            )];
+            assert_eq!(usable_success(&monthly), usable, "{source}");
+            monthly.windows.clear();
+            assert!(!usable_success(&monthly), "{source}");
+        }
     }
 
     /// R6: clearing `cursor` drops every Cursor account's slot and no other
