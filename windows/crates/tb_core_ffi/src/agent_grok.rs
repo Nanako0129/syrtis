@@ -16,10 +16,15 @@
 //! over a monthly period. The monthly call is best-effort with a short timeout:
 //! a failure or hang there never sinks the card when the weekly meter succeeded.
 //! Omit the card entirely when no Grok auth is on disk (same stance as Copilot).
+//!
+//! Grok Build 2.x signs in differently, and `agent_grok_cli` answers for it. This
+//! file is asked only without that sign-in, or when the installed CLI still works
+//! the 1.x way.
 
 use crate::agent_account_scope::{
-    self, AccountScope, AccountScopeError, RefreshCheckpoint, RefreshScopeTransaction,
+    self, AccountScope, AccountScopeError, HistoryScope, RefreshCheckpoint, RefreshScopeTransaction,
 };
+use crate::agent_grok_cli::{self, CliLoad};
 use crate::agent_quota_duration::DurationEvidence;
 use crate::agent_usage::{
     provider_http_client_builder, read_response_body, request_after_verified_binding,
@@ -51,7 +56,7 @@ const MONTHLY_TIMEOUT_SECS: u64 = 5;
 /// The exact `currentPeriod.type` xAI stamps on the weekly credits meter. Matched
 /// exactly (not by substring) so `..._BIWEEKLY` / `..._NOT_WEEKLY` can't pass.
 const WEEKLY_PERIOD_TYPE: &str = "USAGE_PERIOD_TYPE_WEEKLY";
-const WEEKLY_WINDOW_KEY: &str = "billing.weekly.v1";
+pub(crate) const WEEKLY_WINDOW_KEY: &str = "billing.weekly.v1";
 /// The weekly pace series, versioned apart from the card id on purpose.
 ///
 /// Quota history keys a series by (provider, account scope, window key) and
@@ -69,11 +74,16 @@ const WEEKLY_WINDOW_KEY: &str = "billing.weekly.v1";
 /// cycles of pace history is the intended cost here; silently unresolving a
 /// saved selection is not.
 const WEEKLY_PACE_SERIES_KEY: &str = "billing.weekly.v2";
-const MONTHLY_WINDOW_KEY: &str = "billing.monthly.v1";
+pub(crate) const MONTHLY_WINDOW_KEY: &str = "billing.monthly.v1";
 
 pub(crate) struct GrokData {
+    /// The card's `source`: `oauth` from this file, `cli` from `agent_grok_cli`.
+    pub source: &'static str,
     pub identity: Option<AgentIdentity>,
     pub account_scope: Result<AccountScope, AccountScopeError>,
+    /// The owner named by the 2.x sign-in. `None` for 1.x, where nothing that
+    /// Syrtis fetches names one: that history belongs to this installation.
+    pub history_scope: Option<Result<HistoryScope, AccountScopeError>>,
     pub cache_binding: Option<ProviderCacheBinding>,
     pub windows: Vec<UsageWindow>,
 }
@@ -196,7 +206,22 @@ struct TokenResponse {
 /// Fetch Grok quota when local auth exists. A genuinely absent credential
 /// omits the optional card; every present-credential failure stays typed.
 pub(crate) async fn fetch(now: DateTime<Utc>) -> Result<Option<GrokData>, ProviderFetchFailure> {
-    let credentials = match load_credentials() {
+    fetch_from(&grok_home(), now).await
+}
+
+async fn fetch_from(
+    grok_home: &Path,
+    now: DateTime<Utc>,
+) -> Result<Option<GrokData>, ProviderFetchFailure> {
+    let auth_path = grok_home.join("auth.json");
+    let credentials = load_credentials_from(&auth_path);
+    if let Some(sign_in) = agent_grok_cli::sign_in(&auth_path) {
+        let answer = agent_grok_cli::load(grok_home, sign_in).await;
+        if let Some(answer) = cli_answer(answer, !matches!(credentials, Ok(None))) {
+            return answer;
+        }
+    }
+    let credentials = match credentials {
         Ok(Some(credentials)) => credentials,
         Ok(None) => return Ok(None),
         Err(_) => {
@@ -206,6 +231,22 @@ pub(crate) async fn fetch(now: DateTime<Utc>) -> Result<Option<GrokData>, Provid
         }
     };
     fetch_with_credentials(credentials, now).await.map(Some)
+}
+
+/// What the 2.x CLI settles. `None` leaves the card to the 1.x sign-in: the CLI
+/// is gone, or it still works the 1.x way and that sign-in is there.
+fn cli_answer(
+    answer: CliLoad,
+    has_older_sign_in: bool,
+) -> Option<Result<Option<GrokData>, ProviderFetchFailure>> {
+    match answer {
+        CliLoad::Ready(data) => Some(Ok(Some(data))),
+        CliLoad::Failed(failure) => Some(Err(failure)),
+        CliLoad::NotAnswered if !has_older_sign_in => Some(Err(ProviderFetchFailure::terminal(
+            agent_grok_cli::NOT_ANSWERED,
+        ))),
+        CliLoad::NotAnswered | CliLoad::NotInstalled => None,
+    }
 }
 
 async fn retry_grok_weekly_after_auth_with<Refresh, RefreshFuture, Retry, RetryFuture>(
@@ -426,6 +467,7 @@ fn build_grok_data(
     }
 
     Ok(GrokData {
+        source: "oauth",
         identity: Some(AgentIdentity {
             email: credentials.email.clone(),
             plan: credits
@@ -434,6 +476,7 @@ fn build_grok_data(
                 .map(|s| s.trim().to_string()),
         }),
         account_scope,
+        history_scope: None,
         cache_binding,
         windows,
     })
@@ -868,10 +911,6 @@ fn grok_refresh_target_failure(error: RefreshTargetError) -> ProviderFetchFailur
         RefreshTargetError::Persistence => "Grok refreshed credential could not be persisted.",
     };
     ProviderFetchFailure::terminal(display)
-}
-
-fn load_credentials() -> Result<Option<GrokCredentials>, String> {
-    load_credentials_from(&grok_home().join("auth.json"))
 }
 
 fn load_credentials_from(auth_path: &Path) -> Result<Option<GrokCredentials>, String> {
@@ -2897,5 +2936,61 @@ mod tests {
             ProviderFetchFailure::Terminal { .. } => panic!("timeout must remain transient"),
         }
         scope.cleanup();
+    }
+
+    #[test]
+    fn a_2x_answer_settles_the_card_and_the_older_sign_in_fills_in_for_it() {
+        let failed = || CliLoad::Failed(ProviderFetchFailure::terminal("from the CLI"));
+        for older in [true, false] {
+            assert!(matches!(
+                cli_answer(failed(), older),
+                Some(Err(ProviderFetchFailure::Terminal { display })) if display == "from the CLI"
+            ));
+            assert!(cli_answer(CliLoad::NotInstalled, older).is_none());
+        }
+        // A CLI that works the 1.x way: the 1.x sign-in answers, if there is one.
+        assert!(cli_answer(CliLoad::NotAnswered, true).is_none());
+        assert!(matches!(
+            cli_answer(CliLoad::NotAnswered, false),
+            Some(Err(ProviderFetchFailure::Terminal { display }))
+                if display == agent_grok_cli::NOT_ANSWERED
+        ));
+    }
+
+    /// The whole way from `auth.json` to the card, with a stand-in `grok`. The
+    /// 1.x entry beside it has expired, as in #713: reading it would mean a
+    /// request. Without a user id nothing is looked up in the account store.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_2x_sign_in_is_asked_before_the_older_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("syrtis-grok-2x-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("bin")).unwrap();
+        let program = home.join("bin/grok");
+        fs::write(
+            &program,
+            "#!/bin/sh\necho '{\"status\":\"ok\",\"plan\":\"Super\",\"period\":\"weekly\",\"usedPercent\":25}'\n",
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            home.join("auth.json"),
+            r#"{"cursor::session": {"key": "new"},
+                "https://auth.x.ai::id": {"key": "", "refresh_token": "",
+                    "expires_at": "2026-11-23T16:34:32Z"}}"#,
+        )
+        .unwrap();
+        let data = fetch_from(&home, now()).await.ok().flatten().unwrap();
+        assert_eq!(data.source, "cli");
+        assert_eq!(data.windows[0].remaining_for_test(), 75.0);
+        assert!(matches!(
+            data.history_scope,
+            Some(Err(AccountScopeError::NoTrustedEvidence))
+        ));
+        // Without the new entry the program is not run.
+        fs::write(home.join("auth.json"), "{}").unwrap();
+        assert!(fetch_from(&home, now()).await.ok().unwrap().is_none());
+        let _ = fs::remove_dir_all(&home);
     }
 }

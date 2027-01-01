@@ -1173,6 +1173,11 @@ impl UsageWindow {
         self.pace_status.window_key.as_deref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn card_id_for_test(&self) -> &str {
+        &self.card_id
+    }
+
 }
 
 #[derive(Debug, Clone)]
@@ -1546,10 +1551,12 @@ fn usable_success(snapshot: &AgentUsageSnapshot) -> bool {
                     .and_then(|credits| credits.remaining)
                     .is_some_and(f64::is_finite)
         }
+        // Grok's own CLI (2.x) names one period, which can be a month.
+        ProviderId::Grok if snapshot.source == "cli" => !snapshot.windows.is_empty(),
         ProviderId::Grok => snapshot
             .windows
             .iter()
-            .any(|window| window.card_id == "billing.weekly.v1"),
+            .any(|window| window.card_id == agent_grok::WEEKLY_WINDOW_KEY),
         // Grok Bot is stricter than the rest: a response can carry windows
         // while omitting the weekly meter, and only that meter is the card.
         ProviderId::GrokBot => snapshot
@@ -2341,12 +2348,13 @@ async fn fetch_grok(id: ProviderId) -> PendingOutcome {
                 agy_login_marker: None,
                 account_key: None,
                 client_id: id,
-                source: "oauth".to_string(),
+                source: data.source.to_string(),
                 updated_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
                 identity: data.identity,
                 account_scope: data.account_scope,
-                // Grok has no authoritative owner ID in anything Syrtis fetches.
-                history_scope: agent_account_scope::resolve_history_scope("grok", None),
+                history_scope: data.history_scope.unwrap_or_else(|| {
+                    agent_account_scope::resolve_history_scope("grok", None)
+                }),
                 windows: data.windows,
                 credits: None,
                 error: None,
@@ -9392,6 +9400,15 @@ mod tests {
             usable_success(&codex_without_credits),
             "a Codex window without a credits reading is still a success"
         );
+        // Grok's own CLI may name a month; the 1.x meters need their week.
+        for (source, usable) in [("cli", true), ("oauth", false)] {
+            let mut monthly = table_test_snapshot(ProviderId::Grok);
+            monthly.source = source.to_string();
+            monthly.windows = vec![card(agent_grok::MONTHLY_WINDOW_KEY)];
+            assert_eq!(usable_success(&monthly), usable, "{source}");
+            monthly.windows.clear();
+            assert!(!usable_success(&monthly), "{source}");
+        }
         // Control: the same success shape under the test-only fixture id is
         // refused, so a success shape alone does not make an arm pass.
         let mut stranger = table_test_snapshot(ProviderId::Test("not-a-provider"));

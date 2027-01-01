@@ -21,6 +21,7 @@ mod agent_copilot;
 mod agent_cursor;
 mod agent_factory;
 mod agent_grok;
+mod agent_grok_cli;
 mod agent_grokbot;
 mod agent_kiro;
 mod agent_opencode_go;
