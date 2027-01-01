@@ -10,8 +10,8 @@ app consumer advances its reviewed pin.
 |---|---|
 | Path | `vendor/tokscale-core` |
 | Repository | `https://github.com/Nanako0129/tokscale-core.git` |
-| Reviewed pin | `c336ad605f8ecc1bf06fed178cfbf750fccd82b2` |
-| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/c336ad605f8ecc1bf06fed178cfbf750fccd82b2/UPSTREAM.md) |
+| Reviewed pin | `3d635f89dbcf9211afe3f07554f103b30ab437f1` |
+| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/3d635f89dbcf9211afe3f07554f103b30ab437f1/UPSTREAM.md) |
 
 > **Warning:** Do not edit shared source on a consumer branch. Engine changes
 > must pass review in `tokscale-core`; this repository then advances only the
@@ -22,7 +22,16 @@ What each pin advance changed in the engine is recorded once, for both apps, in
 This file keeps only what was measured or observed on Windows, under the pin it
 was measured with. The longer text it held before 2026-12-23 is in git history.
 
-## Current pin: `c336ad60`, engine PR #127 (Grok Build 2.x sessions)
+## Current pin: `3d635f89`, engine PR #128 (fewer cache writes)
+
+No consumer change. A full refresh no longer writes the entries the live tail
+holds, unless it writes their shard anyway or an earlier write failed; a
+background thread writes them every 30 minutes. `tb_flush_caches` tries to write
+the rest at a normal exit, which waits at most two seconds for it, and when the
+Windows session ends. What is not written is parsed again at the next launch,
+except turns that left their transcript before then. Not measured on Windows.
+
+## Pin `c336ad60`, engine PR #127 (Grok Build 2.x sessions)
 
 No consumer change. Grok Build 2.x usage is read from
 `%USERPROFILE%\.grok\agent-host\sessions` as well. Not measured on Windows: no
