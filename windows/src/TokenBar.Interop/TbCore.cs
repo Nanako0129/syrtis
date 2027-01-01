@@ -105,6 +105,14 @@ public static class TbCore
     public static AgentsReport AgentsReport(string? year = null, IReadOnlyList<string>? clients = null) =>
         Unwrap<AgentsReport>(NativeMethods.tb_agents_report(year, JoinClients(clients)));
 
+    /// <summary>Usage per project folder on this PC, for <paramref name="year"/>
+    /// (null = all time) or from the day <paramref name="since"/> on
+    /// (yyyy-MM-dd). Names folders, so nothing writes it to a file or sends it
+    /// anywhere.</summary>
+    public static ProjectsReport ProjectsReport(
+        string? year = null, string? since = null, IReadOnlyList<string>? clients = null) =>
+        Unwrap<ProjectsReport>(NativeMethods.tb_projects_report(year, since, JoinClients(clients)));
+
     /// <summary>
     /// Source configuration identity. Stable while the scan roots are; it
     /// changes when <c>tb_set_extra_scan_paths</c> replaces them, so read it

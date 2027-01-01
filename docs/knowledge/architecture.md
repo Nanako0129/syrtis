@@ -165,6 +165,19 @@ Dynamic IDs need explicit vocabulary handling. For example, `cc-mirror/*` is a p
 
 > **預聚合警告：** 「隱藏 client 等於不存在」不能靠 view 層過濾完成。對 `TBCore.withYearAndClients` 對應的 hourly／Agents 報表，non-empty partial selection 必須在 Rust fold 前排除未選 client；`ctb.h` 的 `nil`／empty clients 明定為 all clients。all-hidden 狀態由 Swift lens 的 strict membership 阻擋。若要改變 empty semantics，必須同步遷移 Swift、C ABI、Rust 與 tests。
 
+### Projects report
+
+`tb_projects_report(year, since, clients)` 依專案資料夾加總用量，由引擎的 `get_projects_report` 在同一次去重、計價後的掃描裡折疊，所以各列加總等於其他報表。兩個 App 共用 `crates/tb_core_ffi/src/projects_report.rs`，只有呼叫引擎的那一行不同。
+
+| 項目 | 規則 |
+|---|---|
+| 分頁 | 預設關閉。`tokenbar.views.hidden` 存的是「使用者切離預設值」的 lens，所以清單裡有 `projects` 代表打開，其他 id 代表隱藏；不認得該 id 的舊版會忽略它 |
+| 範圍 | 7 天與 30 天含今天，不受面板年份影響；第三個選項是面板的年份。選擇存在 `tokenbar.projects.range`（`week`、`month`、`year`） |
+| 歸屬 | 磁碟上的 repository 優先，其次是記住的答案，再來是名稱與對話規則，最後才是外層的 repository（引擎 `src/projects.rs`） |
+| 記憶檔 | `~/.config/tokscale/project-folders.json`（Windows `%APPDATA%\tokscale\`）：記錄資料夾、專案資料夾、是否為 worktree，讓已刪除的 worktree 仍算在原專案；不含對話內容 |
+| 只留在本機 | 報表含資料夾名稱，所以沒有 `_devices` 版本，App 也不把它寫進 `dashboard-snapshot.json`；選了其他裝置時仍只計這台 |
+| macOS 權限 | 不查看桌面、文件、下載、iCloud Drive 與其他磁碟區，那裡的用量留在記錄的資料夾名下 |
+
 ## Pricing and quota boundaries
 
 Pricing and quota are separate flows. Shared-engine tokscale pricing resolves model cost and cache rates for parsed messages; the FFI quota modules fetch provider windows and return a quota payload. A quota card does not imply that the provider stores local token history, and a local parser does not imply that a provider quota endpoint is available.

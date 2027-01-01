@@ -160,6 +160,19 @@ Step("tb_agents_report", () =>
            $"claudeOnlyMessages={filtered.TotalMessages}";
 });
 
+Step("tb_projects_report", () =>
+{
+    var r = TbCore.ProjectsReport();
+    var messages = r.Entries.Sum(e => (long)e.Messages);
+    // Only a fixed data set holds still between two reports.
+    if (expectedClient is not null && messages != TbCore.AgentsReport().TotalMessages)
+        throw new InvalidOperationException($"the projects have {messages} messages, the agents another number");
+    if (TbCore.ProjectsReport(since: "9999-12-31").Entries.Count != 0)
+        throw new InvalidOperationException("a first day in the future still lists projects");
+    // Counts only: the names and folders are the user's own.
+    return $"ok rows={r.Entries.Count} messages={messages}";
+});
+
 Step("tb_filter_parity", () => TbCore.FilterParityProbe().SmokeSummary);
 
 Step("tb_usage_trace", () =>

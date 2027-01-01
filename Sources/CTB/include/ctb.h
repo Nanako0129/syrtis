@@ -79,6 +79,10 @@ char *tb_model_report(const char *year);
 char *tb_hourly_report(const char *year, const char *clients);
 // Per-(sub-)agent report (AgentsReport). `clients` as in tb_hourly_report.
 char *tb_agents_report(const char *year, const char *clients);
+// Usage per project folder on this computer (ProjectsReport), for `year` or from
+// the day `since` on (YYYY-MM-DD). NULL/empty = no limit; `clients` as in
+// tb_hourly_report.
+char *tb_projects_report(const char *year, const char *since, const char *clients);
 
 // Source-generation-aware hourly/Agents filter parity diagnostic. The graph
 // client list is derived from a fresh graph and all reports are bracketed by

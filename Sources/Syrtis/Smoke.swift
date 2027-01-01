@@ -66,6 +66,13 @@ enum Smoke {
         // never touches the FFI.
         // An empty object is safe — the registry is process-local, so clearing
         // it affects nothing beyond this short-lived smoke process.
+        summarize("projects") {
+            // Counts only: the names and folders are the user's own.
+            let report = try TBCore.projectsReport(since: Format.dayKey(daysAgo: 6))
+            let cost = report.entries.reduce(0) { $0 + $1.cost }
+            return "\(report.entries.count) rows in 7 days, total cost $\(String(format: "%.2f", cost))"
+        }
+
         summarize("extra-scan-paths") {
             let result = try TBCore.setExtraScanPaths(json: "{}")
             guard result.registeredCount == 0,

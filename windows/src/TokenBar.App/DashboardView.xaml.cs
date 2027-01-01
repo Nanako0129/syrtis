@@ -49,6 +49,8 @@ public sealed partial class DashboardView : UserControl
     private string _clientTabsSignature = "";
     private string? _expandedDay; // Daily drill-down state
     private string? _expandedMonth; // Monthly drill-down state
+    private string? _openProject; // Projects drill-down state
+    private bool _allProjects;
     private HourlyMode _hourlyMode =
         HourlyLens.ParseMode(AppSettings.Store.GetString(HourlyLens.ModeKey));
     private int _hourlyWindow = HourlyLens.TimelineInitial; // Timeline rows shown
@@ -574,8 +576,11 @@ public sealed partial class DashboardView : UserControl
     private void ApplyLensVisibility()
     {
         var visible = AppViews.Visible(AppSettings.Store);
+        // Nine Chinese labels need 15 DIP more than the 400 DIP window has.
+        var side = visible.Count > 8 ? 6 : 8;
         foreach (var (view, button) in _tabs)
         {
+            button.Padding = new Thickness(side, 4, side, 4);
             button.Visibility = visible.Contains(view)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
@@ -1046,6 +1051,12 @@ public sealed partial class DashboardView : UserControl
             button.Background = active
                 ? (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
                 : new SolidColorBrush(Colors.Transparent);
+            if (active)
+            {
+                // Where the row is wider than the window, the open lens's tab
+                // must not be the one that is cut off.
+                button.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+            }
         }
     }
 
@@ -1353,6 +1364,7 @@ public sealed partial class DashboardView : UserControl
                 AppView.Hourly => BuildHourly(_snapshot),
                 AppView.Stats => BuildStats(_snapshot),
                 AppView.Agents => BuildAgents(_snapshot),
+                AppView.Projects => BuildProjects(_snapshot),
                 _ => BuildOverview(_snapshot),
             };
         content = WithDeviceHeader(content);

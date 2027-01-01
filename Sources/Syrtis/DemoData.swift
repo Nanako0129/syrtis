@@ -192,6 +192,54 @@ enum DemoData {
             as: AgentsReport.self)
     }
 
+    static func projectsReport(
+        for year: String?, since: String?, clients: [String]?, today: String = Format.todayKey()
+    ) -> ProjectsReport {
+        struct Place {
+            let name: String
+            let worktrees: Int
+            var kind = "project"
+        }
+        let places = [
+            Place(name: "storefront", worktrees: 3), Place(name: "api-server", worktrees: 1),
+            Place(name: "design-system", worktrees: 0), Place(name: "docs-site", worktrees: 0),
+            Place(name: "", worktrees: 0, kind: "none"),
+        ]
+        let allowed = clientFilter(clients)
+        var usage: [Int: (totals: Totals, clients: [String: Int64], models: [String: Totals])] = [:]
+        for (day, rows) in makeFixture(year: year, today: today).rowsByDay.enumerated() {
+            for (index, row) in rows.enumerated()
+            where allowed.contains(row.client) && row.date >= since ?? "" {
+                // The first projects get more days than the last ones.
+                let place = [0, 1, 0, 2, 0, 1, 3, 0, 1, 2, 4][(day + index) % 11]
+                var held = usage[place] ?? (Totals(), [:], [:])
+                held.totals.add(row)
+                held.clients[row.client, default: 0] += row.total
+                held.models[row.model, default: Totals()].add(row)
+                usage[place] = held
+            }
+        }
+        let entries = usage.map { index, held -> [String: Any] in
+            let place = places[index]
+            return [
+                "key": place.name.isEmpty ? place.kind : "/Users/demo/code/\(place.name)",
+                "kind": place.kind,
+                "name": place.name,
+                "path": place.name.isEmpty ? NSNull() : "/Users/demo/code/\(place.name)",
+                "worktrees": place.worktrees,
+                "clients": held.clients.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.map(\.key),
+                "total": held.totals.total,
+                "cost": held.totals.cost,
+                "messages": held.totals.messages,
+                "models": held.models.sorted { ($1.value.cost, $0.key) < ($0.value.cost, $1.key) }.map {
+                    ["model": $0.key, "provider": "demo", "total": $0.value.total, "cost": $0.value.cost]
+                },
+            ]
+        }
+        .sorted { ($0["cost"] as? Double ?? 0) > ($1["cost"] as? Double ?? 0) }
+        return decode(["entries": entries], as: ProjectsReport.self)
+    }
+
     static func trace(windowSecs: Int64) -> [TraceBucket] {
         _ = windowSecs
         let fixture = makeFixture(year: nil, today: Format.todayKey())

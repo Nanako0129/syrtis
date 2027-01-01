@@ -812,5 +812,20 @@
   "Included": "方案内含",
   "Credits": "点数",
   "{0} left": "剩余 {0}",
-  "Got it": "知道了"
+  "Got it": "知道了",
+  "Projects": "项目",
+  "Projects by cost": "项目费用排行",
+  "Projects by tokens": "项目 token 排行",
+  "{0} project · {1}": "{0} 个项目 · {1}",
+  "{0} projects · {1}": "{0} 个项目 · {1}",
+  "7 days": "7 天",
+  "{0} worktree": "{0} 个 worktree",
+  "{0} worktrees": "{0} 个 worktree",
+  "Temporary folders": "临时文件夹",
+  "No project recorded": "没有记录项目",
+  "{0} other model": "其他 {0} 个模型",
+  "{0} other models": "其他 {0} 个模型",
+  "Loading project data…": "正在加载项目数据…",
+  "Project usage could not be read. It will be retried.": "无法读取项目用量，稍后会重试。",
+  "Projects adds up usage by folder, on this PC only.": "项目标签页按文件夹汇总用量，只统计这台电脑。"
 }

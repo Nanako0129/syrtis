@@ -430,6 +430,17 @@ public enum TBCore {
         try unwrap(withYearAndClients(year, clients) { tb_agents_report($0, $1) })
     }
 
+    /// Usage per project folder on this Mac, for `year` (nil = all time) or from
+    /// the day `since` on (`yyyy-MM-dd`), restricted to `clients` (nil/empty =
+    /// all clients).
+    public static func projectsReport(
+        year: String? = nil, since: String? = nil, clients: [String]? = nil
+    ) throws -> ProjectsReport {
+        try unwrap(withYearAndClients(year, clients) { year, clients in
+            withYear(since) { tb_projects_report(year, $0, clients) }
+        })
+    }
+
     /// Source-generation-aware parity diagnostic for the hourly and Agents
     /// filter. Rust derives the client list from a fresh graph and brackets all
     /// report calls with one opaque local-source token sequence.

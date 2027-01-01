@@ -17,6 +17,7 @@ public enum AppView
     Hourly,
     Stats,
     Agents,
+    Projects,
 }
 
 /// <summary>Hidden-lens policy for the flyout's tab row (macOS AppView's
@@ -35,6 +36,13 @@ public static class AppViews
         [.. Enum.GetValues<AppView>()
             .Where(v => v is not (AppView.Overview or AppView.Models))];
 
+    /// <summary>Whether the tab row shows this lens. <paramref name="switched"/>
+    /// are the ids the user switched away from their default: hidden for most,
+    /// shown for Projects, which is off until it is turned on. A build that does
+    /// not know an id ignores it.</summary>
+    public static bool IsShown(AppView view, IReadOnlySet<string> switched) =>
+        !Toggleable.Contains(view) || switched.Contains(Id(view)) == (view == AppView.Projects);
+
     public static string Id(AppView view) => view.ToString().ToLowerInvariant();
 
     /// <summary>Display name for a lens. The enum name is the translation key,
@@ -46,9 +54,8 @@ public static class AppViews
     /// remove Overview and leave the fallback target missing.</summary>
     public static List<AppView> Visible(string hiddenRaw)
     {
-        var hidden = ClientRegistry.ParseIdSet(hiddenRaw);
-        return [.. Enum.GetValues<AppView>()
-            .Where(v => !Toggleable.Contains(v) || !hidden.Contains(Id(v)))];
+        var switched = ClientRegistry.ParseIdSet(hiddenRaw);
+        return [.. Enum.GetValues<AppView>().Where(v => IsShown(v, switched))];
     }
 
     /// <summary>The lens to actually render. A hidden lens never survives, so
@@ -57,11 +64,7 @@ public static class AppViews
     /// in the row. Guarded to Toggleable for the same tamper-resistance reason
     /// as <see cref="Visible"/>.</summary>
     public static AppView Effective(AppView view, string hiddenRaw) =>
-        !Toggleable.Contains(view)
-            ? view
-            : ClientRegistry.ParseIdSet(hiddenRaw).Contains(Id(view))
-                ? AppView.Overview
-                : view;
+        IsShown(view, ClientRegistry.ParseIdSet(hiddenRaw)) ? view : AppView.Overview;
 
     public static List<AppView> Visible(SettingsStore store) =>
         Visible(store.GetString(HiddenKey) ?? string.Empty);

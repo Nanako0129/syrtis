@@ -1578,11 +1578,10 @@ public sealed partial class SettingsWindow : Window
         var panel = new StackPanel { Spacing = 2 };
         foreach (var view in AppViews.Toggleable)
         {
-            var hidden = ClientRegistry.ParseIdSet(
-                store.GetString(AppViews.HiddenKey) ?? string.Empty);
             var toggle = new ToggleSwitch
             {
-                IsOn = !hidden.Contains(AppViews.Id(view)),
+                IsOn = AppViews.IsShown(view, ClientRegistry.ParseIdSet(
+                    store.GetString(AppViews.HiddenKey) ?? string.Empty)),
                 OnContent = null,
                 OffContent = null,
             };
@@ -1592,11 +1591,12 @@ public sealed partial class SettingsWindow : Window
                 var next = new SortedSet<string>(ClientRegistry.ParseIdSet(
                     store.GetString(AppViews.HiddenKey) ?? string.Empty),
                     StringComparer.Ordinal);
-                if (toggle.IsOn)
+                if (toggle.IsOn == AppViews.IsShown(view, next))
                 {
-                    next.Remove(id);
+                    return;
                 }
-                else
+
+                if (!next.Remove(id))
                 {
                     next.Add(id);
                 }
@@ -1606,6 +1606,7 @@ public sealed partial class SettingsWindow : Window
             panel.Children.Add(ToggleRow(AppViews.Label(view), toggle));
         }
 
+        panel.Children.Add(Hint("Projects adds up usage by folder, on this PC only.".Localized()));
         return panel;
     }
 

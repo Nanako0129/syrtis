@@ -39,6 +39,9 @@ internal static partial class NativeMethods
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial nint tb_agents_report(string? year, string? clients);
 
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial nint tb_projects_report(string? year, string? since, string? clients);
+
     [LibraryImport(Lib)]
     internal static partial nint tb_source_context_id();
 

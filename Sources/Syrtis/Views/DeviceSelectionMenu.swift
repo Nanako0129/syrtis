@@ -612,7 +612,7 @@ struct DeviceOverlayLens: View {
                         clientIds: overlay.displayClients(
                             .agents, singleClient: singleClient, hiddenRaw: hiddenRaw, orderRaw: orderRaw))
                 }
-            case .overview, .quota:
+            case .overview, .quota, .projects:
                 EmptyView()
             }
         }
