@@ -51,7 +51,8 @@ public sealed partial class DashboardView : UserControl
     private string? _expandedMonth; // Monthly drill-down state
     private string? _openProject; // Projects drill-down state
     private bool _allProjects;
-    private (string Key, FocusState State)? _refocusProject;
+    private (string Key, FocusState State)? _keptFocus; // see KeepsFocus
+    private bool _keptFocusClaimed;
     private HourlyMode _hourlyMode =
         HourlyLens.ParseMode(AppSettings.Store.GetString(HourlyLens.ModeKey));
     private int _hourlyWindow = HourlyLens.TimelineInitial; // Timeline rows shown
@@ -1355,6 +1356,7 @@ public sealed partial class DashboardView : UserControl
             DashboardDeviceLens.HiddenRaw(AppSettings.Store), DashboardDeviceLens.OrderRaw(AppSettings.Store),
             () => new ModelColorMap(local.Models, local.ModelsRankByCost));
         _overviewMerge = choice.Merge;
+        TakeKeptFocus();
         UIElement content = choice.Source != LensSource.Local
             ? BuildOverlayLens(choice, _snapshot)
             : _view switch
@@ -1370,6 +1372,11 @@ public sealed partial class DashboardView : UserControl
                 _ => BuildOverview(_snapshot),
             };
         content = WithDeviceHeader(content);
+        if (!_keptFocusClaimed)
+        {
+            _keptFocus = null; // what had it is not on the new page
+        }
+
         ContentHost.Content = content;
         _overlayRenderSignature = drawnSignature;
         SyncGraph3DActivity();
