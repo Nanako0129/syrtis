@@ -36,6 +36,7 @@
     <Compile Include="..\TokenBar.App\GraphRequestCoordinator.cs" Link="GraphRequestCoordinator.cs" />
     <Compile Include="..\TokenBar.App\GraphConsumerState.cs" Link="GraphConsumerState.cs" />
     <Compile Include="..\TokenBar.App\CostSurfaceProjection.cs" Link="CostSurfaceProjection.cs" />
+    <Compile Include="..\TokenBar.App\ProjectsLens.cs" Link="ProjectsLens.cs" />
     <Compile Include="..\TokenBar.App\ModelsLineage.cs" Link="ModelsLineage.cs" />
     <Compile Include="..\TokenBar.App\RefreshHold.cs" Link="RefreshHold.cs" />
     <Compile Include="..\TokenBar.App\AppViews.cs" Link="AppViews.cs" />

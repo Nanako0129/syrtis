@@ -27,7 +27,7 @@ public static class DeviceOverlayRequests
         AppView.Models => [DeviceOverlayKind.Models],
         AppView.Hourly => [DeviceOverlayKind.Hourly],
         AppView.Agents => [DeviceOverlayKind.Agents],
-        AppView.Quota => [],
+        AppView.Quota or AppView.Projects => [],
         _ => throw new ArgumentOutOfRangeException(nameof(view)),
     };
 

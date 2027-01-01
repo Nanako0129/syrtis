@@ -47,6 +47,7 @@ mod window_usage;
 mod model_report;
 #[cfg(test)]
 mod opencode_db_acceptance;
+mod projects_report;
 #[cfg(unix)]
 mod remote_agent;
 #[cfg(unix)]
@@ -513,6 +514,7 @@ const BACKGROUND_SCAN_ENTRIES: &[&str] = &[
     "tb_model_report",
     "tb_hourly_report",
     "tb_agents_report",
+    "tb_projects_report",
 ];
 
 /// Run an FFI body on the pool that matches its entry and its caller's priority:
@@ -1566,6 +1568,34 @@ pub unsafe extern "C" fn tb_agents_report(
             let clients = unsafe { clients_from(clients) }?;
             agents_report::run_data(&context, &year, clients)
         }))
+    })
+}
+
+/// Usage per project folder on this computer (`projects_report.rs`) for `year`
+/// (NULL/empty = all time) or from the day `since` on (`YYYY-MM-DD`, NULL/empty
+/// = no first day), restricted to `clients` (NULL/empty = all clients;
+/// comma-joined canonical ids otherwise).
+///
+/// # Safety
+/// `year`, `since` and `clients` must each be NULL or a valid NUL-terminated
+/// string.
+#[no_mangle]
+pub unsafe extern "C" fn tb_projects_report(
+    year: *const c_char,
+    since: *const c_char,
+    clients: *const c_char,
+) -> *mut c_char {
+    guarded("tb_projects_report", || {
+        let context = LocalSourceContext::current();
+        envelope((|| {
+            let (year, since) = unsafe { (year_from(year)?, year_from(since)?) };
+            let clients = unsafe { clients_from(clients) }?;
+            projects_report::run(&context, &year, &since, clients, |options| {
+                run_with_allocator_relief(|| {
+                    block_on_shared_runtime(tokscale_core::get_projects_report(options))?
+                })
+            })
+        })())
     })
 }
 

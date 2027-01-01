@@ -17,6 +17,10 @@ protocol UsageDataSource: Sendable {
     func agentsReport(
         year: String?, clients: [String]?, priority: TaskPriority
     ) async throws -> AgentsReport
+    /// Names folders of this Mac, so nothing persists it or sends it anywhere.
+    func projectsReport(
+        year: String?, since: String?, clients: [String]?, priority: TaskPriority
+    ) async throws -> ProjectsReport
     func agentUsage() async throws -> AgentUsagePayload
     func usageTrace(windowSecs: Int64) async throws -> [TraceBucket]
     func tokensPerMin() async throws -> Double
@@ -98,6 +102,10 @@ extension UsageDataSource {
     func quotaCurve(
         clientId: String, accountKey: String?, windowKey: String, generation: UInt64
     ) async throws -> QuotaCurve? { nil }
+
+    func projectsReport(
+        year: String?, since: String?, clients: [String]?, priority: TaskPriority
+    ) async throws -> ProjectsReport { ProjectsReport(entries: []) }
 
     func quotaCurveSync(
         clientId: String, accountKey: String?, windowKey: String, generation: UInt64
@@ -298,6 +306,14 @@ struct LiveUsageDataSource: UsageDataSource {
         }.value
     }
 
+    func projectsReport(
+        year: String?, since: String?, clients: [String]?, priority: TaskPriority
+    ) async throws -> ProjectsReport {
+        try await Task.detached(priority: priority) {
+            try TBCore.projectsReport(year: year, since: since, clients: clients)
+        }.value
+    }
+
     func agentUsage() async throws -> AgentUsagePayload {
         try await AgentUsageThrottle.shared.payload {
             try await Task.detached(priority: .utility) {
@@ -353,6 +369,13 @@ struct DemoUsageDataSource: UsageDataSource {
     ) async throws -> AgentsReport {
         _ = priority
         return DemoData.agentsReport(for: year, clients: clients)
+    }
+
+    func projectsReport(
+        year: String?, since: String?, clients: [String]?, priority: TaskPriority
+    ) async throws -> ProjectsReport {
+        _ = priority
+        return DemoData.projectsReport(for: year, since: since, clients: clients)
     }
 
     func agentUsage() async throws -> AgentUsagePayload {

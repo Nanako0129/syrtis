@@ -129,6 +129,7 @@ private final class CountingSource: UsageDataSource, @unchecked Sendable {
     func modelReport(year: String?, priority: TaskPriority) async throws -> ModelReport { try await live.modelReport(year: year, priority: priority) }
     func hourlyReport(year: String?, clients: [String]?, priority: TaskPriority) async throws -> HourlyReport { try await live.hourlyReport(year: year, clients: clients, priority: priority) }
     func agentsReport(year: String?, clients: [String]?, priority: TaskPriority) async throws -> AgentsReport { try await live.agentsReport(year: year, clients: clients, priority: priority) }
+    func projectsReport(year: String?, since: String?, clients: [String]?, priority: TaskPriority) async throws -> ProjectsReport { try await live.projectsReport(year: year, since: since, clients: clients, priority: priority) }
     func agentUsage() async throws -> AgentUsagePayload { try await live.agentUsage() }
     func usageTrace(windowSecs: Int64) async throws -> [TraceBucket] { try await live.usageTrace(windowSecs: windowSecs) }
     func tokensPerMin() async throws -> Double { try await live.tokensPerMin() }

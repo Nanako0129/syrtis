@@ -114,7 +114,10 @@ public class GraphConsumerStateTests
         // until Quota had been visited). The expensive window-usage scan stays
         // Quota's own.
         Assert.Equal(new LazyLaneActivation.Wanted(false, false, true, false), LazyLaneActivation.For(AppView.Overview));
-        // Every other lens wants none of the four lazy lanes: this is what
+        Assert.Equal(
+            new LazyLaneActivation.Wanted(false, false, false, false, Projects: true),
+            LazyLaneActivation.For(AppView.Projects));
+        // Every other lens wants none of the lazy lanes: this is what
         // actually stops the leak, since the model reads this fresh on every
         // SwitchTo rather than only ever setting flags true.
         Assert.Equal(default, LazyLaneActivation.For(AppView.Models));

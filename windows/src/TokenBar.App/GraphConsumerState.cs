@@ -106,7 +106,7 @@ public static class GraphLazyRefreshPolicy
 public static class LazyLaneActivation
 {
     public readonly record struct Wanted(
-        bool Hourly, bool Agents, bool QuotaHistory, bool WindowUsage);
+        bool Hourly, bool Agents, bool QuotaHistory, bool WindowUsage, bool Projects = false);
 
     /// <summary>Quota's card and its window-usage export open together, the
     /// same pairing <c>DashboardView.SwitchTo</c> already fetches together.
@@ -122,6 +122,7 @@ public static class LazyLaneActivation
         AppView.Hourly => new Wanted(true, false, false, false),
         AppView.Agents => new Wanted(false, true, false, false),
         AppView.Quota => new Wanted(false, false, true, true),
+        AppView.Projects => new Wanted(false, false, false, false, Projects: true),
         _ => default,
     };
 }

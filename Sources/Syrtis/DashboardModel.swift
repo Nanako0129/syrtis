@@ -11,7 +11,7 @@ enum AppView: String, CaseIterable {
     /// subscription's window and its past windows live. Position is product
     /// order, not an implementation detail — the tab row renders declaration
     /// order, and `SelfTest` pins it.
-    case overview, quota, models, monthly, daily, hourly, stats, agents
+    case overview, quota, models, monthly, daily, hourly, stats, agents, projects
 
     /// Title-cased id, then looked up: the English label doubles as the
     /// translation key, while `rawValue` stays the persisted id.
@@ -22,6 +22,16 @@ enum AppView: String, CaseIterable {
     /// hidden lens (see `effective`), so it can never itself be hidden.
     static let toggleable: [AppView] = allCases.filter { $0 != .overview && $0 != .models }
 
+    /// Off until the user turns it on in Settings.
+    private var isOptIn: Bool { self == .projects }
+
+    /// Whether the tab row shows this lens. `switched` are the ids the user
+    /// switched away from their default: hidden for most, shown for an opt-in
+    /// one. A build that does not know an id ignores it.
+    func isShown(switched: Set<String>) -> Bool {
+        !Self.toggleable.contains(self) || switched.contains(rawValue) == isOptIn
+    }
+
     /// Lenses shown in the tab row, given the persisted hidden-set raw
     /// string. Same comma-separated-ids shape `ClientRegistry` uses for
     /// hidden client tabs — `ClientRegistry.parseIdSet` is reused verbatim,
@@ -31,8 +41,8 @@ enum AppView: String, CaseIterable {
     /// can't hide Overview or Models, since Overview must always remain the
     /// guaranteed fallback target (see `effective`).
     static func visible(hiddenRaw: String) -> [AppView] {
-        let hidden = ClientRegistry.parseIdSet(hiddenRaw)
-        return allCases.filter { !toggleable.contains($0) || !hidden.contains($0.rawValue) }
+        let switched = ClientRegistry.parseIdSet(hiddenRaw)
+        return allCases.filter { $0.isShown(switched: switched) }
     }
 
     /// The view to actually render/label this frame. A hidden lens never
@@ -44,8 +54,7 @@ enum AppView: String, CaseIterable {
     /// just-hidden client tab. Guarded to `toggleable` lenses for the same
     /// tamper-resistance reason as `visible`.
     static func effective(_ view: AppView, hiddenRaw: String) -> AppView {
-        guard toggleable.contains(view) else { return view }
-        return ClientRegistry.parseIdSet(hiddenRaw).contains(view.rawValue) ? .overview : view
+        view.isShown(switched: ClientRegistry.parseIdSet(hiddenRaw)) ? view : .overview
     }
 }
 
@@ -646,6 +655,9 @@ private struct DashboardSnapshot {
     /// nothing, or a deferred model reads as "no usage" during startup.
     private(set) var modelLoading = false
     private(set) var agents: AgentsReport?
+    private(set) var projects: ProjectsReport?
+    /// The last fetch for `projectsRequest` failed.
+    private(set) var projectsFailed = false
     private(set) var agentUsage: AgentUsagePayload?
     /// True once the first `pollAgentUsage()` attempt has finished, whether it
     /// succeeded or not. Lets a view show a terminal state instead of waiting on
@@ -675,6 +687,12 @@ private struct DashboardSnapshot {
     // refetch. Background refreshes (reload/pollGraph) reuse the stored slice.
     @ObservationIgnored private var hourlyClients: Set<String>?
     @ObservationIgnored private var agentsClients: Set<String>?
+    /// What `projects` is, or is being fetched, for.
+    @ObservationIgnored private var projectsRequest: ProjectsRequest?
+    /// The newest fetch. An older one for the same request may answer later.
+    @ObservationIgnored private var projectsFetch = 0
+    /// The background refreshes keep the report current only while it is shown.
+    @ObservationIgnored private var projectsOnScreen = false
     /// Identity of the slice the current `modelReport` was fetched for. The
     /// year keeps a previous year's report off a newly-filtered dashboard; the
     /// payload generation is what makes the request idempotent per graph commit,
@@ -1188,6 +1206,7 @@ private struct DashboardSnapshot {
                 year: year, clients: captured.map(Array.init), priority: .userInitiated)
             if self.year == year, self.agentsClients == captured { agents = report }
         }
+        await refreshProjects(priority: .userInitiated)
     }
 
     /// Commit a graph payload and make the dashboard renderable. The model
@@ -1428,6 +1447,7 @@ private struct DashboardSnapshot {
                     year: year, clients: captured.map(Array.init), priority: .utility)
                 if self.year == year, self.agentsClients == captured { agents = report }
             }
+            await refreshProjects(priority: .utility)
         }
     }
 
@@ -3006,9 +3026,24 @@ private struct DashboardSnapshot {
         await ensureModelReport(priority: .userInitiated)
     }
 
-    func ensureData(for view: AppView, clients: [String]) async {
+    func ensureData(
+        for view: AppView, clients: [String], projectsRange: ProjectsRange = .week
+    ) async {
         let year = self.year
+        projectsOnScreen = view == .projects
         switch view {
+        case .projects:
+            let request = ProjectsRequest(
+                range: projectsRange, year: projectsRange == .year ? year : nil, clients: Set(clients))
+            if projectsRequest != request {
+                // No clients would mean all of them to the core.
+                projects = clients.isEmpty ? ProjectsReport(entries: []) : nil
+                projectsRequest = clients.isEmpty ? nil : request
+                projectsFailed = false
+            }
+            // Also for the same request: nothing refreshed it while the lens was
+            // not on screen. The held report shows until the new one lands.
+            await refreshProjects(priority: .userInitiated)
         case .hourly:
             // Hourly keeps the established nil/empty = all clients contract
             // from `ctb.h`. Daily/Monthly used to opt out of it; they no longer
@@ -3027,6 +3062,20 @@ private struct DashboardSnapshot {
         default:
             break
         }
+    }
+
+    /// Fetches the report on screen anew. The last one stays if that fails, or
+    /// if something is asked for meanwhile.
+    private func refreshProjects(priority: TaskPriority) async {
+        guard projectsOnScreen, let request = projectsRequest, !Task.isCancelled else { return }
+        projectsFetch += 1
+        let fetch = projectsFetch
+        let report = try? await source.projectsReport(
+            year: request.year, since: request.range.firstDay(), clients: Array(request.clients),
+            priority: priority)
+        guard projectsFetch == fetch, projectsRequest == request else { return }
+        if let report { projects = report }
+        projectsFailed = report == nil && !Task.isCancelled
     }
 }
 
@@ -3470,7 +3519,7 @@ extension DeviceOverlayResult {
         case .models: return [.models]
         case .hourly: return [.hourly]
         case .agents: return [.agents]
-        case .quota: return []
+        case .quota, .projects: return []
         }
     }
 

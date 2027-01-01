@@ -64,6 +64,20 @@ public class AppViewsTests
         Assert.Equal(expected, AppViews.Effective(requested, hiddenRaw));
     }
 
+    // Projects is off until it is switched on, also for a value stored before it
+    // existed. Its id in the same set means the opposite of the others'.
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("daily,stats", false)]
+    [InlineData("projects", true)]
+    [InlineData("daily,projects", true)]
+    public void ProjectsIsShownOnlyOnceSwitchedOn(string raw, bool shown)
+    {
+        Assert.Equal(shown, AppViews.Visible(raw).Contains(AppView.Projects));
+        Assert.Equal(shown ? AppView.Projects : AppView.Overview, AppViews.Effective(AppView.Projects, raw));
+        Assert.Equal(raw.Contains("daily"), !AppViews.Visible(raw).Contains(AppView.Daily));
+    }
+
     // Ids are what get persisted; macOS writes the lowercase enum names into
     // the same key, so a divergence here would silently split the format.
     [Fact]

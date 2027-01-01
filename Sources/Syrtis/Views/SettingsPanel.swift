@@ -608,7 +608,7 @@ struct SettingsPanel: View {
         }
 
         section("View tabs") {
-            let hiddenViews = ClientRegistry.parseIdSet(hiddenViewsRaw)
+            let switchedViews = ClientRegistry.parseIdSet(hiddenViewsRaw)
             VStack(spacing: 1) {
                 ForEach(AppView.toggleable, id: \.self) { view in
                     HStack {
@@ -616,11 +616,11 @@ struct SettingsPanel: View {
                             .font(.caption)
                         Spacer()
                         Toggle(view.label, isOn: Binding(
-                            get: { !hiddenViews.contains(view.rawValue) },
+                            get: { view.isShown(switched: switchedViews) },
                             set: { show in
-                                var hidden = hiddenViews
-                                if show { hidden.remove(view.rawValue) } else { hidden.insert(view.rawValue) }
-                                hiddenViewsRaw = hidden.sorted().joined(separator: ",")
+                                guard show != view.isShown(switched: switchedViews) else { return }
+                                hiddenViewsRaw = switchedViews.symmetricDifference([view.rawValue])
+                                    .sorted().joined(separator: ",")
                             }
                         ))
                         .toggleStyle(.switch)
@@ -632,6 +632,7 @@ struct SettingsPanel: View {
                 }
             }
             .glassCard(cornerRadius: 8)
+            hint("Projects adds up usage by folder, on this Mac only.")
         }
 
         section("Client tabs (top bar)") {

@@ -113,6 +113,7 @@ Fixture 以 `ClientRegistry.allIds` 為唯一 client universe。每個 contribut
 | Daily lens | 使用 contribution stripes 與同一組 client IDs |
 | Hourly lens | 每個 client 有非空 hourly slot；client filter 仍在 source 邊界套用 |
 | Agents lens | 每個 client 有非空 synthetic agent row |
+| Projects lens | 同一組 synthetic row 分到四個專案與「沒有記錄專案」；各列加總等於 Models lens |
 | Live session lens | 每個 client 有正值 trace bucket 與 tokens/min |
 | Tray title | graph title、tokens/min title、quota title 都有可顯示資料 |
 | Tray gauge / animation | quota windows 與正值 rate 讓 gauge、frame speed 不會停在空資料狀態 |

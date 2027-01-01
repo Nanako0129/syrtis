@@ -53,6 +53,8 @@ mod keychain_consent;
 mod kiro_integrations;
 mod model_report;
 mod opencode_integrations;
+#[path = "../../../../crates/tb_core_ffi/src/projects_report.rs"]
+mod projects_report;
 #[cfg(windows)]
 mod remote_agent;
 #[cfg(windows)]
@@ -940,6 +942,35 @@ pub unsafe extern "C" fn tb_agents_report(
                     })
                 }),
         )
+    })
+}
+
+/// Usage per project folder on this computer (`projects_report.rs`) for `year`
+/// (NULL/empty = all time) or from the day `since` on (`YYYY-MM-DD`, NULL/empty
+/// = no first day), restricted to `clients` (NULL/empty = all clients;
+/// comma-joined canonical ids otherwise).
+///
+/// # Safety
+/// `year`, `since` and `clients` must each be NULL or a valid NUL-terminated
+/// string.
+#[no_mangle]
+pub unsafe extern "C" fn tb_projects_report(
+    year: *const c_char,
+    since: *const c_char,
+    clients: *const c_char,
+) -> *mut c_char {
+    guarded("tb_projects_report", || {
+        envelope((|| {
+            let context = LocalSourceContext::process().map_err(|error| error.to_string())?;
+            let (year, since) = unsafe { (year_from(year)?, year_from(since)?) };
+            let clients = unsafe { clients_from(clients) }?;
+            projects_report::run(&context, &year, &since, clients, |options| {
+                block_on_shared_runtime(tokscale_core::get_projects_report_with_source_context(
+                    context.resolved(),
+                    options,
+                ))?
+            })
+        })())
     })
 }
 

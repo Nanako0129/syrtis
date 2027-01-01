@@ -549,7 +549,12 @@ public sealed partial class DashboardView
             _view, _model?.Year,
             DashboardDeviceLens.Clients(
                 OverviewScope.SingleClient(_activeClientTab), DashboardDeviceLens.HiddenRaw(AppSettings.Store)));
-        var quotaNote = _view == AppView.Quota ? DashboardDeviceLens.QuotaNotes(overlay).QuotaLens : null;
+        var quotaNote = _view switch
+        {
+            AppView.Quota => DashboardDeviceLens.QuotaNotes(overlay).QuotaLens,
+            AppView.Projects when overlay.IncludesRemote => DeviceOverlayCopy.ThisPcOnly.Localized(),
+            _ => null,
+        };
         if (lines.Count == 0 && quotaNote is null)
         {
             return content;

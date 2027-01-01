@@ -81,6 +81,7 @@ public sealed class DashboardModel
     private string[] _selectedClients = [];
     private HashSet<string> _selectedSet = new(StringComparer.Ordinal);
     private HashSet<string> _hiddenClients = new(StringComparer.Ordinal);
+    private string? _singleClient;
     private long _selectionGeneration;
     private bool _selectionInitialized;
     private int _lazyInFlight;
@@ -118,7 +119,8 @@ public sealed class DashboardModel
     /// <summary>Install the canonical Dashboard selection for pre-aggregated
     /// lazy reports. Reordering updates the immutable capture order but does not
     /// invalidate membership or trigger another scan.</summary>
-    public bool SetClientSelection(IReadOnlyList<string> clients)
+    /// <param name="singleClient">The open client tab, null on Overview.</param>
+    public bool SetClientSelection(IReadOnlyList<string> clients, string? singleClient)
     {
         var canonical = clients
             .Select(ClientRegistry.CanonicalClient)
@@ -134,7 +136,9 @@ public sealed class DashboardModel
         bool changed;
         lock (_selectionGate)
         {
-            changed = !_selectionInitialized || !_selectedSet.SetEquals(canonical);
+            changed = !_selectionInitialized || !_selectedSet.SetEquals(canonical)
+                || _singleClient != singleClient || !_hiddenClients.SetEquals(hidden);
+            _singleClient = singleClient;
             _selectionInitialized = true;
             _selectedClients = canonical;
             _selectedSet = canonical.ToHashSet(StringComparer.Ordinal);
@@ -429,6 +433,14 @@ public sealed class DashboardModel
         public WindowEquivalence.FetchOutcome AgentsOutcome =>
             LazyLaneFold.Outcome(AgentsAttempted, Agents);
 
+        /// <summary>For <see cref="DashboardModel.ProjectsRange"/>.</summary>
+        public ProjectsReport? Projects { get; init; }
+
+        public bool ProjectsAttempted { get; init; }
+
+        public WindowEquivalence.FetchOutcome ProjectsOutcome =>
+            LazyLaneFold.Outcome(ProjectsAttempted, Projects);
+
         /// <summary>Whether a quota fetch has finished, whatever it returned.
         ///
         /// <para>A fact about the request, not about the result, and that is
@@ -584,6 +596,33 @@ public sealed class DashboardModel
     private volatile bool _agentsWanted;
     private volatile bool _quotaHistoryWanted;
     private volatile bool _windowUsageWanted;
+    private volatile bool _projectsWanted;
+    private ProjectsRange _projectsRange = ProjectsLens.Stored(AppSettings.Store);
+
+    public ProjectsRange ProjectsRange
+    {
+        get { lock (_selectionGate) return _projectsRange; }
+    }
+
+    /// <summary>An answer for the earlier range is dropped like one for an
+    /// earlier client selection: by the generation.</summary>
+    public void SetProjectsRange(ProjectsRange range)
+    {
+        lock (_selectionGate)
+        {
+            if (_projectsRange == range)
+            {
+                return;
+            }
+
+            _projectsRange = range;
+            _selectionGeneration++;
+        }
+
+        AppSettings.Store.SetString(ProjectsLens.RangeKey, ProjectsLens.Id(range));
+        ClearLazyReports(emptySelection: SelectionIsEmpty());
+        RequestLazyRefresh();
+    }
 
     /// <summary>Tells the model which lens is now open, so its lazy lanes
     /// track the currently-active lens instead of accumulating forever — see
@@ -597,12 +636,13 @@ public sealed class DashboardModel
         _agentsWanted = wanted.Agents;
         _quotaHistoryWanted = wanted.QuotaHistory;
         _windowUsageWanted = wanted.WindowUsage;
+        _projectsWanted = wanted.Projects;
         RequestLazyRefresh();
     }
 
     private void RequestLazyRefresh()
     {
-        if (!_hourlyWanted && !_agentsWanted && !_quotaHistoryWanted && !_windowUsageWanted)
+        if (!_hourlyWanted && !_agentsWanted && !_quotaHistoryWanted && !_windowUsageWanted && !_projectsWanted)
         {
             return;
         }
@@ -639,6 +679,9 @@ public sealed class DashboardModel
         var agents = _agentsWanted;
         var quotaHistory = _quotaHistoryWanted;
         var windowUsage = _windowUsageWanted;
+        var projects = _projectsWanted;
+        ProjectsRange range;
+        IReadOnlyList<string>? projectsClients;
         string[] clients;
         long generation;
         lock (_selectionGate)
@@ -650,6 +693,8 @@ public sealed class DashboardModel
 
             clients = _selectedClients;
             generation = _selectionGeneration;
+            range = _projectsRange;
+            projectsClients = ProjectsLens.Clients(range, clients, _singleClient, _hiddenClients);
         }
 
         var year = _year;
@@ -667,6 +712,20 @@ public sealed class DashboardModel
                 ? TryFetch(() => TbCore.HourlyReport(year, clients), "hourly") : null;
             agentsReport = agents
                 ? TryFetch(() => TbCore.AgentsReport(year, clients), "agents") : null;
+        }
+
+        ProjectsReport? projectsReport = null;
+        if (projects && projectsClients is { Count: 0 })
+        {
+            projectsReport = new ProjectsReport([]);
+        }
+        else if (projects)
+        {
+            using var boost = ProcessPower.Boost();
+            projectsReport = TryFetch(
+                () => TbCore.ProjectsReport(
+                    ProjectsLens.Year(range, year), ProjectsLens.FirstDay(range), projectsClients),
+                "projects");
         }
 
         // Selection-independent: the store is keyed by provider/account/window,
@@ -728,12 +787,15 @@ public sealed class DashboardModel
             // start).
             var hourlyFold = LazyLaneFold.Apply(hourly, hourlyReport, s.Hourly, s.HourlyAttempted);
             var agentsFold = LazyLaneFold.Apply(agents, agentsReport, s.Agents, s.AgentsAttempted);
+            var projectsFold = LazyLaneFold.Apply(projects, projectsReport, s.Projects, s.ProjectsAttempted);
             return s with
             {
                 Hourly = hourlyFold.Value,
                 HourlyAttempted = hourlyFold.Attempted,
                 Agents = agentsFold.Value,
                 AgentsAttempted = agentsFold.Attempted,
+                Projects = projectsFold.Value,
+                ProjectsAttempted = projectsFold.Attempted,
                 // A failed read keeps whatever was already there rather than
                 // replacing a complete set with an empty one — the "absent because
                 // we could not ask" mistake, arriving as a partial result. Whether
@@ -832,6 +894,9 @@ public sealed class DashboardModel
             HourlyAttempted = false,
             Agents = emptySelection ? new AgentsReport([], 0, 0) : null,
             AgentsAttempted = false,
+            // Its last days count clients that the selection does not have.
+            Projects = null,
+            ProjectsAttempted = false,
         };
         _lastSnapshot = Current;
     }

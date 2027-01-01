@@ -174,6 +174,11 @@ private final class TimedSource: UsageDataSource, @unchecked Sendable {
     func agentsReport(year: String?, clients: [String]?, priority: TaskPriority) async throws -> AgentsReport {
         try await live.agentsReport(year: year, clients: clients, priority: priority)
     }
+    func projectsReport(
+        year: String?, since: String?, clients: [String]?, priority: TaskPriority
+    ) async throws -> ProjectsReport {
+        try await live.projectsReport(year: year, since: since, clients: clients, priority: priority)
+    }
     func agentUsage() async throws -> AgentUsagePayload { try await live.agentUsage() }
     func usageTrace(windowSecs: Int64) async throws -> [TraceBucket] {
         defer { note("trace") }

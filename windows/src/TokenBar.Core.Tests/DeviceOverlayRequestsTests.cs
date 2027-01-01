@@ -23,6 +23,7 @@ public class DeviceOverlayRequestsTests : IDisposable
     [InlineData(AppView.Hourly, new[] { DeviceOverlayKind.Hourly })]
     [InlineData(AppView.Agents, new[] { DeviceOverlayKind.Agents })]
     [InlineData(AppView.Quota, new DeviceOverlayKind[0])]
+    [InlineData(AppView.Projects, new DeviceOverlayKind[0])]
     public void EachLensAsksForItsPages(AppView view, DeviceOverlayKind[] expected) =>
         Assert.Equal<DeviceOverlayKind>(expected, DeviceOverlayRequests.KindsFor(view));
 

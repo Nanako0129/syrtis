@@ -9059,8 +9059,8 @@ enum SelfTest {
             "Daily and Monthly request the model colour map when a row opens")
         expect(
             lp2bPopover.components(separatedBy: "onExpand: { Task { await model.ensureModelColors() } }")
-                .count - 1 == 2,
-            "PopoverView wires that callback for both lenses, not just one")
+                .count - 1 == 3,
+            "PopoverView wires that callback for Daily, Monthly and Projects")
         // Pin the model task by its id components AND its body, but tolerate
         // reformatting: an earlier version matched the whole multi-line literal
         // including indentation, so a purely cosmetic rewrap turned it red.
@@ -9303,18 +9303,26 @@ enum SelfTest {
 
         // Tab order (plan 2026-07-16): Monthly leads Daily in the tab row.
         expect(AppView.allCases.map(\.rawValue) ==
-            ["overview", "quota", "models", "monthly", "daily", "hourly", "stats", "agents"],
+            ["overview", "quota", "models", "monthly", "daily", "hourly", "stats", "agents", "projects"],
             "tab row leads with Monthly, ahead of Daily, and Quota follows Overview")
 
         // View-tabs visibility (plan 2026-07-16, generalized): any of the
-        // five toggleable lenses can be hidden independently; Overview and
+        // toggleable lenses can be hidden independently; Overview and
         // Models are fixed anchors, never in AppView.toggleable.
-        expect(AppView.toggleable == [.quota, .monthly, .daily, .hourly, .stats, .agents],
+        expect(AppView.toggleable == [.quota, .monthly, .daily, .hourly, .stats, .agents, .projects],
             "toggleable lenses are fixed order, excluding Overview and Models")
-        expect(AppView.visible(hiddenRaw: "") == AppView.allCases,
-            "no hidden lenses shows every lens")
+        // Projects is off until it is switched on, also for a stored value from
+        // before it existed.
+        let byDefault = AppView.allCases.filter { $0 != .projects }
+        expect(AppView.visible(hiddenRaw: "") == byDefault,
+            "nothing switched shows every lens but the opt-in one")
+        expect(AppView.visible(hiddenRaw: "projects") == AppView.allCases,
+            "switching Projects on adds it after the others")
+        expect(AppView.effective(.projects, hiddenRaw: "monthly") == .overview
+            && AppView.effective(.projects, hiddenRaw: "monthly,projects") == .projects,
+            "Projects can be the open lens only while it is switched on")
         expect(AppView.visible(hiddenRaw: "monthly,hourly") ==
-            AppView.allCases.filter { $0 != .monthly && $0 != .hourly },
+            byDefault.filter { $0 != .monthly && $0 != .hourly },
             "hiding two lenses removes exactly those two, order otherwise unchanged")
         expect(AppView.effective(.monthly, hiddenRaw: "monthly") == .overview,
             "a hidden lens falls back to overview")
@@ -9327,7 +9335,7 @@ enum SelfTest {
         // tampered with out-of-band (e.g. a manually edited UserDefaults
         // value) to contain "overview" or "models" — Overview must always
         // remain the guaranteed fallback target.
-        expect(AppView.visible(hiddenRaw: "overview,models") == AppView.allCases,
+        expect(AppView.visible(hiddenRaw: "overview,models") == byDefault,
             "overview and models can never be hidden, even via a tampered raw string")
         expect(AppView.effective(.overview, hiddenRaw: "overview") == .overview,
             "overview is never subject to the hidden-lens fallback")
@@ -26894,6 +26902,99 @@ enum SelfTest {
             expect(
                 traceOk == true,
                 "derivedTokensPerMin distinguishes unloaded/error (nil) from settled empty (0), filters hidden clients, and recovers")
+
+            // The Projects lens: what it asks for, and which answer it shows.
+            final class ProjectsSource: UsageDataSource, @unchecked Sendable {
+                struct Ask: Equatable { let year: String?; let since: String?; let clients: [String]? }
+                let allowsQuotaCachePersistence = false
+                var asked: [Ask] = []
+                var fails = false
+                /// Runs once, while the next answer is on its way.
+                var meanwhile: (@Sendable () async -> Void)?
+                func graph(year: String?, priority: TaskPriority) async throws -> UsagePayload { DemoData.payload(for: year) }
+                func refreshGraph(year: String?, priority: TaskPriority) async throws -> UsagePayload { DemoData.payload(for: year) }
+                func modelReport(year: String?, priority: TaskPriority) async throws -> ModelReport { DemoData.modelReport(for: year) }
+                func hourlyReport(year: String?, clients: [String]?, priority: TaskPriority) async throws -> HourlyReport { DemoData.hourlyReport(for: year, clients: clients) }
+                func agentsReport(year: String?, clients: [String]?, priority: TaskPriority) async throws -> AgentsReport { DemoData.agentsReport(for: year, clients: clients) }
+                func agentUsage() async throws -> AgentUsagePayload { DemoData.publishedAgentUsage }
+                func tokensPerMin() async throws -> Double { DemoData.tokensPerMin }
+                func usageTrace(windowSecs: Int64) async throws -> [TraceBucket] { [] }
+                func projectsReport(year: String?, since: String?, clients: [String]?, priority: TaskPriority) async throws -> ProjectsReport {
+                    asked.append(Ask(year: year, since: since, clients: clients?.sorted()))
+                    let key = since ?? year ?? "all"
+                    if let run = meanwhile { meanwhile = nil; await run() }
+                    if fails { throw TraceProbeError.boom }
+                    return try JSONDecoder().decode(ProjectsReport.self, from: Data("""
+                        {"entries":[{"key":"\(key)","kind":"project","name":"app","path":null,"worktrees":0,
+                         "clients":[],"total":1,"cost":1,"messages":1,"models":[]}]}
+                        """.utf8))
+                }
+            }
+            let week = Format.dayKey(daysAgo: 6), month = Format.dayKey(daysAgo: 29)
+            let both = ["claude", "codex"]
+            let projectsFailures = awaitMainActorValue { () -> [String] in
+                var wrong: [String] = []
+                func check(_ holds: Bool, _ claim: String) { if !holds { wrong.append(claim) } }
+                let source = ProjectsSource()
+                let model = DashboardModel(
+                    source: source, initialYear: "2025", buildIdentity: nil, snapshotDirectory: nil)
+                @MainActor func shown() -> String? { model.projects?.entries.first?.key }
+                await model.ensureData(for: .projects, clients: both)
+                check(source.asked == [.init(year: nil, since: week, clients: both)] && shown() == week,
+                    "seven days end today and ignore the dashboard's year")
+                await model.ensureData(for: .projects, clients: both, projectsRange: .year)
+                check(source.asked.last == .init(year: "2025", since: nil, clients: both) && shown() == "2025",
+                    "the third range is the dashboard's year")
+                source.meanwhile = { [weak model] in
+                    await model?.ensureData(for: .projects, clients: both, projectsRange: .month)
+                }
+                await model.ensureData(for: .projects, clients: both)
+                check(source.asked.suffix(2).map(\.since) == [week, month] && shown() == month,
+                    "an answer for a range left meanwhile is not shown")
+                source.meanwhile = { [weak model] in
+                    await model?.ensureData(for: .projects, clients: both, projectsRange: .month)
+                    source.fails = true
+                }
+                await model.ensureData(for: .projects, clients: both, projectsRange: .month)
+                check(shown() == month && !model.projectsFailed,
+                    "an older fetch for the same request does not count once a newer one answered")
+                await model.ensureData(for: .projects, clients: both, projectsRange: .month)
+                check(shown() == month, "a failed refresh keeps the report")
+                await model.ensureData(for: .projects, clients: ["codex"], projectsRange: .month)
+                check(model.projects == nil && model.projectsFailed,
+                    "a failed first fetch says so and shows nothing of another client tab")
+                source.fails = false
+                await model.ensureData(for: .projects, clients: ["codex"], projectsRange: .month)
+                check(shown() == month && !model.projectsFailed, "the next fetch makes up for a failed one")
+                let before = source.asked.count
+                await model.ensureData(for: .projects, clients: [], projectsRange: .month)
+                check(source.asked.count == before && model.projects?.entries.isEmpty == true,
+                    "no client asks for nothing instead of for all of them")
+                return wrong
+            }
+            expect(projectsFailures == [], "Projects lens: \(projectsFailures ?? ["timed out"])")
+            expect(ProjectsRange.week.clients(inYear: ["claude"], selected: nil) == ClientRegistry.usageIds
+                && ProjectsRange.month.clients(inYear: ["claude"], selected: ["codex"]) == ["codex"]
+                && ProjectsRange.year.clients(inYear: ["claude"], selected: nil) == ["claude"],
+                "the last days count clients that the dashboard's year does not have")
+            let refreshes = awaitMainActorValue { () -> [Int] in
+                let source = ProjectsSource()
+                let model = DashboardModel(
+                    source: source, initialYear: nil, buildIdentity: nil, snapshotDirectory: nil)
+                await model.ensureData(for: .projects, clients: both)
+                await model.reloadForRootChange()
+                let onScreen = source.asked.count
+                await model.ensureData(for: .daily, clients: both)
+                await model.reloadForRootChange()
+                return [onScreen, source.asked.count]
+            }
+            expect(refreshes == [2, 2], "a refresh fetches the projects only while they are on screen")
+            let demoProjects = DemoData.projectsReport(for: nil, since: nil, clients: nil)
+            let demoModels = DemoData.modelReport(for: nil)
+            expect(
+                demoProjects.entries.reduce(Int64(0)) { $0 + $1.total } == demoModels.entries.reduce(Int64(0)) { $0 + $1.total }
+                    && Set(demoProjects.entries.map(\.kind)) == [.project, .none],
+                "demo projects add up to the demo model report")
 
             // 3. Unhidden derivedTokensPerMin matches tb_tokens_per_min integer-sum + Float/10.0
             //    rounding on cross-bucket .5 boundaries and saturates without trapping on large counts.
