@@ -18,8 +18,8 @@
     <TbPublisher>Nyanako</TbPublisher>
     <Company>$(TbPublisher)</Company>
     <Authors>$(TbPublisher)</Authors>
-    <TbSemanticVersion>3.2.2</TbSemanticVersion>
-    <TbAssemblyVersion>3.2.2.0</TbAssemblyVersion>
+    <TbSemanticVersion>3.3.0</TbSemanticVersion>
+    <TbAssemblyVersion>3.3.0.0</TbAssemblyVersion>
     <Version>$(TbSemanticVersion)</Version>
     <PackageVersion>$(TbSemanticVersion)</PackageVersion>
     <InformationalVersion>$(TbSemanticVersion)</InformationalVersion>

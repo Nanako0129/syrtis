@@ -32,7 +32,7 @@ The menu-bar title displays today's token count, total cost, live tokens per min
 
 ## The dashboard
 
-Clicking the icon opens a Liquid Glass panel (a popover before macOS 27). A row of **app tabs** filters which agents to inspect, while a **view switch** breaks down that usage across eight lenses—Overview, Quota, Models, Monthly, Daily, Hourly, Stats, and Agents—alongside the full year of activity rendered as an orbitable 3D graph.
+Clicking the icon opens a Liquid Glass panel (a popover before macOS 27). A row of **app tabs** filters which agents to inspect, while a **view switch** breaks down that usage across eight lenses—Overview, Quota, Models, Monthly, Daily, Hourly, Stats, and Agents—and an optional ninth, Projects, alongside the full year of activity rendered as an orbitable 3D graph.
 
 <p align="center">
   <img src="docs/screenshots/graph-3d.png" alt="Interactive 3D contribution graph" width="400">
