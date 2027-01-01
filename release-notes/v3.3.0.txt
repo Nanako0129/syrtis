@@ -1,0 +1,8 @@
+Features:
+- Projects: a page that shows what each project folder used, in the last 7 or 30 days or in the selected year. Git worktrees count towards their repository, or are listed separately with "Split worktrees". It is off by default: turn it on under Settings > Dashboard > View tabs. It covers this computer only, and project names are not sent to other devices (#716, #717, requested by @sin6626 in #615).
+
+Fixes:
+- Grok: the quota card failed with a Grok Build 2.x sign-in. Syrtis now asks Grok itself with "grok usage --json". The pace history of this card starts again. Not tested with a real 2.x account (#714, thanks @gaolaogui2 for finding the cause in #713).
+- Estimated cost was too high for agents that store several requests as one record: Hermes, Zed, Goose, Mux, the GitHub Copilot desktop app and some records of Reasonix and Droid. Their cost can go down, also for past days. Token counts stay the same (#715).
+- Codex: a session could count twice while its compressed copy and the original both existed (#715).
+- Syrtis wrote much more to disk than it needed: 53 KB per second before and 18 now, on one Mac with no window open. After a crash or a power cut, up to 15 minutes of quota readings can be missing (#711, #712).

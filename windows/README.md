@@ -17,7 +17,8 @@ Syrtis for Windows is released together with the macOS app, under the same versi
 ## Features
 
 - **Eight lenses** in the flyout: Overview, Quota, Models, Monthly, Daily, Hourly, Stats, Agents —
-  each hideable except Overview and Models. Ctrl+1..9 select a tab (Overview, then the
+  each hideable except Overview and Models. A ninth, Projects, is off until you turn it on in
+  Settings. Ctrl+1..9 select a tab (Overview, then the
   client tabs in row order), Ctrl+[ / Ctrl+] step through them, and holding Ctrl shows the numbers.
 - **Quota lens** — overview strip, heatmap, per-client window and history cards, and an
   Agent-limits view, backed by a usage-attribution subsystem that resolves which client
