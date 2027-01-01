@@ -12990,7 +12990,10 @@ enum SelfTest {
                 snapshotSchemaVersion: schema, bundleIdentifier: identity.bundleIdentifier,
                 shortVersion: identity.shortVersion, buildNumber: identity.buildNumber,
                 savedAt: savedAt, selectedYear: year, payload: p,
-                knownYears: knownYears ?? p.years.map(\.year), scanRoots: scanRoots)
+                // Newest first, as the model keeps them: in early January the
+                // demo data spans two years.
+                knownYears: knownYears ?? p.years.map(\.year).sorted(by: >),
+                scanRoots: scanRoots)
         }
 
         let lp3Encoder: JSONEncoder = {
