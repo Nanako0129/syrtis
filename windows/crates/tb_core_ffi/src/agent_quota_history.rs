@@ -671,6 +671,10 @@ pub(crate) struct ExportedSeries {
 /// one is still refused, as is a store whose failure is structural (series out
 /// of order, an invalid key, an inconsistent rollover).
 ///
+/// Readings that the polls have not saved yet are exported from memory (see
+/// [`SAVE_AFTER_SECONDS`]), or a new window would have no history until the next
+/// save.
+///
 /// The guarded read primitives are still used — `read_owner_only_with_mode`
 /// (which is `open_existing_owner_only_with_mode` +
 /// `verify_open_regular_file_with_mode`) rather than a plain `fs::read`, so a
@@ -720,6 +724,21 @@ fn export_history_at_with_mode(
     mode: StorageMode,
     path: &Path,
 ) -> Result<Vec<ExportedSeries>, HistoryError> {
+    // What the polls have not saved yet, if it was made on the file that is
+    // there now. Waits for a transaction of this process, never for another one.
+    {
+        let unsaved = HISTORY_PROCESS_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // An error here is left to the read below, which tries again.
+        let stamp = file_stamp(path).ok().flatten();
+        if let Some(held) = unsaved
+            .get(path)
+            .filter(|held| Some(&held.stamp) == stamp.as_ref())
+        {
+            return Ok(exported_series(&held.store));
+        }
+    }
     // No history file yet is an empty lens, not a failure.
     let Some(bytes) = read_store_bytes_with_retry(|| read_owner_only_with_mode(mode, path))
         .map_err(|_| HistoryError::Read)?
@@ -735,7 +754,11 @@ fn export_history_at_with_mode(
     if !validate_store(&store) {
         return Err(HistoryError::Read);
     }
-    Ok(store
+    Ok(exported_series(&store))
+}
+
+fn exported_series(store: &Store) -> Vec<ExportedSeries> {
+    store
         .series
         .iter()
         .map(|series| ExportedSeries {
@@ -760,7 +783,7 @@ fn export_history_at_with_mode(
                 })
                 .collect(),
         })
-        .collect())
+        .collect()
 }
 
 pub(crate) fn read_series_at_path(
@@ -6664,6 +6687,26 @@ mod tests {
             assert_eq!(app.saved(), [1.0]);
             app.save_unsaved(|| app.start + 1_500, true).unwrap();
             assert_eq!(app.saved(), [1.0, 2.0]);
+        }
+
+        #[test]
+        fn the_export_has_the_unsaved_readings() {
+            let app = App::new("unsaved-export");
+            let exported = || {
+                let series = export_history_at_with_mode(StorageMode::Generic, &app.path).unwrap();
+                let samples = series.iter().flat_map(|series| &series.samples);
+                samples
+                    .map(|sample| sample.used_percent)
+                    .collect::<Vec<_>>()
+            };
+            app.poll(600, 2.0).unwrap();
+            assert_eq!(app.saved(), [1.0]);
+            assert_eq!(exported(), [1.0, 2.0]);
+            // Another process wrote the file: that is the history now.
+            let mut other = read_store(&app.path);
+            other.series[0].samples[0].used_percent = 1.5;
+            to_disk(&app.path, &mut other).unwrap();
+            assert_eq!(exported(), [1.5]);
         }
 
         /// The v2 import runs at every Codex poll and mostly finds nothing new.

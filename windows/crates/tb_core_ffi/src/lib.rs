@@ -1053,8 +1053,8 @@ pub extern "C" fn tb_agent_usage() -> *mut c_char {
 /// Persisted quota-pace history, one entry per stored series:
 /// `[{providerId, accountScope, windowKey, samples: [...]}]`. Each sample is the
 /// stored record plus a producer-computed `isActiveGroup`, which the consumer
-/// cannot re-derive (see `is_active_group_sample`). Disk-bound and read-only:
-/// the store is never quarantined, locked, or saved on this path.
+/// cannot re-derive (see `is_active_group_sample`). Read-only: the file is never
+/// quarantined, locked, or saved on this path.
 #[no_mangle]
 pub extern "C" fn tb_quota_history() -> *mut c_char {
     guarded("tb_quota_history", || {
