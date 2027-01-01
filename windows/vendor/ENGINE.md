@@ -10,8 +10,8 @@ app consumer advances its reviewed pin.
 |---|---|
 | Path | `vendor/tokscale-core` |
 | Repository | `https://github.com/Nanako0129/tokscale-core.git` |
-| Reviewed pin | `3d635f89dbcf9211afe3f07554f103b30ab437f1` |
-| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/3d635f89dbcf9211afe3f07554f103b30ab437f1/UPSTREAM.md) |
+| Reviewed pin | `6158b341d36066f0b123afc0f654c2d98792822b` |
+| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/6158b341d36066f0b123afc0f654c2d98792822b/UPSTREAM.md) |
 
 > **Warning:** Do not edit shared source on a consumer branch. Engine changes
 > must pass review in `tokscale-core`; this repository then advances only the
@@ -22,7 +22,14 @@ What each pin advance changed in the engine is recorded once, for both apps, in
 This file keeps only what was measured or observed on Windows, under the pin it
 was measured with. The longer text it held before 2026-12-23 is in git history.
 
-## Current pin: `3d635f89`, engine PR #128 (fewer cache writes)
+## Current pin: `6158b341`, engine PRs #129 and #130 (summed records, projects)
+
+Estimated cost goes down where one record sums several requests (Hermes, Zed,
+Goose, ZCode, Copilot Desktop, some Reasonix and Droid rows): it is priced at the
+base rates. A compressed Codex rollout is not read beside its plain file. The
+report of usage per project folder is new and not called yet.
+
+## Pin `3d635f89`, engine PR #128 (fewer cache writes)
 
 No consumer change. A full refresh no longer writes the entries the live tail
 holds, unless it writes their shard anyway or an earlier write failed; a
