@@ -216,7 +216,10 @@ struct PopoverView: View {
 
     /// Daily/Monthly no longer request a lazy report — their turns ride the
     /// graph payload — so every lazy lens now keys on the full active slice.
-    private var lazyClientIds: [String] { lensClientIds }
+    private var lazyClientIds: [String] {
+        guard effectiveView == .projects, model.stats != nil else { return lensClientIds }
+        return projectsRange.clients(inYear: lensClientIds, selected: overlayClients)
+    }
 
     private var quotaRefreshID: String {
         [windowSelectionRaw, activeTab, hiddenRaw, attributionRaw,
@@ -1003,7 +1006,8 @@ struct PopoverView: View {
                             .padding(.bottom, Self.totalsCardGap)
                     }
                     ProjectsView(
-                        report: model.projects, colors: model.colors, year: model.year,
+                        report: model.projects, failed: model.projectsFailed, colors: model.colors,
+                        year: model.year,
                         range: $projectsRange,
                         onExpand: { Task { await model.ensureModelColors() } })
                 }

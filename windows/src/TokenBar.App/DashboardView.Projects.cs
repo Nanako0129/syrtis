@@ -48,7 +48,7 @@ public sealed partial class DashboardView
         {
             var label = "Show {0} more".Localized(rest.Count);
             content.Children.Add(PlainButton(
-                ProjectSumRow(Ui.Dim(label, 10), ProjectsLens.Sum(rest), authoritative), label,
+                ProjectSumRow(Ui.Dim(label, 10), ProjectsLens.Sum(rest), authoritative), label, string.Empty,
                 () => _allProjects = true));
         }
 
@@ -78,6 +78,11 @@ public sealed partial class DashboardView
             var pill = LensPill(ProjectsLens.Label(range, _model?.Year), _model?.ProjectsRange == range);
             pill.Click += (_, _) =>
             {
+                if (_model?.ProjectsRange == range)
+                {
+                    return;
+                }
+
                 _model?.SetProjectsRange(range);
                 // The answer for the new range is published later; until then the
                 // rows of the old one would stand under the new label.
@@ -106,7 +111,8 @@ public sealed partial class DashboardView
         barRow.Margin = new Thickness(ProjectIndent, 0, 0, 0);
         head.Children.Add(barRow);
         var block = new StackPanel { Spacing = 4 };
-        block.Children.Add(PlainButton(head, entry.Name, () => _openProject = open ? null : entry.Key));
+        block.Children.Add(PlainButton(
+            head, entry.Name, entry.Key, () => _openProject = open ? null : entry.Key));
         if (open)
         {
             block.Children.Add(ProjectDetails(entry, colors, authoritative));
@@ -117,8 +123,9 @@ public sealed partial class DashboardView
 
     /// <summary>A whole row as a button, so the keyboard and a screen reader
     /// reach it. Its hover fill extends past the text; the margin takes that
-    /// back, so the row stays where a plain one would be.</summary>
-    private Button PlainButton(UIElement content, string name, Action change)
+    /// back, so the row stays where a plain one would be. A click draws the page
+    /// anew, and the new button with the same key takes the focus over.</summary>
+    private Button PlainButton(UIElement content, string name, string key, Action change)
     {
         var button = new Button
         {
@@ -131,10 +138,23 @@ public sealed partial class DashboardView
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, name);
+        if (_refocusProject is { } focus && focus.Key == key && focus.State != FocusState.Unfocused)
+        {
+            void Refocus(object sender, RoutedEventArgs e)
+            {
+                button.Loaded -= Refocus;
+                _ = button.Focus(focus.State);
+            }
+
+            button.Loaded += Refocus;
+        }
+
         button.Click += (_, _) =>
         {
             change();
+            _refocusProject = (key, button.FocusState);
             RenderContent(animated: false);
+            _refocusProject = null;
         };
         return button;
     }

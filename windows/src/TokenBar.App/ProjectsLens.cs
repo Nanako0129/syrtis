@@ -53,6 +53,13 @@ public static class ProjectsLens
     public static string? Year(ProjectsRange range, string? year) =>
         range == ProjectsRange.Year ? year : null;
 
+    /// <summary>The clients to count, null for all. <paramref name="inYear"/>
+    /// has only the ones used in the dashboard's year, and the last days may
+    /// have others.</summary>
+    public static IReadOnlyList<string>? Clients(
+        ProjectsRange range, IReadOnlyList<string> inYear, string? singleClient, IReadOnlySet<string> hidden) =>
+        range == ProjectsRange.Year ? inYear : DeviceOverlayRequests.ClientsArgument(singleClient, hidden);
+
     /// <param name="Others">What belongs to no project, below the list.</param>
     public sealed record Listed(
         IReadOnlyList<ProjectEntry> Projects, IReadOnlyList<ProjectEntry> Others, double Scale, double Sum);

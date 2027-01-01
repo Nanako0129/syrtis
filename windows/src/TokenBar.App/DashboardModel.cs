@@ -81,6 +81,7 @@ public sealed class DashboardModel
     private string[] _selectedClients = [];
     private HashSet<string> _selectedSet = new(StringComparer.Ordinal);
     private HashSet<string> _hiddenClients = new(StringComparer.Ordinal);
+    private string? _singleClient;
     private long _selectionGeneration;
     private bool _selectionInitialized;
     private int _lazyInFlight;
@@ -118,7 +119,8 @@ public sealed class DashboardModel
     /// <summary>Install the canonical Dashboard selection for pre-aggregated
     /// lazy reports. Reordering updates the immutable capture order but does not
     /// invalidate membership or trigger another scan.</summary>
-    public bool SetClientSelection(IReadOnlyList<string> clients)
+    /// <param name="singleClient">The open client tab, null on Overview.</param>
+    public bool SetClientSelection(IReadOnlyList<string> clients, string? singleClient)
     {
         var canonical = clients
             .Select(ClientRegistry.CanonicalClient)
@@ -134,7 +136,9 @@ public sealed class DashboardModel
         bool changed;
         lock (_selectionGate)
         {
-            changed = !_selectionInitialized || !_selectedSet.SetEquals(canonical);
+            changed = !_selectionInitialized || !_selectedSet.SetEquals(canonical)
+                || _singleClient != singleClient || !_hiddenClients.SetEquals(hidden);
+            _singleClient = singleClient;
             _selectionInitialized = true;
             _selectedClients = canonical;
             _selectedSet = canonical.ToHashSet(StringComparer.Ordinal);
@@ -677,6 +681,7 @@ public sealed class DashboardModel
         var windowUsage = _windowUsageWanted;
         var projects = _projectsWanted;
         ProjectsRange range;
+        IReadOnlyList<string>? projectsClients;
         string[] clients;
         long generation;
         lock (_selectionGate)
@@ -689,17 +694,16 @@ public sealed class DashboardModel
             clients = _selectedClients;
             generation = _selectionGeneration;
             range = _projectsRange;
+            projectsClients = ProjectsLens.Clients(range, clients, _singleClient, _hiddenClients);
         }
 
         var year = _year;
         HourlyReport? hourlyReport;
         AgentsReport? agentsReport;
-        ProjectsReport? projectsReport;
         if (clients.Length == 0)
         {
             hourlyReport = hourly ? new HourlyReport([], 0) : null;
             agentsReport = agents ? new AgentsReport([], 0, 0) : null;
-            projectsReport = projects ? new ProjectsReport([]) : null;
         }
         else
         {
@@ -708,12 +712,20 @@ public sealed class DashboardModel
                 ? TryFetch(() => TbCore.HourlyReport(year, clients), "hourly") : null;
             agentsReport = agents
                 ? TryFetch(() => TbCore.AgentsReport(year, clients), "agents") : null;
-            projectsReport = projects
-                ? TryFetch(
-                    () => TbCore.ProjectsReport(
-                        ProjectsLens.Year(range, year), ProjectsLens.FirstDay(range), clients),
-                    "projects")
-                : null;
+        }
+
+        ProjectsReport? projectsReport = null;
+        if (projects && projectsClients is { Count: 0 })
+        {
+            projectsReport = new ProjectsReport([]);
+        }
+        else if (projects)
+        {
+            using var boost = ProcessPower.Boost();
+            projectsReport = TryFetch(
+                () => TbCore.ProjectsReport(
+                    ProjectsLens.Year(range, year), ProjectsLens.FirstDay(range), projectsClients),
+                "projects");
         }
 
         // Selection-independent: the store is keyed by provider/account/window,
@@ -882,7 +894,8 @@ public sealed class DashboardModel
             HourlyAttempted = false,
             Agents = emptySelection ? new AgentsReport([], 0, 0) : null,
             AgentsAttempted = false,
-            Projects = emptySelection ? new ProjectsReport([]) : null,
+            // Its last days count clients that the selection does not have.
+            Projects = null,
             ProjectsAttempted = false,
         };
         _lastSnapshot = Current;

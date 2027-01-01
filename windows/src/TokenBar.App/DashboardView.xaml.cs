@@ -51,6 +51,7 @@ public sealed partial class DashboardView : UserControl
     private string? _expandedMonth; // Monthly drill-down state
     private string? _openProject; // Projects drill-down state
     private bool _allProjects;
+    private (string Key, FocusState State)? _refocusProject;
     private HourlyMode _hourlyMode =
         HourlyLens.ParseMode(AppSettings.Store.GetString(HourlyLens.ModeKey));
     private int _hourlyWindow = HourlyLens.TimelineInitial; // Timeline rows shown
@@ -773,7 +774,8 @@ public sealed partial class DashboardView : UserControl
         _activeClientTab = selection.ActiveTab;
         UpdateClientTabs();
 
-        if (_model?.SetClientSelection(selection.SelectedClients) == true
+        if (_model?.SetClientSelection(
+                selection.SelectedClients, OverviewScope.SingleClient(selection.ActiveTab)) == true
             && _model.Current is { } current)
         {
             // Membership changes clear stale pre-aggregated lazy reports in the

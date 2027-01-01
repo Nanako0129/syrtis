@@ -27,7 +27,8 @@ was measured with. The longer text it held before 2026-12-23 is in git history.
 Estimated cost goes down where one record sums several requests (Hermes, Zed,
 Goose, Mux, Copilot Desktop, some Reasonix and Droid rows): it is priced at the
 base rates. A compressed Codex rollout is not read beside its plain file. The
-report of usage per project folder is new and not called yet.
+report of usage per project folder is new: the optional Projects page shows it
+through `tb_projects_report`.
 
 ## Pin `3d635f89`, engine PR #128 (fewer cache writes)
 

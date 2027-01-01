@@ -26951,12 +26951,21 @@ enum SelfTest {
                 await model.ensureData(for: .projects, clients: both)
                 check(source.asked.suffix(2).map(\.since) == [week, month] && shown() == month,
                     "an answer for a range left meanwhile is not shown")
-                source.fails = true
+                source.meanwhile = { [weak model] in
+                    await model?.ensureData(for: .projects, clients: both, projectsRange: .month)
+                    source.fails = true
+                }
+                await model.ensureData(for: .projects, clients: both, projectsRange: .month)
+                check(shown() == month && !model.projectsFailed,
+                    "an older fetch for the same request does not count once a newer one answered")
                 await model.ensureData(for: .projects, clients: both, projectsRange: .month)
                 check(shown() == month, "a failed refresh keeps the report")
                 await model.ensureData(for: .projects, clients: ["codex"], projectsRange: .month)
-                check(model.projects == nil, "a failed first fetch shows nothing of another client tab")
+                check(model.projects == nil && model.projectsFailed,
+                    "a failed first fetch says so and shows nothing of another client tab")
                 source.fails = false
+                await model.ensureData(for: .projects, clients: ["codex"], projectsRange: .month)
+                check(shown() == month && !model.projectsFailed, "the next fetch makes up for a failed one")
                 let before = source.asked.count
                 await model.ensureData(for: .projects, clients: [], projectsRange: .month)
                 check(source.asked.count == before && model.projects?.entries.isEmpty == true,
@@ -26964,6 +26973,10 @@ enum SelfTest {
                 return wrong
             }
             expect(projectsFailures == [], "Projects lens: \(projectsFailures ?? ["timed out"])")
+            expect(ProjectsRange.week.clients(inYear: ["claude"], selected: nil) == ClientRegistry.usageIds
+                && ProjectsRange.month.clients(inYear: ["claude"], selected: ["codex"]) == ["codex"]
+                && ProjectsRange.year.clients(inYear: ["claude"], selected: nil) == ["claude"],
+                "the last days count clients that the dashboard's year does not have")
             let refreshes = awaitMainActorValue { () -> [Int] in
                 let source = ProjectsSource()
                 let model = DashboardModel(

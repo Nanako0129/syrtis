@@ -8,6 +8,8 @@ import TokenBarCore
 /// total in the header.
 struct ProjectsView: View {
     let report: ProjectsReport?
+    /// The first fetch failed, so there is nothing to show.
+    let failed: Bool
     let colors: ModelColorMap
     /// The dashboard's year, which the third range follows.
     let year: String?
@@ -24,11 +26,12 @@ struct ProjectsView: View {
     @State private var showsAll = false
 
     init(
-        report: ProjectsReport?, colors: ModelColorMap, year: String?,
+        report: ProjectsReport?, failed: Bool = false, colors: ModelColorMap, year: String?,
         range: Binding<ProjectsRange>, onExpand: @escaping () -> Void = {},
         initiallyOpen: String? = nil
     ) {
         self.report = report
+        self.failed = failed
         self.colors = colors
         self.year = year
         self._range = range
@@ -54,7 +57,11 @@ struct ProjectsView: View {
             SegmentedPicker(
                 selection: $range,
                 options: ProjectsRange.allCases.map { (value: $0, label: $0.label(year: year)) })
-            if report == nil {
+            if report == nil, failed {
+                Text("Project usage could not be read. It will be retried.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if report == nil {
                 LoadingLine(title: "Loading…")
             } else if entries.isEmpty {
                 Text("No usage in this range")
@@ -234,6 +241,12 @@ enum ProjectsRange: String, CaseIterable {
         case .month: Format.dayKey(daysAgo: 29, now: now, timeZone: timeZone)
         case .year: nil
         }
+    }
+
+    /// The clients to count. `inYear` has only the ones used in the dashboard's
+    /// year, and the last days may have others. `selected` is nil for all.
+    func clients(inYear: [String], selected: [String]?) -> [String] {
+        self == .year ? inYear : selected ?? ClientRegistry.usageIds
     }
 }
 

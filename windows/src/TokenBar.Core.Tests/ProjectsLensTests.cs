@@ -44,6 +44,18 @@ public class ProjectsLensTests
         Assert.Equal(expected, ProjectsLens.Stored(store));
     }
 
+    [Fact]
+    public void TheLastDaysCountClientsThatTheDashboardsYearDoesNotHave()
+    {
+        IReadOnlySet<string> none = new HashSet<string>(), codexHidden = new HashSet<string> { "codex" };
+        Assert.Null(ProjectsLens.Clients(ProjectsRange.Week, ["claude"], null, none));
+        var visible = ProjectsLens.Clients(ProjectsRange.Month, ["claude"], null, codexHidden);
+        Assert.Contains("gemini", visible!);
+        Assert.DoesNotContain("codex", visible!);
+        Assert.Equal(["zed"], ProjectsLens.Clients(ProjectsRange.Week, ["claude"], "zed", none));
+        Assert.Equal(["claude"], ProjectsLens.Clients(ProjectsRange.Year, ["claude"], null, none));
+    }
+
     // Shares are of everything that was used, so the rows and the ones below the
     // list add up to 100%; bars are against the largest project.
     [Fact]

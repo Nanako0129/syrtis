@@ -172,7 +172,7 @@ Dynamic IDs need explicit vocabulary handling. For example, `cc-mirror/*` is a p
 | 項目 | 規則 |
 |---|---|
 | 分頁 | 預設關閉。`tokenbar.views.hidden` 存的是「使用者切離預設值」的 lens，所以清單裡有 `projects` 代表打開，其他 id 代表隱藏；不認得該 id 的舊版會忽略它 |
-| 範圍 | 7 天與 30 天含今天，不受面板年份影響；第三個選項是面板的年份。選擇存在 `tokenbar.projects.range`（`week`、`month`、`year`） |
+| 範圍 | 7 天與 30 天含今天，不受面板年份影響；第三個選項是面板的年份。7 天與 30 天在 Overview 計入所有未隱藏的 client，不只面板年份裡出現過的。選擇存在 `tokenbar.projects.range`（`week`、`month`、`year`） |
 | 歸屬 | 磁碟上的 repository 優先，其次是記住的答案，再來是名稱與對話規則，最後才是外層的 repository（引擎 `src/projects.rs`） |
 | 記憶檔 | `~/.config/tokscale/project-folders.json`（Windows `%APPDATA%\tokscale\`）：記錄資料夾、專案資料夾、是否為 worktree，讓已刪除的 worktree 仍算在原專案；不含對話內容 |
 | 只留在本機 | 報表含資料夾名稱，所以沒有 `_devices` 版本，App 也不把它寫進 `dashboard-snapshot.json`；選了其他裝置時仍只計這台 |

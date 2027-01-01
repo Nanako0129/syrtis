@@ -656,6 +656,8 @@ private struct DashboardSnapshot {
     private(set) var modelLoading = false
     private(set) var agents: AgentsReport?
     private(set) var projects: ProjectsReport?
+    /// The last fetch for `projectsRequest` failed.
+    private(set) var projectsFailed = false
     private(set) var agentUsage: AgentUsagePayload?
     /// True once the first `pollAgentUsage()` attempt has finished, whether it
     /// succeeded or not. Lets a view show a terminal state instead of waiting on
@@ -687,6 +689,8 @@ private struct DashboardSnapshot {
     @ObservationIgnored private var agentsClients: Set<String>?
     /// What `projects` is, or is being fetched, for.
     @ObservationIgnored private var projectsRequest: ProjectsRequest?
+    /// The newest fetch. An older one for the same request may answer later.
+    @ObservationIgnored private var projectsFetch = 0
     /// The background refreshes keep the report current only while it is shown.
     @ObservationIgnored private var projectsOnScreen = false
     /// Identity of the slice the current `modelReport` was fetched for. The
@@ -3035,6 +3039,7 @@ private struct DashboardSnapshot {
                 // No clients would mean all of them to the core.
                 projects = clients.isEmpty ? ProjectsReport(entries: []) : nil
                 projectsRequest = clients.isEmpty ? nil : request
+                projectsFailed = false
             }
             // Also for the same request: nothing refreshed it while the lens was
             // not on screen. The held report shows until the new one lands.
@@ -3060,14 +3065,17 @@ private struct DashboardSnapshot {
     }
 
     /// Fetches the report on screen anew. The last one stays if that fails, or
-    /// if something else is asked for meanwhile.
+    /// if something is asked for meanwhile.
     private func refreshProjects(priority: TaskPriority) async {
         guard projectsOnScreen, let request = projectsRequest, !Task.isCancelled else { return }
+        projectsFetch += 1
+        let fetch = projectsFetch
         let report = try? await source.projectsReport(
             year: request.year, since: request.range.firstDay(), clients: Array(request.clients),
             priority: priority)
-        guard let report, projectsRequest == request else { return }
-        projects = report
+        guard projectsFetch == fetch, projectsRequest == request else { return }
+        if let report { projects = report }
+        projectsFailed = report == nil && !Task.isCancelled
     }
 }
 
