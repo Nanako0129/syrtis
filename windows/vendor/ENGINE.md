@@ -24,9 +24,12 @@ was measured with. The longer text it held before 2026-12-23 is in git history.
 
 ## Current pin: `3d635f89`, engine PR #128 (fewer cache writes)
 
-No consumer change. The shards of sessions in progress are rewritten at most
-every half hour instead of every few minutes. `tb_flush_caches` writes the rest
-at a normal exit and when the Windows session ends. Not measured on Windows.
+No consumer change. A full refresh no longer writes the entries the live tail
+holds, unless it writes their shard anyway or an earlier write failed; a
+background thread writes them every 30 minutes. `tb_flush_caches` tries to write
+the rest at a normal exit, which waits at most two seconds for it, and when the
+Windows session ends. What is not written is parsed again at the next launch,
+except turns that left their transcript before then. Not measured on Windows.
 
 ## Pin `c336ad60`, engine PR #127 (Grok Build 2.x sessions)
 
