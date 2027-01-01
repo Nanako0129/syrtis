@@ -33,6 +33,8 @@ final class GlassPanelPresenter {
     /// view for a placeholder and stop its `.task` loops.
     var onHidden: (() -> Void)?
 
+    var window: NSWindow { panel }
+
     /// Shown from present until close starts: a panel still fading out reads
     /// as closed, so a click during the fade reopens it.
     var isShown: Bool { anchor != nil }

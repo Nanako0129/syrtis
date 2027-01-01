@@ -67,8 +67,9 @@ char *tb_probe(void);
 char *tb_graph(const char *year);
 // Contribution graph, always recomputed (cache refreshed as a side effect).
 char *tb_refresh_graph(const char *year);
-// Writes to disk the parse results live-tail ticks still hold in memory. Call
-// before a normal exit; takes the cache lock and rewrites the affected shards.
+// Writes to disk what is only in memory: the quota readings of up to the last
+// 15 minutes, and the parse results live-tail ticks still hold. Call before a
+// normal exit; takes the history and cache locks.
 void tb_flush_caches(void);
 
 // Per-model report (ModelReport).

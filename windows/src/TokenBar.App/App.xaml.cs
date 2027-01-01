@@ -106,6 +106,15 @@ public partial class App : Application
             DevLog.Write("launch: creating tray");
             _tray = new TrayService(_flyout, _graphCoordinator, deviceOverlay);
             DevLog.Write("launch: tray up");
+            // The quota readings of the last minutes are only in memory. Shutdown
+            // and sign-out do not go through QuitApp.
+            _sessionEndWatcher = SessionEndWatcher.TryStart(
+                WinRT.Interop.WindowNative.GetWindowHandle(_flyout),
+                () =>
+                {
+                    DevLog.Write("session ends: saving");
+                    Interop.TbCore.FlushCaches();
+                });
 
             // Debug flag, macOS --settings parity.
             if (Environment.GetCommandLineArgs().Contains("--settings"))
@@ -231,6 +240,7 @@ public partial class App : Application
 
     private readonly UpdateProbeGate _updateProbe = new();
     private ResumeWatcher? _resumeWatcher;
+    private SessionEndWatcher? _sessionEndWatcher;
 
     /// <summary>A background check, so it never opens a window and
     /// <see cref="PublishUpdate"/> does not repeat an offer already made.</summary>

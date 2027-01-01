@@ -2629,9 +2629,18 @@ private struct DashboardSnapshot {
             defaults: defaults)
     }
 
+    /// Whether this model's window can be seen. `AppDelegate` sets it; without
+    /// one (selftest, probes) a window counts as seen.
+    static var isWindowSeen: @MainActor () -> Bool = { true }
+
+    /// How often an unseen window looks whether it can be seen again.
+    static var unseenRecheckSeconds: Double = 10
+
     /// Poll the OAuth quota snapshots while the popover is open. The fetch is
     /// network-bound (up to ~30s when a provider hangs), so failures keep the
     /// previous payload; per-provider errors live inside each snapshot.
+    /// A window that nobody can see does not fetch: the tray's poll goes on
+    /// every five minutes, and the window fetches as soon as it is seen.
     func pollAgentUsage() async {
         while !Task.isCancelled {
             // Read BEFORE the fetch. The fetch is network-bound and owns most
@@ -2688,6 +2697,9 @@ private struct DashboardSnapshot {
             // Interruptible: adding or removing an account must take its card
             // with it in the same turn, not at this loop's convenience.
             await ClaudeExtraRoots.RegistryChange.sleep(upTo: 60, since: registryEpoch)
+            while !Task.isCancelled, !Self.isWindowSeen() {
+                try? await Task.sleep(for: .seconds(Self.unseenRecheckSeconds))
+            }
         }
     }
 

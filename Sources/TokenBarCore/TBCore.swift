@@ -404,7 +404,8 @@ public enum TBCore {
         try unwrap(withYear(year) { tb_refresh_graph($0) })
     }
 
-    /// Writes the parse results the live tail still holds in memory. Blocking.
+    /// Writes what is only in memory: the latest quota readings, then the parse
+    /// results the live tail still holds. Blocking.
     public static func flushCaches() {
         tb_flush_caches()
     }
