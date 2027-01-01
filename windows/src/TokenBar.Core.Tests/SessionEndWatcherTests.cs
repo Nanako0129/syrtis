@@ -22,6 +22,11 @@ public sealed class SessionEndWatcherTests
     [Fact]
     public void The_callback_runs_once_and_only_when_the_session_really_ends()
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Never shown, as the flyout is when Windows shuts down.
         var window = CreateWindowExW(0, "STATIC", "", 0, 0, 0, 10, 10, 0, 0, 0, 0);
         Assert.NotEqual(0, window);

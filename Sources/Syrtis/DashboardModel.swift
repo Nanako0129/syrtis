@@ -2642,7 +2642,15 @@ private struct DashboardSnapshot {
     /// A window that nobody can see does not fetch: the tray's poll goes on
     /// every five minutes, and the window fetches as soon as it is seen.
     func pollAgentUsage() async {
+        // A window that is only just opening is not on screen yet, and its
+        // first figures must not wait for that.
+        var opening = true
         while !Task.isCancelled {
+            while !opening, !Task.isCancelled, !Self.isWindowSeen() {
+                try? await Task.sleep(for: .seconds(Self.unseenRecheckSeconds))
+            }
+            opening = false
+            if Task.isCancelled { break }
             // Read BEFORE the fetch. The fetch is network-bound and owns most
             // of the cycle, so a registry change lands during it far more often
             // than during the sleep; carrying the epoch across is what stops
@@ -2697,9 +2705,6 @@ private struct DashboardSnapshot {
             // Interruptible: adding or removing an account must take its card
             // with it in the same turn, not at this loop's convenience.
             await ClaudeExtraRoots.RegistryChange.sleep(upTo: 60, since: registryEpoch)
-            while !Task.isCancelled, !Self.isWindowSeen() {
-                try? await Task.sleep(for: .seconds(Self.unseenRecheckSeconds))
-            }
         }
     }
 

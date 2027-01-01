@@ -96,12 +96,24 @@ pub(crate) const RETENTION_MAX_CYCLES: usize = 128;
 pub(crate) const RUNOUT_THRESHOLD_PERCENT: f64 = 100.0 - 1e-9;
 pub(crate) const EPSILON: f64 = 1e-9;
 
-/// How long the quota polls may keep their changes in memory. Saving rewrites
-/// the whole file (5.6 MB for 37,000 readings), and every poll changes at least
-/// a time stamp: saved each time, that was 19 KB/s, or 90 KB/s with a window
-/// open. Only a process that ends without [`save_unsaved_history`] loses the
-/// readings of this time.
-const MAX_UNSAVED_SECONDS: i64 = 15 * 60;
+/// How long the quota polls keep their changes in memory. Saving rewrites the
+/// whole file (5.6 MB for 37,000 readings), and every poll changes at least a
+/// time stamp: saved each time, that was 19 KB/s, or 90 KB/s with a window open.
+/// Only a process that ends without [`save_unsaved_history`] loses the readings
+/// of this time. Each poll checks it, and they come every five minutes, so
+/// nothing waits much longer than a quarter of an hour.
+const SAVE_AFTER_SECONDS: i64 = 14 * 60;
+
+/// When a transaction saves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Saving {
+    /// Everything that is unsaved, now.
+    All,
+    /// Its own changes now. Without any, what is unsaved goes on waiting.
+    Changes,
+    /// Nothing before it has waited for [`SAVE_AFTER_SECONDS`].
+    Later,
+}
 
 /// A history with changes that its file does not have yet.
 struct UnsavedStore {
@@ -1274,31 +1286,61 @@ pub(crate) fn record_observation_batches_and_evaluate(
         |path, store| save_store_atomic_with_mode(StorageMode::System, path, store),
         fold,
         &FOLD_SETTLED,
-        MAX_UNSAVED_SECONDS,
+        Saving::Later,
     )
 }
 
 /// Saves what the quota polls still hold in memory (see
-/// [`MAX_UNSAVED_SECONDS`]). Call it before the process exits.
+/// [`SAVE_AFTER_SECONDS`]). Call it before the process exits.
 pub(crate) fn save_unsaved_history() -> Result<(), HistoryError> {
+    save_unsaved_production_history(false)
+}
+
+/// Saves it if it has waited long enough. Call it after a poll: one whose
+/// providers all failed records nothing, so nothing else would check.
+pub(crate) fn save_overdue_history() -> Result<(), HistoryError> {
+    save_unsaved_production_history(true)
+}
+
+fn save_unsaved_production_history(only_overdue: bool) -> Result<(), HistoryError> {
     let path = production_history_path().ok_or(HistoryError::StorageUnavailable)?;
-    save_unsaved_history_at_path(StorageMode::System, &path, unix_now())
+    save_unsaved_history_at_path(StorageMode::System, &path, unix_now, only_overdue)
 }
 
 fn save_unsaved_history_at_path(
     mode: StorageMode,
     path: &Path,
-    now: i64,
+    clock: impl Fn() -> i64,
+    only_overdue: bool,
 ) -> Result<(), HistoryError> {
-    let unsaved = HISTORY_PROCESS_LOCK
+    let now = clock();
+    let due = HISTORY_PROCESS_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains_key(path);
-    if !unsaved {
+        .get(path)
+        .is_some_and(|held| !only_overdue || !may_wait_since(held.since, now));
+    if !due {
         return Ok(());
     }
-    // A transaction that changes nothing, and may not wait.
-    with_locked_transaction_with_mode(mode, path, now, || now, |_, _| Ok(()))
+    // A transaction that changes nothing. It reads the clock again: a poll may
+    // have recorded a reading since.
+    with_locked_transaction_with_save_and_mode_and_span(
+        mode,
+        path,
+        now,
+        now,
+        clock,
+        |path, store| save_store_atomic_with_mode(mode, path, store),
+        &[],
+        None,
+        Saving::All,
+        |_, _| Ok(()),
+    )
+}
+
+/// Also false when the clock went back, so that it cannot stretch the wait.
+fn may_wait_since(since: i64, now: i64) -> bool {
+    (0..SAVE_AFTER_SECONDS).contains(&now.saturating_sub(since))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1310,7 +1352,7 @@ fn record_observation_batches_gated(
     save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
     fold: impl FnOnce() -> Vec<StrandedSeriesFold>,
     settled: &AtomicBool,
-    max_unsaved: i64,
+    saving: Saving,
 ) -> Result<Vec<BatchEntryResult>, HistoryError> {
     if batches.is_empty() {
         return Ok(Vec::new());
@@ -1324,7 +1366,7 @@ fn record_observation_batches_gated(
         save,
         &fold,
         Some(settled),
-        max_unsaved,
+        saving,
     )
 }
 
@@ -1355,7 +1397,7 @@ fn record_observation_batches_at_path_and_evaluate_with_clock_and_mode(
         |path, store| save_store_atomic_with_mode(mode, path, store),
         &[],
         None,
-        0,
+        Saving::All,
     )
 }
 
@@ -1550,7 +1592,7 @@ fn record_observation_batches_with_fold(
     save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
     fold: &[StrandedSeriesFold],
     settled: Option<&AtomicBool>,
-    max_unsaved: i64,
+    saving: Saving,
 ) -> Result<Vec<BatchEntryResult>, HistoryError> {
     if batches.is_empty() {
         return Ok(Vec::new());
@@ -1663,7 +1705,7 @@ fn record_observation_batches_with_fold(
         save,
         fold,
         settled,
-        max_unsaved,
+        saving,
         transaction,
     )?;
 
@@ -1967,7 +2009,7 @@ fn record_observations_with_fold(
         save,
         fold,
         settled,
-        0,
+        Saving::All,
     )?;
     results.pop().ok_or(HistoryError::Serialize)?
 }
@@ -4561,7 +4603,7 @@ fn with_locked_transaction_with_save_and_mode<T>(
         save,
         fold,
         settled,
-        0,
+        Saving::Changes,
         body,
     )
 }
@@ -4576,7 +4618,7 @@ fn with_locked_transaction_with_save_and_mode_and_span<T>(
     save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
     fold: &[StrandedSeriesFold],
     settled: Option<&AtomicBool>,
-    max_unsaved: i64,
+    saving: Saving,
     body: impl FnOnce(&mut Store, &mut bool) -> Result<T, HistoryError>,
 ) -> Result<T, HistoryError> {
     debug_assert!(
@@ -4689,16 +4731,22 @@ fn with_locked_transaction_with_save_and_mode_and_span<T>(
                     };
 
                     let wait_from = unsaved_since.unwrap_or(lock_time);
-                    let may_wait = max_unsaved > 0
+                    let may_wait = match saving {
+                        Saving::All => false,
+                        Saving::Changes => !store_mutated,
+                        Saving::Later => true,
+                    } && may_wait_since(wait_from, lock_time)
                         && !loaded.repaired
                         && !loaded.quarantined
                         && !fold_mutated
                         && loaded.on_disk_schema == Some(HISTORY_SCHEMA_VERSION)
-                        && stamp.is_some()
-                        && (0..max_unsaved).contains(&lock_time.saturating_sub(wait_from));
+                        && stamp.is_some();
+                    // Not housekeeping, which may fail in silence.
+                    let must_save =
+                        real_mutation || (saving == Saving::All && unsaved_since.is_some());
                     if !repair_ok {
                         still_unsaved = earlier.and_then(|store| hold(store, unsaved_since));
-                        if !real_mutation {
+                        if !must_save {
                             Ok(value)
                         } else {
                             Err(HistoryError::Serialize)
@@ -4728,7 +4776,7 @@ fn with_locked_transaction_with_save_and_mode_and_span<T>(
                             // failed leaves the file at its old schema, so it
                             // must not mark the fold as done. A store the fold
                             // or the body changed still reports the failure.
-                            if real_mutation {
+                            if must_save {
                                 Err(HistoryError::AtomicSave)
                             } else {
                                 Ok(value)
@@ -6496,7 +6544,7 @@ mod tests {
                     save,
                     &[],
                     None,
-                    MAX_UNSAVED_SECONDS,
+                    Saving::Later,
                 )
                 .map(|_| ())
             }
@@ -6508,7 +6556,56 @@ mod tests {
             }
 
             fn quit(&self, after: i64) -> Result<(), HistoryError> {
-                save_unsaved_history_at_path(StorageMode::Generic, &self.path, self.start + after)
+                self.save_unsaved(|| self.start + after, false)
+            }
+
+            fn save_unsaved(
+                &self,
+                clock: impl Fn() -> i64,
+                only_overdue: bool,
+            ) -> Result<(), HistoryError> {
+                save_unsaved_history_at_path(StorageMode::Generic, &self.path, clock, only_overdue)
+            }
+
+            /// Another transaction of the app, such as the v2 import.
+            fn transaction(
+                &self,
+                after: i64,
+                save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
+                body: impl FnOnce(&mut Store, &mut bool) -> Result<(), HistoryError>,
+            ) -> Result<(), HistoryError> {
+                with_locked_transaction_with_save_and_mode(
+                    StorageMode::Generic,
+                    &self.path,
+                    self.start + after,
+                    || self.start + after,
+                    save,
+                    &[],
+                    None,
+                    body,
+                )
+            }
+
+            fn quit_with_a_full_disk(&self, after: i64) -> Result<(), HistoryError> {
+                with_locked_transaction_with_save_and_mode_and_span(
+                    StorageMode::Generic,
+                    &self.path,
+                    self.start + after,
+                    self.start + after,
+                    || self.start + after,
+                    full_disk,
+                    &[],
+                    None,
+                    Saving::All,
+                    |_, _| Ok(()),
+                )
+            }
+
+            /// How long the oldest change has been waiting.
+            fn waited(&self, after: i64) -> Option<i64> {
+                let unsaved = HISTORY_PROCESS_LOCK.lock().unwrap();
+                let since = unsaved.get(&self.path).map(|held| held.since);
+                since.map(|since| self.start + after - since)
             }
 
             /// The readings in the file.
@@ -6532,21 +6629,59 @@ mod tests {
             }
         }
 
+        fn to_disk(path: &Path, store: &mut Store) -> io::Result<()> {
+            save_store_atomic_with_mode(StorageMode::Generic, path, store)
+        }
+
+        fn no_save(_: &Path, _: &mut Store) -> io::Result<()> {
+            panic!("there is nothing to save")
+        }
+
+        fn full_disk(_: &Path, _: &mut Store) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        }
+
         #[test]
         fn polls_save_once_in_a_quarter_of_an_hour_and_charts_see_every_reading() {
+            const EVERY: i64 = 300;
             let app = App::new("unsaved-interval");
             reset_save_call_count();
-            // Each poll is in a phase bucket of its own, 375 s long.
-            let mut readings = vec![1.0];
             for poll in 1..=12 {
-                readings.push(1.0 + poll as f64);
-                app.poll(poll * 400, 1.0 + poll as f64).unwrap();
-                assert_eq!(app.seen(poll * 400), readings);
-                // The file lags by at most the quarter hour.
-                let behind = readings.len() - app.saved().len();
-                assert!(behind <= 3, "{behind} readings are not in the file");
+                let reading = 1.0 + poll as f64;
+                app.poll(poll * EVERY, reading).unwrap();
+                assert_eq!(app.seen(poll * EVERY).last(), Some(&reading));
+                let by_the_next_poll = app.waited(poll * EVERY).unwrap_or(0) + EVERY;
+                assert!(by_the_next_poll <= 15 * 60, "{by_the_next_poll} s");
             }
             assert_eq!(save_call_count(), 3);
+        }
+
+        #[test]
+        fn a_poll_without_a_reading_saves_what_has_waited_long_enough() {
+            let app = App::new("unsaved-overdue");
+            app.poll(600, 2.0).unwrap();
+            app.save_unsaved(|| app.start + 900, true).unwrap();
+            assert_eq!(app.saved(), [1.0]);
+            app.save_unsaved(|| app.start + 1_500, true).unwrap();
+            assert_eq!(app.saved(), [1.0, 2.0]);
+        }
+
+        /// The v2 import runs at every Codex poll and mostly finds nothing new.
+        #[test]
+        fn another_transaction_saves_only_if_it_changes_something() {
+            let app = App::new("unsaved-import");
+            app.poll(600, 2.0).unwrap();
+            app.transaction(700, no_save, |_, _| Ok(())).unwrap();
+            assert_eq!(app.saved(), [1.0]);
+            assert_eq!(app.seen(700), [1.0, 2.0]);
+            app.transaction(800, to_disk, |store, mutated| {
+                store.series[0].last_activity_at += 1;
+                *mutated = true;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(app.saved(), [1.0, 2.0]);
+            assert_eq!(app.waited(800), None);
         }
 
         #[test]
@@ -6562,30 +6697,34 @@ mod tests {
             assert_eq!(save_call_count(), 0);
         }
 
+        /// A poll can record while the exit waits for the lock.
+        #[test]
+        fn quitting_keeps_a_reading_taken_after_it_began() {
+            let app = App::new("unsaved-quit-race");
+            app.poll(600, 2.0).unwrap();
+            let reads = std::cell::Cell::new(0);
+            let clock = || app.start + [599, 601][reads.replace(1)];
+            app.save_unsaved(clock, false).unwrap();
+            assert_eq!(app.saved(), [1.0, 2.0]);
+        }
+
         #[test]
         fn a_poll_that_fails_keeps_the_unsaved_readings_of_earlier_ones() {
             let app = App::new("unsaved-failures");
             app.poll(600, 2.0).unwrap();
             // The disk is full when the quarter hour is over.
-            let full = |_: &Path, _: &mut Store| Err(io::Error::from(io::ErrorKind::StorageFull));
-            let failed = app.poll_saving(1_500, 3.0, full);
+            let failed = app.poll_saving(1_500, 3.0, full_disk);
             assert_eq!(failed, Err(HistoryError::AtomicSave));
             assert_eq!(app.saved(), [1.0]);
             assert_eq!(app.seen(1_500), [1.0, 2.0, 3.0]);
+            // It still is when the app quits, which is told.
+            let failed = app.quit_with_a_full_disk(1_550);
+            assert_eq!(failed, Err(HistoryError::AtomicSave));
             // The change itself fails.
-            let failed = with_locked_transaction_with_save_and_mode(
-                StorageMode::Generic,
-                &app.path,
-                app.start + 1_600,
-                || app.start + 1_600,
-                |_, _| panic!("nothing to save"),
-                &[],
-                None,
-                |store, _| {
-                    store.series.clear();
-                    Err::<(), _>(HistoryError::StoreCapacity)
-                },
-            );
+            let failed = app.transaction(1_600, no_save, |store, _| {
+                store.series.clear();
+                Err(HistoryError::StoreCapacity)
+            });
             assert_eq!(failed, Err(HistoryError::StoreCapacity));
             assert_eq!(app.seen(1_600), [1.0, 2.0, 3.0]);
             // There is room again.
@@ -6611,7 +6750,7 @@ mod tests {
             let app = App::new("unsaved-clock");
             app.poll(600, 2.0).unwrap();
             app.poll(590, 2.0).unwrap();
-            assert!(!HISTORY_PROCESS_LOCK.lock().unwrap().contains_key(&app.path));
+            assert_eq!(app.waited(590), None);
         }
     }
 
@@ -15375,7 +15514,7 @@ mod tests {
                 fold_inputs()
             },
             &settled,
-            0,
+            Saving::All,
         )
         .unwrap();
         assert!(
@@ -15565,7 +15704,7 @@ mod tests {
             |_, _| Err(io::Error::other("injected disk full")),
             &[],
             None,
-            0,
+            Saving::All,
         );
         assert_eq!(save_err, Err(HistoryError::AtomicSave));
 

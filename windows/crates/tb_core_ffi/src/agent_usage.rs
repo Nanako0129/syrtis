@@ -1983,7 +1983,10 @@ const PRODUCTION_FETCHERS: Fetchers = Fetchers {
 };
 
 pub async fn run(publication_generation: u64) -> AgentUsagePayload {
-    run_with(&PRODUCTION_FETCHERS, publication_generation).await
+    let payload = run_with(&PRODUCTION_FETCHERS, publication_generation).await;
+    // Kept for the next try if it fails.
+    let _ = crate::agent_quota_history::save_overdue_history();
+    payload
 }
 
 async fn run_with(fetchers: &Fetchers, publication_generation: u64) -> AgentUsagePayload {
