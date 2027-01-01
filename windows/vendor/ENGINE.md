@@ -25,7 +25,7 @@ was measured with. The longer text it held before 2026-12-23 is in git history.
 ## Current pin: `6158b341`, engine PRs #129 and #130 (summed records, projects)
 
 Estimated cost goes down where one record sums several requests (Hermes, Zed,
-Goose, ZCode, Copilot Desktop, some Reasonix and Droid rows): it is priced at the
+Goose, Mux, Copilot Desktop, some Reasonix and Droid rows): it is priced at the
 base rates. A compressed Codex rollout is not read beside its plain file. The
 report of usage per project folder is new and not called yet.
 
