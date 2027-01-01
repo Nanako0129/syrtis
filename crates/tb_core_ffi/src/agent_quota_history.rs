@@ -94,6 +94,25 @@ pub(crate) const RETENTION_MIN_CYCLES: usize = 8;
 /// or two at a time.
 pub(crate) const RETENTION_RECORD_GROUPS: usize = RETENTION_MIN_CYCLES;
 pub(crate) const RETENTION_MAX_CYCLES: usize = 128;
+
+/// How long the quota polls keep their changes in memory. Saving rewrites the
+/// whole file (5.6 MB for 37,000 readings), and every poll changes at least a
+/// time stamp: saved each time, that was 19 KB/s, or 90 KB/s with a window open.
+/// Only a process that ends without [`save_unsaved_history`] loses the readings
+/// of this time. Each poll checks it, and they come every five minutes, so
+/// nothing waits much longer than a quarter of an hour.
+const SAVE_AFTER_SECONDS: i64 = 14 * 60;
+
+/// When a transaction saves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Saving {
+    /// Everything that is unsaved, now.
+    All,
+    /// Its own changes now. Without any, what is unsaved goes on waiting.
+    Changes,
+    /// Nothing before it has waited for [`SAVE_AFTER_SECONDS`].
+    Later,
+}
 pub(crate) const RUNOUT_THRESHOLD_PERCENT: f64 = 100.0 - 1e-9;
 pub(crate) const EPSILON: f64 = 1e-9;
 
@@ -118,6 +137,11 @@ struct CachedHistoryStore {
     /// loaded from disk, preserved so a subsequent no-op write transaction
     /// still performs housekeeping write-back (`SEC-S1-1`).
     dropped_on_load: bool,
+    /// When the first change was made that `store` has and the file does not
+    /// (see [`SAVE_AFTER_SECONDS`]). `fingerprint` is then still that of the
+    /// file the change was made on: if another process writes it, its version
+    /// wins and the change is gone.
+    unsaved_since: Option<i64>,
 }
 
 struct OpenedRegularFile {
@@ -690,7 +714,7 @@ fn read_series_at_path_with_cache(
                 return Ok(None);
             }
             Err(_) => {
-                *cache_guard = None;
+                cache_guard.take_if(|cached| cached.unsaved_since.is_none());
                 return Err(HistoryError::Read);
             }
         };
@@ -727,6 +751,7 @@ fn read_series_at_path_with_cache(
                         fingerprint,
                         store,
                         dropped_on_load,
+                        unsaved_since: None,
                     });
                     let cached = cache_guard
                         .as_ref()
@@ -1079,7 +1104,7 @@ fn record_observation_batches_at_path_and_evaluate_with_clock_and_mode(
     mode: StorageMode,
     transaction_clock: impl FnOnce() -> i64,
 ) -> Result<Vec<BatchEntryResult>, HistoryError> {
-    record_observation_batches_at_path_and_evaluate_with_cache(
+    record_observation_batches_at_path_and_evaluate_with_wait(
         batches,
         path,
         mode,
@@ -1087,7 +1112,72 @@ fn record_observation_batches_at_path_and_evaluate_with_clock_and_mode(
         &HISTORY_PROCESS_LOCK,
         verified_file_fingerprint,
         |path, store| save_store_atomic_with_mode(mode, path, store),
+        match mode {
+            StorageMode::System => Saving::Later,
+            StorageMode::Generic => Saving::All,
+        },
     )
+}
+
+/// Saves what the quota polls still hold in memory (see
+/// [`SAVE_AFTER_SECONDS`]). Call it before the process exits.
+pub(crate) fn save_unsaved_history() -> Result<(), HistoryError> {
+    save_unsaved_production_history(false)
+}
+
+/// Saves it if it has waited long enough. Call it after a poll: one whose
+/// providers all failed records nothing, so nothing else would check.
+pub(crate) fn save_overdue_history() -> Result<(), HistoryError> {
+    save_unsaved_production_history(true)
+}
+
+fn save_unsaved_production_history(only_overdue: bool) -> Result<(), HistoryError> {
+    let path = production_history_path().ok_or(HistoryError::StorageUnavailable)?;
+    save_unsaved_history_at_path(
+        StorageMode::System,
+        &path,
+        unix_now,
+        only_overdue,
+        &HISTORY_PROCESS_LOCK,
+        verified_file_fingerprint,
+    )
+}
+
+fn save_unsaved_history_at_path(
+    mode: StorageMode,
+    path: &Path,
+    clock: impl Fn() -> i64,
+    only_overdue: bool,
+    cache: &Mutex<Option<CachedHistoryStore>>,
+    fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
+) -> Result<(), HistoryError> {
+    let now = clock();
+    let due = lock_history_cache(cache)
+        .as_ref()
+        .and_then(|cached| cached.unsaved_since)
+        .is_some_and(|since| !only_overdue || !may_wait_since(since, now));
+    if !due {
+        return Ok(());
+    }
+    // A transaction that changes nothing. It reads the clock again: a poll may
+    // have recorded a reading since.
+    with_locked_transaction_with_cache_and_span(
+        mode,
+        path,
+        now,
+        now,
+        clock,
+        cache,
+        fingerprint_fn,
+        |path, store| save_store_atomic_with_mode(mode, path, store),
+        Saving::All,
+        |_, _| Ok(()),
+    )
+}
+
+/// Also false when the clock went back, so that it cannot stretch the wait.
+fn may_wait_since(since: i64, now: i64) -> bool {
+    (0..SAVE_AFTER_SECONDS).contains(&now.saturating_sub(since))
 }
 
 struct PreparedBatchEntry {
@@ -1283,6 +1373,29 @@ fn record_observation_batches_at_path_and_evaluate_with_cache(
     fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
     save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
 ) -> Result<Vec<BatchEntryResult>, HistoryError> {
+    record_observation_batches_at_path_and_evaluate_with_wait(
+        batches,
+        path,
+        mode,
+        transaction_clock,
+        cache,
+        fingerprint_fn,
+        save,
+        Saving::All,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_observation_batches_at_path_and_evaluate_with_wait(
+    batches: &[ObservationBatchEntry],
+    path: &Path,
+    mode: StorageMode,
+    transaction_clock: impl FnOnce() -> i64,
+    cache: &Mutex<Option<CachedHistoryStore>>,
+    fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
+    save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
+    saving: Saving,
+) -> Result<Vec<BatchEntryResult>, HistoryError> {
     if batches.is_empty() {
         return Ok(Vec::new());
     }
@@ -1394,6 +1507,7 @@ fn record_observation_batches_at_path_and_evaluate_with_cache(
         cache,
         fingerprint_fn,
         save,
+        saving,
         transaction,
     )?;
 
@@ -4329,10 +4443,13 @@ fn with_locked_transaction_with_cache<T>(
         cache,
         fingerprint_fn,
         save,
+        Saving::Changes,
         body,
     )
 }
 
+/// Whatever the loader repaired, and a file whose writer could not be told from
+/// another one, is saved at once, whatever `saving` says.
 #[allow(clippy::too_many_arguments)]
 fn with_locked_transaction_with_cache_and_span<T>(
     mode: StorageMode,
@@ -4343,6 +4460,7 @@ fn with_locked_transaction_with_cache_and_span<T>(
     cache: &Mutex<Option<CachedHistoryStore>>,
     fingerprint_fn: impl Fn(&Path, &fs::Metadata) -> Option<HistoryFileFingerprint>,
     save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
+    saving: Saving,
     body: impl FnOnce(&mut Store, &mut bool) -> Result<T, HistoryError>,
 ) -> Result<T, HistoryError> {
     debug_assert!(
@@ -4357,6 +4475,7 @@ fn with_locked_transaction_with_cache_and_span<T>(
     let lock_file = open_history_lock(mode, &directory.join(HISTORY_LOCK_FILE_NAME))?;
     let lock_time = transaction_clock();
     let upper_bound = validation_now.max(lock_time);
+    let mut unsaved_since = None;
 
     let loaded: Result<(LoadedStore, Option<HistoryFileFingerprint>, bool), HistoryError> =
         (|| {
@@ -4375,7 +4494,7 @@ fn with_locked_transaction_with_cache_and_span<T>(
                     ));
                 }
                 Err(_) => {
-                    *cache_guard = None;
+                    cache_guard.take_if(|cached| cached.unsaved_since.is_none());
                     return Err(HistoryError::Read);
                 }
             };
@@ -4392,6 +4511,7 @@ fn with_locked_transaction_with_cache_and_span<T>(
                 let cached = cache_guard
                     .take()
                     .expect("checked cached history entry above");
+                unsaved_since = cached.unsaved_since;
                 let clock_repaired = !store_clock_valid(&cached.store, upper_bound);
                 let store = if clock_repaired {
                     repair_store_at(cached.store, upper_bound, repair_clamp_now)
@@ -4458,6 +4578,17 @@ fn with_locked_transaction_with_cache_and_span<T>(
         Ok((mut loaded, loaded_fingerprint, loaded_from_disk)) => {
             #[cfg(test)]
             let before_snapshot = loaded.store.clone();
+            // A transaction that fails must not take earlier unsaved changes
+            // with it.
+            let keep = |store, fingerprint: &Option<HistoryFileFingerprint>| {
+                Some(CachedHistoryStore {
+                    fingerprint: fingerprint.clone()?,
+                    store,
+                    dropped_on_load: false,
+                    unsaved_since: Some(unsaved_since?),
+                })
+            };
+            let earlier = unsaved_since.map(|_| loaded.store.clone());
             let mut body_mutated = false;
             let result = body(&mut loaded.store, &mut body_mutated);
             match result {
@@ -4489,13 +4620,17 @@ fn with_locked_transaction_with_cache_and_span<T>(
                         true
                     };
 
+                    // Not housekeeping, which may fail in silence.
+                    let must_save =
+                        body_mutated || (saving == Saving::All && unsaved_since.is_some());
                     if !repair_ok {
                         // A canonicalization-triggered violation exceeding the bounded
                         // repair allowance when the body changed nothing is loader-only
                         // housekeeping: skip the write, leave cache empty, and preserve
                         // the body's result instead of turning a read-like poll into
                         // `HistoryError::Serialize`.
-                        if !body_mutated {
+                        *cache_guard = earlier.and_then(|store| keep(store, &loaded_fingerprint));
+                        if !must_save {
                             Ok(value)
                         } else {
                             Err(HistoryError::Serialize)
@@ -4508,7 +4643,29 @@ fn with_locked_transaction_with_cache_and_span<T>(
                             "post-repair mutated flag diverged from actual store equality"
                         );
 
-                        if !store_mutated && !loaded.repaired {
+                        let wait_from = unsaved_since.unwrap_or(lock_time);
+                        let may_wait = match saving {
+                            Saving::All => false,
+                            Saving::Changes => !store_mutated,
+                            Saving::Later => true,
+                        } && may_wait_since(wait_from, lock_time)
+                            && !loaded.repaired
+                            && !loaded.quarantined
+                            && loaded_fingerprint.is_some()
+                            && store_within_cache_bounds(&loaded.store);
+                        if may_wait && (store_mutated || unsaved_since.is_some()) {
+                            if loaded_from_disk {
+                                shrink_store_for_cache(&mut loaded.store);
+                            }
+                            *cache_guard =
+                                loaded_fingerprint.map(|fingerprint| CachedHistoryStore {
+                                    fingerprint,
+                                    store: loaded.store,
+                                    dropped_on_load: false,
+                                    unsaved_since: Some(wait_from),
+                                });
+                            Ok(value)
+                        } else if !store_mutated && !loaded.repaired && unsaved_since.is_none() {
                             // Clean no-op: disk was not rewritten and `loaded.store` is still the
                             // untouched pre-clock-repair store with `dropped_on_load == false`.
                             if let Some(fingerprint) = loaded_fingerprint
@@ -4521,6 +4678,7 @@ fn with_locked_transaction_with_cache_and_span<T>(
                                     fingerprint,
                                     store: loaded.store,
                                     dropped_on_load: false,
+                                    unsaved_since: None,
                                 });
                             }
                             Ok(value)
@@ -4533,8 +4691,10 @@ fn with_locked_transaction_with_cache_and_span<T>(
                                     // not depend on it, and the next load repeats the repair in
                                     // memory. Failing here would turn a full disk into "history
                                     // unavailable" for every provider on every poll. Cache
-                                    // remains empty (`SEC-S1-2`).
-                                    if !body_mutated {
+                                    // remains empty (`SEC-S1-2`), unless it has to keep
+                                    // changes of earlier polls for the next try.
+                                    *cache_guard = keep(loaded.store, &loaded_fingerprint);
+                                    if !must_save {
                                         Ok(value)
                                     } else {
                                         Err(HistoryError::AtomicSave)
@@ -4544,15 +4704,17 @@ fn with_locked_transaction_with_cache_and_span<T>(
                                     // Leave `*cache_guard` empty (`None`) after a mutating save
                                     // until the next verified disk load populates it: every
                                     // cached `Store` then originates from a verified disk parse
-                                    // so warm and cold paths observe identical `serde_json`
-                                    // `f64` values with zero post-save reopen TOCTOU.
+                                    // with zero post-save reopen TOCTOU.
                                     Ok(value)
                                 }
                             }
                         }
                     }
                 }
-                Err(error) => Err(error),
+                Err(error) => {
+                    *cache_guard = earlier.and_then(|store| keep(store, &loaded_fingerprint));
+                    Err(error)
+                }
             }
         }
         Err(error) => Err(error),
@@ -12566,6 +12728,288 @@ mod tests {
         assert_eq!(save_call_count(), 1);
 
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// What the quota polls of a running app do to one history file.
+    #[cfg(unix)]
+    mod unsaved_changes {
+        use super::*;
+
+        struct App {
+            directory: PathBuf,
+            path: PathBuf,
+            cache: Mutex<Option<CachedHistoryStore>>,
+            start: i64,
+        }
+
+        impl App {
+            /// A file with one reading, and a poll's cache not filled yet.
+            fn new(name: &str) -> Self {
+                let (directory, path) = temp_path(name);
+                let app = Self {
+                    directory,
+                    path,
+                    cache: Mutex::new(None),
+                    start: 61_000_000,
+                };
+                app.poll(0, 1.0).unwrap();
+                assert_eq!(app.saved(), [1.0], "the first poll makes the file");
+                app
+            }
+
+            fn key() -> SeriesKey {
+                test_key("claude", "acct", "session.v1")
+            }
+
+            fn poll_saving(
+                &self,
+                after: i64,
+                used: f64,
+                save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
+            ) -> Result<(), HistoryError> {
+                let now = self.start + after;
+                let reset_at = self.start + 5 * HOUR;
+                let batch = ObservationBatchEntry {
+                    emitted_active_keys: vec![Self::key()],
+                    observations: vec![QuotaObservation {
+                        key: Self::key(),
+                        reset_at: Some(reset_at),
+                        used_percent: used,
+                        provider: Some(DurationEvidence::provider(reset_at, 5 * HOUR)),
+                        contract: None,
+                    }],
+                    now,
+                };
+                record_observation_batches_at_path_and_evaluate_with_wait(
+                    &[batch],
+                    &self.path,
+                    StorageMode::Generic,
+                    || now,
+                    &self.cache,
+                    verified_file_fingerprint,
+                    save,
+                    Saving::Later,
+                )
+                .map(|_| ())
+            }
+
+            fn poll(&self, after: i64, used: f64) -> Result<(), HistoryError> {
+                self.poll_saving(after, used, |path, store| {
+                    save_store_atomic_with_mode(StorageMode::Generic, path, store)
+                })
+            }
+
+            fn quit(&self, after: i64) -> Result<(), HistoryError> {
+                self.save_unsaved(|| self.start + after, false)
+            }
+
+            fn save_unsaved(
+                &self,
+                clock: impl Fn() -> i64,
+                only_overdue: bool,
+            ) -> Result<(), HistoryError> {
+                save_unsaved_history_at_path(
+                    StorageMode::Generic,
+                    &self.path,
+                    clock,
+                    only_overdue,
+                    &self.cache,
+                    verified_file_fingerprint,
+                )
+            }
+
+            /// Another transaction of the app, such as the v2 import.
+            fn transaction(
+                &self,
+                after: i64,
+                save: impl FnOnce(&Path, &mut Store) -> io::Result<()>,
+                body: impl FnOnce(&mut Store, &mut bool) -> Result<(), HistoryError>,
+            ) -> Result<(), HistoryError> {
+                with_locked_transaction_with_cache(
+                    StorageMode::Generic,
+                    &self.path,
+                    self.start + after,
+                    || self.start + after,
+                    &self.cache,
+                    verified_file_fingerprint,
+                    save,
+                    body,
+                )
+            }
+
+            fn quit_with_a_full_disk(&self, after: i64) -> Result<(), HistoryError> {
+                with_locked_transaction_with_cache_and_span(
+                    StorageMode::Generic,
+                    &self.path,
+                    self.start + after,
+                    self.start + after,
+                    || self.start + after,
+                    &self.cache,
+                    verified_file_fingerprint,
+                    full_disk,
+                    Saving::All,
+                    |_, _| Ok(()),
+                )
+            }
+
+            /// How long the oldest change has been waiting.
+            fn waited(&self, after: i64) -> Option<i64> {
+                let cached = self.cache.lock().unwrap();
+                let since = cached.as_ref().and_then(|cached| cached.unsaved_since);
+                since.map(|since| self.start + after - since)
+            }
+
+            /// The readings in the file.
+            fn saved(&self) -> Vec<f64> {
+                let store = read_store(&self.path);
+                let samples = store.series.iter().flat_map(|series| &series.samples);
+                samples.map(|sample| sample.used_percent).collect()
+            }
+
+            /// The readings a chart gets.
+            fn seen(&self, after: i64) -> Vec<f64> {
+                let series = read_series_at_path_with_cache(
+                    StorageMode::Generic,
+                    &Self::key(),
+                    &self.path,
+                    self.start + after,
+                    &self.cache,
+                    verified_file_fingerprint,
+                );
+                let samples = series.unwrap().unwrap().samples;
+                samples.iter().map(|sample| sample.used_percent).collect()
+            }
+        }
+
+        impl Drop for App {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.directory);
+            }
+        }
+
+        fn to_disk(path: &Path, store: &mut Store) -> io::Result<()> {
+            save_store_atomic_with_mode(StorageMode::Generic, path, store)
+        }
+
+        fn no_save(_: &Path, _: &mut Store) -> io::Result<()> {
+            panic!("there is nothing to save")
+        }
+
+        fn full_disk(_: &Path, _: &mut Store) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        }
+
+        #[test]
+        fn polls_save_once_in_a_quarter_of_an_hour_and_charts_see_every_reading() {
+            const EVERY: i64 = 300;
+            let app = App::new("unsaved-interval");
+            reset_save_call_count();
+            for poll in 1..=12 {
+                let reading = 1.0 + poll as f64;
+                app.poll(poll * EVERY, reading).unwrap();
+                assert_eq!(app.seen(poll * EVERY).last(), Some(&reading));
+                let by_the_next_poll = app.waited(poll * EVERY).unwrap_or(0) + EVERY;
+                assert!(by_the_next_poll <= 15 * 60, "{by_the_next_poll} s");
+            }
+            assert_eq!(save_call_count(), 3);
+        }
+
+        #[test]
+        fn a_poll_without_a_reading_saves_what_has_waited_long_enough() {
+            let app = App::new("unsaved-overdue");
+            app.poll(600, 2.0).unwrap();
+            app.save_unsaved(|| app.start + 900, true).unwrap();
+            assert_eq!(app.saved(), [1.0]);
+            app.save_unsaved(|| app.start + 1_500, true).unwrap();
+            assert_eq!(app.saved(), [1.0, 2.0]);
+        }
+
+        /// The v2 import runs at every Codex poll and mostly finds nothing new.
+        #[test]
+        fn another_transaction_saves_only_if_it_changes_something() {
+            let app = App::new("unsaved-import");
+            app.poll(600, 2.0).unwrap();
+            app.transaction(700, no_save, |_, _| Ok(())).unwrap();
+            assert_eq!(app.saved(), [1.0]);
+            assert_eq!(app.seen(700), [1.0, 2.0]);
+            app.transaction(800, to_disk, |store, mutated| {
+                store.series[0].last_activity_at += 1;
+                *mutated = true;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(app.saved(), [1.0, 2.0]);
+            assert_eq!(app.waited(800), None);
+        }
+
+        #[test]
+        fn quitting_saves_what_is_only_in_memory() {
+            let app = App::new("unsaved-quit");
+            app.poll(600, 2.0).unwrap();
+            assert_eq!(app.saved(), [1.0]);
+            app.quit(601).unwrap();
+            assert_eq!(app.saved(), [1.0, 2.0]);
+            // Nothing is left to save.
+            reset_save_call_count();
+            app.quit(602).unwrap();
+            assert_eq!(save_call_count(), 0);
+        }
+
+        /// A poll can record while the exit waits for the lock.
+        #[test]
+        fn quitting_keeps_a_reading_taken_after_it_began() {
+            let app = App::new("unsaved-quit-race");
+            app.poll(600, 2.0).unwrap();
+            let reads = std::cell::Cell::new(0);
+            let clock = || app.start + [599, 601][reads.replace(1)];
+            app.save_unsaved(clock, false).unwrap();
+            assert_eq!(app.saved(), [1.0, 2.0]);
+        }
+
+        #[test]
+        fn a_poll_that_fails_keeps_the_unsaved_readings_of_earlier_ones() {
+            let app = App::new("unsaved-failures");
+            app.poll(600, 2.0).unwrap();
+            // The disk is full when the quarter hour is over.
+            let failed = app.poll_saving(1_500, 3.0, full_disk);
+            assert_eq!(failed, Err(HistoryError::AtomicSave));
+            assert_eq!(app.saved(), [1.0]);
+            assert_eq!(app.seen(1_500), [1.0, 2.0, 3.0]);
+            // It still is when the app quits, which is told.
+            let failed = app.quit_with_a_full_disk(1_550);
+            assert_eq!(failed, Err(HistoryError::AtomicSave));
+            // The change itself fails.
+            let failed = app.transaction(1_600, no_save, |store, _| {
+                store.series.clear();
+                Err(HistoryError::StoreCapacity)
+            });
+            assert_eq!(failed, Err(HistoryError::StoreCapacity));
+            assert_eq!(app.seen(1_600), [1.0, 2.0, 3.0]);
+            // There is room again.
+            app.poll(2_000, 4.0).unwrap();
+            assert_eq!(app.saved(), [1.0, 2.0, 3.0, 4.0]);
+        }
+
+        #[test]
+        fn a_file_that_another_process_wrote_wins() {
+            let app = App::new("unsaved-other-process");
+            app.poll(600, 2.0).unwrap();
+            let mut other = read_store(&app.path);
+            other.series[0].samples[0].used_percent = 1.5;
+            save_store_atomic_with_mode(StorageMode::Generic, &app.path, &mut other).unwrap();
+            assert_eq!(app.seen(700), [1.5]);
+            app.quit(701).unwrap();
+            assert_eq!(app.saved(), [1.5]);
+        }
+
+        /// A clock set back must not stretch the wait.
+        #[test]
+        fn a_clock_that_went_back_ends_the_wait() {
+            let app = App::new("unsaved-clock");
+            app.poll(600, 2.0).unwrap();
+            app.poll(590, 2.0).unwrap();
+            assert_eq!(app.waited(590), None);
+        }
     }
 
     #[cfg(unix)]

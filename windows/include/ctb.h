@@ -77,9 +77,10 @@ char *tb_graph(const char *year);
 char *tb_graph_local_first(const char *year);
 // Contribution graph, always recomputed (cache refreshed as a side effect).
 char *tb_refresh_graph(const char *year);
-// Writes to disk the parse results live-tail ticks still hold in memory, and
-// the parsed Antigravity databases for the next launch. Call before a normal
-// exit; takes the cache lock and rewrites the affected shards.
+// Writes to disk what is only in memory: the quota readings of up to the last
+// 15 minutes, the parse results live-tail ticks still hold, and the parsed
+// Antigravity databases for the next launch. Call before a normal exit and when
+// the Windows session ends; takes the history and cache locks.
 void tb_flush_caches(void);
 
 // Per-model report (ModelReport).

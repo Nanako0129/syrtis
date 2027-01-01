@@ -1053,8 +1053,8 @@ pub extern "C" fn tb_agent_usage() -> *mut c_char {
 /// Persisted quota-pace history, one entry per stored series:
 /// `[{providerId, accountScope, windowKey, samples: [...]}]`. Each sample is the
 /// stored record plus a producer-computed `isActiveGroup`, which the consumer
-/// cannot re-derive (see `is_active_group_sample`). Disk-bound and read-only:
-/// the store is never quarantined, locked, or saved on this path.
+/// cannot re-derive (see `is_active_group_sample`). Read-only: the file is never
+/// quarantined, locked, or saved on this path.
 #[no_mangle]
 pub extern "C" fn tb_quota_history() -> *mut c_char {
     guarded("tb_quota_history", || {
@@ -2312,11 +2312,15 @@ mod remote_ffi {
     }
 }
 
-/// Write to disk what live-tail ticks left in memory (they save at most every
-/// few minutes), then what `HOLD_SOURCES` keeps, for the first scan of the next
-/// launch. Call before the process exits.
+/// Write to disk what is only in memory: the quota readings of the last
+/// minutes, which nothing can bring back, so they go first; what live-tail
+/// ticks left (they save at most every half hour); and what `HOLD_SOURCES`
+/// keeps, for the first scan of the next launch. Call before the process exits.
 #[no_mangle]
 pub extern "C" fn tb_flush_caches() {
+    if let Ok(Err(error)) = std::panic::catch_unwind(agent_quota_history::save_unsaved_history) {
+        eprintln!("quota history not saved at exit: {error}");
+    }
     let _ = std::panic::catch_unwind(|| {
         tokscale_core::flush_pending_cache_writes();
         tokscale_core::save_held_sources();

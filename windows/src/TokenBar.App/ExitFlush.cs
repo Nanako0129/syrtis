@@ -5,8 +5,9 @@ namespace TokenBar.App;
 /// <summary>
 /// The waiting part of a normal exit: the core writes what it still holds in
 /// memory (<c>tb_flush_caches</c>) while the remote-usage agent stops, and both
-/// share one bound (macOS AppDelegate, one stop deadline). What is not written
-/// in time is read again at the next launch.
+/// share one bound (macOS AppDelegate, one stop deadline). The quota readings of
+/// the last minutes are written first; the rest is read again at the next launch
+/// if it is not written in time.
 /// </summary>
 internal static class ExitFlush
 {

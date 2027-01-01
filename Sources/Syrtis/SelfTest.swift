@@ -621,7 +621,9 @@ private final class WindowScanCountingSource: UsageDataSource, @unchecked Sendab
     ) async throws -> AgentsReport {
         try await inner.agentsReport(year: year, clients: clients, priority: priority)
     }
+    var quotaFetches = 0
     func agentUsage() async throws -> AgentUsagePayload {
+        quotaFetches += 1
         if failAgentUsage { throw QuotaUnavailable() }
         return payload
     }
@@ -12988,7 +12990,10 @@ enum SelfTest {
                 snapshotSchemaVersion: schema, bundleIdentifier: identity.bundleIdentifier,
                 shortVersion: identity.shortVersion, buildNumber: identity.buildNumber,
                 savedAt: savedAt, selectedYear: year, payload: p,
-                knownYears: knownYears ?? p.years.map(\.year), scanRoots: scanRoots)
+                // Newest first, as the model keeps them: in early January the
+                // demo data spans two years.
+                knownYears: knownYears ?? p.years.map(\.year).sorted(by: >),
+                scanRoots: scanRoots)
         }
 
         let lp3Encoder: JSONEncoder = {
@@ -27196,6 +27201,57 @@ enum SelfTest {
             expect(
                 unionEvictOk == true,
                 "S3a: DashboardModel evicts lastUnionScans after popover close TTL, retains on reopen, and evicts late writes")
+
+            // 5. A window nobody can see stops fetching quotas, and fetches again
+            //    when it can be seen. `signal()` ends the minute's wait early.
+            let unseenOk = awaitMainActorValue {
+                AgentUsagePublicationCoordinator.resetForTesting()
+                let wasSeen = DashboardModel.isWindowSeen
+                let wasRecheck = DashboardModel.unseenRecheckSeconds
+                defer {
+                    DashboardModel.isWindowSeen = wasSeen
+                    DashboardModel.unseenRecheckSeconds = wasRecheck
+                    AgentUsagePublicationCoordinator.resetForTesting()
+                }
+                @MainActor func fetched(_ count: Int, _ src: WindowScanCountingSource) async -> Bool {
+                    for _ in 0..<2_000 where src.quotaFetches < count {
+                        try? await Task.sleep(for: .milliseconds(1))
+                    }
+                    return src.quotaFetches == count
+                }
+                @MainActor final class Sight { var seen = true }
+                let sight = Sight()
+                DashboardModel.isWindowSeen = { sight.seen }
+                DashboardModel.unseenRecheckSeconds = 0.01
+                let src = WindowScanCountingSource(payload: m3fPayload)
+                let m = DashboardModel(source: src, initialYear: nil)
+                let poll = Task { await m.pollAgentUsage() }
+                let first = await fetched(1, src)
+                ClaudeExtraRoots.RegistryChange.signal()
+                let seenAgain = await fetched(2, src)
+                sight.seen = false
+                ClaudeExtraRoots.RegistryChange.signal()
+                try? await Task.sleep(for: .milliseconds(150))
+                let held = src.quotaFetches == 2
+                sight.seen = true
+                let resumed = await fetched(3, src)
+                // Closing the window ends the wait of an unseen one, too.
+                sight.seen = false
+                ClaudeExtraRoots.RegistryChange.signal()
+                try? await Task.sleep(for: .milliseconds(30))
+                poll.cancel()
+                _ = await poll.value
+                return first && seenAgain && held && resumed && src.quotaFetches == 3
+            }
+            expect(unseenOk == true, "an unseen window does not fetch quotas until it is seen again")
+            let open: NSWindow.OcclusionState = .visible
+            expect(
+                WindowSight.isSeen(displayAsleep: false, locked: false, occlusion: [[], open])
+                    && !WindowSight.isSeen(displayAsleep: false, locked: false, occlusion: [[], []])
+                    && !WindowSight.isSeen(displayAsleep: false, locked: false, occlusion: [])
+                    && !WindowSight.isSeen(displayAsleep: true, locked: false, occlusion: [open])
+                    && !WindowSight.isSeen(displayAsleep: false, locked: true, occlusion: [open]),
+                "a window is seen only when uncovered, on a display that is on, in an unlocked session")
         }
 
         accountsDefaults.restore()

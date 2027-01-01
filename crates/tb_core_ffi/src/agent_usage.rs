@@ -2144,12 +2144,15 @@ where
 /// Fetch every entry of `providers`, handing each fetch its own entry's id,
 /// then finalize all outcomes through the single-transaction three-phase path.
 async fn fetch_table(providers: &[QuotaProvider]) -> Vec<AgentUsageSnapshot> {
-    fetch_table_with(
+    let snapshots = fetch_table_with(
         &PROVIDER_LAST_GOOD,
         providers,
         crate::agent_quota_history::record_observation_batches_and_evaluate,
     )
-    .await
+    .await;
+    // Kept for the next try if it fails.
+    let _ = crate::agent_quota_history::save_overdue_history();
+    snapshots
 }
 
 async fn fetch_table_with<F>(

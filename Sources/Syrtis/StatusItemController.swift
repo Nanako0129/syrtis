@@ -39,6 +39,10 @@ final class StatusItemController: NSObject {
     /// other devices only while this is false.
     var isPopoverShown: Bool { glassPanel?.isShown ?? popover.isShown }
 
+    var popoverWindow: NSWindow? {
+        glassPanel?.window ?? popover.contentViewController?.view.window
+    }
+
     override init() {
         let defaults = UserDefaults.standard
         routeMemory = StatusItemRouteMemory(

@@ -173,6 +173,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let controller = StatusItemController()
         statusController = controller
+        WindowSight.windows = { [weak controller] in
+            [controller?.popoverWindow, SettingsWindowController.shared.window]
+        }
+        DashboardModel.isWindowSeen = { WindowSight.isSeen }
         let animator = TrayAnimator(controller: controller, source: usageSource)
         trayAnimator = animator
         controller.quotaPayloadProvider = { [weak animator] in animator?.quota }
@@ -694,10 +698,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SSHRemoteRuntime.shared.stop()
             tunnelsStopped.signal()
         }
-        // The live tail holds its results for a few minutes at most. What is
-        // not written within the bound is parsed again at the next launch,
-        // except turns that leave their transcript before then. Each shard is
-        // replaced atomically.
+        // The quota readings of the last minutes go first and cannot be read
+        // again. The live tail's results are parsed again at the next launch
+        // if they are not written within the bound, except turns that leave
+        // their transcript before then. Every file is replaced atomically.
         let cachesFlushed = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
             TBCore.flushCaches()

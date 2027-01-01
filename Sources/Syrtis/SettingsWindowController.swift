@@ -10,7 +10,7 @@ import SwiftUI
 final class SettingsWindowController {
     static let shared = SettingsWindowController()
 
-    private var window: NSWindow?
+    private(set) var window: NSWindow?
     // AnyView so the live UI can be swapped for a static placeholder on close.
     private var host: NSHostingController<AnyView>?
     private var closeObserver: NSObjectProtocol?
