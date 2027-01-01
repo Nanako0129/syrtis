@@ -19,8 +19,8 @@ repository as a Git submodule. Consumer integration rules are documented in
 |---|---|
 | Path | `vendor/tokscale-core` |
 | Repository | `https://github.com/Nanako0129/tokscale-core.git` |
-| Reviewed pin | `c336ad605f8ecc1bf06fed178cfbf750fccd82b2` |
-| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/c336ad605f8ecc1bf06fed178cfbf750fccd82b2/UPSTREAM.md) |
+| Reviewed pin | `3d635f89dbcf9211afe3f07554f103b30ab437f1` |
+| Upstream and local-patch ledger | Immutable [`UPSTREAM.md`](https://github.com/Nanako0129/tokscale-core/blob/3d635f89dbcf9211afe3f07554f103b30ab437f1/UPSTREAM.md) |
 
 ## Ownership
 
