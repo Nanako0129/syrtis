@@ -1,6 +1,7 @@
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using TokenBar.Core;
 using TokenBar.Interop;
@@ -84,6 +85,7 @@ public sealed partial class DashboardView
                     AskForProjects(range, _model?.SplitWorktrees == true);
                 }
             };
+            KeepsFocus(pill, $"range {range}");
             row.Children.Add(pill);
         }
 
@@ -103,6 +105,7 @@ public sealed partial class DashboardView
             VerticalContentAlignment = VerticalAlignment.Center,
         };
         check.Click += (_, _) => AskForProjects(_model?.ProjectsRange ?? default, check.IsChecked == true);
+        KeepsFocus(check, "split");
         return check;
     }
 
@@ -143,8 +146,7 @@ public sealed partial class DashboardView
 
     /// <summary>A whole row as a button, so the keyboard and a screen reader
     /// reach it. Its hover fill extends past the text; the margin takes that
-    /// back, so the row stays where a plain one would be. A click draws the page
-    /// anew, and the new button with the same key takes the focus over.</summary>
+    /// back, so the row stays where a plain one would be.</summary>
     private Button PlainButton(UIElement content, string name, string key, Action change)
     {
         var button = new Button
@@ -158,25 +160,52 @@ public sealed partial class DashboardView
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, name);
-        if (_refocusProject is { } focus && focus.Key == key && focus.State != FocusState.Unfocused)
-        {
-            void Refocus(object sender, RoutedEventArgs e)
-            {
-                button.Loaded -= Refocus;
-                _ = button.Focus(focus.State);
-            }
-
-            button.Loaded += Refocus;
-        }
-
+        KeepsFocus(button, $"row {key}");
         button.Click += (_, _) =>
         {
             change();
-            _refocusProject = (key, button.FocusState);
             RenderContent(animated: false);
-            _refocusProject = null;
         };
         return button;
+    }
+
+    private sealed record FocusKey(string Value);
+
+    /// <summary>Every draw replaces the whole page, after a click and after each
+    /// refresh, and the keyboard focus would go to some other button. The control
+    /// drawn with the same key takes it over.</summary>
+    private void KeepsFocus(Control control, string key)
+    {
+        control.Tag = new FocusKey(key);
+        if (_keptFocus is not { } kept || kept.Key != key)
+        {
+            return;
+        }
+
+        _keptFocusClaimed = true;
+        void Refocus(object sender, RoutedEventArgs e)
+        {
+            control.Loaded -= Refocus;
+            _keptFocus = null;
+            _ = control.Focus(kept.State);
+        }
+
+        control.Loaded += Refocus;
+    }
+
+    /// <summary>Before a draw: note which control has the focus. While the last
+    /// one is drawn but not loaded, the focus is only parked on another control,
+    /// so that one is not asked.</summary>
+    private void TakeKeptFocus()
+    {
+        _keptFocusClaimed = false;
+        if (_keptFocus is null
+            && ContentHost.XamlRoot is { } root
+            && FocusManager.GetFocusedElement(root) is Control { Tag: FocusKey key } control
+            && control.FocusState != FocusState.Unfocused)
+        {
+            _keptFocus = (key.Value, control.FocusState);
+        }
     }
 
     /// <summary>Chevron, name and the clients, most tokens first. The name trims
