@@ -61,6 +61,9 @@
 "Agents by cost" = "Agent 費用排行";
 "Projects" = "專案";
 "Project usage could not be read. It will be retried." = "無法讀取專案用量，稍後會重試。";
+"Split worktrees" = "分開 worktree";
+"%lld folder · %@" = "%lld 個資料夾 · %@";
+"%lld folders · %@" = "%lld 個資料夾 · %@";
 "Projects adds up usage by folder, on this Mac only." = "專案分頁依資料夾加總用量，只計這台 Mac。";
 "Projects by cost" = "專案費用排行";
 "%lld project · %@" = "%1$lld 個專案 · %2$@";

@@ -26,11 +26,15 @@ public struct ProjectEntry: Decodable, Sendable {
     public let path: String?
     /// Linked worktrees counted into this project.
     public let worktrees: Int
+    /// The project's name, where the row is one worktree of it.
+    public let worktreeOf: String?
     public let clients: [String]
     public let total: Int64
     public let cost: Double
     public let messages: Int
     public let models: [ProjectModelEntry]
+
+    public var title: String { worktreeOf.map { "\($0) / \(name)" } ?? name }
 }
 
 public struct ProjectsReport: Decodable, Sendable {

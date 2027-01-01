@@ -432,12 +432,13 @@ public enum TBCore {
 
     /// Usage per project folder on this Mac, for `year` (nil = all time) or from
     /// the day `since` on (`yyyy-MM-dd`), restricted to `clients` (nil/empty =
-    /// all clients).
+    /// all clients). `splitWorktrees` gives each linked worktree its own row.
     public static func projectsReport(
-        year: String? = nil, since: String? = nil, clients: [String]? = nil
+        year: String? = nil, since: String? = nil, clients: [String]? = nil,
+        splitWorktrees: Bool = false
     ) throws -> ProjectsReport {
         try unwrap(withYearAndClients(year, clients) { year, clients in
-            withYear(since) { tb_projects_report(year, $0, clients) }
+            withYear(since) { tb_projects_report(year, $0, clients, splitWorktrees ? 1 : 0) }
         })
     }
 

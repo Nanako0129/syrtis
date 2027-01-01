@@ -958,6 +958,7 @@ pub unsafe extern "C" fn tb_projects_report(
     year: *const c_char,
     since: *const c_char,
     clients: *const c_char,
+    split_worktrees: i32,
 ) -> *mut c_char {
     guarded("tb_projects_report", || {
         envelope((|| {
@@ -968,6 +969,7 @@ pub unsafe extern "C" fn tb_projects_report(
                 block_on_shared_runtime(tokscale_core::get_projects_report_with_source_context(
                     context.resolved(),
                     options,
+                    split_worktrees != 0,
                 ))?
             })
         })())

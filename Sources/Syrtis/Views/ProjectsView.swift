@@ -3,7 +3,7 @@ import TokenBarCore
 
 /// "Projects by cost" lens: what each project folder used, in the last seven or
 /// thirty days or in the dashboard's year. One row per project, opened for its
-/// folder and its models. What belongs to no project (temporary folders, clients
+/// folder and its models, and on request one row per worktree. What belongs to no project (temporary folders, clients
 /// that record none) stays below the list, so the rows always add up to the
 /// total in the header.
 struct ProjectsView: View {
@@ -14,6 +14,7 @@ struct ProjectsView: View {
     /// The dashboard's year, which the third range follows.
     let year: String?
     @Binding var range: ProjectsRange
+    @Binding var splitWorktrees: Bool
     /// The models of an opened row are tinted from the model report.
     let onExpand: () -> Void
 
@@ -27,7 +28,7 @@ struct ProjectsView: View {
 
     init(
         report: ProjectsReport?, failed: Bool = false, colors: ModelColorMap, year: String?,
-        range: Binding<ProjectsRange>, onExpand: @escaping () -> Void = {},
+        range: Binding<ProjectsRange>, splitWorktrees: Binding<Bool>, onExpand: @escaping () -> Void = {},
         initiallyOpen: String? = nil
     ) {
         self.report = report
@@ -35,6 +36,7 @@ struct ProjectsView: View {
         self.colors = colors
         self.year = year
         self._range = range
+        self._splitWorktrees = splitWorktrees
         self.onExpand = onExpand
         self._open = State(initialValue: initiallyOpen)
     }
@@ -48,15 +50,23 @@ struct ProjectsView: View {
         DashCard(
             "Projects by cost",
             trailing: {
-                Text((projects.count == 1 ? "%lld project · %@" : "%lld projects · %@")
+                Text(Self.count(projects.count, splitWorktrees: splitWorktrees)
                     .localized(projects.count, Format.usd(totalCost)))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
         ) {
-            SegmentedPicker(
-                selection: $range,
-                options: ProjectsRange.allCases.map { (value: $0, label: $0.label(year: year)) })
+            HStack(spacing: 8) {
+                SegmentedPicker(
+                    selection: $range,
+                    options: ProjectsRange.allCases.map { (value: $0, label: $0.label(year: year)) })
+                Spacer(minLength: 0)
+                Toggle("Split worktrees", isOn: $splitWorktrees)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
             if report == nil, failed {
                 Text("Project usage could not be read. It will be retried.")
                     .font(.caption)
@@ -101,6 +111,16 @@ struct ProjectsView: View {
         }
     }
 
+    /// Worktrees on their own are no projects.
+    static func count(_ rows: Int, splitWorktrees: Bool) -> String {
+        switch (splitWorktrees, rows == 1) {
+        case (false, true): "%lld project · %@"
+        case (false, false): "%lld projects · %@"
+        case (true, true): "%lld folder · %@"
+        case (true, false): "%lld folders · %@"
+        }
+    }
+
     @ViewBuilder private func item(_ entry: ProjectEntry, share: Double, bar: Double) -> some View {
         let isOpen = open == entry.key
         VStack(spacing: 6) {
@@ -123,7 +143,7 @@ struct ProjectsView: View {
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(.tertiary)
                     .rotationEffect(.degrees(isOpen ? 90 : 0))
-                Text(entry.name)
+                Text(entry.title)
                     .font(.caption)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -255,4 +275,5 @@ struct ProjectsRequest: Equatable {
     let range: ProjectsRange
     let year: String?
     let clients: Set<String>
+    let splitWorktrees: Bool
 }

@@ -598,28 +598,36 @@ public sealed class DashboardModel
     private volatile bool _windowUsageWanted;
     private volatile bool _projectsWanted;
     private ProjectsRange _projectsRange = ProjectsLens.Stored(AppSettings.Store);
+    private bool _splitWorktrees = AppSettings.Store.GetBool(ProjectsLens.SplitKey, false);
 
     public ProjectsRange ProjectsRange
     {
         get { lock (_selectionGate) return _projectsRange; }
     }
 
-    /// <summary>An answer for the earlier range is dropped like one for an
+    public bool SplitWorktrees
+    {
+        get { lock (_selectionGate) return _splitWorktrees; }
+    }
+
+    /// <summary>An answer for what was asked before is dropped like one for an
     /// earlier client selection: by the generation.</summary>
-    public void SetProjectsRange(ProjectsRange range)
+    public void SetProjects(ProjectsRange range, bool splitWorktrees)
     {
         lock (_selectionGate)
         {
-            if (_projectsRange == range)
+            if (_projectsRange == range && _splitWorktrees == splitWorktrees)
             {
                 return;
             }
 
             _projectsRange = range;
+            _splitWorktrees = splitWorktrees;
             _selectionGeneration++;
         }
 
         AppSettings.Store.SetString(ProjectsLens.RangeKey, ProjectsLens.Id(range));
+        AppSettings.Store.SetBool(ProjectsLens.SplitKey, splitWorktrees);
         ClearLazyReports(emptySelection: SelectionIsEmpty());
         RequestLazyRefresh();
     }
@@ -681,6 +689,7 @@ public sealed class DashboardModel
         var windowUsage = _windowUsageWanted;
         var projects = _projectsWanted;
         ProjectsRange range;
+        bool split;
         IReadOnlyList<string>? projectsClients;
         string[] clients;
         long generation;
@@ -694,6 +703,7 @@ public sealed class DashboardModel
             clients = _selectedClients;
             generation = _selectionGeneration;
             range = _projectsRange;
+            split = _splitWorktrees;
             projectsClients = ProjectsLens.Clients(range, clients, _singleClient, _hiddenClients);
         }
 
@@ -724,7 +734,7 @@ public sealed class DashboardModel
             using var boost = ProcessPower.Boost();
             projectsReport = TryFetch(
                 () => TbCore.ProjectsReport(
-                    ProjectsLens.Year(range, year), ProjectsLens.FirstDay(range), projectsClients),
+                    ProjectsLens.Year(range, year), ProjectsLens.FirstDay(range), projectsClients, split),
                 "projects");
         }
 

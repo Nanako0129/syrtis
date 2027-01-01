@@ -110,8 +110,10 @@ public static class TbCore
     /// (yyyy-MM-dd). Names folders, so nothing writes it to a file or sends it
     /// anywhere.</summary>
     public static ProjectsReport ProjectsReport(
-        string? year = null, string? since = null, IReadOnlyList<string>? clients = null) =>
-        Unwrap<ProjectsReport>(NativeMethods.tb_projects_report(year, since, JoinClients(clients)));
+        string? year = null, string? since = null, IReadOnlyList<string>? clients = null,
+        bool splitWorktrees = false) =>
+        Unwrap<ProjectsReport>(NativeMethods.tb_projects_report(
+            year, since, JoinClients(clients), splitWorktrees ? 1 : 0));
 
     /// <summary>
     /// Source configuration identity. Stable while the scan roots are; it

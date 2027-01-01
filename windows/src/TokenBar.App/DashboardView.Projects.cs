@@ -22,7 +22,7 @@ public sealed partial class DashboardView
     {
         var authoritative = snapshot.CostAuthoritative;
         var content = new StackPanel { Spacing = 10 };
-        content.Children.Add(ProjectsRangePills());
+        content.Children.Add(Ui.Row(ProjectsRangePills(), SplitWorktrees()));
         if (snapshot.Projects is not { } report)
         {
             content.Children.Add(Ui.Dim((snapshot.ProjectsOutcome == WindowEquivalence.FetchOutcome.Failed
@@ -67,7 +67,8 @@ public sealed partial class DashboardView
         }
 
         return Ui.Card(
-            ProjectsLens.Title(authoritative), content, ProjectsLens.Header(report, listed, authoritative));
+            ProjectsLens.Title(authoritative), content,
+            ProjectsLens.Header(report, listed, authoritative, _model?.SplitWorktrees == true));
     }
 
     private StackPanel ProjectsRangePills()
@@ -78,21 +79,40 @@ public sealed partial class DashboardView
             var pill = LensPill(ProjectsLens.Label(range, _model?.Year), _model?.ProjectsRange == range);
             pill.Click += (_, _) =>
             {
-                if (_model?.ProjectsRange == range)
+                if (_model?.ProjectsRange != range)
                 {
-                    return;
+                    AskForProjects(range, _model?.SplitWorktrees == true);
                 }
-
-                _model?.SetProjectsRange(range);
-                // The answer for the new range is published later; until then the
-                // rows of the old one would stand under the new label.
-                _snapshot = _snapshot! with { Projects = null, ProjectsAttempted = false };
-                RenderContent(animated: false);
             };
             row.Children.Add(pill);
         }
 
         return row;
+    }
+
+    private CheckBox SplitWorktrees()
+    {
+        var check = new CheckBox
+        {
+            Content = Ui.Dim("Split worktrees".Localized(), 10),
+            IsChecked = _model?.SplitWorktrees == true,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(6, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        check.Click += (_, _) => AskForProjects(_model?.ProjectsRange ?? default, check.IsChecked == true);
+        return check;
+    }
+
+    private void AskForProjects(ProjectsRange range, bool splitWorktrees)
+    {
+        _model?.SetProjects(range, splitWorktrees);
+        // The answer is published later; until then the rows of what was asked
+        // before would stand under the new choice.
+        _snapshot = _snapshot! with { Projects = null, ProjectsAttempted = false };
+        RenderContent(animated: false);
     }
 
     private StackPanel ProjectRow(
@@ -112,7 +132,7 @@ public sealed partial class DashboardView
         head.Children.Add(barRow);
         var block = new StackPanel { Spacing = 4 };
         block.Children.Add(PlainButton(
-            head, entry.Name, entry.Key, () => _openProject = open ? null : entry.Key));
+            head, entry.Title, entry.Key, () => _openProject = open ? null : entry.Key));
         if (open)
         {
             block.Children.Add(ProjectDetails(entry, colors, authoritative));
@@ -178,7 +198,7 @@ public sealed partial class DashboardView
             FontSize = 8,
             Opacity = 0.5,
         });
-        var text = Ui.MiddleText(entry.Name, 11);
+        var text = Ui.MiddleText(entry.Title, 11);
         Grid.SetColumn(text, 1);
         name.Children.Add(text);
         var icons = new StackPanel

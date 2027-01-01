@@ -17,6 +17,7 @@ public static class ProjectsLens
 {
     /// <summary>The same key and ids as macOS.</summary>
     public const string RangeKey = "tokenbar.projects.range";
+    public const string SplitKey = "tokenbar.projects.splitWorktrees";
 
     /// <summary>Rows and models drawn at first. A year on a busy PC has hundreds
     /// of folders, and the small ones answer nothing at a glance.</summary>
@@ -93,8 +94,15 @@ public static class ProjectsLens
     public static string Title(bool authoritative) =>
         (authoritative ? "Projects by cost" : "Projects by tokens").Localized();
 
-    public static string Header(ProjectsReport report, Listed listed, bool authoritative) =>
-        (listed.Projects.Count == 1 ? "{0} project · {1}" : "{0} projects · {1}").Localized(
+    /// <param name="split">Worktrees on their own are no projects.</param>
+    public static string Header(ProjectsReport report, Listed listed, bool authoritative, bool split) =>
+        ((split, listed.Projects.Count == 1) switch
+        {
+            (false, true) => "{0} project · {1}",
+            (false, false) => "{0} projects · {1}",
+            (true, true) => "{0} folder · {1}",
+            (true, false) => "{0} folders · {1}",
+        }).Localized(
             listed.Projects.Count,
             CostSurfaceProjection.CostText(Sum(report.Entries).Cost, authoritative));
 

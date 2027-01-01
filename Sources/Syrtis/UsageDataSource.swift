@@ -19,7 +19,7 @@ protocol UsageDataSource: Sendable {
     ) async throws -> AgentsReport
     /// Names folders of this Mac, so nothing persists it or sends it anywhere.
     func projectsReport(
-        year: String?, since: String?, clients: [String]?, priority: TaskPriority
+        year: String?, since: String?, clients: [String]?, splitWorktrees: Bool, priority: TaskPriority
     ) async throws -> ProjectsReport
     func agentUsage() async throws -> AgentUsagePayload
     func usageTrace(windowSecs: Int64) async throws -> [TraceBucket]
@@ -104,7 +104,7 @@ extension UsageDataSource {
     ) async throws -> QuotaCurve? { nil }
 
     func projectsReport(
-        year: String?, since: String?, clients: [String]?, priority: TaskPriority
+        year: String?, since: String?, clients: [String]?, splitWorktrees: Bool, priority: TaskPriority
     ) async throws -> ProjectsReport { ProjectsReport(entries: []) }
 
     func quotaCurveSync(
@@ -307,10 +307,11 @@ struct LiveUsageDataSource: UsageDataSource {
     }
 
     func projectsReport(
-        year: String?, since: String?, clients: [String]?, priority: TaskPriority
+        year: String?, since: String?, clients: [String]?, splitWorktrees: Bool, priority: TaskPriority
     ) async throws -> ProjectsReport {
         try await Task.detached(priority: priority) {
-            try TBCore.projectsReport(year: year, since: since, clients: clients)
+            try TBCore.projectsReport(
+                year: year, since: since, clients: clients, splitWorktrees: splitWorktrees)
         }.value
     }
 
@@ -372,10 +373,11 @@ struct DemoUsageDataSource: UsageDataSource {
     }
 
     func projectsReport(
-        year: String?, since: String?, clients: [String]?, priority: TaskPriority
+        year: String?, since: String?, clients: [String]?, splitWorktrees: Bool, priority: TaskPriority
     ) async throws -> ProjectsReport {
         _ = priority
-        return DemoData.projectsReport(for: year, since: since, clients: clients)
+        return DemoData.projectsReport(
+            for: year, since: since, clients: clients, splitWorktrees: splitWorktrees)
     }
 
     func agentUsage() async throws -> AgentUsagePayload {

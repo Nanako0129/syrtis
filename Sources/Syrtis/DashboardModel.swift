@@ -3027,14 +3027,16 @@ private struct DashboardSnapshot {
     }
 
     func ensureData(
-        for view: AppView, clients: [String], projectsRange: ProjectsRange = .week
+        for view: AppView, clients: [String], projectsRange: ProjectsRange = .week,
+        splitWorktrees: Bool = false
     ) async {
         let year = self.year
         projectsOnScreen = view == .projects
         switch view {
         case .projects:
             let request = ProjectsRequest(
-                range: projectsRange, year: projectsRange == .year ? year : nil, clients: Set(clients))
+                range: projectsRange, year: projectsRange == .year ? year : nil, clients: Set(clients),
+                splitWorktrees: splitWorktrees)
             if projectsRequest != request {
                 // No clients would mean all of them to the core.
                 projects = clients.isEmpty ? ProjectsReport(entries: []) : nil
@@ -3072,7 +3074,7 @@ private struct DashboardSnapshot {
         let fetch = projectsFetch
         let report = try? await source.projectsReport(
             year: request.year, since: request.range.firstDay(), clients: Array(request.clients),
-            priority: priority)
+            splitWorktrees: request.splitWorktrees, priority: priority)
         guard projectsFetch == fetch, projectsRequest == request else { return }
         if let report { projects = report }
         projectsFailed = report == nil && !Task.isCancelled

@@ -827,5 +827,8 @@
   "{0} other models": "其他 {0} 個模型",
   "Loading project data…": "正在載入專案資料…",
   "Project usage could not be read. It will be retried.": "無法讀取專案用量，稍後會重試。",
+  "Split worktrees": "分開 worktree",
+  "{0} folder · {1}": "{0} 個資料夾 · {1}",
+  "{0} folders · {1}": "{0} 個資料夾 · {1}",
   "Projects adds up usage by folder, on this PC only.": "專案分頁依資料夾加總用量，只計這台電腦。"
 }

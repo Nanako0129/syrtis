@@ -66,7 +66,7 @@ public class ProjectsLensTests
         Assert.Equal(["none"], listed.Others.Select(e => e.Key));
         Assert.Equal(6, listed.Scale);
         Assert.Equal("60.0%", ProjectsLens.Share(listed.Projects[0], listed, authoritative: true));
-        Assert.Contains("$10.00", ProjectsLens.Header(Report, listed, authoritative: true));
+        Assert.Contains("$10.00", ProjectsLens.Header(Report, listed, authoritative: true, split: false));
     }
 
     [Fact]
@@ -75,7 +75,21 @@ public class ProjectsLensTests
         var listed = ProjectsLens.List(Report, authoritative: false);
         Assert.Equal(["many", "big"], listed.Projects.Select(e => e.Key));
         Assert.Equal("44.0%", ProjectsLens.Share(listed.Projects[0], listed, authoritative: false));
-        Assert.DoesNotContain("$", ProjectsLens.Header(Report, listed, authoritative: false));
+        Assert.DoesNotContain("$", ProjectsLens.Header(Report, listed, authoritative: false, split: false));
+    }
+
+    [Fact]
+    public void AWorktreeOnItsOwnIsNamedAfterItsProjectAndCountedAsAFolder()
+    {
+        var report = new ProjectsReport(
+        [
+            Entry("app", "project", 3, 3), Entry("fix-1", "project", 2, 2) with { WorktreeOf = "app" },
+        ]);
+        Assert.Equal(["app", "app / fix-1"], report.Entries.Select(e => e.Title));
+        var listed = ProjectsLens.List(report, authoritative: true);
+        Assert.Equal(
+            "{0} folders · {1}".Localized(2, "$5.00"),
+            ProjectsLens.Header(report, listed, authoritative: true, split: true));
     }
 
     [Fact]
@@ -92,13 +106,14 @@ public class ProjectsLensTests
             """
             {"ok":true,"data":{"entries":[{"key":"C:/code/app","kind":"project","name":"app","path":"C:/code/app",
              "worktrees":2,"clients":["claude"],"total":7,"cost":1.5,"messages":3,
-             "models":[{"model":"m","provider":"p","total":7,"cost":1.5}]},
+             "worktreeOf":"main","models":[{"model":"m","provider":"p","total":7,"cost":1.5}]},
              {"key":"none","kind":"none","name":"","path":null,"worktrees":0,"clients":[],"total":0,"cost":0,
               "messages":0,"models":[]}]}}
             """);
         Assert.True(report.Entries[0].IsProject);
         Assert.Equal(("C:/code/app", 2, 3), (report.Entries[0].Path, report.Entries[0].Worktrees, report.Entries[0].Messages));
         Assert.Equal(new ProjectModelEntry("m", "p", 7, 1.5), report.Entries[0].Models.Single());
+        Assert.Equal("main / app", report.Entries[0].Title);
         Assert.False(report.Entries[1].IsProject);
         Assert.Null(report.Entries[1].Path);
     }
