@@ -93,7 +93,9 @@ public sealed partial class DashboardView
         RenderContent(animated: false);
     }
 
-    private static Button SetupButton(string text, bool accent, Action click)
+    /// <param name="card">The card's title: several cards have a "Done", and the
+    /// focus must not go from one that was just answered to the next.</param>
+    private Button SetupButton(string card, string text, bool accent, Action click)
     {
         var button = new Button { Content = text.Localized(), FontSize = 12 };
         if (accent)
@@ -102,6 +104,7 @@ public sealed partial class DashboardView
         }
 
         button.Click += (_, _) => click();
+        KeepsFocus(button, $"setup {card} {text}");
         return button;
     }
 
@@ -125,7 +128,7 @@ public sealed partial class DashboardView
 
     private FrameworkElement BuildSetupHeader(int left)
     {
-        var skip = SetupButton(OnboardingSetup.Copy.SkipAll, accent: false, () =>
+        var skip = SetupButton(OnboardingSetup.Copy.HeaderTitle, OnboardingSetup.Copy.SkipAll, accent: false, () =>
         {
             OnboardingSetup.SkipAll(AppSettings.Store);
             RenderContent(animated: false);
@@ -146,12 +149,12 @@ public sealed partial class DashboardView
             ? Ui.Dim(OnboardingSetup.Copy.AgentsNone.Localized(), 10)
             : Ui.Text(string.Join(" · ", present.Select(ClientRegistry.TabDisplayName)), 11));
         body.Children.Add(SetupButtonRow(
-            SetupButton(OnboardingSetup.Copy.ChooseTabs, accent: false, () =>
+            SetupButton(OnboardingSetup.Copy.AgentsTitle, OnboardingSetup.Copy.ChooseTabs, accent: false, () =>
             {
                 TrayService.OpenDashboardSettings?.Invoke();
                 AnswerSetup(OnboardingStep.Agents);
             }),
-            SetupButton(OnboardingSetup.Copy.LooksGood, accent: true,
+            SetupButton(OnboardingSetup.Copy.AgentsTitle, OnboardingSetup.Copy.LooksGood, accent: true,
                 () => AnswerSetup(OnboardingStep.Agents))));
         return Ui.Card(OnboardingSetup.Copy.AgentsTitle.Localized(), body);
     }
@@ -163,11 +166,12 @@ public sealed partial class DashboardView
         var body = new StackPanel { Spacing = 8 };
         body.Children.Add(SetupBody(OnboardingSetup.Copy.IconBody));
         body.Children.Add(SetupChoices(
-            [.. TrayIconStyles.Options],
+            OnboardingSetup.Copy.IconTitle, [.. TrayIconStyles.Options],
             store.GetString("tokenbar.tray.animationStyle", "cat") ?? "cat",
             raw => store.SetString("tokenbar.tray.animationStyle", raw)));
         body.Children.Add(SetupButtonRow(SetupButton(
-            OnboardingSetup.Copy.Done, accent: true, () => AnswerSetup(OnboardingStep.Icon))));
+            OnboardingSetup.Copy.IconTitle, OnboardingSetup.Copy.Done, accent: true,
+            () => AnswerSetup(OnboardingStep.Icon))));
         return Ui.Card(OnboardingSetup.Copy.IconTitle.Localized(), body);
     }
 
@@ -176,18 +180,19 @@ public sealed partial class DashboardView
         var store = AppSettings.Store;
         var body = new StackPanel { Spacing = 8 };
         body.Children.Add(SetupChoices(
-            [.. TrayModes.All.Select(m => (m.RawValue(), m.Label()))],
+            OnboardingSetup.Copy.TitleTitle, [.. TrayModes.All.Select(m => (m.RawValue(), m.Label()))],
             TrayModes.Parse(store.GetString(TrayModes.StorageKey)).RawValue(),
             raw => store.SetString(TrayModes.StorageKey, raw)));
         body.Children.Add(SetupButtonRow(SetupButton(
-            OnboardingSetup.Copy.Done, accent: true, () => AnswerSetup(OnboardingStep.Title))));
+            OnboardingSetup.Copy.TitleTitle, OnboardingSetup.Copy.Done, accent: true,
+            () => AnswerSetup(OnboardingStep.Title))));
         return Ui.Card(OnboardingSetup.Copy.TitleTitle.Localized(), body);
     }
 
     /// <summary>Two-column wash grid (OnboardingSetupCards.swift:259-283): the
     /// picked option is drawn stronger.</summary>
     private FrameworkElement SetupChoices(
-        IReadOnlyList<(string Value, string Label)> options, string selected, Action<string> pick)
+        string card, IReadOnlyList<(string Value, string Label)> options, string selected, Action<string> pick)
     {
         var accent = AccentColor();
         var grid = new Grid { ColumnSpacing = 6, RowSpacing = 6 };
@@ -212,6 +217,7 @@ public sealed partial class DashboardView
                 pick(value);
                 RenderContent(animated: false);
             };
+            KeepsFocus(button, $"setup {card} {value}");
             if (grid.RowDefinitions.Count <= i / 2)
             {
                 grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -256,6 +262,7 @@ public sealed partial class DashboardView
                 store.SetString(AnimationPaces.StorageKey, pace.RawValue());
                 RenderContent(animated: false);
             };
+            KeepsFocus(option, $"setup pace {pace}");
             body.Children.Add(option);
         }
 
@@ -263,7 +270,7 @@ public sealed partial class DashboardView
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         footer.Children.Add(Ui.Dim(OnboardingSetup.Copy.PaceRecommended.Localized(), 10));
-        var done = SetupButton(OnboardingSetup.Copy.Done, accent: true, () =>
+        var done = SetupButton(OnboardingSetup.Copy.PaceTitle, OnboardingSetup.Copy.Done, accent: true, () =>
         {
             // AnimationPaceOnboardingCardView "Done": settle an unset pace on
             // the default, then answer.
@@ -298,14 +305,15 @@ public sealed partial class DashboardView
         if (enabled)
         {
             body.Children.Add(SetupButtonRow(SetupButton(
-                OnboardingSetup.Copy.Done, accent: true, () => AnswerSetup(OnboardingStep.Login))));
+                OnboardingSetup.Copy.LoginTitle, OnboardingSetup.Copy.Done, accent: true,
+                () => AnswerSetup(OnboardingStep.Login))));
         }
         else
         {
             body.Children.Add(SetupButtonRow(
-                SetupButton(OnboardingSetup.Copy.LoginOff, accent: false,
+                SetupButton(OnboardingSetup.Copy.LoginTitle, OnboardingSetup.Copy.LoginOff, accent: false,
                     () => AnswerSetup(OnboardingStep.Login)),
-                SetupButton(OnboardingSetup.Copy.LoginOn, accent: true, () =>
+                SetupButton(OnboardingSetup.Copy.LoginTitle, OnboardingSetup.Copy.LoginOn, accent: true, () =>
                 {
                     // Answered only when it took: a failed write keeps the
                     // card, with the reason (OnboardingSetupCards.swift:322-329).
@@ -338,8 +346,8 @@ public sealed partial class DashboardView
         }
 
         body.Children.Add(SetupButtonRow(
-            SetupButton(CursorSync.Copy.TurnOff, accent: false, () => Answer(false)),
-            SetupButton(CursorSync.Copy.Continue, accent: true, () => Answer(true))));
+            SetupButton(CursorSync.Copy.Title, CursorSync.Copy.TurnOff, accent: false, () => Answer(false)),
+            SetupButton(CursorSync.Copy.Title, CursorSync.Copy.Continue, accent: true, () => Answer(true))));
         return Ui.Card(CursorSync.Copy.Title.Localized(), body);
     }
 
@@ -360,12 +368,12 @@ public sealed partial class DashboardView
         }
 
         body.Children.Add(alreadyOn
-            ? SetupButtonRow(SetupButton(OnboardingSetup.Copy.Done, accent: false,
+            ? SetupButtonRow(SetupButton(OnboardingSetup.Copy.DiscordTitle, OnboardingSetup.Copy.Done, accent: false,
                 () => Choose(DiscordChoice.NotNow, () => { })))
             : SetupButtonRow(
-                SetupButton(OnboardingSetup.Copy.DiscordNo, accent: false,
+                SetupButton(OnboardingSetup.Copy.DiscordTitle, OnboardingSetup.Copy.DiscordNo, accent: false,
                     () => Choose(DiscordChoice.NotNow, () => { })),
-                SetupButton(OnboardingSetup.Copy.DiscordSetUp, accent: false,
+                SetupButton(OnboardingSetup.Copy.DiscordTitle, OnboardingSetup.Copy.DiscordSetUp, accent: false,
                     () => Choose(DiscordChoice.SetUp,
                         () => TrayService.OpenDiscordSettings?.Invoke()))));
         return Ui.Card(OnboardingSetup.Copy.DiscordTitle.Localized(), body);

@@ -93,7 +93,7 @@ public sealed partial class DashboardView
 
     /// <summary>macOS AttributionSetupLink: a small underlined link that opens
     /// Settings → Usage attribution.</summary>
-    private static HyperlinkButton AttributionSetupLink()
+    private HyperlinkButton AttributionSetupLink()
     {
         var link = new HyperlinkButton
         {
@@ -107,6 +107,7 @@ public sealed partial class DashboardView
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
         };
         link.Click += (_, _) => TrayService.OpenAttributionSettings?.Invoke();
+        KeepsFocus(link, "history attribution");
         return link;
     }
 
@@ -183,6 +184,7 @@ public sealed partial class DashboardView
             _attributionOnboardingFailure = null;
             RenderContent(animated: false);
         };
+        KeepsFocus(notNow, "attribution not now");
         buttons.Children.Add(notNow);
         var manual = new Button
         {
@@ -190,6 +192,7 @@ public sealed partial class DashboardView
             FontSize = 12,
         };
         manual.Click += (_, _) => TrayService.OpenAttributionSettings?.Invoke();
+        KeepsFocus(manual, "attribution manual");
         buttons.Children.Add(manual);
         if (summary.Records.Count > 0)
         {
@@ -204,6 +207,7 @@ public sealed partial class DashboardView
                 _attributionOnboardingFailure = AttributionOnboardingCard.Apply(store, summary);
                 RenderContent(animated: false);
             };
+            KeepsFocus(apply, "attribution apply");
             buttons.Children.Add(apply);
         }
 
@@ -329,7 +333,7 @@ public sealed partial class DashboardView
         foreach (var metric in new[] { ChartMetric.Cost, ChartMetric.Tokens })
         {
             var pill = LensPill(
-                SubscriptionTrendText.MetricLabel(metric), _trendMetric == metric);
+                $"trend {metric}", SubscriptionTrendText.MetricLabel(metric), _trendMetric == metric);
             pill.Click += (_, _) =>
             {
                 _trendMetric = metric;
@@ -741,8 +745,8 @@ public sealed partial class DashboardView
         var row = PillRow();
         foreach (var account in client.Accounts)
         {
-            var pill = LensPill(account.Label, account.Key == client.SelectedAccount);
             var key = account.Key ?? string.Empty;
+            var pill = LensPill($"window account {key}", account.Label, account.Key == client.SelectedAccount);
             pill.Click += (_, _) =>
             {
                 // The key BuildQuotaLens reads back: the tab's quota owner,
@@ -766,8 +770,8 @@ public sealed partial class DashboardView
         var row = PillRow();
         foreach (var tab in tabs)
         {
-            var pill = LensPill(WindowCardText.TabLabel(tab), tab == selected);
             var id = WindowId(tab.Id);
+            var pill = LensPill($"window {id}", WindowCardText.TabLabel(tab), tab == selected);
             pill.Click += (_, _) =>
             {
                 _windowCardTab = id;
@@ -785,7 +789,8 @@ public sealed partial class DashboardView
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
         foreach (var metric in new[] { QuotaMetric.Remaining, QuotaMetric.Used })
         {
-            var pill = LensPill(WindowCardText.MetricLabel(metric), _windowMetric == metric);
+            var pill = LensPill(
+                $"window {metric}", WindowCardText.MetricLabel(metric), _windowMetric == metric);
             pill.Click += (_, _) =>
             {
                 // The Agent-limits card's own key: one preference, so the two
@@ -1094,7 +1099,7 @@ public sealed partial class DashboardView
         {
             // Same control the Hourly lens's timeline grows itself with, so
             // the gesture is one the reader has already met.
-            var more = LensPill(WindowHistoryText.ShowMore(history.Remaining), false);
+            var more = LensPill("history more", WindowHistoryText.ShowMore(history.Remaining), false);
             more.HorizontalAlignment = HorizontalAlignment.Center;
             more.Margin = new Thickness(0, 6, 0, 0);
             // The window this press grows, captured from the projection's own
@@ -1642,10 +1647,13 @@ public sealed partial class DashboardView
                 AppSettings.Store.SetString(HeatmapWindowKey, id);
                 RenderContent(animated: false);
             };
+            // The button's key: after a choice the focus is on this item, and the
+            // button drawn next takes it over.
+            item.Tag = new FocusKey(HeatmapWindowKey);
             flyout.Items.Add(item);
         }
 
-        return new Button
+        var picker = new Button
         {
             // A control label, not content: below the subtitle's size and well
             // below the title, so it does not read as a second heading.
@@ -1655,6 +1663,8 @@ public sealed partial class DashboardView
             Padding = new Thickness(6, 2, 6, 2),
             Flyout = flyout,
         };
+        KeepsFocus(picker, HeatmapWindowKey);
+        return picker;
     }
 
     private FrameworkElement Heatmap(QuotaHeatmap grid, WindowEquivalence.Row? equivalence)

@@ -51,8 +51,7 @@ public sealed partial class DashboardView : UserControl
     private string? _expandedMonth; // Monthly drill-down state
     private string? _openProject; // Projects drill-down state
     private bool _allProjects;
-    private (string Key, FocusState State)? _keptFocus; // see KeepsFocus
-    private bool _keptFocusClaimed;
+    private readonly KeptFocus<FocusState> _keptFocus = new(); // see KeepsFocus
     private HourlyMode _hourlyMode =
         HourlyLens.ParseMode(AppSettings.Store.GetString(HourlyLens.ModeKey));
     private int _hourlyWindow = HourlyLens.TimelineInitial; // Timeline rows shown
@@ -616,11 +615,12 @@ public sealed partial class DashboardView : UserControl
     {
         var localBusy = RefreshTip.Busy(
             loading, _model?.Refreshing == true, _model?.GraphInFlight == true);
-        // A local refresh collapses and disables the button; the overlay's
+        // A local refresh hides and disables the button; the overlay's
         // fetch alone only spins it (the glyph hides under the spinner and the
         // button stays clickable).
         var (spinning, enabled) = DashboardDeviceLens.RefreshControl(localBusy, _overlay?.Fetching == true);
-        RefreshButton.Visibility = localBusy ? Visibility.Collapsed : Visibility.Visible;
+        // Not Collapsed: that would take the keyboard focus from it at every refresh.
+        RefreshButton.Opacity = localBusy ? 0 : 1;
         RefreshButton.IsEnabled = enabled;
         RefreshGlyph.Opacity = spinning ? 0 : RefreshGlyphOpacity;
         RefreshSpinner.Visibility = spinning ? Visibility.Visible : Visibility.Collapsed;
@@ -1078,6 +1078,7 @@ public sealed partial class DashboardView : UserControl
         }
 
         _clientTabsSignature = signature;
+        TakeKeptFocus(DrawnPart.ClientTabs);
         ClientTabsPanel.Children.Clear();
         // Overview is tab 1 and clients follow from 2, as DashboardTabs.swift.
         AddClientTab(ClientRegistry.OverviewTab, "Overview".Localized(), 1);
@@ -1085,6 +1086,8 @@ public sealed partial class DashboardView : UserControl
         {
             AddClientTab(_displayClients[i], ClientRegistry.TabLabel(_displayClients[i]), i + 2);
         }
+
+        _keptFocus.EndDraw();
     }
 
     private void AddClientTab(string id, string label, int number)
@@ -1143,6 +1146,7 @@ public sealed partial class DashboardView : UserControl
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(
             button, $"ClientTab_{id}");
+        KeepsFocus(button, $"client {id}", DrawnPart.ClientTabs);
         // Every tab press (Overview's too) starts a fresh gesture, so a drag
         // never swallows a later, unrelated click.
         button.AddHandler(PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler(
@@ -1356,7 +1360,7 @@ public sealed partial class DashboardView : UserControl
             DashboardDeviceLens.HiddenRaw(AppSettings.Store), DashboardDeviceLens.OrderRaw(AppSettings.Store),
             () => new ModelColorMap(local.Models, local.ModelsRankByCost));
         _overviewMerge = choice.Merge;
-        TakeKeptFocus();
+        TakeKeptFocus(DrawnPart.Page);
         UIElement content = choice.Source != LensSource.Local
             ? BuildOverlayLens(choice, _snapshot)
             : _view switch
@@ -1372,10 +1376,7 @@ public sealed partial class DashboardView : UserControl
                 _ => BuildOverview(_snapshot),
             };
         content = WithDeviceHeader(content);
-        if (!_keptFocusClaimed)
-        {
-            _keptFocus = null; // what had it is not on the new page
-        }
+        _keptFocus.EndDraw();
 
         ContentHost.Content = content;
         _overlayRenderSignature = drawnSignature;
@@ -1538,7 +1539,7 @@ public sealed partial class DashboardView : UserControl
             (ChartView.ThreeD, "3D"),
         })
         {
-            var pill = LensPill(label, _chartView == view);
+            var pill = LensPill($"chart {view}", label, _chartView == view);
             pill.Click += (_, _) => SetChartView(view);
             row.Children.Add(pill);
         }
@@ -1570,14 +1571,11 @@ public sealed partial class DashboardView : UserControl
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 6, 0, 0),
         };
-        var byModel = LensPill("Model".Localized(), _chartStackBy == StackBy.Model);
-        var byAgent = LensPill("Agent".Localized(), _chartStackBy == StackBy.Agent);
-        byModel.Click += (_, _) => SetStackBy(StackBy.Model);
-        byAgent.Click += (_, _) => SetStackBy(StackBy.Agent);
-        var byTokens = LensPill("Tokens".Localized(), _chartMetric == ChartMetric.Tokens);
+        var byTokens = LensPill("chart tokens", "Tokens".Localized(), _chartMetric == ChartMetric.Tokens);
         var costEnabled = CostSurfaceProjection.CanUseCost(
             snapshot.CostAuthoritative);
         var byCost = LensPill(
+            "chart cost",
             CostSurfaceProjection.ChartCostLabel(costEnabled),
             _chartMetric == ChartMetric.Cost);
         byCost.IsEnabled = costEnabled;
@@ -1592,6 +1590,10 @@ public sealed partial class DashboardView : UserControl
         if (!heatmap)
         {
             // Model/Agent stacking has nowhere to go in a one-colour cell.
+            var byModel = LensPill("chart by model", "Model".Localized(), _chartStackBy == StackBy.Model);
+            var byAgent = LensPill("chart by agent", "Agent".Localized(), _chartStackBy == StackBy.Agent);
+            byModel.Click += (_, _) => SetStackBy(StackBy.Model);
+            byAgent.Click += (_, _) => SetStackBy(StackBy.Agent);
             toggles.Children.Add(byModel);
             toggles.Children.Add(byAgent);
             toggles.Children.Add(new Border { Width = 8 });
@@ -1915,8 +1917,8 @@ public sealed partial class DashboardView : UserControl
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
         };
-        var fit = LensPill("Fit".Localized(), false);
-        var reset = LensPill("Reset".Localized(), false);
+        var fit = LensPill("3d fit", "Fit".Localized(), false);
+        var reset = LensPill("3d reset", "Reset".Localized(), false);
         fit.Click += (_, _) => panel.FitToContent();
         reset.Click += (_, _) => panel.ResetCamera();
         HoverTip.Attach(fit, () => "Frame active days".Localized());
@@ -2226,6 +2228,7 @@ public sealed partial class DashboardView : UserControl
                     AntigravityRemovedRoutesNotice.Remove(AppSettings.Antigravity);
                     RenderContent(animated: false);
                 };
+                KeepsFocus(gotIt, "antigravity got it");
                 section.Children.Add(gotIt);
             }
 
@@ -2421,9 +2424,11 @@ public sealed partial class DashboardView : UserControl
             notNow.Visibility = Visibility.Collapsed;
         };
         ApplyGrokBotButtons(prompt, allow, notNow);
+        KeepsFocus(allow, "grok-bot allow");
         buttons.Children.Add(allow);
         if (prompt.ShowsNotNow)
         {
+            KeepsFocus(notNow, "grok-bot not now");
             buttons.Children.Add(notNow);
         }
 
@@ -2705,7 +2710,7 @@ public sealed partial class DashboardView : UserControl
 
         if (toggle is not null)
         {
-            var more = LensPill(toggle, false);
+            var more = LensPill("models more", toggle, false);
             more.HorizontalAlignment = HorizontalAlignment.Center;
             more.Click += (_, _) => { _modelsExpanded = !_modelsExpanded; RenderContent(false); };
             panel.Children.Add(more);
@@ -2987,6 +2992,7 @@ public sealed partial class DashboardView : UserControl
         foreach (var mode in new[] { HourlyMode.Timeline, HourlyMode.Profile })
         {
             var pill = LensPill(
+                $"hourly {mode}",
                 (mode == HourlyMode.Profile ? "Profile" : "Timeline").Localized(),
                 _hourlyMode == mode);
             pill.Click += (_, _) =>
@@ -3040,7 +3046,7 @@ public sealed partial class DashboardView : UserControl
 
             if (HourlyLens.ShowMore(_hourlyWindow, timeline.Count) is { } label)
             {
-                var more = LensPill(label, false);
+                var more = LensPill("hourly more", label, false);
                 more.HorizontalAlignment = HorizontalAlignment.Center;
                 more.Click += (_, _) =>
                 {
@@ -3407,7 +3413,7 @@ public sealed partial class DashboardView : UserControl
     /// <summary>Secondary-colored underlined text that opens a Settings page:
     /// the macOS plain-style underlined button. A HyperlinkButton for the hand
     /// cursor and keyboard focus.</summary>
-    private static HyperlinkButton SettingsLink(string text, Action open)
+    private HyperlinkButton SettingsLink(string text, Action open)
     {
         var link = new HyperlinkButton
         {
@@ -3422,6 +3428,7 @@ public sealed partial class DashboardView : UserControl
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
         };
         link.Click += (_, _) => open();
+        KeepsFocus(link, $"link {text}");
         return link;
     }
 
@@ -3433,16 +3440,56 @@ public sealed partial class DashboardView : UserControl
         return cell;
     }
 
-    private static Button LensPill(string text, bool active) => new()
+    private Button LensPill(string key, string text, bool active)
     {
-        Content = text,
-        FontSize = 10,
-        Padding = new Thickness(8, 3, 8, 3),
-        Opacity = active ? 1.0 : 0.6,
-        FontWeight = active
-            ? Microsoft.UI.Text.FontWeights.SemiBold
-            : Microsoft.UI.Text.FontWeights.Normal,
-    };
+        var pill = new Button
+        {
+            Content = text,
+            FontSize = 10,
+            Padding = new Thickness(8, 3, 8, 3),
+            Opacity = active ? 1.0 : 0.6,
+            FontWeight = active
+                ? Microsoft.UI.Text.FontWeights.SemiBold
+                : Microsoft.UI.Text.FontWeights.Normal,
+        };
+        KeepsFocus(pill, key);
+        return pill;
+    }
+
+    private sealed record FocusKey(string Value);
+
+    /// <summary>Every draw replaces the whole page, after a click and after each
+    /// refresh, and the keyboard focus would go to some other button. The control
+    /// drawn with the same key takes it over (see KeptFocus). The key names what
+    /// the control is for, not its changing text, and no other control on the page
+    /// has it. Only for a control that is put on the page: one that is not would
+    /// never take the focus, and never give it up.</summary>
+    private void KeepsFocus(Control control, string key, DrawnPart part = DrawnPart.Page)
+    {
+        control.Tag = new FocusKey(key);
+        if (_keptFocus.Claim(part, key) is not { } state)
+        {
+            return;
+        }
+
+        void Refocus(object sender, RoutedEventArgs e)
+        {
+            control.Loaded -= Refocus;
+            _keptFocus.Arrived();
+            _ = control.Focus(state);
+        }
+
+        control.Loaded += Refocus;
+    }
+
+    private void TakeKeptFocus(DrawnPart part) =>
+        _keptFocus.BeginDraw(
+            part,
+            ContentHost.XamlRoot is { } root
+                && Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root) is Control { Tag: FocusKey key } control
+                && control.FocusState != FocusState.Unfocused
+                    ? (key.Value, control.FocusState)
+                    : null);
 
     // ── rich tooltips (macOS hover-card layouts; explicit light foreground
     //    because the tip card is always dark) ─────────────────────────────
@@ -3710,7 +3757,7 @@ public sealed partial class DashboardView : UserControl
     /// <c>claudeSetupPrompt</c> / <c>providerMessage</c>): prose, and each
     /// command in a selectable monospace box with a copy button, in the
     /// order Core gives them.</summary>
-    private static FrameworkElement SetupPrompt(LimitsSetupPrompt prompt)
+    private FrameworkElement SetupPrompt(LimitsSetupPrompt prompt)
     {
         var stack = new StackPanel { Spacing = 6 };
         foreach (var part in prompt.Parts)
@@ -3742,7 +3789,7 @@ public sealed partial class DashboardView : UserControl
         return text;
     }
 
-    private static Grid SetupCommand(string command)
+    private Grid SetupCommand(string command)
     {
         var code = new Border
         {
@@ -3766,6 +3813,7 @@ public sealed partial class DashboardView : UserControl
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copy, "Copy command".Localized());
         HoverTip.Attach(copy, () => "Copy command".Localized());
+        KeepsFocus(copy, $"copy {command}");
         copy.Click += (_, _) =>
         {
             var package = new Windows.ApplicationModel.DataTransfer.DataPackage();

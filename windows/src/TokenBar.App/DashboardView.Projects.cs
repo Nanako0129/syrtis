@@ -1,7 +1,6 @@
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using TokenBar.Core;
 using TokenBar.Interop;
@@ -77,7 +76,8 @@ public sealed partial class DashboardView
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
         foreach (var range in Enum.GetValues<ProjectsRange>())
         {
-            var pill = LensPill(ProjectsLens.Label(range, _model?.Year), _model?.ProjectsRange == range);
+            var pill = LensPill(
+                $"projects range {range}", ProjectsLens.Label(range, _model?.Year), _model?.ProjectsRange == range);
             pill.Click += (_, _) =>
             {
                 if (_model?.ProjectsRange != range)
@@ -85,7 +85,6 @@ public sealed partial class DashboardView
                     AskForProjects(range, _model?.SplitWorktrees == true);
                 }
             };
-            KeepsFocus(pill, $"range {range}");
             row.Children.Add(pill);
         }
 
@@ -105,7 +104,7 @@ public sealed partial class DashboardView
             VerticalContentAlignment = VerticalAlignment.Center,
         };
         check.Click += (_, _) => AskForProjects(_model?.ProjectsRange ?? default, check.IsChecked == true);
-        KeepsFocus(check, "split");
+        KeepsFocus(check, "projects split");
         return check;
     }
 
@@ -160,52 +159,13 @@ public sealed partial class DashboardView
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, name);
-        KeepsFocus(button, $"row {key}");
+        KeepsFocus(button, $"projects row {key}");
         button.Click += (_, _) =>
         {
             change();
             RenderContent(animated: false);
         };
         return button;
-    }
-
-    private sealed record FocusKey(string Value);
-
-    /// <summary>Every draw replaces the whole page, after a click and after each
-    /// refresh, and the keyboard focus would go to some other button. The control
-    /// drawn with the same key takes it over.</summary>
-    private void KeepsFocus(Control control, string key)
-    {
-        control.Tag = new FocusKey(key);
-        if (_keptFocus is not { } kept || kept.Key != key)
-        {
-            return;
-        }
-
-        _keptFocusClaimed = true;
-        void Refocus(object sender, RoutedEventArgs e)
-        {
-            control.Loaded -= Refocus;
-            _keptFocus = null;
-            _ = control.Focus(kept.State);
-        }
-
-        control.Loaded += Refocus;
-    }
-
-    /// <summary>Before a draw: note which control has the focus. While the last
-    /// one is drawn but not loaded, the focus is only parked on another control,
-    /// so that one is not asked.</summary>
-    private void TakeKeptFocus()
-    {
-        _keptFocusClaimed = false;
-        if (_keptFocus is null
-            && ContentHost.XamlRoot is { } root
-            && FocusManager.GetFocusedElement(root) is Control { Tag: FocusKey key } control
-            && control.FocusState != FocusState.Unfocused)
-        {
-            _keptFocus = (key.Value, control.FocusState);
-        }
     }
 
     /// <summary>Chevron, name and the clients, most tokens first. The name trims
