@@ -47,9 +47,9 @@ public sealed partial class DashboardView
         if (!_allProjects && rest.Count > 0)
         {
             var label = "Show {0} more".Localized(rest.Count);
-            content.Children.Add(PlainButton(
-                ProjectSumRow(Ui.Dim(label, 10), ProjectsLens.Sum(rest), authoritative), label, string.Empty,
-                () => _allProjects = true));
+            content.Children.Add(RowButton(
+                ProjectSumRow(Ui.Dim(label, 10), ProjectsLens.Sum(rest), authoritative), label,
+                "projects more", ProjectRowFill, () => _allProjects = true));
         }
 
         if (listed.Others.Count > 0)
@@ -117,6 +117,8 @@ public sealed partial class DashboardView
         RenderContent(animated: false);
     }
 
+    private static readonly Thickness ProjectRowFill = new(4, 2, 4, 2);
+
     private StackPanel ProjectRow(
         ProjectEntry entry, ProjectsLens.Listed listed, ModelColorMap colors, bool authoritative)
     {
@@ -133,39 +135,15 @@ public sealed partial class DashboardView
         barRow.Margin = new Thickness(ProjectIndent, 0, 0, 0);
         head.Children.Add(barRow);
         var block = new StackPanel { Spacing = 4 };
-        block.Children.Add(PlainButton(
-            head, entry.Title, entry.Key, () => _openProject = open ? null : entry.Key));
+        block.Children.Add(RowButton(
+            head, entry.Title, $"projects row {entry.Key}", ProjectRowFill,
+            () => _openProject = open ? null : entry.Key));
         if (open)
         {
             block.Children.Add(ProjectDetails(entry, colors, authoritative));
         }
 
         return block;
-    }
-
-    /// <summary>A whole row as a button, so the keyboard and a screen reader
-    /// reach it. Its hover fill extends past the text; the margin takes that
-    /// back, so the row stays where a plain one would be.</summary>
-    private Button PlainButton(UIElement content, string name, string key, Action change)
-    {
-        var button = new Button
-        {
-            Content = content,
-            Background = new SolidColorBrush(Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(4, 2, 4, 2),
-            Margin = new Thickness(-4, -2, -4, -2),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-        };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, name);
-        KeepsFocus(button, $"projects row {key}");
-        button.Click += (_, _) =>
-        {
-            change();
-            RenderContent(animated: false);
-        };
-        return button;
     }
 
     /// <summary>Chevron, name and the clients, most tokens first. The name trims
