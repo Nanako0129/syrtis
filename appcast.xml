@@ -3,6 +3,28 @@
     <channel>
         <title>TokenBar updates</title>
         <item>
+            <title>3.3.0</title>
+            <pubDate>Fri, 01 Jan 2027 20:04:16 +0000</pubDate>
+            <link>https://github.com/Nanako0129/syrtis/releases/tag/v3.3.0</link>
+            <sparkle:version>4029</sparkle:version>
+            <sparkle:shortVersionString>3.3.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<b>Features:</b>
+<ul>
+<li>Projects: a page that shows what each project folder used, in the last 7 or 30 days or in the selected year. Git worktrees count towards their repository, or are listed separately with "Split worktrees". It is off by default: turn it on under Settings &gt; Dashboard &gt; View tabs. It covers this computer only, and project names are not sent to other devices (#716, #717, requested by @sin6626 in #615).</li>
+</ul>
+<b>Fixes:</b>
+<ul>
+<li>Grok: the quota card failed with a Grok Build 2.x sign-in. Syrtis now asks Grok itself with "grok usage --json". The pace history of this card starts again. Not tested with a real 2.x account (#714, thanks @gaolaogui2 for finding the cause in #713).</li>
+<li>Estimated cost was too high for agents that store several requests as one record: Hermes, Zed, Goose, Mux, the GitHub Copilot desktop app and some records of Reasonix and Droid. Their cost can go down, also for past days. Token counts stay the same (#715).</li>
+<li>Codex: a session could count twice while its compressed copy and the original both existed (#715).</li>
+<li>Syrtis wrote much more to disk than it needed: 53 KB per second before and 18 now, on one Mac with no window open. After a crash or a power cut, up to 15 minutes of quota readings can be missing (#711, #712).</li>
+</ul>
+]]></description>
+            <enclosure url="https://github.com/Nanako0129/syrtis/releases/download/v3.3.0/Syrtis.app.tar.gz" length="22338014" type="application/octet-stream" sparkle:edSignature="tveNXd+WZdwDHY6B+dLLbdxekwUUrAQXsJQ99zllJbDi4hMGihZ1sdBL6UagtVfwlqlnC5lUNqJl8IJyk2CkAg=="/>
+        </item>
+        <item>
             <title>3.2.2</title>
             <pubDate>Fri, 01 Jan 2027 04:51:35 +0000</pubDate>
             <link>https://github.com/Nanako0129/syrtis/releases/tag/v3.2.2</link>
@@ -77,24 +99,6 @@
 <p>What is new on Windows is on the release page.</p>
 ]]></description>
             <enclosure url="https://github.com/Nanako0129/syrtis/releases/download/v3.1.1/Syrtis.app.tar.gz" length="21224263" type="application/octet-stream" sparkle:edSignature="xEePno/XMJng5m+JZHczDS3LN82lkrLLfo1AGiFOGFvXxPuQFjaPVss6ezGOmELgqXCffkG1tUl8moozibHeCg=="/>
-        </item>
-        <item>
-            <title>3.1.0</title>
-            <pubDate>Thu, 24 Dec 2026 11:43:35 +0000</pubDate>
-            <link>https://github.com/Nanako0129/syrtis/releases/tag/v3.1.0</link>
-            <sparkle:version>3818</sparkle:version>
-            <sparkle:shortVersionString>3.1.0</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description><![CDATA[<b>Fixes:</b>
-<ul>
-<li>A crafted session file could make Syrtis quit at every scan. Clients write the answers of tools into their session files, and an answer made for this purpose overflowed the JSON parser (#668, RUSTSEC-2026-0650). It could not read or send any of your data. No real case is known.</li>
-<li>Renewing a Claude login stops when the server answers with a redirect, so the login cannot be passed on to another address (#657).</li>
-<li>Libraries with published security advisories are updated, among them the one for encrypted connections (#668).</li>
-</ul>
-<p>What is new on Windows is on the release page.</p>
-]]></description>
-            <enclosure url="https://github.com/Nanako0129/syrtis/releases/download/v3.1.0/Syrtis.app.tar.gz" length="21182994" type="application/octet-stream" sparkle:edSignature="qY6yilCTlDWzrynLPOWkfO+7NdI/NV+/srGZEIAoZ44Aez+vsnneHJA+Ib5qAbL7JGP4SEVcTT0h6WSaeGvgBA=="/>
         </item>
         <item>
             <title>1.1.1</title>
