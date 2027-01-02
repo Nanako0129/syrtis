@@ -2852,6 +2852,34 @@ public sealed partial class DashboardView : UserControl
         return rowHost;
     }
 
+    /// <summary>A day or a month: its line, which opens and closes it, and
+    /// while it is open (<paramref name="clients"/> given) the models below.
+    /// A row inside the lens card, as macOS lists them inside one DashCard: no
+    /// card fill of its own.</summary>
+    private StackPanel DrillDownRow(
+        string title, string summary, string key, IReadOnlyList<ContributionClient>? clients,
+        ModelColorMap colors, bool authoritative, Action change)
+    {
+        var line = Ui.Row(Ui.Text(title, 12, bold: true), Ui.Text(summary, 11, 0.8));
+        line.Margin = new Thickness(0, 4, 0, 4);
+        var row = new StackPanel();
+        row.Children.Add(RowButton(line, $"{title}, {summary}", key, new Thickness(4, 0, 4, 0), change));
+        if (clients is null)
+        {
+            return row;
+        }
+
+        var models = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 0, 4) };
+        foreach (var client in CostSurfaceProjection.OrderContributionClients(
+            DailyRows.ByModel(clients), authoritative))
+        {
+            models.Children.Add(ModelStripeRow(client, colors, authoritative));
+        }
+
+        row.Children.Add(models);
+        return row;
+    }
+
     private UIElement BuildDaily(DashboardModel.Snapshot snapshot)
     {
         var panel = new StackPanel { Spacing = 6 };
@@ -2868,40 +2896,12 @@ public sealed partial class DashboardView : UserControl
 
         foreach (var selectedDay in days)
         {
-            var block = new StackPanel { Spacing = 4 };
-            var summary = DrillDownSummary.Text(selectedDay, snapshot.CostAuthoritative);
-            var head = Ui.Row(
-                Ui.Text(Format.MonthDay(selectedDay.Date), 12, bold: true),
-                Ui.Text(summary, 11, 0.8));
-            block.Children.Add(head);
-
-            if (_expandedDay == selectedDay.Date)
-            {
-                foreach (var client in CostSurfaceProjection.OrderContributionClients(
-                    DailyRows.ByModel(selectedDay.Clients), snapshot.CostAuthoritative))
-                {
-                    block.Children.Add(ModelStripeRow(
-                        client, colors, snapshot.CostAuthoritative));
-                }
-            }
-
-            // A row inside the lens card, as macOS lists them inside one
-            // DashCard: no card fill of its own, and a transparent (not
-            // null) background so the whole row still takes the tap.
-            var card = new Border
-            {
-                Background = new SolidColorBrush(Colors.Transparent),
-                Padding = new Thickness(0, 4, 0, 4),
-                Child = block,
-            };
             var date = selectedDay.Date;
-            card.Tapped += (_, _) =>
-            {
-                _expandedDay = _expandedDay == date ? null : date;
-                RenderContent(animated: false);
-            };
-
-            panel.Children.Add(card);
+            var open = _expandedDay == date;
+            panel.Children.Add(DrillDownRow(
+                Format.MonthDay(date), DrillDownSummary.Text(selectedDay, snapshot.CostAuthoritative),
+                $"day {date}", open ? selectedDay.Clients : null, colors, snapshot.CostAuthoritative,
+                () => _expandedDay = open ? null : date));
         }
 
         return Ui.Card(
@@ -2931,39 +2931,12 @@ public sealed partial class DashboardView : UserControl
 
         foreach (var month in months)
         {
-            var block = new StackPanel { Spacing = 4 };
-            var summary = DrillDownSummary.Text(month, snapshot.CostAuthoritative);
-            block.Children.Add(Ui.Row(
-                Ui.Text(Format.MonthYear(month.Month), 12, bold: true),
-                Ui.Text(summary, 11, 0.8)));
-
-            if (_expandedMonth == month.Month)
-            {
-                foreach (var client in CostSurfaceProjection.OrderContributionClients(
-                    DailyRows.ByModel(month.Clients), snapshot.CostAuthoritative))
-                {
-                    block.Children.Add(ModelStripeRow(
-                        client, colors, snapshot.CostAuthoritative));
-                }
-            }
-
-            // A row inside the lens card, as macOS lists them inside one
-            // DashCard: no card fill of its own, and a transparent (not
-            // null) background so the whole row still takes the tap.
-            var card = new Border
-            {
-                Background = new SolidColorBrush(Colors.Transparent),
-                Padding = new Thickness(0, 4, 0, 4),
-                Child = block,
-            };
             var key = month.Month;
-            card.Tapped += (_, _) =>
-            {
-                _expandedMonth = _expandedMonth == key ? null : key;
-                RenderContent(animated: false);
-            };
-
-            panel.Children.Add(card);
+            var open = _expandedMonth == key;
+            panel.Children.Add(DrillDownRow(
+                Format.MonthYear(key), DrillDownSummary.Text(month, snapshot.CostAuthoritative),
+                $"month {key}", open ? month.Clients : null, colors, snapshot.CostAuthoritative,
+                () => _expandedMonth = open ? null : key));
         }
 
         return Ui.Card(
@@ -3454,6 +3427,32 @@ public sealed partial class DashboardView : UserControl
         };
         KeepsFocus(pill, key);
         return pill;
+    }
+
+    /// <summary>A whole row as a button, so the keyboard and a screen reader
+    /// reach it.</summary>
+    /// <param name="fill">How far its hover fill goes past the content. The
+    /// margin takes that back, so the row stays where a plain one would be.</param>
+    private Button RowButton(UIElement content, string name, string key, Thickness fill, Action change)
+    {
+        var button = new Button
+        {
+            Content = content,
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = fill,
+            Margin = new Thickness(-fill.Left, -fill.Top, -fill.Right, -fill.Bottom),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, name);
+        KeepsFocus(button, key);
+        button.Click += (_, _) =>
+        {
+            change();
+            RenderContent(animated: false);
+        };
+        return button;
     }
 
     private sealed record FocusKey(string Value);

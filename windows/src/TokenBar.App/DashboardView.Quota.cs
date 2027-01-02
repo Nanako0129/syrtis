@@ -1142,7 +1142,6 @@ public sealed partial class DashboardView
         {
             Orientation = Orientation.Horizontal,
             Spacing = 8,
-            Background = new SolidColorBrush(Colors.Transparent), // hit-test
         };
         head.Children.Add(Ui.Text(open ? "▾" : "▸", 8, 0.45));
         head.Children.Add(Ui.Text(row.Stamp, 9, 0.6));
@@ -1161,16 +1160,15 @@ public sealed partial class DashboardView
             head.Children.Add(cost);
         }
         var id = row.ResetAtMs;
-        head.Tapped += (_, _) =>
-        {
-            _historyExpanded = open ? null : id;
-            RenderContent(animated: false);
-        };
+        var name = noLocalUsage
+            ? $"{row.Stamp}, {WindowHistoryText.Percent(row)}"
+            : $"{row.Stamp}, {WindowHistoryText.Percent(row)}, {WindowHistoryText.Tokens(row)}, {WindowHistoryText.Cost(row)}";
         // The whole row, not the token column alone: a target the width of
-        // one number is a target you have to find, and the row already has a
-        // hit-test background for its expand tap.
+        // one number is a target you have to find. No fill past the content,
+        // so that it ends at the hover outline.
         var cycle = historyRow.Cycle;
-        var headHost = WithRowGlow(head);
+        var headHost = WithRowGlow(RowButton(
+            head, name, $"history row {id}", new Thickness(0), () => _historyExpanded = open ? null : id));
         if (!noLocalUsage)
         {
             HoverTip.AttachRich(headHost, () => BreakdownTip(
