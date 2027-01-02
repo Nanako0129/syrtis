@@ -131,6 +131,7 @@
                     <Grid VerticalAlignment="Center" Width="26" Height="26">
                         <Button
                             x:Name="RefreshButton"
+                            AllowFocusWhenDisabled="True"
                             Padding="0"
                             Width="26"
                             Height="26"
